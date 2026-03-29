@@ -112,6 +112,14 @@ pub const GET_MAIN_THREAD_ID: usize = 0x0044EDB0;
 // Game functions -- cell management and destruction protocol
 // ---------------------------------------------------------------------------
 
+// FUN_00869190: set/clear TLS cell unload flag at TLS+0x298.
+// value=0: cell unload in progress (suppresses NVSE PLChangeEvent dispatch).
+// value=1: cell unload done (re-enables event dispatch).
+// Called by HeapCompact stage 5 and CellTransitionHandler before/after
+// FindCellToUnload. Without this, NVSE plugins receive events for
+// partially-torn-down actors → crash.
+pub const SET_TLS_CLEANUP_FLAG: usize = 0x00869190;
+
 // FUN_00453A80: finds a loaded cell eligible for eviction (fastcall).
 // Returns low byte 1 if a cell was unloaded, 0 if none remain.
 pub const FIND_CELL_TO_UNLOAD: usize = 0x00453A80;

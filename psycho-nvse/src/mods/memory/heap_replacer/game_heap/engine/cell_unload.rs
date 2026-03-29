@@ -19,7 +19,6 @@ use libc::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::globals;
-use super::io_sync;
 
 // ---------------------------------------------------------------------------
 // Global stats
@@ -60,7 +59,6 @@ pub struct CellUnloadResult {
 struct CellUnloadGuard {
 	manager: *mut c_void,
 	state: [u8; 12],
-	io_locked: bool,
 	cells_unloaded: usize,
 }
 
@@ -84,28 +82,34 @@ impl CellUnloadGuard {
 		let loading_counter = globals::loading_state_counter();
 		loading_counter.fetch_add(1, Ordering::AcqRel);
 
-		// 2. IO lock FIRST (same order as CellTransitionHandler).
-		// Blocks BST from dequeuing tasks during our cell unload.
-		let io_locked = unsafe { io_sync::io_lock_acquire() };
-
-		// 3. Havok lock SECOND.
+		// 2. pre_destruction_setup: locks Havok world + invalidates scene graph.
+		// Internally calls FUN_00c3e310 for IO serialization.
+		//
+		// NO separate IO lock: FUN_0040FBF0 is an infinite spin-lock with no
+		// timeout. During rapid cell streaming, game code holds the IO spin-lock
+		// and io_lock_acquire spins forever = hard freeze.  IO lock was for
+		// PDD/async flush which we don't call.  FindCellToUnload doesn't need
+		// it — the game's own OOM stage 5 calls it without IO lock.
 		let state = match unsafe { globals::pre_destruction_setup() } {
 			Some(s) => s,
 			None => {
-				if io_locked {
-					unsafe { io_sync::io_lock_release() };
-				}
 				loading_counter.fetch_sub(1, Ordering::AcqRel);
 				return Err(AcquireError::SetupFailed);
 			}
 		};
 
-		log::debug!("[CELL_UNLOAD] Guard acquired: IO={}, Havok locked", io_locked);
+		// 3. Set TLS cell unload flag (suppress NVSE PLChangeEvent).
+		// FUN_00869190(0) at TLS+0x298. Without this, NVSE plugins receive
+		// events for partially-torn-down actors during cell unload → crash.
+		// Game's HeapCompact stage 5 and CellTransitionHandler both do this.
+		// Cleared in Drop.
+		unsafe { globals::set_tls_cleanup_flag(0) };
+
+		log::debug!("[CELL_UNLOAD] Guard acquired: Havok locked, TLS flag set");
 
 		Ok(CellUnloadGuard {
 			manager,
 			state,
-			io_locked,
 			cells_unloaded: 0,
 		})
 	}
@@ -169,12 +173,10 @@ impl CellUnloadGuard {
 
 impl Drop for CellUnloadGuard {
 	fn drop(&mut self) {
-		// Release in REVERSE order: Havok first, then IO.
-		unsafe { globals::post_destruction_restore(&mut self.state) };
+		// Clear TLS cell unload flag (re-enable NVSE event dispatch).
+		unsafe { globals::set_tls_cleanup_flag(1) };
 
-		if self.io_locked {
-			unsafe { io_sync::io_lock_release() };
-		}
+		unsafe { globals::post_destruction_restore(&mut self.state) };
 
 		if self.cells_unloaded == 0 {
 			globals::loading_state_counter().fetch_sub(1, Ordering::AcqRel);

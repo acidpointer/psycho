@@ -201,7 +201,10 @@ pub unsafe fn run_oom_stages(size: usize) -> *mut c_void {
         FnPtr::<types::OomStageExecFn>::from_raw(addr::OOM_STAGE_EXEC as *mut c_void)
     } {
         Ok(f) => f,
-        Err(_) => return null_mut(),
+        Err(e) => {
+            log::error!("[OOM_STAGES] FnPtr::from_raw(OOM_STAGE_EXEC) failed: {:?}", e);
+            return null_mut();
+        }
     };
 
     let mut stage: i32 = 0;
@@ -210,7 +213,10 @@ pub unsafe fn run_oom_stages(size: usize) -> *mut c_void {
         done = 0;
         stage = match unsafe { oom_exec.as_fn() } {
             Ok(f) => unsafe { f(heap_singleton, primary_heap, stage, &mut done) },
-            Err(_) => break,
+            Err(e) => {
+                log::error!("[OOM_STAGES] oom_exec.as_fn() failed at stage {}: {:?}", stage, e);
+                break;
+            }
         };
     }
 
@@ -231,20 +237,57 @@ pub unsafe fn run_oom_stages(size: usize) -> *mut c_void {
 // Cell management -- destruction protocol helpers
 // ---------------------------------------------------------------------------
 
+// Set/clear the TLS cell unload flag. Must bracket FindCellToUnload calls.
+//
+// value=0: cell unload in progress (suppresses NVSE PLChangeEvent dispatch
+//          via TLS+0x298 flag). Without this, NVSE plugins receive events
+//          for partially-torn-down actors during cell unload → crash.
+// value=1: cell unload done (re-enables event dispatch).
+//
+// The game's HeapCompact stage 5 and CellTransitionHandler both call this.
+// Safety: must be called on the main thread.
+pub unsafe fn set_tls_cleanup_flag(value: u8) {
+    let f = match unsafe {
+        FnPtr::<types::SetTlsCleanupFlagFn>::from_raw(
+            addr::SET_TLS_CLEANUP_FLAG as *mut c_void,
+        )
+    } {
+        Ok(f) => f,
+        Err(e) => {
+            log::error!("[TLS_FLAG] FnPtr::from_raw(SET_TLS_CLEANUP_FLAG) failed: {:?}", e);
+            return;
+        }
+    };
+    match unsafe { f.as_fn() } {
+        Ok(f) => unsafe { f(value) },
+        Err(e) => log::error!("[TLS_FLAG] as_fn() failed: {:?}", e),
+    }
+}
+
 // Try to find and unload one loaded cell. Returns true if a cell was
 // unloaded, false if none remain eligible.
 //
 // Safety: must be called on the main thread. Modifies unsynchronized
 // cell arrays in the game manager.
 pub unsafe fn find_cell_to_unload(manager: *mut c_void) -> Option<bool> {
-    let f = unsafe {
+    let f = match unsafe {
         FnPtr::<types::FindCellToUnloadFn>::from_raw(
             addr::FIND_CELL_TO_UNLOAD as *mut c_void,
         )
+    } {
+        Ok(f) => f,
+        Err(e) => {
+            log::error!("[CELL_UNLOAD] FnPtr::from_raw(FIND_CELL_TO_UNLOAD) failed: {:?}", e);
+            return None;
+        }
+    };
+    match unsafe { f.as_fn() } {
+        Ok(f) => Some((unsafe { f(manager) } & 0xFF) != 0),
+        Err(e) => {
+            log::error!("[CELL_UNLOAD] find_cell_to_unload as_fn() failed: {:?}", e);
+            None
+        }
     }
-    .ok()?;
-    let f = unsafe { f.as_fn() }.ok()?;
-    Some((unsafe { f(manager) } & 0xFF) != 0)
 }
 
 // Lock the Havok world and invalidate the scene graph for safe destruction.
@@ -253,13 +296,24 @@ pub unsafe fn find_cell_to_unload(manager: *mut c_void) -> Option<bool> {
 //
 // Safety: must be called on the main thread.
 pub unsafe fn pre_destruction_setup() -> Option<[u8; 12]> {
-    let f = unsafe {
+    let f = match unsafe {
         FnPtr::<types::PreDestructionSetupFn>::from_raw(
             addr::PRE_DESTRUCTION_SETUP as *mut c_void,
         )
-    }
-    .ok()?;
-    let f = unsafe { f.as_fn() }.ok()?;
+    } {
+        Ok(f) => f,
+        Err(e) => {
+            log::error!("[PRE_DESTRUCTION] FnPtr::from_raw failed: {:?}", e);
+            return None;
+        }
+    };
+    let f = match unsafe { f.as_fn() } {
+        Ok(f) => f,
+        Err(e) => {
+            log::error!("[PRE_DESTRUCTION] as_fn() failed: {:?}", e);
+            return None;
+        }
+    };
     let mut state = [0u8; 12];
     unsafe { f(state.as_mut_ptr() as *mut c_void, 1, 1, 1) };
     Some(state)
@@ -275,10 +329,14 @@ pub unsafe fn post_destruction_restore(state: &mut [u8; 12]) {
         )
     } {
         Ok(f) => f,
-        Err(_) => return,
+        Err(e) => {
+            log::error!("[POST_DESTRUCTION] FnPtr::from_raw failed: {:?}", e);
+            return;
+        }
     };
-    if let Ok(f) = unsafe { f.as_fn() } {
-        unsafe { f(state.as_mut_ptr() as *mut c_void) };
+    match unsafe { f.as_fn() } {
+        Ok(f) => unsafe { f(state.as_mut_ptr() as *mut c_void) },
+        Err(e) => log::error!("[POST_DESTRUCTION] as_fn() failed: {:?}", e),
     }
 }
 
@@ -293,9 +351,13 @@ pub unsafe fn deferred_cleanup_small(param: u8) {
         )
     } {
         Ok(f) => f,
-        Err(_) => return,
+        Err(e) => {
+            log::error!("[DEFERRED_CLEANUP] FnPtr::from_raw failed: {:?}", e);
+            return;
+        }
     };
-    if let Ok(f) = unsafe { f.as_fn() } {
-        unsafe { f(param) };
+    match unsafe { f.as_fn() } {
+        Ok(f) => unsafe { f(param) },
+        Err(e) => log::error!("[DEFERRED_CLEANUP] as_fn() failed: {:?}", e),
     }
 }

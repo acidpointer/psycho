@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 
 use libmimalloc::mi_collect;
 
-use super::engine::{globals, io_sync};
+use super::engine::globals;
 use crate::mods::memory::heap_replacer::mem_stats;
 
 // ---------------------------------------------------------------------------
@@ -320,22 +320,21 @@ impl PressureRelief {
         let loading_counter = globals::loading_state_counter();
         loading_counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 
-        // Lock order: IO --> Havok (matches CellTransitionHandler to prevent deadlock).
-
-        // 1. IO lock FIRST.
-        let io_locked = unsafe { io_sync::io_lock_acquire() };
-
-        // 2. Havok lock SECOND.
+        // pre_destruction_setup: locks Havok world + invalidates scene graph.
         let mut state = match unsafe { globals::pre_destruction_setup() } {
             Some(s) => s,
             None => {
-                if io_locked {
-                    unsafe { io_sync::io_lock_release() };
-                }
                 loading_counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                 return 0;
             }
         };
+
+        // Set TLS cell unload flag BEFORE FindCellToUnload.
+        // FUN_00869190(0) suppresses NVSE PLChangeEvent dispatch at TLS+0x298.
+        // Without this, NVSE plugins (JohnnyGuitar etc.) receive events for
+        // partially-torn-down actors during cell unload → crash.
+        // The game's HeapCompact stage 5 and CellTransitionHandler both do this.
+        unsafe { globals::set_tls_cleanup_flag(0) };
 
         // Find and unload cells.
         for _ in 0..MAX_CELLS_PER_CYCLE {
@@ -345,18 +344,24 @@ impl PressureRelief {
             }
         }
 
+        // Clear TLS cell unload flag (re-enable event dispatch).
+        unsafe { globals::set_tls_cleanup_flag(1) };
+
+        if cells > 0 {
+            log::debug!(
+                "[DESTRUCTION] {} cells unloaded (commit={}MB)",
+                cells,
+                libmimalloc::process_info::MiMallocProcessInfo::get().get_current_commit() / 1024 / 1024,
+            );
+        }
+
         // DO NOT call deferred_cleanup_small -- its async flush processes
         // completed IO tasks that may reference quarantine-reclaimed memory.
         // PDD entries from cell unload drain naturally through per-frame PDD
         // and HeapCompact stage 0. Vanilla per-frame cleanup (FUN_008782b0)
         // handles DeferredCleanupSmall timing safely.
 
-        // Release in reverse order: Havok first, then IO.
         unsafe { globals::post_destruction_restore(&mut state) };
-
-        if io_locked {
-            unsafe { io_sync::io_lock_release() };
-        }
 
         if cells == 0 {
             loading_counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
