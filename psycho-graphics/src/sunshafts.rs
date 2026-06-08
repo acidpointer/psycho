@@ -414,7 +414,7 @@ fn bind_effect_constants(
             frame_inputs.sun.screen_x,
             frame_inputs.sun.screen_y,
             frame_inputs.sun.available_f32(),
-            frame_inputs.sun.facing,
+            frame_inputs.sun.daylight,
         ]],
     )
 }
