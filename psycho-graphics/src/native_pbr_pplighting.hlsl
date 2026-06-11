@@ -103,9 +103,9 @@ float3 Brdf(float roughness, float3 fresnel, float ndotv, float ndotl, float ndo
     return numerator / max(4.0f * ndotv * ndotl, 0.00001f);
 }
 
-float3 PbrSun(float metallicness, float roughness, float3 albedo, float3 normal, float3 eye_dir, float3 light_dir, float3 light_color)
+float3 PbrSun(float roughness, float3 albedo, float3 normal, float3 eye_dir, float3 light_dir, float3 light_color)
 {
-    float3 reflectance = lerp(float3(0.04f, 0.04f, 0.04f), albedo, metallicness);
+    float3 reflectance = float3(0.04f, 0.04f, 0.04f);
 
     normal = SafeNormalize(normal, float3(0.0f, 0.0f, 1.0f));
     eye_dir = SafeNormalize(eye_dir, float3(0.0f, 0.0f, 1.0f));
@@ -127,7 +127,7 @@ float3 PbrSun(float metallicness, float roughness, float3 albedo, float3 normal,
     float ndotl = Shades(normal, light_dir);
     float ldoth = Shades(light_dir, halfway);
     float3 fresnel = Fresnel(reflectance, float3(1.0f, 1.0f, 1.0f), ldoth);
-    float3 diffuse = (1.0f - metallicness) * LambertianDiffuse(albedo, fresnel);
+    float3 diffuse = LambertianDiffuse(albedo, fresnel);
     float3 specular = Brdf(roughness, fresnel, ndotv, ndots, ndoth);
 
     return (diffuse * ndotl + specular * ndots) * light_color * PI;
@@ -155,7 +155,7 @@ float4 Main(PixelInput input) : COLOR0
     albedo = lerp(Luma(albedo), albedo, PbrAlbedoSaturation());
 
     float3 light_color = PSLightColor[0].rgb * PbrLightMultiplier();
-    float3 lighting = PbrSun(0.0f, roughness, albedo, normal, input.view_dir.xyz, input.light_dir.xyz, light_color);
+    float3 lighting = PbrSun(roughness, albedo, normal, input.view_dir.xyz, input.light_dir.xyz, light_color);
     lighting += AmbientLighting(AmbientColor.rgb, albedo);
 
     float3 final_color = (Toggles.y <= 0.0f)
