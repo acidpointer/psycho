@@ -1,9 +1,10 @@
 // OMV third-person camera motion blur.
 //
-// Unlike the first-person shader, this path validates each current world
-// surface against packed depth from the preceding frame. Camera reprojection
-// is accepted only when the same surface existed at the reprojected position,
-// keeping the independently moving player and disocclusions sharp.
+// Unlike the first-person world-boundary path, this path validates each current
+// world surface against packed depth from the preceding frame. Camera
+// reprojection is accepted only when a compatible surface existed at the
+// reprojected position. This rejects disocclusions, but matching depth is not
+// semantic player identity and does not solve third-person player coverage.
 
 #ifndef MOTION_BLUR_SAMPLES
 #define MOTION_BLUR_SAMPLES 7
