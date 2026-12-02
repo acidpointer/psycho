@@ -7,7 +7,7 @@ game run. Gameplay validation belongs to the owner and is never an agent gate.
 No guessing: a synthetic scene or reconstructed shader cannot evidence a
 reported path without direct proof that it is exact.
 
-For permitted HLSL tests, the `src/effects/ambient_occlusion.rs` suite is the
+For permitted HLSL tests, the `src/effects/lighting/ambient_occlusion/mod.rs` suite is the
 minimum pattern for compilation, bytecode, deterministic rendering, regression
 power, and work budgets. Never weaken or bypass it.
 

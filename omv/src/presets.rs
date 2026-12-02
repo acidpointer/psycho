@@ -9,6 +9,11 @@
 //! publication atomically updates one preset file; activation and Current Look
 //! autosaves never mutate preset files.
 
+#[path = "support/preset_version.rs"]
+mod version;
+pub(crate) use version::suggest_next_patch_version;
+use version::{compare_versions, validate_newer_version, validate_semver};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -160,6 +165,164 @@ struct PresetVisualSettingsV1 {
 }
 
 impl PresetVisualSettingsV1 {
+    fn validate(&self) -> Result<()> {
+        let pbr = self.native_pbr;
+        validate_float_range(
+            "settings.native_pbr.object_roughness_scale",
+            pbr.object_roughness_scale,
+            0.05,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.object_light_scale",
+            pbr.object_light_scale,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.object_ambient_scale",
+            pbr.object_ambient_scale,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.object_albedo_saturation",
+            pbr.object_albedo_saturation,
+            0.0,
+            2.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_metallicness",
+            pbr.terrain_metallicness,
+            0.0,
+            1.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_roughness_scale",
+            pbr.terrain_roughness_scale,
+            0.05,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_light_scale",
+            pbr.terrain_light_scale,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_ambient_scale",
+            pbr.terrain_ambient_scale,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_albedo_saturation",
+            pbr.terrain_albedo_saturation,
+            0.0,
+            2.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_lod_noise_scale",
+            pbr.terrain_lod_noise_scale,
+            0.0,
+            1.0,
+        )?;
+        validate_float_range(
+            "settings.native_pbr.terrain_lod_noise_tile",
+            pbr.terrain_lod_noise_tile,
+            0.05,
+            16.0,
+        )?;
+
+        let sky = self.native_sky;
+        validate_float_range(
+            "settings.native_sky.atmosphere_thickness",
+            sky.atmosphere_thickness,
+            0.0,
+            8.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.sun_influence",
+            sky.sun_influence,
+            0.05,
+            8.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.sun_strength",
+            sky.sun_strength,
+            0.0,
+            8.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.glare_strength",
+            sky.glare_strength,
+            0.0,
+            8.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.sky_multiplier",
+            sky.sky_multiplier,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.cloud_transparency",
+            sky.cloud_transparency,
+            0.05,
+            1.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.cloud_brightness",
+            sky.cloud_brightness,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.star_strength",
+            sky.star_strength,
+            0.0,
+            8.0,
+        )?;
+        validate_float_range(
+            "settings.native_sky.star_twinkle",
+            sky.star_twinkle,
+            0.0,
+            8.0,
+        )?;
+        validate_float_range("settings.native_sky.sunset_red", sky.sunset_red, 0.0, 4.0)?;
+        validate_float_range(
+            "settings.native_sky.sunset_green",
+            sky.sunset_green,
+            0.0,
+            4.0,
+        )?;
+        validate_float_range("settings.native_sky.sunset_blue", sky.sunset_blue, 0.0, 4.0)?;
+
+        for source in merge_embedded_sources_with_luts(&self.embedded_effects, &[], &[], Vec::new())
+        {
+            for option in &source.options {
+                let path = format!("embedded effect '{}' option '{}'", source.name, option.key);
+                match option.value {
+                    ShaderOptionValue::Float(value) => {
+                        validate_float_range(&path, value, option.min, option.max)?;
+                    }
+                    ShaderOptionValue::Integer(value)
+                        if !(option.min.round() as i32..=option.max.round() as i32)
+                            .contains(&value) =>
+                    {
+                        bail!(
+                            "{path} is out of range; expected {} through {}, got {value}",
+                            option.min.round() as i32,
+                            option.max.round() as i32
+                        );
+                    }
+                    ShaderOptionValue::Integer(_) | ShaderOptionValue::Bool(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn capture(config: &GraphicsMenuConfig) -> Self {
         Self {
             omv_enabled: config.screen_space_shaders,
@@ -281,7 +444,7 @@ impl PresetDocument {
         sources: &mut [ScreenShaderSource],
         luts: &LutCatalog,
     ) -> Result<()> {
-        validate_visual_settings(&self.settings)?;
+        self.settings.validate()?;
         validate_lut_dependency(&self.settings, &self.dependencies, luts)?;
         let mut candidate_sources = sources.to_vec();
         apply_external_shaders(&self.dependencies.external_shaders, &mut candidate_sources)?;
@@ -417,7 +580,7 @@ impl PresetPublishRequest {
         };
         validate_metadata(&metadata)?;
         let settings = PresetVisualSettingsV1::capture(menu_config);
-        validate_visual_settings(&settings)?;
+        settings.validate()?;
         let dependencies = PresetDependenciesV1 {
             lut: capture_lut_dependency(&settings, luts)?,
             external_shaders: capture_external_shaders(sources)?,
@@ -454,7 +617,7 @@ impl PresetPublishRequest {
         };
         validate_metadata(&metadata)?;
         let settings = PresetVisualSettingsV1::capture(menu_config);
-        validate_visual_settings(&settings)?;
+        settings.validate()?;
         let dependencies = PresetDependenciesV1 {
             lut: capture_lut_dependency(&settings, luts)?,
             external_shaders: capture_external_shaders(sources)?,
@@ -480,95 +643,6 @@ impl PresetPublishRequest {
             },
             self.target,
         )
-    }
-}
-
-pub(crate) fn suggest_next_patch_version(version: &str) -> String {
-    if validate_semver(version).is_err() {
-        return "1.0.0".to_owned();
-    }
-    let (core, _) = semantic_parts(version);
-    let mut parts: Vec<String> = core.split('.').map(str::to_owned).collect();
-    for index in (0..3).rev() {
-        let mut digits = parts[index].as_bytes().to_vec();
-        let mut carry = true;
-        for digit in digits.iter_mut().rev() {
-            if *digit < b'9' {
-                *digit += 1;
-                carry = false;
-                break;
-            }
-            *digit = b'0';
-        }
-        if carry {
-            digits.insert(0, b'1');
-        }
-        // Validated ASCII decimal digits remain valid UTF-8 after increment.
-        parts[index] = digits.into_iter().map(char::from).collect();
-        let candidate = parts.join(".");
-        if candidate.len() <= 64 {
-            return candidate;
-        }
-        parts[index] = "0".to_owned();
-    }
-    String::new()
-}
-
-fn validate_newer_version(current: &str, candidate: &str) -> Result<()> {
-    validate_semver(current)?;
-    validate_semver(candidate)?;
-    if compare_versions(candidate, current).is_le() {
-        bail!("new preset version must be newer than {current}");
-    }
-    Ok(())
-}
-
-fn semantic_parts(version: &str) -> (&str, Option<&str>) {
-    let (without_build, _) = split_once_optional(version, '+');
-    split_once_optional(without_build, '-')
-}
-
-/// Semantic precedence without narrowing previously accepted numeric fields
-/// to u64. Callers supply versions already accepted by validate_semver.
-fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let (left_core, left_pre) = semantic_parts(left);
-    let (right_core, right_pre) = semantic_parts(right);
-    let numeric =
-        |left: &str, right: &str| left.len().cmp(&right.len()).then_with(|| left.cmp(right));
-    for (left, right) in left_core.split('.').zip(right_core.split('.')) {
-        let order = numeric(left, right);
-        if !order.is_eq() {
-            return order;
-        }
-    }
-    match (left_pre, right_pre) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(left), Some(right)) => {
-            let mut left = left.split('.');
-            let mut right = right.split('.');
-            loop {
-                let order = match (left.next(), right.next()) {
-                    (None, None) => return Ordering::Equal,
-                    (None, Some(_)) => return Ordering::Less,
-                    (Some(_), None) => return Ordering::Greater,
-                    (Some(left), Some(right)) => match (
-                        left.bytes().all(|byte| byte.is_ascii_digit()),
-                        right.bytes().all(|byte| byte.is_ascii_digit()),
-                    ) {
-                        (true, true) => numeric(left, right),
-                        (true, false) => Ordering::Less,
-                        (false, true) => Ordering::Greater,
-                        (false, false) => left.cmp(right),
-                    },
-                };
-                if !order.is_eq() {
-                    return order;
-                }
-            }
-        }
     }
 }
 
@@ -1076,7 +1150,7 @@ fn parse_preset(text: &str) -> Result<PresetDocument> {
     let settings: PresetVisualSettingsV1 = migrated
         .try_into()
         .context("preset settings do not match config schema 1")?;
-    validate_visual_settings(&settings)?;
+    settings.validate()?;
     validate_dependencies(&raw.dependencies)?;
     Ok(PresetDocument {
         metadata: raw.preset,
@@ -1206,164 +1280,6 @@ fn reject_non_finite(value: &toml::Value, path: &str) -> Result<()> {
     }
 }
 
-fn validate_visual_settings(settings: &PresetVisualSettingsV1) -> Result<()> {
-    let pbr = settings.native_pbr;
-    validate_float_range(
-        "settings.native_pbr.object_roughness_scale",
-        pbr.object_roughness_scale,
-        0.05,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.object_light_scale",
-        pbr.object_light_scale,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.object_ambient_scale",
-        pbr.object_ambient_scale,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.object_albedo_saturation",
-        pbr.object_albedo_saturation,
-        0.0,
-        2.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_metallicness",
-        pbr.terrain_metallicness,
-        0.0,
-        1.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_roughness_scale",
-        pbr.terrain_roughness_scale,
-        0.05,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_light_scale",
-        pbr.terrain_light_scale,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_ambient_scale",
-        pbr.terrain_ambient_scale,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_albedo_saturation",
-        pbr.terrain_albedo_saturation,
-        0.0,
-        2.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_lod_noise_scale",
-        pbr.terrain_lod_noise_scale,
-        0.0,
-        1.0,
-    )?;
-    validate_float_range(
-        "settings.native_pbr.terrain_lod_noise_tile",
-        pbr.terrain_lod_noise_tile,
-        0.05,
-        16.0,
-    )?;
-
-    let sky = settings.native_sky;
-    validate_float_range(
-        "settings.native_sky.atmosphere_thickness",
-        sky.atmosphere_thickness,
-        0.0,
-        8.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.sun_influence",
-        sky.sun_influence,
-        0.05,
-        8.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.sun_strength",
-        sky.sun_strength,
-        0.0,
-        8.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.glare_strength",
-        sky.glare_strength,
-        0.0,
-        8.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.sky_multiplier",
-        sky.sky_multiplier,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.cloud_transparency",
-        sky.cloud_transparency,
-        0.05,
-        1.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.cloud_brightness",
-        sky.cloud_brightness,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.star_strength",
-        sky.star_strength,
-        0.0,
-        8.0,
-    )?;
-    validate_float_range(
-        "settings.native_sky.star_twinkle",
-        sky.star_twinkle,
-        0.0,
-        8.0,
-    )?;
-    validate_float_range("settings.native_sky.sunset_red", sky.sunset_red, 0.0, 4.0)?;
-    validate_float_range(
-        "settings.native_sky.sunset_green",
-        sky.sunset_green,
-        0.0,
-        4.0,
-    )?;
-    validate_float_range("settings.native_sky.sunset_blue", sky.sunset_blue, 0.0, 4.0)?;
-
-    for source in merge_embedded_sources_with_luts(&settings.embedded_effects, &[], &[], Vec::new())
-    {
-        for option in &source.options {
-            let path = format!("embedded effect '{}' option '{}'", source.name, option.key);
-            match option.value {
-                ShaderOptionValue::Float(value) => {
-                    validate_float_range(&path, value, option.min, option.max)?;
-                }
-                ShaderOptionValue::Integer(value)
-                    if !(option.min.round() as i32..=option.max.round() as i32)
-                        .contains(&value) =>
-                {
-                    bail!(
-                        "{path} is out of range; expected {} through {}, got {value}",
-                        option.min.round() as i32,
-                        option.max.round() as i32
-                    );
-                }
-                ShaderOptionValue::Integer(_) | ShaderOptionValue::Bool(_) => {}
-            }
-        }
-    }
-    Ok(())
-}
-
 fn validate_float_range(path: &str, value: f32, min: f32, max: f32) -> Result<()> {
     if !value.is_finite() {
         bail!("{path} must be finite");
@@ -1430,60 +1346,6 @@ fn validate_uuid(value: &str) -> Result<()> {
         })
     {
         bail!("preset ID must be a canonical UUID");
-    }
-    Ok(())
-}
-
-fn validate_semver(value: &str) -> Result<()> {
-    if value.is_empty() || value.len() > 64 || !value.is_ascii() {
-        bail!("preset version must be an ASCII semantic version");
-    }
-    let (without_build, build) = split_once_optional(value, '+');
-    if let Some(build) = build {
-        validate_identifiers(build, false, "build metadata")?;
-    }
-    let (core, prerelease) = split_once_optional(without_build, '-');
-    if let Some(prerelease) = prerelease {
-        validate_identifiers(prerelease, true, "prerelease")?;
-    }
-    let components: Vec<_> = core.split('.').collect();
-    if components.len() != 3
-        || components
-            .iter()
-            .any(|component| !valid_numeric_identifier(component))
-    {
-        bail!("preset version must use major.minor.patch semantic versioning");
-    }
-    Ok(())
-}
-
-fn split_once_optional(value: &str, separator: char) -> (&str, Option<&str>) {
-    value
-        .split_once(separator)
-        .map_or((value, None), |(left, right)| (left, Some(right)))
-}
-
-fn valid_numeric_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.bytes().all(|byte| byte.is_ascii_digit())
-        && (value == "0" || !value.starts_with('0'))
-}
-
-fn validate_identifiers(value: &str, reject_numeric_leading_zero: bool, field: &str) -> Result<()> {
-    if value.is_empty() {
-        bail!("semantic-version {field} is empty");
-    }
-    for identifier in value.split('.') {
-        if identifier.is_empty()
-            || !identifier
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            || (reject_numeric_leading_zero
-                && identifier.bytes().all(|byte| byte.is_ascii_digit())
-                && !valid_numeric_identifier(identifier))
-        {
-            bail!("semantic-version {field} contains an invalid identifier");
-        }
     }
     Ok(())
 }
@@ -1845,7 +1707,9 @@ fn builtin_default_preset() -> Result<PresetDocument> {
     let shipped: PsychoGraphicsConfig = toml::from_str(include_str!("../config/omv.toml"))
         .context("shipped OMV configuration is invalid")?;
     let settings = PresetVisualSettingsV1::capture(&GraphicsMenuConfig::from(&shipped));
-    validate_visual_settings(&settings).context("shipped OMV preset settings are invalid")?;
+    settings
+        .validate()
+        .context("shipped OMV preset settings are invalid")?;
     let lut_file_name = "01_mojave_natural.cube";
     let lut_revision = fingerprint(include_str!("../luts/01_mojave_natural.cube").as_bytes());
     let dependencies = if settings.embedded_effects.color_grade.lut_enabled {
@@ -1876,7 +1740,7 @@ fn builtin_default_preset() -> Result<PresetDocument> {
 fn publish_user_preset(request: PresetPublishRequest) -> Result<PresetKey> {
     let (document, target) = request.into_parts();
     validate_metadata(&document.metadata)?;
-    validate_visual_settings(&document.settings)?;
+    document.settings.validate()?;
     validate_dependencies(&document.dependencies)?;
     if document.is_read_only() {
         bail!("the OMV Default family is read-only; create a user preset instead");
@@ -2038,429 +1902,5 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct PublicationPause {
-        reached: SyncSender<()>,
-        resume: Receiver<()>,
-    }
-    static PUBLICATION_PAUSE: std::sync::Mutex<Option<PublicationPause>> =
-        std::sync::Mutex::new(None);
-
-    pub(super) fn set_publication_pause() -> (Receiver<()>, SyncSender<()>) {
-        let (reached_sender, reached) = sync_channel(1);
-        let (resume, resume_receiver) = sync_channel(1);
-        *PUBLICATION_PAUSE.lock().unwrap() = Some(PublicationPause {
-            reached: reached_sender,
-            resume: resume_receiver,
-        });
-        (reached, resume)
-    }
-
-    pub(super) fn pause_after_publication() {
-        let pause = PUBLICATION_PAUSE.lock().unwrap().take();
-        if let Some(pause) = pause {
-            pause.reached.send(()).unwrap();
-            pause.resume.recv().unwrap();
-        }
-    }
-
-    fn builtin_text() -> String {
-        builtin_default_preset().unwrap().canonical_text().unwrap()
-    }
-
-    #[test]
-    fn previously_accepted_large_semantic_versions_remain_updatable() {
-        let mut preset = builtin_default_preset().unwrap();
-        preset.metadata.version = "18446744073709551616.0.0".to_owned();
-        let loaded = parse_preset(&preset.canonical_text().unwrap()).unwrap();
-        assert!(
-            validate_newer_version(&loaded.metadata.version, "18446744073709551616.0.1").is_ok()
-        );
-        assert_eq!(
-            suggest_next_patch_version(&loaded.metadata.version),
-            "18446744073709551616.0.1"
-        );
-    }
-
-    #[test]
-    fn uuid_hex_case_cannot_split_one_preset_identity() {
-        let mut lower = builtin_default_preset().unwrap();
-        lower.metadata.id = "35ec76b6-366e-40af-8386-1bd333c9b502".to_owned();
-        let mut upper = lower.clone();
-        upper.metadata.id.make_ascii_uppercase();
-        let lower = parse_preset(&lower.canonical_text().unwrap()).unwrap();
-        let upper = parse_preset(&upper.canonical_text().unwrap()).unwrap();
-        assert_eq!(lower.key(), upper.key());
-    }
-
-    #[test]
-    fn inert_motion_blur_data_does_not_make_a_visual_look_modified() {
-        let preset = builtin_default_preset().unwrap();
-        let mut luts = LutCatalog::default();
-        luts.assets = crate::luts::shipped_luts_for_test()
-            .into_iter()
-            .map(std::sync::Arc::new)
-            .collect();
-        let mut menu = GraphicsMenuConfig::default();
-        preset.apply(&mut menu, &mut [], &luts).unwrap();
-        menu.embedded_effects.motion_blur.first_person_strength = 0.91;
-        assert!(preset.matches_current(&menu, &[], &luts).unwrap());
-    }
-
-    #[test]
-    fn schema_one_legacy_sunshaft_decay_remains_loadable() {
-        let mut preset = builtin_default_preset().unwrap();
-        preset.settings.embedded_effects.sunshafts.decay = 1.017446;
-        let text = preset.canonical_text().expect("serialize legacy decay");
-        let parsed = parse_preset(&text).expect("parse legacy decay");
-        assert_eq!(parsed.settings.embedded_effects.sunshafts.decay, 1.017446);
-    }
-
-    #[test]
-    fn built_in_preset_round_trips_through_strict_schema_one() {
-        let text = builtin_text();
-        let parsed = parse_preset(&text).expect("parse built-in preset");
-        assert_eq!(parsed.metadata.id, DEFAULT_PRESET_ID);
-        assert_eq!(parsed.metadata.version, "1.6.0");
-        assert!(parsed.dependencies.lut.is_some());
-        assert_eq!(
-            parsed.payload_revision().unwrap(),
-            builtin_default_preset()
-                .unwrap()
-                .payload_revision()
-                .unwrap(),
-            "strict round-trip must preserve the published visual payload"
-        );
-    }
-
-    #[test]
-    fn versioned_preset_rejects_missing_unknown_and_future_settings() {
-        let text = builtin_text();
-        let missing = text.replace("omv_enabled = true\n", "");
-        assert!(
-            parse_preset(&missing)
-                .unwrap_err()
-                .to_string()
-                .contains("missing")
-        );
-
-        let unknown = text.replace(
-            "omv_enabled = true\n",
-            "omv_enabled = true\nspeling_error = true\n",
-        );
-        assert!(
-            parse_preset(&unknown)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown")
-        );
-
-        let future = text.replace("config_schema_version = 1", "config_schema_version = 999");
-        assert!(
-            parse_preset(&future)
-                .unwrap_err()
-                .to_string()
-                .contains("newer")
-        );
-    }
-
-    #[test]
-    fn schema_one_motion_blur_strength_round_trips_as_inert_compatibility_data() {
-        let mut changed = builtin_text().parse::<toml::Value>().unwrap();
-        changed["settings"]["embedded_effects"]["motion_blur"]["first_person_strength"] =
-            toml::Value::Float(0.9);
-        let parsed = parse_preset(&toml::to_string(&changed).unwrap())
-            .expect("schema-one motion-blur preset");
-        assert_eq!(
-            parsed
-                .settings
-                .embedded_effects
-                .motion_blur
-                .first_person_strength,
-            0.9
-        );
-        let canonical = parsed
-            .canonical_text()
-            .unwrap()
-            .parse::<toml::Value>()
-            .unwrap();
-        assert_eq!(
-            canonical["settings"]["embedded_effects"]["motion_blur"]["first_person_strength"]
-                .as_float()
-                .map(|value| value as f32),
-            Some(0.9)
-        );
-    }
-
-    #[test]
-    fn non_finite_values_are_rejected_before_runtime_application() {
-        let text = builtin_text();
-        let poisoned = text.replacen(
-            "object_roughness_scale = ",
-            "object_roughness_scale = nan # ",
-            1,
-        );
-        assert!(
-            parse_preset(&poisoned)
-                .unwrap_err()
-                .to_string()
-                .contains("finite")
-        );
-    }
-
-    #[test]
-    fn finite_values_outside_the_public_runtime_range_are_rejected() {
-        let text = builtin_text();
-        let mut poisoned = text.parse::<toml::Value>().unwrap();
-        poisoned["settings"]["native_pbr"]["object_roughness_scale"] = toml::Value::Float(999.0);
-        let poisoned = toml::to_string(&poisoned).unwrap();
-        let error = parse_preset(&poisoned).unwrap_err().to_string();
-        assert!(error.contains("out of range"), "{error}");
-
-        let mut poisoned = text.parse::<toml::Value>().unwrap();
-        poisoned["settings"]["embedded_effects"]["temporal_aa"]["history_weight"] =
-            toml::Value::Float(-10.0);
-        let poisoned = toml::to_string(&poisoned).unwrap();
-        let error = parse_preset(&poisoned).unwrap_err().to_string();
-        assert!(error.contains("out of range"), "{error}");
-    }
-
-    #[test]
-    fn semantic_versions_are_strict_and_independent_from_schema_versions() {
-        for accepted in ["0.0.0", "1.2.3", "1.2.3-beta.1", "1.2.3+fnv"] {
-            validate_semver(accepted).unwrap();
-        }
-        for rejected in ["1", "1.2", "01.2.3", "1.2.3-", "1.2.3+"] {
-            assert!(validate_semver(rejected).is_err(), "{rejected}");
-        }
-    }
-
-    #[test]
-    fn updated_preset_version_preserves_family_and_captures_current_payload() {
-        let mut source = builtin_default_preset().unwrap();
-        source.metadata.id = "35ec76b6-366e-40af-8386-1bd333c9b502".to_owned();
-        let mut menu = GraphicsMenuConfig::default();
-        menu.screen_space_shaders = false;
-        let mut luts = LutCatalog::default();
-        luts.assets = crate::luts::shipped_luts_for_test()
-            .into_iter()
-            .map(std::sync::Arc::new)
-            .collect();
-
-        let source_path = Path::new(PRESET_DIRECTORY).join("mojave-cinema.omvpreset.toml");
-        let (updated, target) = PresetPublishRequest::capture_new_version(
-            &source,
-            &source_path,
-            42,
-            "1.6.1",
-            &menu,
-            &[],
-            &luts,
-        )
-        .unwrap()
-        .into_parts();
-
-        assert_eq!(updated.metadata.id, source.metadata.id);
-        assert_eq!(updated.metadata.name, source.metadata.name);
-        assert_eq!(updated.metadata.version, "1.6.1");
-        assert_ne!(
-            updated.payload_revision().unwrap(),
-            source.payload_revision().unwrap()
-        );
-        match target {
-            PresetPublishTarget::Update {
-                path,
-                source_key,
-                expected_content_hash,
-            } => {
-                assert_eq!(path, source_path);
-                assert_eq!(source_key, source.key());
-                assert_eq!(expected_content_hash, 42);
-            }
-            PresetPublishTarget::New => panic!("version update must keep its source path"),
-        }
-    }
-
-    #[test]
-    fn updated_preset_version_must_advance_semantic_precedence() {
-        // Published precedence examples from Semantic Versioning 2.0.0.
-        let sequence = [
-            "1.0.0-alpha",
-            "1.0.0-alpha.1",
-            "1.0.0-alpha.beta",
-            "1.0.0-beta",
-            "1.0.0-beta.2",
-            "1.0.0-beta.11",
-            "1.0.0-rc.1",
-            "1.0.0",
-        ];
-        for pair in sequence.windows(2) {
-            assert!(validate_newer_version(pair[0], pair[1]).is_ok());
-            assert!(validate_newer_version(pair[1], pair[0]).is_err());
-        }
-        assert!(validate_newer_version("1.2.3", "1.2.4").is_ok());
-        assert!(validate_newer_version("1.2.3", "2.0.0-beta.1").is_ok());
-        assert!(validate_newer_version("1.2.3", "1.2.3").is_err());
-        assert!(validate_newer_version("1.2.3", "1.2.3+repacked").is_err());
-        assert!(validate_newer_version("1.2.3", "1.2.2").is_err());
-        assert_eq!(suggest_next_patch_version("1.2.3"), "1.2.4");
-        assert_eq!(suggest_next_patch_version("not-semver"), "1.0.0");
-    }
-
-    #[test]
-    fn duplicate_identity_conflicts_never_choose_a_load_order_winner() {
-        let first = builtin_default_preset().unwrap();
-        let mut second = first.clone();
-        second.metadata.name = "Conflicting default".to_owned();
-        let mut entries = vec![
-            valid_catalog_entry(first, None, true, 1),
-            valid_catalog_entry(second, None, false, 2),
-        ];
-        mark_duplicate_conflicts(&mut entries);
-        assert!(entries.iter().all(|entry| entry.document.is_none()));
-        assert!(entries.iter().all(|entry| entry.error.is_some()));
-    }
-
-    #[test]
-    fn identical_duplicate_is_not_activated_twice() {
-        let first = builtin_default_preset().unwrap();
-        let second = first.clone();
-        let mut entries = vec![
-            valid_catalog_entry(first, None, true, 7),
-            valid_catalog_entry(second, None, false, 7),
-        ];
-        mark_duplicate_conflicts(&mut entries);
-        assert!(entries[0].document.is_some());
-        assert!(entries[1].document.is_none());
-    }
-
-    #[test]
-    fn local_controls_survive_visual_preset_application() {
-        let preset = builtin_default_preset().unwrap();
-        let mut menu = GraphicsMenuConfig::default();
-        menu.depth_provider = crate::config::DepthProviderConfig::DepthResolve;
-        menu.menu_toggle_key = 0x41;
-        menu.shader_scan_interval_ms = 777;
-        menu.debug_log = true;
-        menu.native_pbr.debug_log_draws = true;
-        menu.adaptive_tone = crate::config::AdaptiveToneConfig::legacy_disabled();
-        menu.embedded_effects.sunshafts.enabled = false;
-        menu.embedded_effects.sunshafts.intensity = 0.0;
-        menu.embedded_effects.volumetric_lighting.enabled = false;
-        menu.embedded_effects
-            .volumetric_lighting
-            .local_lights_enabled = false;
-        menu.embedded_effects.volumetric_lighting.medium_density = 0.0;
-        let mut sources = Vec::new();
-        let lut_text = include_str!("../luts/01_mojave_natural.cube");
-        let mut catalog = LutCatalog::default();
-        let shipped = crate::luts::shipped_luts_for_test();
-        catalog.assets = shipped.into_iter().map(std::sync::Arc::new).collect();
-        preset.apply(&mut menu, &mut sources, &catalog).unwrap();
-        let shafts = menu.embedded_effects.sunshafts;
-        assert!(shafts.enabled);
-        assert_eq!(shafts.intensity, 0.34);
-        assert_eq!(shafts.exposure, 0.85);
-        assert_eq!(shafts.force, 2.05);
-        assert_eq!(shafts.decay, 1.0);
-        let lighting = menu.embedded_effects.volumetric_lighting;
-        assert!(lighting.enabled && lighting.local_lights_enabled);
-        assert_eq!(lighting.medium_density, 0.000_002);
-        assert_eq!(lighting.anisotropy, 0.58);
-        assert_eq!(menu.native_sky.sky_multiplier, 1.0);
-        assert_eq!(menu.native_sky.sun_strength, 1.0);
-        assert_eq!(menu.native_sky.sun_influence, 1.0);
-        assert_eq!(menu.native_sky.cloud_brightness, 1.0);
-        assert!(preset.matches_current(&menu, &sources, &catalog).unwrap());
-        assert_eq!(menu.menu_toggle_key, 0x41);
-        assert_eq!(
-            menu.depth_provider,
-            crate::config::DepthProviderConfig::DepthResolve
-        );
-        assert_eq!(menu.shader_scan_interval_ms, 777);
-        assert!(menu.debug_log);
-        assert!(menu.native_pbr.debug_log_draws);
-        assert_eq!(
-            menu.adaptive_tone,
-            crate::config::AdaptiveToneConfig::legacy_disabled()
-        );
-        assert_eq!(
-            preset.dependencies.lut.as_ref().unwrap().revision,
-            format!("{:016x}", fingerprint(lut_text.as_bytes()))
-        );
-    }
-
-    #[test]
-    fn active_state_keeps_preset_identity_separate_from_payload_revision() {
-        let preset = builtin_default_preset().unwrap();
-        let state = PresetActiveState::new(&preset.key(), preset.payload_revision().unwrap());
-        let text = toml::to_string(&state).unwrap();
-        let decoded: PresetActiveState = toml::from_str(&text).unwrap();
-        assert_eq!(decoded.key(), preset.key());
-        assert_eq!(
-            decoded.payload_revision().unwrap(),
-            preset.payload_revision().unwrap()
-        );
-        assert_eq!(decoded.state_format_version, 1);
-    }
-
-    #[test]
-    fn missing_dependency_rejects_the_complete_activation_transaction() {
-        let preset = builtin_default_preset().unwrap();
-        let mut menu = GraphicsMenuConfig::default();
-        menu.screen_space_shaders = false;
-        let before = toml::Value::try_from(PresetVisualSettingsV1::capture(&menu)).unwrap();
-        let mut sources = Vec::new();
-        let error = preset
-            .apply(&mut menu, &mut sources, &LutCatalog::default())
-            .expect_err("missing LUT must reject activation");
-        let after = toml::Value::try_from(PresetVisualSettingsV1::capture(&menu)).unwrap();
-        assert!(error.to_string().contains("required LUT"));
-        assert_eq!(after, before);
-        assert!(sources.is_empty());
-    }
-
-    #[test]
-    fn slug_never_turns_user_text_into_a_path() {
-        assert_eq!(preset_slug("../../My Preset"), "my-preset");
-        assert_eq!(preset_slug("  "), "preset");
-    }
-
-    #[test]
-    fn generated_filename_is_version_free_and_keeps_uuid_inside_the_document() {
-        let mut preset = builtin_default_preset().unwrap();
-        preset.metadata.name = "Mojave Cinema".to_owned();
-        preset.metadata.version = "1.2.3-beta.1".to_owned();
-        preset.metadata.id = "35ec76b6-366e-40af-8386-1bd333c9b502".to_owned();
-        assert_eq!(
-            preset_file_name(&preset.metadata, 0),
-            "mojave-cinema.omvpreset.toml"
-        );
-        assert_eq!(
-            preset_file_name(&preset.metadata, 1),
-            "mojave-cinema-2.omvpreset.toml"
-        );
-        assert!(!preset_file_name(&preset.metadata, 0).contains("1.2.3"));
-        assert!(!preset_file_name(&preset.metadata, 0).contains("35ec76b6"));
-        assert!(
-            preset
-                .canonical_text()
-                .unwrap()
-                .contains(&preset.metadata.id)
-        );
-    }
-
-    #[test]
-    fn created_with_metadata_identifies_the_build_without_guessing_a_tag() {
-        let provenance = PresetBuildProvenance::current();
-        validate_build_provenance(&provenance).unwrap();
-        assert_eq!(provenance.omv_version, env!("CARGO_PKG_VERSION"));
-        let text = builtin_text();
-        assert!(text.contains("[preset.created_with]"));
-        assert!(text.contains("git_commit = "));
-        assert!(text.contains("git_tag = "));
-        assert!(text.contains("git_branch = "));
-    }
-}
+#[path = "support/presets_tests.rs"]
+mod tests;

@@ -131,7 +131,7 @@ struct Pipeline {
 pub(super) fn prepare() -> anyhow::Result<()> {
     let mut service = SERVICE.lock();
     if service.is_none() {
-        let bytecode = crate::shaders::compile_hlsl_source_target(
+        let bytecode = crate::hlsl::compile_hlsl_source_target(
             "depth_snapshot.hlsl",
             SOURCE.as_bytes(),
             "ps_3_0",

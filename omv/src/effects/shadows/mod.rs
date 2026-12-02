@@ -74,13 +74,11 @@ mod reference_tests;
 #[cfg(test)]
 mod shader_tests;
 
-use contract::{HookAction, ShadowSettings};
 #[cfg(test)]
-pub(crate) use pipeline::VolumetricPointLight;
+pub(crate) use crate::fnv_local_lights::VolumetricPointLight;
+use contract::{HookAction, ShadowSettings};
 use pipeline::{ReplacementResult, ShadowPipeline};
-pub(crate) use pipeline::{
-    VolumetricDirectionalFrame, VolumetricPointLightFrame, WorldContextGuard,
-};
+pub(crate) use pipeline::{VolumetricDirectionalFrame, WorldContextGuard};
 
 /// Build offline shader inputs with the shipped cascade fitting equations.
 /// The fixture fixes zoom compensation to one and never enters the engine.
@@ -143,19 +141,14 @@ pub(crate) fn directional_retained_shader_fixture(
     Some((matrices, splits))
 }
 
+pub(crate) use crate::fnv_local_lights::{
+    CommonEntryOutcome, ShadowInvocationContext, VolumetricPointLightFrame,
+};
+
 /// Exact EVSM moments used to populate offline directional atlas fixtures.
 #[cfg(test)]
 pub(crate) fn directional_fixture_moments(depth: f32) -> Option<[f32; 4]> {
     contract::evsm4_moments(depth, true)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub(crate) enum ShadowInvocationContext {
-    Main = 0,
-    Special = 1,
-    Screenshot = 2,
-    Unknown = 3,
 }
 
 const ENABLED_BIT: u8 = 1 << 0;
@@ -289,7 +282,7 @@ pub(crate) struct NativeShadowsSettings {
 impl NativeShadowsSettings {
     /// Return a finite snapshot bounded to the persisted rendering contract.
     fn sanitized(self) -> Self {
-        Self::from(crate::config::NativeShadowsConfig::from(self).sanitized())
+        Self::from(self.config().sanitized())
     }
 
     /// Apply the graphics-wide master switch without altering persisted bits.
@@ -364,40 +357,30 @@ impl From<crate::config::NativeShadowsConfig> for NativeShadowsSettings {
     }
 }
 
-impl From<NativeShadowsSettings> for crate::config::NativeShadowsConfig {
-    fn from(value: NativeShadowsSettings) -> Self {
-        Self {
-            enabled: value.enabled,
-            exterior_enabled: value.exterior_enabled,
-            interior_enabled: value.interior_enabled,
-            exterior_darkness: value.exterior_darkness,
-            exterior_distance: value.exterior_distance,
-            cascade_split_lambda: value.cascade_split_lambda,
-            contact_shadows: value.contact_shadows,
-            contact_distance: value.contact_distance,
-            contact_ray_distance: value.contact_ray_distance,
-            interior_darkness: value.interior_darkness,
-            interior_shadowed_lights: value.interior_shadowed_lights as i32,
-            interior_light_radius_multiplier: value.interior_light_radius_multiplier,
-            interior_light_draw_distance: value.interior_light_draw_distance,
-            interior_receiver_bias: value.interior_receiver_bias,
-            sun_shadows: value.sun_shadows,
-            dynamic_shadow_quality: value.dynamic_shadow_quality,
-            dynamic_shadow_fade_seconds: value.dynamic_shadow_fade_seconds,
-            debug_logging: value.debug_logging,
+impl NativeShadowsSettings {
+    /// Convert the render snapshot to the persisted controls.
+    fn config(self) -> crate::config::NativeShadowsConfig {
+        crate::config::NativeShadowsConfig {
+            enabled: self.enabled,
+            exterior_enabled: self.exterior_enabled,
+            interior_enabled: self.interior_enabled,
+            exterior_darkness: self.exterior_darkness,
+            exterior_distance: self.exterior_distance,
+            cascade_split_lambda: self.cascade_split_lambda,
+            contact_shadows: self.contact_shadows,
+            contact_distance: self.contact_distance,
+            contact_ray_distance: self.contact_ray_distance,
+            interior_darkness: self.interior_darkness,
+            interior_shadowed_lights: self.interior_shadowed_lights as i32,
+            interior_light_radius_multiplier: self.interior_light_radius_multiplier,
+            interior_light_draw_distance: self.interior_light_draw_distance,
+            interior_receiver_bias: self.interior_receiver_bias,
+            sun_shadows: self.sun_shadows,
+            dynamic_shadow_quality: self.dynamic_shadow_quality,
+            dynamic_shadow_fade_seconds: self.dynamic_shadow_fade_seconds,
+            debug_logging: self.debug_logging,
         }
     }
-}
-
-/// Exclusive next action returned to the common-hook owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CommonEntryOutcome {
-    /// Invoke the original native prefix; it includes the native tail.
-    NativePrefix,
-    /// OMV generated maps; invoke only the native tail exactly once.
-    ReplacementThenTail,
-    /// Production is disabled or already complete; invoke only the native tail.
-    TailOnly,
 }
 
 /// Publish post-Deferred passive settings without touching D3D ownership.
@@ -486,6 +469,7 @@ pub(crate) fn install(settings: NativeShadowsSettings) -> Result<()> {
 /// outer player-visible destination.
 pub(crate) unsafe fn handle_common_entry(
     invocation: ShadowInvocationContext,
+    temporal_camera: fn(crate::backend::CameraFrame) -> Option<crate::backend::CameraFrame>,
     capture_scene_lights: impl FnOnce() -> Option<crate::fnv_local_lights::SceneLightFrameLease>,
 ) -> (
     CommonEntryOutcome,
@@ -497,15 +481,15 @@ pub(crate) unsafe fn handle_common_entry(
     let Some(scene) = (unsafe { native::current_scene() }) else {
         return (CommonEntryOutcome::NativePrefix, None);
     };
-    let settings = current_settings().with_master_enabled(crate::runtime::effects_enabled());
+    let settings = current_settings().with_master_enabled(crate::lifecycle::effects_enabled());
     // Atmosphere owns an independent need for the directional producer. Keep
     // disabled point branches disabled and leave persisted receiver settings alone.
     let settings = settings.with_atmosphere_request(
-        crate::runtime::effects_enabled()
-            && crate::fnv_world_pipeline::needs_directional_shadows()
+        crate::lifecycle::effects_enabled()
+            && crate::lifecycle::needs_directional_shadows()
             && scene.kind == contract::SceneKind::Exterior
             && crate::backend::native_sky_frame()
-                .is_some_and(super::atmosphere::directional_medium_source_ready),
+                .is_some_and(super::directional_sky::directional_medium_source_ready),
     );
     let bytecode = shaders::prepared_bytecode();
     match settings
@@ -555,6 +539,7 @@ pub(crate) unsafe fn handle_common_entry(
                     &bytecode,
                     settings,
                     scene_lights.as_deref(),
+                    temporal_camera,
                 )
             } {
                 ReplacementResult::Produced => CommonEntryOutcome::ReplacementThenTail,
@@ -616,7 +601,7 @@ pub(crate) fn needs_scene_hooks() -> bool {
 
 /// Return whether the current passive settings can consume a shadow map.
 pub(crate) fn needs_pre_alpha() -> bool {
-    if !ROUTE_READY.load(Ordering::Acquire) || !crate::runtime::effects_enabled() {
+    if !ROUTE_READY.load(Ordering::Acquire) || !crate::lifecycle::effects_enabled() {
         return false;
     }
     let bits = SETTINGS.load(Ordering::Acquire);
@@ -667,7 +652,7 @@ pub(crate) fn volumetric_directional_shadows(
 /// pre-alpha boundary. The consumer resolves the matching world depth before
 /// drawing and never falls forward to a later image-space phase.
 pub(crate) unsafe fn apply_before_alpha(device_ptr: *mut c_void) {
-    let settings = current_settings().with_master_enabled(crate::runtime::effects_enabled());
+    let settings = current_settings().with_master_enabled(crate::lifecycle::effects_enabled());
     if !ROUTE_READY.load(Ordering::Acquire) || !settings.enabled {
         return;
     }
@@ -759,7 +744,7 @@ pub(crate) fn runtime_config() -> crate::config::NativeShadowsConfig {
     }
     loop {
         if let Some(settings) = try_current_settings() {
-            return settings.into();
+            return settings.config();
         }
         core::hint::spin_loop();
     }
@@ -823,9 +808,9 @@ mod startup_safety_tests {
 
         configure_runtime_options(expected);
         assert_eq!(current_settings(), expected);
-        assert_eq!(runtime_config(), expected.into());
+        assert_eq!(runtime_config(), expected.config());
         assert!(!current_settings().with_master_enabled(false).enabled);
-        assert_eq!(runtime_config(), expected.into());
+        assert_eq!(runtime_config(), expected.config());
 
         // Leave process-global state at the shipped defaults for any later
         // test that exercises the handler rather than this publication unit.

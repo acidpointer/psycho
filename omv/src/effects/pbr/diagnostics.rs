@@ -7,18 +7,19 @@ use std::{
     array,
     sync::{
         LazyLock,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
 };
 
 use super::{
+    detailed_enabled,
     engine_contracts::{DrawSnapshot, ObjectDrawRejectReason, ObjectSpecularFadeSnapshot},
     object_contracts::{self, ObjectContractState},
     samplers::ObjectSamplerIdentity,
+    set_detailed_enabled,
 };
 
 static ENABLED_FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
-static DETAILED_ENABLED: AtomicBool = AtomicBool::new(false);
 static DIAGNOSTIC_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
 static DRAW_TRACE_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
 static SPECULAR_FADE_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -168,14 +169,6 @@ impl ObjectDrawStateSlot {
             specular_fade_bucket: AtomicU32::new(SPECULAR_FADE_BUCKET_UNSET),
         }
     }
-}
-
-pub(super) fn set_detailed_enabled(enabled: bool) {
-    DETAILED_ENABLED.store(enabled, Ordering::Release);
-}
-
-pub(super) fn detailed_enabled() -> bool {
-    DETAILED_ENABLED.load(Ordering::Relaxed)
 }
 
 pub(super) fn service_frame(shader_enabled: bool, debug_log_draws: bool) {
@@ -834,7 +827,7 @@ pub(super) fn object_last_normal_texture() -> usize {
 }
 
 pub(super) fn reset() {
-    DETAILED_ENABLED.store(false, Ordering::Release);
+    set_detailed_enabled(false);
     ENABLED_FRAME_COUNT.store(0, Ordering::Release);
     DIAGNOSTIC_LOG_COUNT.store(0, Ordering::Release);
     DRAW_TRACE_LOG_COUNT.store(0, Ordering::Release);

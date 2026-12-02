@@ -73,8 +73,10 @@ pub(crate) fn renderer_ptr() -> Result<*mut c_void, &'static str> {
 }
 
 /// Install the complete native depth ownership group at DeferredInit.
-pub(crate) fn install_owned_depth() -> anyhow::Result<()> {
-    fnv::owned_depth::install()
+pub(crate) fn install_owned_depth(
+    release_reset_resources: unsafe fn(*mut c_void) -> bool,
+) -> anyhow::Result<()> {
+    fnv::owned_depth::install(release_reset_resources)
 }
 
 /// Resolve the engine-owned render-state object for DeferredInit hook setup.
@@ -83,11 +85,6 @@ pub(crate) fn install_owned_depth() -> anyhow::Result<()> {
 /// consumers use it only to locate a proven engine dispatch slot.
 pub(crate) fn render_state_ptr() -> Result<*mut c_void, &'static str> {
     fnv::render_state_ptr()
-}
-
-/// Return the generation of the renderer-published device identity.
-pub(crate) fn d3d_device_generation() -> u32 {
-    fnv::d3d_device_generation()
 }
 
 /// Publish the initial renderer device at `DeferredInit`.
@@ -179,7 +176,7 @@ pub(crate) fn switch_depth_provider(depth_provider: DepthProvider) -> Result<boo
         "[FNV] Depth provider switched: {} -> {}; depth_hooks={}, d3d_device_vtable=untouched; counter baseline: omv={}, external={}, external_suppressed={}, external_snapshots={}",
         current.label(),
         depth_provider.label(),
-        crate::fnv_render::depth_stage_hooks_status_label(),
+        crate::lifecycle::depth_stage_hooks_status_label(),
         markers.omv_allowed,
         markers.external_allowed,
         markers.external_suppressed,
@@ -396,7 +393,7 @@ pub(crate) fn fnv_alpha_coverage_mode() -> AlphaCoverageMode {
 }
 
 pub(crate) fn depth_frame(depth_provider: DepthProvider) -> DepthFrame {
-    match try_depth_frame(depth_provider, crate::hooks::render_epoch()) {
+    match try_depth_frame(depth_provider, crate::lifecycle::render_epoch()) {
         DepthAccess::Ready(frame) => frame,
         DepthAccess::Busy => DepthFrame::none(),
     }
@@ -649,24 +646,22 @@ impl DepthProvider {
     pub(crate) fn supplies_first_person_depth(self) -> bool {
         self == Self::FalloutNewVegas
     }
-}
 
-impl From<DepthProviderConfig> for DepthProvider {
-    fn from(value: DepthProviderConfig) -> Self {
+    /// Translate the persisted machine setting into the active depth route.
+    pub(crate) fn from_config(value: DepthProviderConfig) -> Self {
         match value {
             DepthProviderConfig::None => Self::None,
             DepthProviderConfig::FalloutNewVegas => Self::FalloutNewVegas,
             DepthProviderConfig::DepthResolve => Self::DepthResolve,
         }
     }
-}
 
-impl From<DepthProvider> for DepthProviderConfig {
-    fn from(value: DepthProvider) -> Self {
-        match value {
-            DepthProvider::None => Self::None,
-            DepthProvider::FalloutNewVegas => Self::FalloutNewVegas,
-            DepthProvider::DepthResolve => Self::DepthResolve,
+    /// Return the schema-one selection for this depth route.
+    pub(crate) fn config(self) -> DepthProviderConfig {
+        match self {
+            Self::None => DepthProviderConfig::None,
+            Self::FalloutNewVegas => DepthProviderConfig::FalloutNewVegas,
+            Self::DepthResolve => DepthProviderConfig::DepthResolve,
         }
     }
 }
@@ -681,14 +676,14 @@ mod depth_provider_tests {
 
     #[test]
     fn external_provider_is_world_only_and_never_implies_hybrid_viewmodel_depth() {
-        let provider = DepthProvider::from(DepthProviderConfig::DepthResolve);
+        let provider = DepthProvider::from_config(DepthProviderConfig::DepthResolve);
         assert!(provider.supplies_world_depth());
         assert!(!provider.supplies_first_person_depth());
     }
 
     #[test]
     fn omv_provider_owns_both_depth_slots() {
-        let provider = DepthProvider::from(DepthProviderConfig::FalloutNewVegas);
+        let provider = DepthProvider::from_config(DepthProviderConfig::FalloutNewVegas);
         assert!(provider.supplies_world_depth());
         assert!(provider.supplies_first_person_depth());
     }

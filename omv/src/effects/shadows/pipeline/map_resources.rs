@@ -1,0 +1,733 @@
+//! Own generation targets and depth surfaces for directional maps and point cubes.
+
+use super::*;
+
+/// Caster data prepared once and consumed within one common-shadow invocation.
+///
+/// Owns the existing reusable vectors temporarily. Borrowed root identities
+/// must be cleared before `restore` returns their storage to device resources;
+/// neither a no-work miss nor a D3D failure may extend their engine lifetime.
+pub(super) struct PreparedShadowInputs {
+    pub(super) roots: Vec<DirectionalRoot>,
+    pub(super) roots_complete: bool,
+    pub(super) directional_signatures: Option<[DirectionalRootSetSignature; CASCADE_COUNT]>,
+    pub(super) actor_bounds: Vec<[f32; 4]>,
+    pub(super) actor_roots: Vec<DirectionalRoot>,
+    pub(super) actor_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
+    pub(super) actor_bounds_complete: bool,
+    pub(super) static_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
+    pub(super) static_spatial: native::PointStaticSpatialIndex,
+    pub(super) static_masks_complete: bool,
+    pub(super) spatial_complete: bool,
+    pub(super) points: PointMapPlan<POINT_LIGHT_CAPACITY>,
+    pub(super) static_root_signature: Option<u64>,
+}
+
+impl PreparedShadowInputs {
+    /// Test the current actor interval against the retained directional maps.
+    /// Incomplete bounds force a conservative refresh of all actor cascades.
+    pub(super) fn republish_actor_mask(
+        &self,
+        splits: [CascadeSplit; CASCADE_COUNT],
+        forward: [f32; 3],
+        origin: [f32; 3],
+        cascade_projections: [Option<CascadeProjection>; CASCADE_COUNT],
+        cascade_origins: [[f32; 3]; CASCADE_COUNT],
+    ) -> u8 {
+        if !self.actor_bounds_complete {
+            return 0b0111;
+        }
+        let world_maps = crate::lifecycle::needs_directional_shadows()
+            .then(|| actor_world_maps(cascade_projections, cascade_origins, origin))
+            .flatten();
+        native::directional_dynamic_cascade_mask(
+            self.actor_roots.as_slice(),
+            splits,
+            forward,
+            origin,
+            world_maps.as_ref(),
+        )
+    }
+
+    /// Discard all borrowed identities and restore reusable allocation owners.
+    pub(super) fn restore(mut self, resources: &mut ShadowResources) {
+        self.roots.clear();
+        self.actor_bounds.clear();
+        self.actor_roots.clear();
+        self.actor_face_masks.clear();
+        self.static_face_masks.clear();
+        resources.directional_roots = self.roots;
+        resources.point_actor_bounds = self.actor_bounds;
+        resources.point_actor_roots = self.actor_roots;
+        resources.point_actor_face_masks = self.actor_face_masks;
+        resources.point_static_face_masks = self.static_face_masks;
+        resources.point_static_spatial = self.static_spatial;
+    }
+}
+
+/// Exact failed point-resource request retained until its inputs change.
+///
+/// A resolution switch can fail because the driver cannot satisfy the peak
+/// allocation while the last-good family remains live. Remembering the full
+/// request prevents a render-hook allocation storm, while including capacity
+/// permits a cheaper retry after the user lowers the light budget.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PointResourceFailure {
+    pub(super) device_generation: u32,
+    pub(super) resolution: u32,
+    pub(super) capacity: usize,
+}
+
+/// Successful lazy branch changes which invalidate retained producer maps.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct BranchTransition {
+    pub(super) point_resources_replaced: bool,
+}
+
+/// Exterior-only map family. It is created on first exterior production so
+/// an interior session never pays for the 4096 atlas or FP16 work surfaces.
+pub(super) struct DirectionalResources {
+    /// Optional independent resolve for a group of shared actor maps. Never
+    /// aliases a persistent destination sampled by the conversion pass.
+    pub(super) actor_shared_resolve: Option<(Texture9, Surface9)>,
+    pub(super) atlas: Texture9,
+    pub(super) atlas_surface: Surface9,
+    /// Four-sample generation target matching NVR custom-quality coverage.
+    pub(super) directional_generation_surface: Surface9,
+    /// Reusable single-sample resolve for static and actor map publication.
+    _directional_moments: Texture9,
+    /// Single-sample resolve copied into one persistent atlas quadrant.
+    pub(super) directional_moments_surface: Surface9,
+    /// Bounded multisample targets used to regenerate only exposed clipmap
+    /// rows or columns. Their fixed 64-texel minor axis is the executable
+    /// producer budget; larger motion falls back to a complete scratch map.
+    pub(super) horizontal_strip: DirectionalStripResources,
+    pub(super) vertical_strip: DirectionalStripResources,
+    /// Coverage-aware two-channel actor work target. Static EVSM4 and actor
+    /// coverage cannot share a resolve format: averaging a hardware-zero
+    /// EVSM clear with a valid sample does not produce a valid distribution.
+    pub(super) directional_actor_generation_surface: Surface9,
+    /// Actor near/middle maps packed side-by-side. Packing them behind one
+    /// sampler lowers the already-heavy compositor's static instruction and
+    /// texture-read footprint. Their fitted projection preserves or increases
+    /// caster texel density at half the static-map dimension.
+    pub(super) actor_near_middle_moments: Texture9,
+    pub(super) actor_near_middle_surface: Surface9,
+    /// Actor-only far map; cascade three never admits animated actors.
+    pub(super) actor_far_moments: Texture9,
+    pub(super) actor_far_surface: Surface9,
+    pub(super) directional_depth: Surface9,
+    pub(super) directional_actor_depth: Surface9,
+    pub(super) samples: u32,
+}
+
+/// One fixed-size multisampled directional strip and its exact resolve.
+pub(super) struct DirectionalStripResources {
+    pub(super) generation_surface: Surface9,
+    _moments: Texture9,
+    pub(super) moments_surface: Surface9,
+    pub(super) depth: Surface9,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+/// Canonical point-caster inventory borrowed for one serialized transaction.
+///
+/// Static signatures and static submissions must consume `roots` together;
+/// accepting a different engine-owned leaf list for either side could retain a
+/// cube without an occluding wall. `actor_roots` is an optional compact view of
+/// the same inventory and never introduces independent ownership.
+pub(super) struct PointCasterIndex<'a> {
+    pub(super) roots: &'a [DirectionalRoot],
+    pub(super) static_spatial: Option<&'a native::PointStaticSpatialIndex>,
+    pub(super) actor_roots: &'a [DirectionalRoot],
+    pub(super) actor_face_masks: &'a [[u8; POINT_LIGHT_CAPACITY]],
+    pub(super) actor_bounds_complete: bool,
+}
+
+impl DirectionalStripResources {
+    pub(super) fn create(device: &Device9Ref<'_>, width: u32, height: u32) -> Direct3DResult<Self> {
+        let generation_surface = device.create_render_target_surface(
+            width,
+            height,
+            D3DFMT_A16B16G16R16F,
+            D3DMULTISAMPLE_4_SAMPLES,
+            0,
+            false,
+        )?;
+        let moments = device.create_render_target_texture(width, height, D3DFMT_A16B16G16R16F)?;
+        let moments_surface = moments.surface_level(0)?;
+        let depth = device.create_depth_stencil_surface(
+            width,
+            height,
+            D3DFMT_D24S8,
+            D3DMULTISAMPLE_4_SAMPLES,
+            0,
+            true,
+        )?;
+        Ok(Self {
+            generation_surface,
+            _moments: moments,
+            moments_surface,
+            depth,
+            width,
+            height,
+        })
+    }
+}
+
+impl DirectionalResources {
+    pub(super) fn create(device: &Device9Ref<'_>) -> Direct3DResult<Self> {
+        let atlas = device.create_render_target_texture(
+            ATLAS_RESOLUTION,
+            ATLAS_RESOLUTION,
+            D3DFMT_A16B16G16R16F,
+        )?;
+        let atlas_surface = atlas.surface_level(0)?;
+        // Receiver filtering can soften a recorded edge, but it cannot recover
+        // a thin triangle missed by a center-only raster sample. NVR custom
+        // quality uses four coverage samples. OMV retains that silhouette
+        // quality on one reusable 2048 work surface instead of NVR's complete
+        // 4096 multisampled atlas, then resolves only a quadrant that changed.
+        let directional_generation_surface = device.create_render_target_surface(
+            NVR_CASCADE_RESOLUTION,
+            NVR_CASCADE_RESOLUTION,
+            D3DFMT_A16B16G16R16F,
+            D3DMULTISAMPLE_4_SAMPLES,
+            0,
+            false,
+        )?;
+        let directional_moments = device.create_render_target_texture(
+            NVR_CASCADE_RESOLUTION,
+            NVR_CASCADE_RESOLUTION,
+            D3DFMT_A16B16G16R16F,
+        )?;
+        let directional_moments_surface = directional_moments.surface_level(0)?;
+        let horizontal_strip = DirectionalStripResources::create(
+            device,
+            NVR_CASCADE_RESOLUTION,
+            MAX_CLIPMAP_STRIP_WIDTH,
+        )?;
+        let vertical_strip = DirectionalStripResources::create(
+            device,
+            MAX_CLIPMAP_STRIP_WIDTH,
+            NVR_CASCADE_RESOLUTION,
+        )?;
+        let create_actor_family = |format| -> Direct3DResult<_> {
+            let generation = device.create_render_target_surface(
+                ACTOR_MAP_RESOLUTION,
+                ACTOR_MAP_RESOLUTION,
+                format,
+                D3DMULTISAMPLE_4_SAMPLES,
+                0,
+                false,
+            )?;
+            let near_middle = device.create_render_target_texture(
+                ACTOR_MAP_RESOLUTION * 2,
+                ACTOR_MAP_RESOLUTION,
+                format,
+            )?;
+            let far = device.create_render_target_texture(
+                ACTOR_MAP_RESOLUTION,
+                ACTOR_MAP_RESOLUTION,
+                format,
+            )?;
+            let near_middle_surface = near_middle.surface_level(0)?;
+            let far_surface = far.surface_level(0)?;
+            Ok((
+                generation,
+                near_middle,
+                near_middle_surface,
+                far,
+                far_surface,
+            ))
+        };
+        // G16R16F halves the presentation-rate actor bandwidth. Some early
+        // shader-model-three devices expose the format for textures but not
+        // four-sample render targets; retain a quality-equivalent A16B16G16R16F
+        // family there instead of making the complete shadow branch fail.
+        let (
+            directional_actor_generation_surface,
+            actor_near_middle,
+            actor_near_middle_surface,
+            actor_far,
+            actor_far_surface,
+        ) = create_actor_family(D3DFMT_G16R16F)
+            .or_else(|_| create_actor_family(D3DFMT_A16B16G16R16F))?;
+        let directional_depth = device.create_depth_stencil_surface(
+            NVR_CASCADE_RESOLUTION,
+            NVR_CASCADE_RESOLUTION,
+            D3DFMT_D24S8,
+            D3DMULTISAMPLE_4_SAMPLES,
+            0,
+            true,
+        )?;
+        let directional_actor_depth = device.create_depth_stencil_surface(
+            ACTOR_MAP_RESOLUTION,
+            ACTOR_MAP_RESOLUTION,
+            D3DFMT_D24S8,
+            D3DMULTISAMPLE_4_SAMPLES,
+            0,
+            true,
+        )?;
+        let actor_shared_resolve = (|| {
+            let format = actor_far_surface.desc()?.Format;
+            let texture = device.create_render_target_texture(
+                ACTOR_MAP_RESOLUTION,
+                ACTOR_MAP_RESOLUTION,
+                format,
+            )?;
+            let surface = texture.surface_level(0)?;
+            Ok::<_, libpsycho::os::windows::directx9::Direct3DError>((texture, surface))
+        })()
+        .map_err(|error| {
+            log::warn!("[SHADOWS] Shared actor resolve unavailable; retaining independent actor maps: {error}");
+            error
+        })
+        .ok();
+        Ok(Self {
+            actor_shared_resolve,
+            atlas,
+            atlas_surface,
+            directional_generation_surface,
+            _directional_moments: directional_moments,
+            directional_moments_surface,
+            horizontal_strip,
+            vertical_strip,
+            directional_actor_generation_surface,
+            actor_near_middle_moments: actor_near_middle,
+            actor_near_middle_surface,
+            actor_far_moments: actor_far,
+            actor_far_surface,
+            directional_depth,
+            directional_actor_depth,
+            samples: 4,
+        })
+    }
+}
+
+/// Conservative raster footprint of current or previously published actors.
+/// Unknown bounds and eye-plane crossings require a complete face restore.
+#[derive(Clone, Copy)]
+pub(super) enum PointActorRegion {
+    Empty,
+    Rect(ClipmapRect),
+    Full,
+}
+
+impl PointActorRegion {
+    pub(super) fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Full, _) | (_, Self::Full) => Self::Full,
+            (Self::Empty, other) | (other, Self::Empty) => other,
+            (Self::Rect(a), Self::Rect(b)) => Self::Rect(ClipmapRect {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            }),
+        }
+    }
+
+    pub(super) fn rect(self, resolution: u32) -> Option<RECT> {
+        match self {
+            Self::Empty => None,
+            Self::Rect(rect) => Some(d3d_rect(rect)),
+            Self::Full => Some(RECT {
+                left: 0,
+                top: 0,
+                right: resolution as i32,
+                bottom: resolution as i32,
+            }),
+        }
+    }
+}
+
+/// Project copied enclosing spheres through the exact generation matrix.
+/// A sphere's AABB encloses every descendant; perspective extrema of that
+/// box occur at its corners only while all corners have positive w. Two
+/// texels cover rounding, D3D9 raster-center offset and cube sample selection.
+pub(super) fn point_actor_region(
+    roots: &[DirectionalRoot],
+    point: &native::PointLight,
+    matrix: [[f32; 4]; 4],
+    origin: [f32; 3],
+    face: usize,
+    resolution: u32,
+) -> PointActorRegion {
+    let mut region = PointActorRegion::Empty;
+    for root in roots
+        .iter()
+        .copied()
+        .filter(|root| root.intersects_point_face(point.position, point.cube_radius, face))
+    {
+        let Some(bound) = root.world_sphere() else {
+            return PointActorRegion::Full;
+        };
+        let mut minimum = [f32::INFINITY; 2];
+        let mut maximum = [f32::NEG_INFINITY; 2];
+        for corner in 0..8 {
+            let position: [f32; 4] = [
+                bound[0] - origin[0] + if corner & 1 == 0 { -bound[3] } else { bound[3] },
+                bound[1] - origin[1] + if corner & 2 == 0 { -bound[3] } else { bound[3] },
+                bound[2] - origin[2] + if corner & 4 == 0 { -bound[3] } else { bound[3] },
+                1.0,
+            ];
+            let projected: [f32; 4] = std::array::from_fn(|column| {
+                (0..4).map(|row| position[row] * matrix[row][column]).sum()
+            });
+            if !projected.into_iter().all(f32::is_finite) || projected[3] <= 0.0 {
+                return PointActorRegion::Full;
+            }
+            let uv = [
+                projected[0] / projected[3] * 0.5 + 0.5,
+                0.5 - projected[1] / projected[3] * 0.5,
+            ];
+            for axis in 0..2 {
+                minimum[axis] = minimum[axis].min(uv[axis]);
+                maximum[axis] = maximum[axis].max(uv[axis]);
+            }
+        }
+        let rect = ClipmapRect {
+            left: (minimum[0] * resolution as f32 - 2.0)
+                .floor()
+                .clamp(0.0, resolution as f32) as u32,
+            top: (minimum[1] * resolution as f32 - 2.0)
+                .floor()
+                .clamp(0.0, resolution as f32) as u32,
+            right: (maximum[0] * resolution as f32 + 2.0)
+                .ceil()
+                .clamp(0.0, resolution as f32) as u32,
+            bottom: (maximum[1] * resolution as f32 + 2.0)
+                .ceil()
+                .clamp(0.0, resolution as f32) as u32,
+        };
+        if rect.left < rect.right && rect.top < rect.bottom {
+            region = region.union(PointActorRegion::Rect(rect));
+        }
+    }
+    region
+}
+
+/// Project changed static root spheres through the exact generation matrix.
+///
+/// Conservative superset of `point_actor_region` for arbitrary world spheres:
+/// spheres outside the face pyramid are skipped, and a non-finite projection or
+/// a sphere without a usable bound returns `Full`. The caller therefore falls
+/// back to a full-face rebuild whenever the scissor could cut a shadow the
+/// full render would have produced.
+pub(super) fn point_bounds_region(
+    bounds: &[[f32; 4]],
+    light_position: [f32; 3],
+    light_radius: f32,
+    matrix: [[f32; 4]; 4],
+    origin: [f32; 3],
+    face: usize,
+    resolution: u32,
+) -> PointActorRegion {
+    let mut region = PointActorRegion::Empty;
+    for bound in bounds {
+        // Use the caster inventory's finite influence sphere for both old and
+        // new bounds. A distant change cannot alter radial depth on this light.
+        if !sphere_intersects_point_light(
+            [bound[0], bound[1], bound[2]],
+            bound[3],
+            light_position,
+            light_radius,
+        ) {
+            continue;
+        }
+        let center_from_light = [
+            bound[0] - light_position[0],
+            bound[1] - light_position[1],
+            bound[2] - light_position[2],
+        ];
+        if !sphere_intersects_cube_face(center_from_light, bound[3], face) {
+            continue;
+        }
+        let mut minimum = [f32::INFINITY; 2];
+        let mut maximum = [f32::NEG_INFINITY; 2];
+        for corner in 0..8 {
+            let position: [f32; 4] = [
+                bound[0] - origin[0] + if corner & 1 == 0 { -bound[3] } else { bound[3] },
+                bound[1] - origin[1] + if corner & 2 == 0 { -bound[3] } else { bound[3] },
+                bound[2] - origin[2] + if corner & 4 == 0 { -bound[3] } else { bound[3] },
+                1.0,
+            ];
+            let projected: [f32; 4] = std::array::from_fn(|column| {
+                (0..4).map(|row| position[row] * matrix[row][column]).sum()
+            });
+            if !projected.into_iter().all(f32::is_finite) || projected[3] <= 0.0 {
+                return PointActorRegion::Full;
+            }
+            let uv = [
+                projected[0] / projected[3] * 0.5 + 0.5,
+                0.5 - projected[1] / projected[3] * 0.5,
+            ];
+            for axis in 0..2 {
+                minimum[axis] = minimum[axis].min(uv[axis]);
+                maximum[axis] = maximum[axis].max(uv[axis]);
+            }
+        }
+        let rect = ClipmapRect {
+            left: (minimum[0] * resolution as f32 - 2.0)
+                .floor()
+                .clamp(0.0, resolution as f32) as u32,
+            top: (minimum[1] * resolution as f32 - 2.0)
+                .floor()
+                .clamp(0.0, resolution as f32) as u32,
+            right: (maximum[0] * resolution as f32 + 2.0)
+                .ceil()
+                .clamp(0.0, resolution as f32) as u32,
+            bottom: (maximum[1] * resolution as f32 + 2.0)
+                .ceil()
+                .clamp(0.0, resolution as f32) as u32,
+        };
+        if rect.left < rect.right && rect.top < rect.bottom {
+            region = region.union(PointActorRegion::Rect(rect));
+        }
+    }
+    region
+}
+
+/// Bounded local-light map family shared by interior and exterior locations.
+pub(super) struct PointResources {
+    /// Last successfully written animated footprint per physical cube face.
+    actor_regions: [[PointActorRegion; 6]; POINT_LIGHT_CAPACITY],
+    /// Published nearest static-or-animated depth sampled by the receiver.
+    point_cubes: Vec<CubeTexture9>,
+    /// Cached face interfaces for the published cubes in light-major order.
+    pub(super) point_surfaces: Vec<Surface9>,
+    /// Immutable world geometry reused as the base of each published face.
+    static_cubes: Vec<CubeTexture9>,
+    /// Cached face interfaces for the immutable cubes in light-major order.
+    pub(super) static_surfaces: Vec<Surface9>,
+    point_depth: Surface9,
+    /// Square face dimension shared by both cube families and depth.
+    pub(super) resolution: u32,
+}
+
+impl PointResources {
+    #[cfg(test)]
+    pub(super) fn cube_owners(&self) -> (&[CubeTexture9], &[CubeTexture9]) {
+        (&self.point_cubes, &self.static_cubes)
+    }
+
+    pub(super) fn retain_cube(&self, index: usize) -> Option<BaseTexture9> {
+        Some(self.point_cubes.get(index)?.retain_base_texture())
+    }
+
+    pub(super) fn actor_region(&self, index: usize, face: usize) -> PointActorRegion {
+        self.actor_regions[index][face]
+    }
+
+    pub(super) fn remember_actor_region(
+        &mut self,
+        index: usize,
+        face: usize,
+        region: PointActorRegion,
+    ) {
+        self.actor_regions[index][face] = region;
+    }
+
+    pub(super) fn bind_published_face(
+        &self,
+        device: &Device9Ref<'_>,
+        index: usize,
+        face: usize,
+    ) -> Direct3DResult<()> {
+        let published_surface = self.point_surface(index, face)?;
+        device.set_render_target(0, published_surface)?;
+        device.set_depth_stencil_surface(Some(&self.point_depth))?;
+        set_viewport(device, 0, 0, self.resolution, self.resolution)
+    }
+
+    pub(super) fn bind_static_cube(
+        &self,
+        device: &Device9Ref<'_>,
+        stage: u32,
+        index: usize,
+    ) -> Direct3DResult<()> {
+        device.set_cube_texture(stage, &self.static_cubes[index])
+    }
+
+    pub(super) fn bind_published_cube(
+        &self,
+        device: &Device9Ref<'_>,
+        stage: u32,
+        index: usize,
+    ) -> Direct3DResult<()> {
+        device.set_cube_texture(stage, &self.point_cubes[index])
+    }
+
+    /// Create a complete point family without exposing partial allocations.
+    ///
+    /// The caller retains the old family until this returns `Ok`, so COM
+    /// resources accumulated in either local vector are released naturally on
+    /// every early error and the render path can continue with its last-good
+    /// profile after the user selects that profile again.
+    pub(super) fn create(
+        device: &Device9Ref<'_>,
+        count: usize,
+        resolution: u32,
+    ) -> Direct3DResult<Self> {
+        let mut point_cubes = Vec::with_capacity(POINT_LIGHT_CAPACITY);
+        let mut static_cubes = Vec::with_capacity(POINT_LIGHT_CAPACITY);
+        for _ in 0..count {
+            point_cubes.push(device.create_cube_render_target_texture(resolution, D3DFMT_R32F)?);
+            static_cubes.push(device.create_cube_render_target_texture(resolution, D3DFMT_R32F)?);
+        }
+        let mut point_surfaces = Vec::with_capacity(POINT_LIGHT_CAPACITY * 6);
+        let mut static_surfaces = Vec::with_capacity(POINT_LIGHT_CAPACITY * 6);
+        for cube in &point_cubes {
+            for face in CUBE_FACES {
+                point_surfaces.push(cube.surface(face, 0)?);
+            }
+        }
+        for cube in &static_cubes {
+            for face in CUBE_FACES {
+                static_surfaces.push(cube.surface(face, 0)?);
+            }
+        }
+        let point_depth = device.create_depth_stencil_surface(
+            resolution,
+            resolution,
+            D3DFMT_D24S8,
+            D3DMULTISAMPLE_NONE,
+            0,
+            true,
+        )?;
+        Ok(Self {
+            actor_regions: [[PointActorRegion::Full; 6]; POINT_LIGHT_CAPACITY],
+            point_cubes,
+            point_surfaces,
+            static_cubes,
+            static_surfaces,
+            point_depth,
+            resolution,
+        })
+    }
+
+    /// Add missing same-resolution cube slots without replacing valid maps.
+    ///
+    /// Every new COM owner is first constructed in local vectors. Failure
+    /// therefore leaves this family byte-for-byte unchanged; success appends
+    /// into pointer arrays whose complete configured capacity was reserved at
+    /// initial creation. Existing physical cube identities and cached faces
+    /// survive a growing nearby-light set.
+    pub(super) fn grow(&mut self, device: &Device9Ref<'_>, count: usize) -> Direct3DResult<()> {
+        let requested = count.min(POINT_LIGHT_CAPACITY);
+        if requested <= self.point_cubes.len() {
+            return Ok(());
+        }
+        let additional = requested - self.point_cubes.len();
+        let mut point_cubes = Vec::with_capacity(additional);
+        let mut static_cubes = Vec::with_capacity(additional);
+        for _ in 0..additional {
+            point_cubes
+                .push(device.create_cube_render_target_texture(self.resolution, D3DFMT_R32F)?);
+            static_cubes
+                .push(device.create_cube_render_target_texture(self.resolution, D3DFMT_R32F)?);
+        }
+        let mut point_surfaces = Vec::with_capacity(additional * 6);
+        let mut static_surfaces = Vec::with_capacity(additional * 6);
+        for cube in &point_cubes {
+            for face in CUBE_FACES {
+                point_surfaces.push(cube.surface(face, 0)?);
+            }
+        }
+        for cube in &static_cubes {
+            for face in CUBE_FACES {
+                static_surfaces.push(cube.surface(face, 0)?);
+            }
+        }
+        self.point_cubes.extend(point_cubes);
+        self.point_surfaces.extend(point_surfaces);
+        self.static_cubes.extend(static_cubes);
+        self.static_surfaces.extend(static_surfaces);
+        Ok(())
+    }
+
+    /// Report retained texture/depth payload, excluding driver bookkeeping.
+    ///
+    /// Cube owners grow to demand and do not shrink with selected-light count.
+    pub(super) fn payload_bytes(&self) -> u64 {
+        u64::from(self.resolution).pow(2)
+            * ((self.point_cubes.len() + self.static_cubes.len()) as u64 * 6 * 4 + 4)
+    }
+
+    /// Return whether this family can satisfy a request without reallocating.
+    pub(super) fn supports(&self, capacity: usize, resolution: u32) -> bool {
+        self.resolution == resolution && self.point_cubes.len() >= capacity
+    }
+
+    pub(super) fn shares_resolution(&self, resolution: u32) -> bool {
+        self.resolution == resolution
+    }
+
+    /// Return one cached published face without a render-time COM query.
+    pub(super) fn point_surface(&self, light: usize, face: usize) -> Direct3DResult<&Surface9> {
+        let index = light
+            .checked_mul(6)
+            .and_then(|base| base.checked_add(face))
+            .ok_or_else(direct3d_failure)?;
+        self.point_surfaces.get(index).ok_or_else(direct3d_failure)
+    }
+
+    /// Clear the changed region in the face that owns current scenery depth.
+    /// The caller submits identical static casters under the resulting scissor.
+    pub(super) fn begin_static_refresh(
+        &self,
+        device: &Device9Ref<'_>,
+        light: usize,
+        face: usize,
+        region: PointActorRegion,
+        sampled: bool,
+    ) -> Direct3DResult<()> {
+        crate::render_state::clear_sampler(device, 1)?;
+        let target = if sampled {
+            self.point_surface(light, face)?
+        } else {
+            self.static_surface(light, face)?
+        };
+        device.set_render_target(0, target)?;
+        device.set_depth_stencil_surface(Some(&self.point_depth))?;
+        set_viewport(device, 0, 0, self.resolution, self.resolution)?;
+        let flags = (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) as u32;
+        if let PointActorRegion::Rect(rect) = region {
+            let rect = d3d_rect(rect);
+            device.clear_attachment_rect(&rect, flags, 0xFFFF_FFFF, 1.0, 0)?;
+            device.set_render_state(D3DRS_SCISSORTESTENABLE, 1)?;
+            device.set_scissor_rect(rect.left, rect.top, rect.right, rect.bottom)
+        } else {
+            device.clear_attachments(flags, 0xFFFF_FFFF, 1.0, 0)
+        }
+    }
+
+    /// Snapshot the complete current world depth before the first actor write.
+    /// Later actor movement can expose any part of the face.
+    pub(super) fn save_static_backing(
+        &self,
+        device: &Device9Ref<'_>,
+        light: usize,
+        face: usize,
+    ) -> Direct3DResult<()> {
+        crate::render_state::clear_sampler(device, 1)?;
+        device.stretch_rect(
+            self.point_surface(light, face)?,
+            None,
+            self.static_surface(light, face)?,
+            None,
+            D3DTEXF_NONE,
+        )
+    }
+
+    /// Return one cached immutable face without a render-time COM query.
+    pub(super) fn static_surface(&self, light: usize, face: usize) -> Direct3DResult<&Surface9> {
+        let index = light
+            .checked_mul(6)
+            .and_then(|base| base.checked_add(face))
+            .ok_or_else(direct3d_failure)?;
+        self.static_surfaces.get(index).ok_or_else(direct3d_failure)
+    }
+}

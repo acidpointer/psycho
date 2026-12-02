@@ -74,6 +74,7 @@ type ClearBuffer = unsafe extern "thiscall" fn(*mut c_void, *const f32, u32);
 static HOOKS: OnceLock<Box<Hooks>> = OnceLock::new();
 
 struct Hooks {
+    release_reset_resources: unsafe fn(*mut c_void) -> bool,
     renderer: usize,
     thread: u32,
     ready: AtomicBool,
@@ -339,9 +340,10 @@ mod color_binding_tests {
 }
 
 impl Hooks {
-    fn new(renderer: usize) -> Self {
+    fn new(renderer: usize, release_reset_resources: unsafe fn(*mut c_void) -> bool) -> Self {
         Self {
             renderer,
+            release_reset_resources,
             thread: get_current_thread_id(),
             ready: AtomicBool::new(false),
             capable: AtomicBool::new(false),
@@ -383,7 +385,7 @@ impl Hooks {
         // Resident hooks may outlive a failed later DeferredInit step. The
         // shared admission gate closes on that failure and opens only after
         // every essential owner is installed; retry does not repatch hooks.
-        self.ready.load(Ordering::Acquire) && crate::startup::deferred_graphics_ready()
+        self.ready.load(Ordering::Acquire) && crate::lifecycle::deferred_graphics_ready()
     }
     fn adopts(&self) -> bool {
         // Provider selection can change after the last complete clear. Keep
@@ -396,10 +398,10 @@ impl Hooks {
 
 /// Prepare and transactionally enable the complete engine-owned hook group.
 /// Caller is the deferred main-thread handoff; no renderer callback is active.
-pub(crate) fn install() -> Result<()> {
+pub(crate) fn install(release_reset_resources: unsafe fn(*mut c_void) -> bool) -> Result<()> {
     super::depth_snapshot::prepare()?;
     let renderer = super::renderer_ptr().map_err(anyhow::Error::msg)? as usize;
-    let hooks = HOOKS.get_or_init(|| Box::new(Hooks::new(renderer)));
+    let hooks = HOOKS.get_or_init(|| Box::new(Hooks::new(renderer, release_reset_resources)));
     if hooks.ready.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -832,7 +834,7 @@ unsafe extern "thiscall" fn clear_buffer(renderer: *mut c_void, rectangle: *cons
                 }
                 return Ok(());
             };
-            unsafe { adopt(hooks, data, device_ptr, Some(prepared)) };
+            unsafe { hooks.adopt(data, device_ptr, Some(prepared)) };
             // Use the installed native binder to update its cached identity.
             // The normal binder wrapper retains the unused-backup rollback.
             if unsafe { bind(index, data as *mut c_void, device_ptr) }
@@ -882,7 +884,7 @@ unsafe extern "thiscall" fn depth_create(
         let data = unsafe { *((buffer as usize + 0x10) as *const usize) };
         let device = unsafe { *((renderer as usize + 0x288) as *const *mut c_void) };
         unsafe {
-            adopt(hooks, data, device, None);
+            hooks.adopt(data, device, None);
         }
     }
     result
@@ -898,7 +900,7 @@ unsafe fn recreate(index: usize, data: *mut c_void, device: *mut c_void) -> bool
     let result = unsafe { original(data, device) };
     if result && hooks.adopts() && (index == 1 || hooks.resetting.load(Ordering::Acquire)) {
         unsafe {
-            adopt(hooks, data as usize, device, None);
+            hooks.adopt(data as usize, device, None);
         }
     }
     result
@@ -911,101 +913,6 @@ unsafe extern "thiscall" fn recreate_additional(data: *mut c_void, device: *mut 
     unsafe { recreate(1, data, device) }
 }
 
-unsafe fn adopt(
-    hooks: &Hooks,
-    data: usize,
-    device: *mut c_void,
-    prepared: Option<(Texture9, Surface9)>,
-) {
-    if data == 0 || hooks.poisoned.load(Ordering::Acquire) {
-        return;
-    }
-    let result = (|| -> Result<()> {
-        validate_memory_range(data as *const c_void, 0x20)?;
-        if !DEPTH_TABLES.contains(&unsafe { *(data as *const usize) }) {
-            bail!("unknown native depth class");
-        }
-        {
-            let registry = hooks.attachments.try_lock().context("depth owner busy")?;
-            if registry.contains_key(&data) {
-                return Ok(());
-            }
-        }
-        let field = (data + 0x14) as *mut *mut c_void;
-        let native_ptr = unsafe { *field };
-        let desc = unsafe { Surface9::raw_desc(native_ptr)? };
-        if desc.Format != D3DFMT_D24S8 || desc.MultiSampleType != D3DMULTISAMPLE_NONE {
-            return Ok(());
-        }
-        let device = unsafe { Device9Ref::from_raw_void(device) }.context("null depth device")?;
-        let (texture, surface) = match prepared {
-            Some(prepared) => prepared,
-            None => {
-                let texture =
-                    device.create_depth_stencil_texture(desc.Width, desc.Height, D3DFMT_INTZ)?;
-                let surface = texture.surface_level(0)?;
-                (texture, surface)
-            }
-        };
-        let surface_ptr = surface.as_raw() as usize;
-        let mut registry = hooks.attachments.try_lock().context("depth owner busy")?;
-        if registry.contains_key(&data) {
-            return Ok(());
-        }
-        registry
-            .try_reserve(1)
-            .context("depth owner allocation failed")?;
-        if unsafe { *field } != native_ptr {
-            bail!("native depth changed during preparation");
-        }
-        // All fallible work precedes transfer. Native +0x14 gets the new
-        // GetSurfaceLevel reference; the old owned reference moves to backup.
-        let backup = unsafe { Surface9::from_owned_raw(native_ptr)? };
-        unsafe {
-            *field = surface.into_raw();
-        }
-        registry.insert(
-            data,
-            Attachment {
-                _texture: texture,
-                surface: surface_ptr,
-                backup: Some(backup),
-                backup_bind_serial: hooks.untracked_bind_serial.load(Ordering::Acquire),
-                native: desc,
-                generation: hooks.generation.load(Ordering::Acquire),
-                checked_colors: ColorValidationCache::default(),
-            },
-        );
-        Ok(())
-    })();
-    if let Err(error) = result {
-        // Optional sampleable storage is independent of native Reset success.
-        // Preparation failed before transfer: keep the valid native backing.
-        if hooks.adoption_failures.fetch_add(1, Ordering::Relaxed) < 8 {
-            log::warn!(
-                "[DEPTH] Generation {} retains native backing; sampleable adoption failed: {error:#}",
-                hooks.generation.load(Ordering::Acquire)
-            );
-        }
-    }
-}
-
-fn retire(hooks: &Hooks, data: usize) -> Option<Attachment> {
-    if let Some(mut attempts) = hooks.clear_attempts.try_lock() {
-        attempts.remove(&data);
-    } else {
-        hooks.poisoned.store(true, Ordering::Release);
-    }
-    if let Some(mut registry) = hooks.attachments.try_lock() {
-        registry.remove(&data)
-    } else {
-        // Do not dereference this identity again. Retained COM owners remain
-        // safe but must be drained before a subsequent Reset may proceed.
-        hooks.poisoned.store(true, Ordering::Release);
-        None
-    }
-}
-
 unsafe fn release(index: usize, data: *mut c_void) {
     let Some(hooks) = HOOKS.get() else {
         return;
@@ -1013,7 +920,7 @@ unsafe fn release(index: usize, data: *mut c_void) {
     let Ok(original) = hooks.release[index].original() else {
         return;
     };
-    let retired = retire(hooks, data as usize);
+    let retired = hooks.retire(data as usize);
     unsafe {
         original(data);
     }
@@ -1038,7 +945,7 @@ unsafe fn destroy(index: usize, data: *mut c_void, flags: u32) -> *mut c_void {
     let Ok(original) = hooks.destroy[index].original() else {
         return data;
     };
-    let retired = retire(hooks, data as usize);
+    let retired = hooks.retire(data as usize);
     let result = unsafe { original(data, flags) };
     drop(retired);
     result
@@ -1179,7 +1086,7 @@ unsafe extern "C" fn reset_notification(before: bool, userdata: *mut c_void) -> 
         hooks.capable.store(false, Ordering::Release);
         hooks.policy.store(DORMANT, Ordering::Release);
         let device = unsafe { *((hooks.renderer + 0x288) as *const *mut c_void) };
-        if !unsafe { crate::hooks::release_for_native_reset(device) } {
+        if !unsafe { (hooks.release_reset_resources)(device) } {
             log::warn!("[DEPTH] Reset deferred before D3D Reset; an OMV resource owner is busy");
             return false;
         }
@@ -1206,5 +1113,106 @@ unsafe extern "C" fn reset_notification(before: bool, userdata: *mut c_void) -> 
         // A later notification may still fail; this republishes only the
         // device. Capture admission separately verifies its actual attachment.
         super::publish_initial_d3d_device().is_ok()
+    }
+}
+
+impl Hooks {
+    unsafe fn adopt(
+        &self,
+        data: usize,
+        device: *mut c_void,
+        prepared: Option<(Texture9, Surface9)>,
+    ) {
+        if data == 0 || self.poisoned.load(Ordering::Acquire) {
+            return;
+        }
+        let result = (|| -> Result<()> {
+            validate_memory_range(data as *const c_void, 0x20)?;
+            if !DEPTH_TABLES.contains(&unsafe { *(data as *const usize) }) {
+                bail!("unknown native depth class");
+            }
+            {
+                let registry = self.attachments.try_lock().context("depth owner busy")?;
+                if registry.contains_key(&data) {
+                    return Ok(());
+                }
+            }
+            let field = (data + 0x14) as *mut *mut c_void;
+            let native_ptr = unsafe { *field };
+            let desc = unsafe { Surface9::raw_desc(native_ptr)? };
+            if desc.Format != D3DFMT_D24S8 || desc.MultiSampleType != D3DMULTISAMPLE_NONE {
+                return Ok(());
+            }
+            let device =
+                unsafe { Device9Ref::from_raw_void(device) }.context("null depth device")?;
+            let (texture, surface) = match prepared {
+                Some(prepared) => prepared,
+                None => {
+                    let texture = device.create_depth_stencil_texture(
+                        desc.Width,
+                        desc.Height,
+                        D3DFMT_INTZ,
+                    )?;
+                    let surface = texture.surface_level(0)?;
+                    (texture, surface)
+                }
+            };
+            let surface_ptr = surface.as_raw() as usize;
+            let mut registry = self.attachments.try_lock().context("depth owner busy")?;
+            if registry.contains_key(&data) {
+                return Ok(());
+            }
+            registry
+                .try_reserve(1)
+                .context("depth owner allocation failed")?;
+            if unsafe { *field } != native_ptr {
+                bail!("native depth changed during preparation");
+            }
+            // All fallible work precedes transfer. Native +0x14 gets the new
+            // GetSurfaceLevel reference; the old owned reference moves to backup.
+            let backup = unsafe { Surface9::from_owned_raw(native_ptr)? };
+            unsafe {
+                *field = surface.into_raw();
+            }
+            registry.insert(
+                data,
+                Attachment {
+                    _texture: texture,
+                    surface: surface_ptr,
+                    backup: Some(backup),
+                    backup_bind_serial: self.untracked_bind_serial.load(Ordering::Acquire),
+                    native: desc,
+                    generation: self.generation.load(Ordering::Acquire),
+                    checked_colors: ColorValidationCache::default(),
+                },
+            );
+            Ok(())
+        })();
+        if let Err(error) = result {
+            // Optional sampleable storage is independent of native Reset success.
+            // Preparation failed before transfer: keep the valid native backing.
+            if self.adoption_failures.fetch_add(1, Ordering::Relaxed) < 8 {
+                log::warn!(
+                    "[DEPTH] Generation {} retains native backing; sampleable adoption failed: {error:#}",
+                    self.generation.load(Ordering::Acquire)
+                );
+            }
+        }
+    }
+
+    fn retire(&self, data: usize) -> Option<Attachment> {
+        if let Some(mut attempts) = self.clear_attempts.try_lock() {
+            attempts.remove(&data);
+        } else {
+            self.poisoned.store(true, Ordering::Release);
+        }
+        if let Some(mut registry) = self.attachments.try_lock() {
+            registry.remove(&data)
+        } else {
+            // Do not dereference this identity again. Retained COM owners remain
+            // safe but must be drained before a subsequent Reset may proceed.
+            self.poisoned.store(true, Ordering::Release);
+            None
+        }
     }
 }

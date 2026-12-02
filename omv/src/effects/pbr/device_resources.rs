@@ -104,7 +104,7 @@ impl ResourceSlot {
     }
 }
 
-pub(super) fn service_frame() -> ResourceServiceDelta {
+pub(super) fn service_frame(on_device_change: impl FnOnce()) -> ResourceServiceDelta {
     let mut delta = ResourceServiceDelta::default();
     let Some(device_ptr) = crate::backend::d3d_device_ptr() else {
         return delta;
@@ -119,12 +119,12 @@ pub(super) fn service_frame() -> ResourceServiceDelta {
     let previous_close_ready = CLOSE_TERRAIN_RESOURCES_READY.load(Ordering::Acquire);
     let previous_close_failed = CLOSE_TERRAIN_CREATE_FAILED.load(Ordering::Acquire);
     let device_key = device_ptr as usize;
-    let device_generation = crate::backend::d3d_device_generation();
+    let device_generation = crate::lifecycle::d3d_device_generation();
     if state.device != device_key || state.device_generation != device_generation {
         // A generation transition invalidates all prior device state, including
         // an s14 override whose restore failed while the old device was lost.
         // Clearing the marker earlier would be unsafe on a still-live device.
-        super::hooks::forget_supplemental_light_texture_binding_after_device_change();
+        on_device_change();
         clear_published_handles();
         clear_published_status();
         state.device = device_key;
@@ -409,7 +409,7 @@ pub(super) fn upload_and_bind_supplemental_light_texture(
         return false;
     };
     if state.device != device.as_raw() as usize
-        || state.device_generation != crate::backend::d3d_device_generation()
+        || state.device_generation != crate::lifecycle::d3d_device_generation()
     {
         return false;
     }

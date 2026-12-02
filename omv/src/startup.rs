@@ -40,9 +40,11 @@
 //! pre-Deferred owner; extend that owner list whenever startup adds a new
 //! container.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicU8;
 use std::sync::{
     LazyLock,
-    atomic::{AtomicBool, AtomicU8, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context, Result};
@@ -66,56 +68,13 @@ struct DeferredHookSettings {
 
 static DEFERRED_HOOK_SETTINGS: LazyLock<Mutex<Option<DeferredHookSettings>>> =
     LazyLock::new(|| Mutex::new(None));
-const DEFERRED_INSTALL_NOT_STARTED: u8 = 0;
-const DEFERRED_INSTALL_IN_PROGRESS: u8 = 1;
-const DEFERRED_INSTALL_COMPLETE: u8 = 2;
+#[cfg(test)]
+use crate::lifecycle::{
+    DEFERRED_INSTALL_COMPLETE, DEFERRED_INSTALL_IN_PROGRESS, DEFERRED_INSTALL_NOT_STARTED,
+};
+use crate::lifecycle::{DEFERRED_INSTALL_STATE, begin_deferred_install};
 
-static DEFERRED_INSTALL_STATE: AtomicU8 = AtomicU8::new(DEFERRED_INSTALL_NOT_STARTED);
 static COMPAT_REPORT_LOGGED: AtomicBool = AtomicBool::new(false);
-
-struct DeferredInstallAttempt<'a> {
-    state: &'a AtomicU8,
-    completed: bool,
-}
-
-impl DeferredInstallAttempt<'_> {
-    fn complete(mut self) {
-        self.state
-            .store(DEFERRED_INSTALL_COMPLETE, Ordering::Release);
-        self.completed = true;
-    }
-}
-
-impl Drop for DeferredInstallAttempt<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            // Every DeferredInit installer is idempotent or re-enables its
-            // prepared hook. Resetting the gate permits recovery from a
-            // transient mailbox, device, or worker-spawn failure without ever
-            // publishing a partial attempt as complete.
-            self.state
-                .store(DEFERRED_INSTALL_NOT_STARTED, Ordering::Release);
-        }
-    }
-}
-
-fn begin_deferred_install(
-    state: &AtomicU8,
-) -> Result<Option<DeferredInstallAttempt<'_>>, &'static str> {
-    match state.compare_exchange(
-        DEFERRED_INSTALL_NOT_STARTED,
-        DEFERRED_INSTALL_IN_PROGRESS,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    ) {
-        Ok(_) => Ok(Some(DeferredInstallAttempt {
-            state,
-            completed: false,
-        })),
-        Err(DEFERRED_INSTALL_COMPLETE) => Ok(None),
-        Err(_) => Err("deferred graphics hook installation is already in progress"),
-    }
-}
 
 /// Stage configuration and process-owned workers during `NVSEPlugin_Load`.
 ///
@@ -162,7 +121,7 @@ pub(crate) fn initialize_for_nvse() -> Result<()> {
         log::info!("[SHADERS] OMV effects disabled by the master config switch");
     }
 
-    let depth_provider = crate::backend::DepthProvider::from(cfg.graphics.depth_provider);
+    let depth_provider = crate::backend::DepthProvider::from_config(cfg.graphics.depth_provider);
     log::info!(
         "[CONFIG] Requested depth provider: {}",
         depth_provider.label()
@@ -194,16 +153,6 @@ pub(crate) fn initialize_for_nvse() -> Result<()> {
 /// Record compatibility state after xNVSE completes normal plugin loading.
 pub(crate) fn observe_post_load() {
     log_compatibility_report(crate::compat::GraphicsCompatibility::detect());
-}
-
-/// Return whether DeferredInit completed every essential graphics owner.
-///
-/// xNVSE may issue presentation messages during loading or after a failed
-/// initialization attempt. This acquire load is the sole admission check for
-/// the message-owned presentation path; no render state is reachable before
-/// the complete DeferredInit publication.
-pub(crate) fn deferred_graphics_ready() -> bool {
-    DEFERRED_INSTALL_STATE.load(Ordering::Acquire) == DEFERRED_INSTALL_COMPLETE
 }
 
 /// Publish initial graphics ownership and install hooks at `DeferredInit`.
@@ -278,7 +227,7 @@ fn install_deferred_hooks_once() -> Result<()> {
     crate::effects::sky::install(settings.native_sky)?;
     crate::hooks::install_engine_hooks()
         .context("could not establish engine-owned render lifecycle hooks")?;
-    crate::backend::install_owned_depth()
+    crate::backend::install_owned_depth(crate::hooks::release_for_native_reset)
         .context("could not establish native sampleable depth ownership")?;
 
     // Shadow ownership opens immediately before the already-proven common

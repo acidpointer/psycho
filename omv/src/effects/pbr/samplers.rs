@@ -245,7 +245,7 @@ pub(super) fn record_texture_binding(stage: u32, texture: *mut std::ffi::c_void,
         // FNV commonly repeats equal SetTexture calls. The acquire above makes
         // the published pointer visible; returning here avoids an atomic RMW
         // and a redundant known-state store on the hottest observer path.
-        if super::diagnostics::detailed_enabled() {
+        if super::detailed_enabled() {
             slot.selector.store(selector, Ordering::Release);
             TEXTURE_BINDS_THIS_FRAME.fetch_add(1, Ordering::Relaxed);
         }
@@ -253,7 +253,7 @@ pub(super) fn record_texture_binding(stage: u32, texture: *mut std::ffi::c_void,
     }
     slot.texture.store(texture, Ordering::Relaxed);
     slot.known.store(true, Ordering::Release);
-    if super::diagnostics::detailed_enabled() {
+    if super::detailed_enabled() {
         slot.selector.store(selector, Ordering::Release);
         TEXTURE_BINDS_THIS_FRAME.fetch_add(1, Ordering::Relaxed);
     }
@@ -732,7 +732,7 @@ fn object_sampler_layout_code(
 }
 
 fn record_fallback(layout: u32, reason: u32) {
-    if !super::diagnostics::detailed_enabled() {
+    if !super::detailed_enabled() {
         return;
     }
     OBJECT_LAST_SAMPLER_LAYOUT.store(layout, Ordering::Release);
@@ -741,7 +741,7 @@ fn record_fallback(layout: u32, reason: u32) {
 }
 
 fn record_fallback_for_stage(reason: u32, stage: u32) {
-    if !super::diagnostics::detailed_enabled() {
+    if !super::detailed_enabled() {
         return;
     }
     OBJECT_LAST_SAMPLER_FALLBACK.store(reason, Ordering::Release);

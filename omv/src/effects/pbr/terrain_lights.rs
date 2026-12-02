@@ -526,8 +526,8 @@ unsafe fn prepare_draw_inputs(geometry_identity: usize) -> Option<TerrainDrawInp
     );
     Some(TerrainDrawInputs {
         key: TerrainDrawCacheKey {
-            render_epoch: crate::hooks::render_epoch(),
-            device_generation: crate::backend::d3d_device_generation(),
+            render_epoch: crate::lifecycle::render_epoch(),
+            device_generation: crate::lifecycle::d3d_device_generation(),
             manager_generation: crate::fnv_local_lights::terrain_light_generation(),
             geometry: geometry_identity,
             property: property as usize,

@@ -92,7 +92,7 @@ static EYE_POSITION_REFRESH_FRAME: AtomicU32 = AtomicU32::new(0);
 // up to `EYE_POSITION_REFRESH_INTERVAL_FRAMES` renders.
 static EYE_POSITION_REFRESH_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-type SetShaderPackageFn = unsafe extern "cdecl" fn(i32, i32, u8, i32, *mut c_char, i32);
+pub(super) type SetShaderPackageFn = unsafe extern "cdecl" fn(i32, i32, u8, i32, *mut c_char, i32);
 
 static SET_SHADER_PACKAGE_STARTUP_HOOK: LazyLock<Rel32CallHookContainer<SetShaderPackageFn>> =
     LazyLock::new(Rel32CallHookContainer::new);
@@ -179,22 +179,8 @@ pub(super) fn install_core_contracts() {
     }
 }
 
-/// Probe and publish terrain resource prerequisites, not per-draw input readiness.
-///
-/// Provider filenames are intentionally absent. Availability follows the
-/// package lifetime, eye-position publication, exact wrapper rows, stage vtables,
-/// and native shader resources. The geometry admission boundary additionally
-/// requires terrain_inputs to capture and publish the family's material, fog
-/// and native-light inputs. A wrapper alone never establishes those inputs.
-/// A later native
-/// shader-package transition repeats this bounded probe so an FSL-style reload
-/// can replace wrappers without needing a provider-specific adapter.
-pub(super) fn probe_terrain_contract() -> bool {
-    let available = eye_position_ready()
-        && shader_package_lifetime_ready()
-        && super::hooks::probe_terrain_shader_contract();
+pub(super) fn publish_terrain_contract(available: bool) {
     TERRAIN_CONTRACT_AVAILABLE.store(available, Ordering::Release);
-    available
 }
 
 /// Return whether the executable-specific terrain ABI is available.
@@ -882,7 +868,7 @@ unsafe extern "cdecl" fn hook_set_shader_package_startup(
         return;
     };
     unsafe {
-        forward_shader_package(
+        super::forward_shader_package(
             original,
             arg1,
             arg2,
@@ -906,7 +892,7 @@ unsafe extern "cdecl" fn hook_set_shader_package_reload(
         return;
     };
     unsafe {
-        forward_shader_package(
+        super::forward_shader_package(
             original,
             arg1,
             arg2,
@@ -918,42 +904,11 @@ unsafe extern "cdecl" fn hook_set_shader_package_reload(
     };
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn forward_shader_package(
-    original: SetShaderPackageFn,
-    arg1: i32,
-    arg2: i32,
-    force_1x_shaders: u8,
-    arg4: i32,
-    graphics_name: *mut c_char,
-    arg6: i32,
-) {
-    // The two callsites can have different predecessors when another graphics
-    // plugin owns only one transition. Keeping a container per callsite and
-    // passing that exact predecessor here avoids a global "original" that
-    // would silently skip or double-invoke one owner's chain.
-    // Retire draw ownership while its wrappers are still retained. Native
-    // package loading can release them; restoring a pending pair afterward
-    // would dereference identities whose lifetime has already ended.
-    super::hooks::release_device_resources();
-    unsafe { original(arg1, arg2, force_1x_shaders, arg4, graphics_name, arg6) };
-    crate::graphics_diagnostics::add(
-        crate::graphics_diagnostics::Counter::ShaderPackageTransition,
-        1,
-    );
-    // A transition can rebuild every PPLighting group, voiding the shader
-    // table index maps' positive and negative entries in one sweep.
-    super::hooks::invalidate_shader_table_maps();
-    publish_shader_package_7();
-    probe_terrain_contract();
-    super::refresh_terrain_capture_demand();
-    // The package transition may have rebuilt the SLS flag tables. Request one
-    // immediate eye-position republication instead of leaving object
-    // classification silently unavailable until the fixed refresh interval.
+pub(super) fn request_eye_position_refresh() {
     EYE_POSITION_REFRESH_REQUESTED.store(true, Ordering::Release);
 }
 
-fn publish_shader_package_7() {
+pub(super) fn publish_shader_package_7() {
     // These are mutable `.data` globals written by SetShaderPackage itself.
     // Their complete range is validated before the resident hook is enabled,
     // so the semantic transition can use two conditional stores without

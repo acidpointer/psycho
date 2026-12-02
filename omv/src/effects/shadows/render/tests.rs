@@ -1,0 +1,401 @@
+use core::mem::size_of;
+
+use super::{
+    CasterSubset, NI_AV_OBJECT_APP_CULLED, TraversalScratch, cube_face_mask,
+    object_is_beneath_root, point_multibound_sphere_within, presentation_object_is_visible,
+    push_traversal_node, read, skinned_partition_bones_are_supported, switch_active_child_index,
+    traversal_stack_has_room, write,
+};
+use crate::effects::shadows::engine::NativeLayout;
+use crate::effects::shadows::math::Sphere;
+
+#[test]
+fn cube_face_mask_is_the_disjunction_of_the_six_per_face_tests() {
+    use super::sphere_intersects_cube_face;
+    // A +X-only caster admits exactly the +X face.
+    assert_eq!(cube_face_mask([32.0, 0.0, 0.0], 2.0), 1 << 0);
+    assert_eq!(cube_face_mask([0.0, 32.0, 0.0], 2.0), 1 << 2);
+    // A caster enclosing the light center reaches every face.
+    assert_eq!(cube_face_mask([0.0, 0.0, 0.0], 1.0), 0x3f);
+    // The mask equals the disjunction of the single-face predicate, which is
+    // what the removed per-face traversal applied.
+    for offset in [
+        [32.0, 0.0, 0.0],
+        [0.0, 16.0, 0.0],
+        [0.0, 0.0, 8.0],
+        [-4.0, -4.0, -4.0],
+    ] {
+        let expected = (0..6u8).fold(0_u8, |mask, face| {
+            mask | ((sphere_intersects_cube_face(offset, 2.0, face as usize) as u8) << face)
+        });
+        assert_eq!(cube_face_mask(offset, 2.0), expected);
+    }
+}
+
+#[test]
+fn point_actor_subsets_cover_rigid_equipment_and_skinned_geometry() {
+    assert!(CasterSubset::Static.admits(false));
+    assert!(!CasterSubset::Static.admits(true));
+    assert!(CasterSubset::DynamicMerge.admits(false));
+    assert!(CasterSubset::DynamicMerge.admits(true));
+    assert!(CasterSubset::DynamicDirect.admits(false));
+    assert!(CasterSubset::DynamicDirect.admits(true));
+    assert!(CasterSubset::All.admits(false));
+    assert!(CasterSubset::All.admits(true));
+}
+
+#[test]
+fn point_multibounds_reject_only_hierarchies_outside_the_light_and_face() {
+    let positive_x = Sphere {
+        center: [32.0, 0.0, 0.0],
+        radius: 2.0,
+    };
+    assert!(point_multibound_sphere_within(
+        positive_x, [0.0; 3], 64.0, 0
+    ));
+    assert!(!point_multibound_sphere_within(
+        positive_x, [0.0; 3], 64.0, 1
+    ));
+    assert!(!point_multibound_sphere_within(
+        Sphere {
+            center: [4_096.0, 0.0, 0.0],
+            radius: 2.0,
+        },
+        [0.0; 3],
+        64.0,
+        0
+    ));
+    assert!(point_multibound_sphere_within(
+        Sphere {
+            center: [f32::NAN, 0.0, 0.0],
+            radius: 2.0,
+        },
+        [0.0; 3],
+        64.0,
+        0
+    ));
+}
+
+#[test]
+fn point_multibound_is_read_only_from_an_engine_confirmed_owner() {
+    use super::{
+        BS_MULTIBOUND, BS_MULTIBOUND_SHAPE, MULTIBOUND_SHAPE_GET_BOUND_SLOT,
+        NI_OBJECT_IS_MULTIBOUND_NODE_SLOT, NativeBound, VirtualCast, multibound_face_mask,
+    };
+    use crate::effects::shadows::contract::ALL_CUBE_FACES;
+
+    unsafe extern "thiscall" fn deny(_object: *mut u8) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe extern "thiscall" fn confirm(object: *mut u8) -> *mut u8 {
+        object
+    }
+    unsafe extern "thiscall" fn get_bound(_shape: *mut u8, out: *mut NativeBound) {
+        unsafe {
+            out.write(NativeBound {
+                center: [32.0, 0.0, 0.0],
+                radius: 2.0,
+            })
+        }
+    }
+
+    // A saved-world rebuild routinely hands the point traversal ordinary
+    // BSFadeNodes whose BS_MULTIBOUND field holds an unrelated non-null
+    // value. Ownership must be confirmed through the engine virtual before
+    // that field is read: treating the value as a BSMultiBound pointer
+    // dereferences garbage and faults.
+    let mut node_vtable = [deny as VirtualCast; NI_OBJECT_IS_MULTIBOUND_NODE_SLOT + 1];
+    let mut object = [0_u8; BS_MULTIBOUND + core::mem::size_of::<*const core::ffi::c_void>()];
+    unsafe {
+        write(
+            object.as_mut_ptr(),
+            0,
+            node_vtable.as_ptr() as *const core::ffi::c_void,
+        );
+        write(
+            object.as_mut_ptr(),
+            BS_MULTIBOUND,
+            0x4441_6977_usize as *const core::ffi::c_void,
+        );
+    }
+    assert_eq!(
+        multibound_face_mask(object.as_mut_ptr(), [0.0; 3], Some([0.0; 3]), Some(64.0)),
+        ALL_CUBE_FACES,
+        "an unrelated field on an unconfirmed node was read as a BSMultiBound"
+    );
+
+    // A confirmed node with no resolved bound still admits every face.
+    node_vtable[NI_OBJECT_IS_MULTIBOUND_NODE_SLOT] = confirm;
+    unsafe {
+        write(
+            object.as_mut_ptr(),
+            BS_MULTIBOUND,
+            core::ptr::null::<core::ffi::c_void>(),
+        );
+    }
+    assert_eq!(
+        multibound_face_mask(object.as_mut_ptr(), [0.0; 3], Some([0.0; 3]), Some(64.0)),
+        ALL_CUBE_FACES
+    );
+
+    // A confirmed node resolves its real shape through the same shape
+    // virtual the bounded admission has always used.
+    let mut shape_vtable =
+        [core::ptr::null::<core::ffi::c_void>(); MULTIBOUND_SHAPE_GET_BOUND_SLOT + 1];
+    shape_vtable[MULTIBOUND_SHAPE_GET_BOUND_SLOT] = get_bound as *const core::ffi::c_void;
+    let mut shape = [0_u8; core::mem::size_of::<*const core::ffi::c_void>()];
+    let mut multibound =
+        [0_u8; BS_MULTIBOUND_SHAPE + core::mem::size_of::<*const core::ffi::c_void>()];
+    unsafe {
+        write(
+            shape.as_mut_ptr(),
+            0,
+            shape_vtable.as_ptr() as *const core::ffi::c_void,
+        );
+        write(
+            multibound.as_mut_ptr(),
+            BS_MULTIBOUND_SHAPE,
+            shape.as_ptr() as *const core::ffi::c_void,
+        );
+        write(
+            object.as_mut_ptr(),
+            BS_MULTIBOUND,
+            multibound.as_ptr() as *const core::ffi::c_void,
+        );
+    }
+    assert_eq!(
+        multibound_face_mask(object.as_mut_ptr(), [0.0; 3], Some([0.0; 3]), Some(64.0)),
+        1 << 0,
+        "a +X multibound reaches only the +X face"
+    );
+}
+
+#[test]
+fn presentation_culling_rejects_hidden_actor_children_but_not_retained_world_roots() {
+    assert!(presentation_object_is_visible(true, 0));
+    assert!(!presentation_object_is_visible(
+        true,
+        NI_AV_OBJECT_APP_CULLED
+    ));
+    assert!(
+        presentation_object_is_visible(false, NI_AV_OBJECT_APP_CULLED),
+        "camera culling removed a wall from a retained point cube"
+    );
+}
+
+#[test]
+fn switch_nodes_submit_only_the_presented_child() {
+    assert_eq!(switch_active_child_index(2, 4), Some(2));
+    assert_eq!(switch_active_child_index(-1, 4), None);
+    assert_eq!(switch_active_child_index(4, 4), None);
+    assert_eq!(switch_active_child_index(0, 0), None);
+}
+
+#[test]
+fn traversal_stack_rejects_overflow_without_growing_in_the_render_path() {
+    let mut nodes = Vec::with_capacity(2);
+    assert!(push_traversal_node(&mut nodes, 1));
+    assert!(push_traversal_node(&mut nodes, 2));
+    let capacity = nodes.capacity();
+
+    assert!(!push_traversal_node(&mut nodes, 3));
+    assert_eq!(nodes, [1, 2]);
+    assert_eq!(nodes.capacity(), capacity);
+}
+
+#[test]
+fn oversized_mod_subtree_is_omitted_before_a_partial_child_prefix() {
+    let nodes = [1_usize, 2];
+
+    assert!(traversal_stack_has_room(&nodes, 2, 4));
+    assert!(!traversal_stack_has_room(&nodes, 3, 4));
+}
+
+#[test]
+fn unfamiliar_first_person_ancestry_excludes_only_that_caster() {
+    let node_bytes = NativeLayout::NI_AV_OBJECT_PARENT + size_of::<usize>();
+    let mut nodes = (0..=super::MAX_PARENT_VISITS)
+        .map(|_| vec![0_u8; node_bytes])
+        .collect::<Vec<_>>();
+    let pointers = nodes
+        .iter_mut()
+        .map(|node| node.as_mut_ptr())
+        .collect::<Vec<_>>();
+    for index in 0..super::MAX_PARENT_VISITS - 1 {
+        unsafe {
+            write(
+                pointers[index],
+                NativeLayout::NI_AV_OBJECT_PARENT,
+                pointers[index + 1],
+            );
+        }
+    }
+
+    assert!(
+        unsafe { object_is_beneath_root(pointers[0], pointers[super::MAX_PARENT_VISITS - 1]) }
+            .expect("root at the final admitted parent")
+    );
+
+    unsafe {
+        write(
+            pointers[super::MAX_PARENT_VISITS - 1],
+            NativeLayout::NI_AV_OBJECT_PARENT,
+            pointers[0],
+        );
+    }
+    assert!(
+        unsafe {
+            object_is_beneath_root(pointers[0], pointers[super::MAX_PARENT_VISITS])
+                .expect("unknown ancestry must remain a local caster decision")
+        },
+        "unknown cyclic ancestry was admitted as ordinary world ownership"
+    );
+}
+
+#[test]
+fn unfamiliar_skin_partition_is_omitted_without_widening_the_shader_abi() {
+    assert!(skinned_partition_bones_are_supported(
+        super::MAX_BONES_PER_PARTITION
+    ));
+    assert!(!skinned_partition_bones_are_supported(
+        super::MAX_BONES_PER_PARTITION + 1
+    ));
+}
+
+#[test]
+fn excess_modded_skins_omit_only_the_unjournaled_caster() {
+    let mut scratch = TraversalScratch::with_capacity();
+    scratch.render_state = Some(super::RenderStateSnapshot {
+        state: 1,
+        internal_normalize_normals: 0,
+    });
+    scratch.skin_states.resize(
+        super::MAX_SKIN_STATE_SNAPSHOTS,
+        super::SkinStateSnapshot {
+            skin: 1,
+            frame_id: 0,
+            bone_registers: 0,
+            world_transform: [0; 13],
+            calculation_initialized: false,
+            matrix_revision: 0,
+            calculation_replay: None,
+        },
+    );
+    scratch.begin_skin_lookup_generation();
+    let mut skin = vec![0_u8; NativeLayout::NI_SKIN_BONE_REGISTERS + size_of::<u32>()];
+
+    assert_eq!(
+        unsafe { scratch.capture_skin_state(skin.as_mut_ptr()) }
+            .expect("journal capacity is a caster-local condition"),
+        None,
+        "one excess modded skin aborted the complete shadow transaction"
+    );
+}
+
+#[test]
+fn skin_journal_lookup_is_fixed_capacity_and_generation_scoped() {
+    let mut scratch = TraversalScratch::with_capacity();
+    let capacity = scratch.skin_lookup.capacity();
+    scratch.begin_skin_lookup_generation();
+
+    for index in 0..super::MAX_SKIN_STATE_SNAPSHOTS {
+        let skin = 0x1000 + index * 4;
+        assert!(scratch.insert_skin_state(skin, index));
+        assert_eq!(scratch.skin_state_index(skin), Some(index));
+    }
+    assert_eq!(scratch.skin_lookup.capacity(), capacity);
+    assert_eq!(scratch.skin_state_index(0xDEAD_BEE0), None);
+
+    scratch.begin_skin_lookup_generation();
+    assert_eq!(
+        scratch.skin_state_index(0x1000),
+        None,
+        "a later producer transaction reused a stale skin/index owner"
+    );
+    assert_eq!(scratch.skin_lookup.capacity(), capacity);
+}
+
+#[test]
+fn skinned_journal_restores_native_body_state_after_repeated_shadow_submission() {
+    let mut renderer = vec![0_u8; NativeLayout::NIDX9_RENDERER_RENDER_STATE + size_of::<usize>()];
+    let mut render_state =
+        vec![0_u8; NativeLayout::NIDX9_RENDER_STATE_INTERNAL_NORMALIZE_NORMALS + 1];
+    let mut skin = vec![0_u8; NativeLayout::NI_SKIN_BONE_REGISTERS + size_of::<u32>()];
+    let renderer_ptr = renderer.as_mut_ptr();
+    let render_state_ptr = render_state.as_mut_ptr();
+    let skin_ptr = skin.as_mut_ptr();
+    unsafe {
+        write(
+            renderer_ptr,
+            NativeLayout::NIDX9_RENDERER_RENDER_STATE,
+            render_state_ptr,
+        );
+        write(
+            render_state_ptr,
+            NativeLayout::NIDX9_RENDER_STATE_INTERNAL_NORMALIZE_NORMALS,
+            1_u8,
+        );
+        write(skin_ptr, NativeLayout::NI_SKIN_FRAME_ID, 7_u32);
+        write(skin_ptr, NativeLayout::NI_SKIN_BONE_REGISTERS, 4_u32);
+    }
+
+    let mut scratch = TraversalScratch::with_capacity();
+    unsafe {
+        scratch
+            .begin_native_state_journal(renderer_ptr.cast())
+            .expect("valid fake renderer");
+        scratch
+            .prepare_skin_calculation(skin_ptr, [1; 13])
+            .expect("first caster");
+
+        // Model `CalculateBoneMatrices`: the first shadow route claims the
+        // current frame/mode and updates the renderer-global normalize flag.
+        write(skin_ptr, NativeLayout::NI_SKIN_FRAME_ID, 99_u32);
+        write(skin_ptr, NativeLayout::NI_SKIN_BONE_REGISTERS, 3_u32);
+        write(
+            render_state_ptr,
+            NativeLayout::NIDX9_RENDER_STATE_INTERNAL_NORMALIZE_NORMALS,
+            0_u8,
+        );
+
+        // A point face or another cascade can submit the same transform
+        // without defeating the native helper's useful same-frame cache.
+        scratch
+            .prepare_skin_calculation(skin_ptr, [1; 13])
+            .expect("repeated transform");
+        assert_eq!(read::<u32>(skin_ptr, NativeLayout::NI_SKIN_FRAME_ID), 99);
+
+        // A shared skin under a different child transform must force the
+        // helper to rebuild instead of reusing another body part's rows.
+        scratch
+            .prepare_skin_calculation(skin_ptr, [2; 13])
+            .expect("distinct attachment transform");
+        assert_eq!(
+            read::<u32>(skin_ptr, NativeLayout::NI_SKIN_FRAME_ID),
+            u32::MAX
+        );
+        assert_eq!(
+            read::<u32>(skin_ptr, NativeLayout::NI_SKIN_BONE_REGISTERS),
+            u32::MAX
+        );
+        write(skin_ptr, NativeLayout::NI_SKIN_FRAME_ID, 99_u32);
+        write(skin_ptr, NativeLayout::NI_SKIN_BONE_REGISTERS, 3_u32);
+        scratch
+            .restore_native_state_journal()
+            .expect("engine state restore");
+
+        assert_eq!(read::<u32>(skin_ptr, NativeLayout::NI_SKIN_FRAME_ID), 7);
+        assert_eq!(
+            read::<u32>(skin_ptr, NativeLayout::NI_SKIN_BONE_REGISTERS),
+            u32::MAX,
+            "restoring a current-frame mode-4 stamp after writing mode-3 matrices makes the native cache lie"
+        );
+        assert_eq!(
+            read::<u8>(
+                render_state_ptr,
+                NativeLayout::NIDX9_RENDER_STATE_INTERNAL_NORMALIZE_NORMALS,
+            ),
+            1
+        );
+    }
+}

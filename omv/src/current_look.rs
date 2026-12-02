@@ -586,7 +586,10 @@ fn save_snapshot(
     // revision guard. Sidecars follow; each file still uses its own atomic
     // replacement because ordinary filesystems cannot atomically replace the
     // complete heterogeneous set.
-    let revision = crate::config::save_menu_config(&snapshot.menu_config)?;
+    let revision = crate::config::save_menu_config(
+        &snapshot.menu_config,
+        crate::effects::shadows::runtime_config,
+    )?;
     tracked.record_published(Path::new(CONFIG_PATH), revision);
 
     for source in &mut snapshot.sources {
@@ -817,7 +820,7 @@ mod tests {
             return;
         };
         let menu = crate::config::GraphicsMenuConfig::default();
-        crate::config::save_menu_config(&menu).unwrap();
+        crate::config::save_menu_config(&menu, crate::effects::shadows::runtime_config).unwrap();
         fs::create_dir_all(crate::shaders::SHADER_DIR).unwrap();
         let shader = std::path::Path::new(crate::shaders::SHADER_DIR).join("cas.hlsl");
         fs::write(

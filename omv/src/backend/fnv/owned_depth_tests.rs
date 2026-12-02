@@ -640,7 +640,7 @@ fn texture_backed_depth_publishes_stable_raw_snapshot() {
     }
     // Native-style depth writes exercise alpha rejection and the untouched
     // stencil plane. The fixture only generates input; capture uses shipped HLSL.
-    let shader_code = crate::shaders::compile_hlsl_source_target(
+    let shader_code = crate::hlsl::compile_hlsl_source_target(
         "depth_input.hlsl",
         b"float4 Main(float2 uv:TEXCOORD0):COLOR0 { return float4(1,1,1,step(0.5,uv.x)); }",
         "ps_3_0",
@@ -961,7 +961,7 @@ fn exercise_clear_adoption(device: &Device9Ref<'_>) {
     device
         .set_render_target(0, &color.surface_level(0).unwrap())
         .unwrap();
-    let shader = crate::shaders::compile_hlsl_source_target(
+    let shader = crate::hlsl::compile_hlsl_source_target(
         "adoption_probe.hlsl",
         b"float4 Main() : COLOR0 { return 1.0; }",
         "ps_3_0",
@@ -1134,7 +1134,7 @@ fn snapshot_retains_compatible_bound_depth_and_restores_attachments() {
 
 #[test]
 fn snapshot_shader_has_one_sample_and_bounded_sm3_bytecode() {
-    let code = crate::shaders::compile_hlsl_source_target(
+    let code = crate::hlsl::compile_hlsl_source_target(
         "depth_snapshot.hlsl",
         depth_snapshot::SOURCE.as_bytes(),
         "ps_3_0",

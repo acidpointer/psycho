@@ -28,7 +28,7 @@
 use core::{ffi::c_void, mem::size_of};
 use std::sync::{
     LazyLock,
-    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+    atomic::{AtomicU32, Ordering},
 };
 
 use crate::{
@@ -44,7 +44,6 @@ use libpsycho::os::windows::{
         transaction::ModificationTransaction,
     },
     memory::validate_memory_range,
-    winapi::{call_window_proc_a, set_window_long_a},
 };
 
 // Addresses and ABIs are for FalloutNV.exe 1.4.0.525, SHA-256
@@ -60,33 +59,16 @@ const RENDER_TRI_SHAPE_VTABLE_OFFSET: usize = 0x1B4;
 // NiTriStrips::RenderImmediate dispatches here through renderer slot +0x1B8.
 const RENDER_TRI_STRIPS_VTABLE_OFFSET: usize = 0x1B8;
 const NIDX9_RENDERER_DEVICE_OFFSET: usize = 0x288;
-const GWL_WNDPROC: i32 = -4;
 const MAX_HOOK_ERROR_LOGS: u32 = 8;
 
-type RecreateFn = unsafe extern "thiscall" fn(*mut c_void, u32, u32) -> u32;
-type RenderGeometryFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void);
+use crate::geometry_dispatch::{
+    ENGINE_HOOKS_READY, RENDER_TRI_SHAPE_HOOK, RENDER_TRI_STRIPS_HOOK, RenderGeometryFn,
+};
 
+type RecreateFn = unsafe extern "thiscall" fn(*mut c_void, u32, u32) -> u32;
 static RECREATE_HOOK: LazyLock<Rel32CallHookContainer<RecreateFn>> =
     LazyLock::new(Rel32CallHookContainer::new);
-static RENDER_TRI_SHAPE_HOOK: LazyLock<PointerSlotHookContainer<RenderGeometryFn>> =
-    LazyLock::new(PointerSlotHookContainer::new);
-static RENDER_TRI_STRIPS_HOOK: LazyLock<PointerSlotHookContainer<RenderGeometryFn>> =
-    LazyLock::new(PointerSlotHookContainer::new);
-
-static ENGINE_HOOKS_READY: AtomicBool = AtomicBool::new(false);
-static RENDER_EPOCH: AtomicU32 = AtomicU32::new(1);
 static HOOK_ERROR_LOGS: AtomicU32 = AtomicU32::new(0);
-static ORIGINAL_WNDPROC: AtomicUsize = AtomicUsize::new(0);
-static WNDPROC_HWND: AtomicUsize = AtomicUsize::new(0);
-
-/// Return the current serialized render epoch.
-pub(crate) fn render_epoch() -> u32 {
-    RENDER_EPOCH.load(Ordering::Acquire)
-}
-
-fn advance_render_epoch(epoch: &AtomicU32) {
-    epoch.fetch_add(1, Ordering::AcqRel);
-}
 
 /// Install OMV's reset caller and optional native-draw dispatch slots.
 ///
@@ -218,15 +200,6 @@ fn read_non_null_pointer(address: *const c_void, label: &'static str) -> Result<
     Ok(value)
 }
 
-/// Return a stable diagnostic label for native draw ownership.
-pub(crate) fn draw_interposition_status_label() -> &'static str {
-    if ENGINE_HOOKS_READY.load(Ordering::Acquire) {
-        "engine-owned"
-    } else {
-        "unavailable"
-    }
-}
-
 /// Read-only ownership evidence for the diagnostics UI and DeferredInit log.
 ///
 /// Captured addresses explain which predecessor OMV chains, but no rendering
@@ -251,35 +224,6 @@ pub(crate) fn interoperability_status() -> EngineHookInteropStatus {
     }
 }
 
-/// Install the Win32 menu-input hook for the active game window.
-pub(crate) fn install_window_proc(hwnd: *mut c_void) -> Result<()> {
-    if hwnd.is_null() {
-        anyhow::bail!("null HWND");
-    }
-
-    let installed_hwnd = WNDPROC_HWND.load(Ordering::Acquire);
-    if installed_hwnd == hwnd as usize {
-        return Ok(());
-    }
-    if installed_hwnd != 0 {
-        anyhow::bail!("WndProc hook already installed for another HWND");
-    }
-
-    let previous = set_window_long_a(
-        hwnd,
-        GWL_WNDPROC,
-        wndproc_detour as *const () as usize as i32,
-    );
-    if previous == 0 {
-        anyhow::bail!("SetWindowLongA(GWL_WNDPROC) returned null previous WndProc");
-    }
-
-    ORIGINAL_WNDPROC.store(previous as usize, Ordering::Release);
-    WNDPROC_HWND.store(hwnd as usize, Ordering::Release);
-    log::debug!("[HOOKS] Win32 WndProc hook installed");
-    Ok(())
-}
-
 /// Service OMV at xNVSE's engine-owned final-presentation boundary.
 ///
 /// `OnFramePresent` does not expose the later D3D present result. Reaching the
@@ -287,11 +231,11 @@ pub(crate) fn install_window_proc(hwnd: *mut c_void) -> Result<()> {
 /// as proof that a driver call succeeded. This retains frame/epoch ordering
 /// without interposing either DisplayScene or the device's `Present` slot.
 pub(crate) fn on_frame_present(loading_screen: bool) {
-    if !crate::startup::deferred_graphics_ready() {
+    if !crate::lifecycle::deferred_graphics_ready() {
         return;
     }
 
-    let render_epoch = render_epoch();
+    let render_epoch = crate::lifecycle::render_epoch();
     let present_started_at = runtime::present_frame_started_at();
     if backend::d3d_device_ptr().is_none()
         && let Err(reason) = backend::publish_initial_d3d_device()
@@ -317,7 +261,7 @@ pub(crate) fn on_frame_present(loading_screen: bool) {
     // windows, so the A/B schedule measures representative gameplay only.
     crate::graphics_diagnostics::note_frame_context(runtime::menu_open(), loading_screen);
     crate::graphics_diagnostics::seal_frame(render_epoch);
-    advance_render_epoch(&RENDER_EPOCH);
+    crate::lifecycle::finish_render_epoch();
 }
 
 unsafe extern "thiscall" fn recreate_detour(
@@ -413,7 +357,7 @@ unsafe fn render_geometry(
         });
         return;
     };
-    if !runtime::effects_enabled() {
+    if !crate::lifecycle::effects_enabled() {
         unsafe { original(renderer, geometry) };
         return;
     }
@@ -430,36 +374,6 @@ unsafe fn render_geometry(
         sky::finish_direct_draw();
     }
     pbr::finish_direct_draw(pbr_draw);
-}
-
-/// Submit one shadow-pass triangle geometry through the original renderer.
-///
-/// The normal OMV geometry detours are intentionally bypassed: PBR and sky
-/// replacements describe the main color pass and must not overwrite the
-/// shadow producer's dedicated shaders. The returned `false` means the
-/// corresponding resident hook has no valid trampoline, in which case the
-/// caller must abort replacement production and restore D3D state.
-///
-/// # Safety
-///
-/// `renderer` and `geometry` must be the live engine objects for the current
-/// serialized render transaction. The caller must have bound valid shadow
-/// shaders, constants, streams, indices, and declaration/FVF.
-pub(crate) unsafe fn submit_shadow_geometry(
-    renderer: *mut c_void,
-    geometry: *mut c_void,
-    strips: bool,
-) -> bool {
-    let hook = if strips {
-        &RENDER_TRI_STRIPS_HOOK
-    } else {
-        &RENDER_TRI_SHAPE_HOOK
-    };
-    let Ok(original) = hook.original() else {
-        return false;
-    };
-    unsafe { original(renderer, geometry) };
-    true
 }
 
 /// Read the device owned by this exact renderer invocation.
@@ -513,43 +427,18 @@ fn log_hook_error(message: &'static str) {
     }
 }
 
-unsafe extern "system" fn wndproc_detour(
-    hwnd: *mut c_void,
-    msg: u32,
-    wparam: usize,
-    lparam: isize,
-) -> isize {
-    if let Some(result) = runtime::handle_window_message(hwnd, msg, wparam, lparam) {
-        return result;
-    }
-    unsafe { call_original_wndproc(hwnd, msg, wparam, lparam) }
-}
-
-unsafe fn call_original_wndproc(
-    hwnd: *mut c_void,
-    msg: u32,
-    wparam: usize,
-    lparam: isize,
-) -> isize {
-    let original = ORIGINAL_WNDPROC.load(Ordering::Acquire);
-    if original == 0 {
-        return 0;
-    }
-    unsafe { call_window_proc_a(original as *mut c_void, hwnd, msg, wparam, lparam) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        RecreateFn, RenderGeometryFn, advance_render_epoch, recreate_detour,
-        render_tri_shape_detour, render_tri_strips_detour,
+        RecreateFn, RenderGeometryFn, recreate_detour, render_tri_shape_detour,
+        render_tri_strips_detour,
     };
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
     fn presentation_epoch_advances_without_runtime_ownership() {
         let epoch = AtomicU32::new(41);
-        advance_render_epoch(&epoch);
+        crate::lifecycle::advance_render_epoch(&epoch);
         assert_eq!(epoch.load(Ordering::Acquire), 42);
     }
 

@@ -76,7 +76,7 @@ pub(crate) fn capability_snapshot() -> Vec<InteropCapability> {
     vec![
         InteropCapability::route(
             "Presentation",
-            crate::startup::deferred_graphics_ready(),
+            crate::lifecycle::deferred_graphics_ready(),
             "xNVSE OnFramePresent owns final servicing and epoch completion",
             "DeferredInit has not published the presentation route",
             [None; 3],

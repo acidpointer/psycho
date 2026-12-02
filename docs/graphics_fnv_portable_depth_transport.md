@@ -1111,7 +1111,7 @@ The owner reproduced unavailable RESZ/NvAPI on an NVIDIA laptop and reports
 another affected user. This defines the behavior to fix. It does not identify
 the precise failing API result or establish a native Windows driver defect.
 
-The [current OMV resolver](../omv/src/backend/fnv.rs) obtains the selected
+The [current OMV resolver](../omv/src/backend/fnv/mod.rs) obtains the selected
 engine surface, camera, stage, and epoch before transport selection. A new
 transport can therefore reuse the existing semantic capture points. Current
 `DepthProvider::FalloutNewVegas` owns its captures; only the explicitly
