@@ -1,0 +1,152 @@
+Psycho radare2 evidence
+UTC: 2026-11-06T19:36:50+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=30 -c s 0x00D27820 -c af -c afi -c pdf -c pdg -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x00D27820 | af | afi | pdf | pdg
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x00d27820
+name: fcn.00d27820
+size: 619430
+is-pure: false
+realsz: 492
+stackframe: 44
+callconv: cdecl
+cyclic-cost: 203
+cyclomatic-complexity: 14
+bits: 32
+type: fcn [NEW]
+num-bbs: 23
+num-instrs: 165
+edges: 31
+minaddr: 0x00c905b0
+maxaddr: 0x00d27956
+is-lineal: false
+end-bbs: 3
+maxbbins: 23
+midbbins: 7.17
+ratbbins: 3.21
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 3
+locals: 0
+args: 3
+
+ERROR: Linear size differs too much from the bbsum, please use pdr instead
+
+void __cdecl fcn.00d27820(int32_t arg_8h,int32_t arg_30h)
+
+{
+    uint16_t uVar1;
+    uint16_t uVar2;
+    uint16_t uVar3;
+    int iVar4;
+    code *pcVar5;
+    int32_t iVar6;
+    int iVar7;
+    int *piVar8;
+    int iVar9;
+    uint unaff_EBX;
+    uint unaff_EBP;
+    uint unaff_ESI;
+    int *piVar10;
+    uint unaff_EDI;
+    int *piVar11;
+
+    iVar6 = arg_8h;
+    iVar4 = *(arg_8h + 8);
+    piVar8 = *(arg_8h + 0x30);
+    *(iVar4 + 0x25) = *(iVar4 + 0x25) & 0xfd | 1;
+    uVar1 = *(piVar8 + 5);
+    uVar2 = *(piVar8 + 6);
+    uVar3 = *(piVar8 + 0x16);
+    if (*(arg_8h + 0x30) != 0) {
+        iVar7 = *(arg_8h + 8);
+        *(iVar7 + 0xc) = *(iVar7 + 0xc) - uVar1;
+        *(iVar7 + 0x10) = *(iVar7 + 0x10) - uVar3;
+        *(iVar7 + 0x14) = *(iVar7 + 0x14) - uVar2;
+        iVar7 = *(arg_8h + 0x30);
+        *(iVar7 + 0x16) = *(iVar7 + 0x16) - uVar3;
+        *(iVar7 + 0x18) = *(iVar7 + 0x18) - uVar2;
+        *(iVar7 + 0x14) = *(iVar7 + 0x14) - uVar1;
+    }
+    *(iVar4 + 0x1c) = *(iVar4 + 0x1c) + -1;
+    *(arg_8h + 8) = 0;
+    uVar1 = *(piVar8 + 0x22);
+    iVar4 = piVar8[2 - *(piVar8 + 0x1a)];
+    iVar7 = *(*(iVar4 + 0xb4) + -4 + *(iVar4 + 0xb8) * 4);
+    *(*(iVar4 + 0xb4) + uVar1 * 4) = iVar7;
+    *(iVar4 + 0xb8) = *(iVar4 + 0xb8) + -1;
+    *(*(iVar7 + 0x30) + 0x22) = uVar1;
+    iVar4 = piVar8[*(piVar8 + 0x1a) + 1];
+    iVar7 = piVar8[7];
+    arg_8h = 0;
+    if (iVar7 != 0) {
+        arg_8h = -*(piVar8 + 8);
+        iVar9 = *(piVar8 + 8) + iVar7;
+        func_0x00cb1270(iVar7,iVar9,(*(iVar4 + 0xc4) - iVar9) + *(iVar4 + 0xc0));
+        *(iVar4 + 0xc4) = *(iVar4 + 0xc4) - *(piVar8 + 8);
+        piVar8[7] = 0;
+    }
+    *(iVar6 + 0x30) = 0;
+    uVar1 = *(iVar4 + 0xb0);
+    iVar7 = *(iVar4 + 0xac);
+    for (; piVar8 < uVar1 * 0x30 + -0x30 + iVar7; piVar8 = piVar8 + 0xc) {
+        piVar10 = piVar8 + 0xc;
+        piVar11 = piVar8;
+        for (iVar9 = 0xc; iVar9 != 0; iVar9 = iVar9 + -1) {
+            *piVar11 = *piVar10;
+            piVar10 = piVar10 + 1;
+            piVar11 = piVar11 + 1;
+        }
+        *(*piVar8 + 0x30) = piVar8;
+        if (piVar8[7] == 0) {
+            iVar9 = 0;
+        }
+        else {
+            iVar9 = piVar8[7] + arg_8h;
+        }
+        piVar8[7] = iVar9;
+    }
+    *(iVar4 + 0xb0) = *(iVar4 + 0xb0) + -1;
+    iVar4 = *0x12681d4;
+    pcVar5 = _sym.imp.KERNEL32.dll_TlsGetValue;
+    if (*(iVar6 + 4) != 0) {
+        if (*(iVar6 + 6) == 1) {
+            *(iVar6 + 6) = 0;
+            (***iVar6)(1);
+            return;
+        }
+        if ((*(*0x12681d4 + 8) == 1) &&
+           (iVar7 = (*_sym.imp.KERNEL32.dll_TlsGetValue)(*0x12681d8,unaff_ESI,unaff_EBX,unaff_EBP,unaff_EDI),
+           iVar7 != 0x23df4554)) {
+            iVar7 = (*pcVar5)(*0x12681d8);
+            pcVar5 = _sym.imp.KERNEL32.dll_TlsSetValue;
+            if (iVar7 == 0x23df4554) {
+                *(iVar4 + 0xc) = *(iVar4 + 0xc) + 1;
+            }
+            else {
+                (*_sym.imp.KERNEL32.dll_EnterCriticalSection)(iVar4 + 0x18);
+                *(iVar4 + 0xc) = 1;
+                (*pcVar5)(*0x12681d8,0x23df4554);
+            }
+            *(iVar6 + 6) = *(iVar6 + 6) + -1;
+            *(iVar4 + 0xc) = *(iVar4 + 0xc) + -1;
+            if (*(iVar4 + 0xc) < 1) {
+                (*pcVar5)(*0x12681d8,0);
+                (*_sym.imp.KERNEL32.dll_LeaveCriticalSection)(iVar4 + 0x18);
+                return;
+            }
+        }
+        else {
+            *(iVar6 + 6) = *(iVar6 + 6) + -1;
+        }
+    }
+    return;
+}

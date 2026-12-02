@@ -55,9 +55,13 @@ struct PixelInput { float2 uv : TEXCOORD0; };
 
 #if !OMV_FUSED_DIRECTIONAL
 float LinearDepth(float rawDepth) {
+#if OMV_POINT_ONLY
+    return DepthLinearizeData.x / max(rawDepth * DepthLinearizeData.y + DepthLinearizeData.z, 0.001f);
+#else
     if (ShadowControl.x > 0.5f)
         return DepthLinearizeData.x / max(rawDepth * DepthLinearizeData.y + DepthLinearizeData.z, 0.001f);
     return DepthLinearizeData.x / max(DepthLinearizeData.w - rawDepth * DepthLinearizeData.y, 0.001f);
+#endif
 }
 
 bool HasGeometryDepth(float rawDepth) {
@@ -126,6 +130,34 @@ PointEnergy ExactPointValues(float2 uv, float receiverDepth) {
     return result;
 }
 
+// Resolve a one-pixel inner coverage band from the final, accumulated light
+// field. A lit receiver stays lit. Rejected depth keys and empty light buffers
+// contribute zero weight; colored lights retain the center's per-channel total.
+PointEnergy FilterPointSilhouette(float2 uv, float depth) {
+    PointEnergy center;
+    center.deficit = 0.0f;
+    center.total = 0.0f;
+    float3 deficit = 0.0f;
+    float3 total = 0.0f;
+    float2 offset = 0.0f;
+    float2 axis = float2(1.0f, 0.0f);
+    [loop] for (int tap = 0; tap < 5; ++tap) {
+        PointEnergy sample = ExactPointValues(uv + offset * ScreenData.zw, depth);
+        if (tap == 0) {
+            center = sample;
+            if (!any(center.deficit > 0.0f)) return center;
+            deficit = 3.0f * center.deficit;
+            total = 3.0f * center.total;
+        }
+        deficit += sample.deficit;
+        total += sample.total;
+        offset = axis;
+        axis = float2(-axis.y, axis.x);
+    }
+    center.deficit = min(center.deficit, center.total * (deficit / max(total, 0.00001f)));
+    return center;
+}
+
 float4 Main(PixelInput input) : COLOR0 {
     float4 source = tex2Dlod(SourceColor, float4(input.uv, 0.0f, 0.0f));
 #if OMV_FUSED_DIRECTIONAL
@@ -154,17 +186,15 @@ float4 Main(PixelInput input) : COLOR0 {
     }
 
 #if OMV_POINT_LIGHTS
-    PointEnergy pointEnergy = ExactPointValues(input.uv, viewDepth);
+    PointEnergy pointEnergy = FilterPointSilhouette(receiverUv, viewDepth);
     float3 pointDeficit = max(pointEnergy.deficit, 0.0f);
     float3 pointTotal = max(pointEnergy.total, 0.0f);
 #if OMV_POINT_ONLY
     // An accepted zero deficit is the exact identity, including source alpha
     // and HDR color. Avoid a second receiver normal and gamma round trip.
     if (!any(pointDeficit > 0.0f)) return source;
-#endif
-    float3 linearSource = pow(max(source.rgb, 0.0f), 2.2f);
-    float emitter = smoothstep(1.0f, 1.15f, max(linearSource.r, max(linearSource.g, linearSource.b)));
-#if OMV_POINT_ONLY
+    float peak = max(0.0f, max(source.r, max(source.g, source.b)));
+    float emitter = smoothstep(1.0f, 1.15f, pow(peak, 2.2f));
     // Total and deficit share one analytic attenuation scale. Only their
     // cube-proven occluded fraction is portable to Fallout's already-lit
     // framebuffer; subtracting the absolute estimate dims every selected
@@ -186,16 +216,18 @@ float4 Main(PixelInput input) : COLOR0 {
     // black; HDR emitter preservation below remains the independent safeguard
     // for source energy this post-process does not own.
     float3 attenuation = saturate(1.0f - saturate(PointControl.y) * occludedFraction);
-    float3 shadowed = linearSource * attenuation;
+    return float4(max(source.rgb, 0.0f) * pow(lerp(attenuation, 1.0f, emitter), 1.0f / 2.2f), source.a);
 #else
+    float3 linearSource = pow(max(source.rgb, 0.0f), 2.2f);
+    float emitter = smoothstep(1.0f, 1.15f, max(linearSource.r, max(linearSource.g, linearSource.b)));
     float3 ownedLocal = min(pointTotal, linearSource);
     pointDeficit = min(pointDeficit, ownedLocal) * saturate(PointControl.y);
     float3 shadowed = max(
         linearSource * directional + ownedLocal * (1.0f - directional) - pointDeficit,
         linearSource * directional);
-#endif
     float3 finalLinear = lerp(shadowed, linearSource, emitter);
     return float4(pow(max(finalLinear, 0.0f), 1.0f / 2.2f), source.a);
+#endif
 #else
     float maximumSource = max(source.r, max(source.g, source.b));
     float emitter = smoothstep(1.0f, 1.15f, pow(max(maximumSource, 0.0f), 2.2f));

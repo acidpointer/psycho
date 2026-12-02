@@ -6,7 +6,8 @@
 //! Stable free-list head/backlinks identify individual free cells, but SBM has
 //! no allocation bitmap. A remaining cell on a non-empty vanilla page is
 //! therefore only structurally plausible; the engine guard must also validate
-//! the object's fields before accepting it. No OS readability probe is used.
+//! the object's fields before accepting it. Native Default/File allocations
+//! use a physical block-chain snapshot under their own heap lock.
 
 use std::mem::size_of;
 use std::ptr;
@@ -16,6 +17,8 @@ use libc::c_void;
 use libpsycho::ffi::fnptr::FnPtr;
 
 use super::{AllocatorMode, current_mode, gheap, heap_validate};
+
+mod native_large_state;
 
 const VANILLA_POOL_BY_HIGH_BYTE: usize = 0x011F_63B8;
 const VANILLA_POOL_BASE_OFFSET: usize = 0x04;
@@ -221,6 +224,7 @@ pub(crate) enum AllocationTier {
     GheapBlock,
     GheapVirtual,
     VanillaPool,
+    VanillaLarge,
     WindowsHeap,
 }
 
@@ -241,7 +245,7 @@ pub(crate) enum InvalidAllocationReason {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AllocationState {
-    /// Exact live allocation start proven by authoritative side metadata.
+    /// Exact live allocation start proven by authoritative allocator metadata.
     Live {
         tier: AllocationTier,
         usable_size: usize,
@@ -260,9 +264,82 @@ pub(crate) enum AllocationState {
     Unowned,
 }
 
+/// Exact ownership state for cold engine-lifetime guards.
+///
+/// Unlike `msize`, this rejects interior, free, unissued, and uncommitted
+/// pointers. It must not be added to allocator hot paths: pool and owned block
+/// queries acquire allocator locks to read the authoritative side metadata.
+fn gheap_allocation_state(ptr: *const c_void) -> AllocationState {
+    if ptr.is_null() {
+        return AllocationState::Unowned;
+    }
+
+    if let Some(info) = gheap::pool::ptr_info(ptr) {
+        return classify_pool_info(info);
+    }
+
+    if let Some(size) = gheap::block::live_size_if_owned(ptr) {
+        return match size {
+            Some(usable_size) => AllocationState::Live {
+                tier: AllocationTier::GheapBlock,
+                usable_size,
+            },
+            None => AllocationState::InvalidOwned {
+                tier: AllocationTier::GheapBlock,
+                reason: InvalidAllocationReason::OwnedUnknown,
+            },
+        };
+    }
+
+    if let Some(size) = gheap::va_alloc::live_size_if_owned(ptr) {
+        return match size {
+            Some(usable_size) => AllocationState::Live {
+                tier: AllocationTier::GheapVirtual,
+                usable_size,
+            },
+            None => AllocationState::InvalidOwned {
+                tier: AllocationTier::GheapVirtual,
+                reason: InvalidAllocationReason::OwnedUnknown,
+            },
+        };
+    }
+
+    AllocationState::Unowned
+}
+
+fn classify_pool_info(info: gheap::pool::PoolPtrInfo) -> AllocationState {
+    if info.committed && info.issued && info.offset == 0 && !info.is_free {
+        return AllocationState::Live {
+            tier: AllocationTier::GheapPool,
+            usable_size: info.item_size as usize,
+        };
+    }
+    let reason = if !info.committed {
+        InvalidAllocationReason::Uncommitted
+    } else if !info.issued {
+        InvalidAllocationReason::Unissued
+    } else if info.offset != 0 {
+        InvalidAllocationReason::Interior {
+            allocation_start: info.cell_start,
+            offset: info.offset,
+            usable_size: info.item_size as usize,
+        }
+    } else if info.is_free {
+        InvalidAllocationReason::Free {
+            usable_size: info.item_size as usize,
+        }
+    } else {
+        InvalidAllocationReason::OwnedUnknown
+    };
+    AllocationState::InvalidOwned {
+        tier: AllocationTier::GheapPool,
+        reason,
+    }
+}
+
 pub(crate) fn allocation_state(ptr: *const c_void) -> AllocationState {
     match current_mode() {
-        Some(AllocatorMode::GheapAndScrapHeap) => gheap::allocator::allocation_state(ptr),
+        Some(AllocatorMode::GheapAndScrapHeap) => gheap_allocation_state(ptr),
         Some(AllocatorMode::ScrapHeap | AllocatorMode::Disabled) => vanilla_allocation_state(ptr),
         None => AllocationState::Unowned,
     }
@@ -283,7 +360,7 @@ pub(crate) fn read_allocation_words(
 ) -> Result<(), AllocationState> {
     match current_mode() {
         Some(AllocatorMode::GheapAndScrapHeap) => {
-            let state = gheap::allocator::allocation_state(ptr as *const c_void);
+            let state = gheap_allocation_state(ptr as *const c_void);
             let AllocationState::Live { usable_size, .. } = state else {
                 return Err(state);
             };
@@ -303,7 +380,7 @@ pub(crate) fn read_allocation_words(
 /// Run a cold mutation while the allocation proof that admitted `ptr` remains
 /// valid.
 ///
-/// Vanilla SBM keeps its native pool lock for the complete callback so a page
+/// Vanilla SBM and Default/File heaps keep their owner lock for the complete callback so a page
 /// cannot be purged or its free-list state changed between validation and the
 /// mutation. Exact gheap and Windows-heap allocations rely on the caller's
 /// native lifetime ownership after metadata validation.
@@ -320,7 +397,7 @@ pub(crate) unsafe fn with_allocation_mut<R>(
 ) -> Result<R, AllocationState> {
     match current_mode() {
         Some(AllocatorMode::GheapAndScrapHeap) => {
-            let state = gheap::allocator::allocation_state(ptr.cast_const());
+            let state = gheap_allocation_state(ptr.cast_const());
             let AllocationState::Live { usable_size, .. } = state else {
                 return Err(state);
             };
@@ -337,7 +414,7 @@ pub(crate) unsafe fn with_allocation_mut<R>(
 }
 
 /// Validate and mutate a vanilla GameHeap allocation under its owning lock
-/// when the pointer belongs to an SBM pool.
+/// when the pointer belongs to an SBM pool or native Default/File heap.
 ///
 /// # Safety
 ///
@@ -358,6 +435,17 @@ unsafe fn with_vanilla_allocation_mut<R>(
             return Err(state);
         }
         // `candidate` owns the native pool snapshot until the callback returns.
+        return Ok(operation(ptr.cast(), usable_size, state));
+    }
+
+    if let Some(snapshot) = native_large_state::acquire(ptr as usize) {
+        let state = snapshot.state;
+        let AllocationState::Live { usable_size, .. } = state else {
+            return Err(state);
+        };
+        if usable_size < minimum_size {
+            return Err(state);
+        }
         return Ok(operation(ptr.cast(), usable_size, state));
     }
 
@@ -384,6 +472,10 @@ fn vanilla_allocation_state(ptr: *const c_void) -> AllocationState {
         return state;
     }
 
+    if let Some(snapshot) = native_large_state::acquire(ptr as usize) {
+        return snapshot.state;
+    }
+
     let usable_size = unsafe { heap_validate::heap_validated_size(ptr) };
     if usable_size != usize::MAX {
         return AllocationState::Live {
@@ -408,6 +500,18 @@ fn vanilla_allocation_words(
 ) -> Result<(), AllocationState> {
     if let Some(candidate) = VanillaPoolCandidate::acquire(ptr) {
         return candidate.read_words(minimum_size, offsets, output);
+    }
+
+    if let Some(snapshot) = native_large_state::acquire(ptr) {
+        let state = snapshot.state;
+        let AllocationState::Live { usable_size, .. } = state else {
+            return Err(state);
+        };
+        if !valid_read_ranges(usable_size, minimum_size, offsets, output.len()) {
+            return Err(state);
+        }
+        unsafe { read_owned_words(ptr, offsets, output) };
+        return Ok(());
     }
 
     let usable_size = unsafe { heap_validate::heap_validated_size(ptr as *const c_void) };
@@ -572,6 +676,42 @@ unsafe fn read_owned_u32(address: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_classifier_distinguishes_exact_live_interior_and_free_cells() {
+        use gheap::{pool, vanilla_large_heap};
+
+        vanilla_large_heap::disable_default_tail_for_tests();
+        assert!(pool::init());
+        let ptr = pool::alloc(8);
+        assert!(!ptr.is_null());
+        assert_eq!(
+            gheap_allocation_state(ptr),
+            AllocationState::Live {
+                tier: AllocationTier::GheapPool,
+                usable_size: 8,
+            }
+        );
+        assert_eq!(
+            gheap_allocation_state(ptr.wrapping_byte_add(5)),
+            AllocationState::InvalidOwned {
+                tier: AllocationTier::GheapPool,
+                reason: InvalidAllocationReason::Interior {
+                    allocation_start: ptr as usize,
+                    offset: 5,
+                    usable_size: 8,
+                },
+            }
+        );
+        assert!(pool::free(ptr));
+        assert_eq!(
+            gheap_allocation_state(ptr),
+            AllocationState::InvalidOwned {
+                tier: AllocationTier::GheapPool,
+                reason: InvalidAllocationReason::Free { usable_size: 8 },
+            }
+        );
+    }
 
     #[test]
     fn vanilla_pool_geometry_accepts_exact_cells_on_nonempty_pages() {

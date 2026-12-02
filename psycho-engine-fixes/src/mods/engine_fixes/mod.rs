@@ -153,19 +153,15 @@ pub(crate) fn dashboard_counters() -> DashboardCounters {
     }
 }
 
-pub(crate) fn display_diagnostic_snapshot() -> display::DiagnosticSnapshot {
-    display::diagnostic_snapshot()
+struct IoHangSnapshot {
+    tree_started: u64,
+    tree_completed: u64,
+    transaction_waiters: u32,
+    active_scope: &'static str,
+    active_thread: u32,
 }
 
-pub(crate) struct IoHangSnapshot {
-    pub(crate) tree_started: u64,
-    pub(crate) tree_completed: u64,
-    pub(crate) transaction_waiters: u32,
-    pub(crate) active_scope: &'static str,
-    pub(crate) active_thread: u32,
-}
-
-pub(crate) fn io_hang_snapshot() -> IoHangSnapshot {
+fn io_hang_snapshot() -> IoHangSnapshot {
     IoHangSnapshot {
         tree_started: 0,
         tree_completed: 0,
@@ -173,6 +169,60 @@ pub(crate) fn io_hang_snapshot() -> IoHangSnapshot {
         active_scope: "not-instrumented",
         active_thread: 0,
     }
+}
+
+/// Collect engine-owned diagnostics for the allocator watchdog.
+pub(crate) fn log_allocator_hang(now: u32, main_age: u32) {
+    let display = display::diagnostic_snapshot();
+    let io = io_hang_snapshot();
+    let display_age = if display.last_transition_ms != 0 {
+        now.wrapping_sub(display.last_transition_ms)
+    } else {
+        0
+    };
+
+    super::heap_replacer::gheap::hang::log_stale_snapshot(
+        main_age,
+        format_args!(
+            "display=create:{}/{}/{}/{}/{} borderless:{} setpos:{} sites:{}/{}/{}/{}/{}/{} windowed:{}/{} reset:{}/{} catchup:{}/{}/{} loss:{} regain:{} lifecycle:{} mismatches:{} failures:{} last_age:{}ms last_ok:{} last_error:{}",
+            display.create_window_installed,
+            display.bootstrap_create_state.name(),
+            display.bootstrap_create_observations,
+            display.bootstrap_create_corrections,
+            display.bootstrap_windowed_corrections,
+            display.borderless_windowed_enabled,
+            display.installed,
+            display.site_states[0].name(),
+            display.site_states[1].name(),
+            display.site_states[2].name(),
+            display.site_states[3].name(),
+            display.site_states[4].name(),
+            display.site_states[5].name(),
+            display.windowed_parent_observations,
+            display.windowed_parent_corrections,
+            display.device_reset_observations,
+            display.device_reset_corrections,
+            display.catch_up_attempts,
+            display.catch_up_successes,
+            display.catch_up_failures,
+            display.loss_suppressions,
+            display.regain_normalizations,
+            display.lifecycle_normalizations,
+            display.contract_mismatches,
+            display.predecessor_failures,
+            display_age,
+            display.last_result,
+            display.last_error,
+        ),
+        format_args!(
+            "tree={}/{} speedtree_waiters={} speedtree_scope={} speedtree_tid={}",
+            io.tree_started,
+            io.tree_completed,
+            io.transaction_waiters,
+            io.active_scope,
+            io.active_thread,
+        ),
+    );
 }
 
 /// Install allocator-independent engine fixes and their dependent IO/LOD safety.

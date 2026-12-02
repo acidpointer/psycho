@@ -13,7 +13,7 @@
 //! the stepper is walking.
 //!
 //! The watchdog never performs engine cleanup or allocator mutation. A
-//! detailed sample that proves high process VAS pressure publishes an atomic
+//! detailed sample that proves pressure or excess empty retention publishes an atomic
 //! request; the existing Phase 10 main-thread boundary may then release only
 //! fully empty allocator-owned VirtualAlloc blocks.
 
@@ -24,6 +24,7 @@ use std::thread::{self, JoinHandle};
 use libmimalloc::process_info::MiMallocProcessInfo;
 
 use super::engine::globals;
+use super::hang::HangReporter;
 use super::pressure::PressureRelief;
 
 // ---------------------------------------------------------------------------
@@ -172,13 +173,13 @@ pub struct Watchdog {
 impl Watchdog {
     /// Spawn the watchdog thread. Returns a handle that stops the
     /// thread on drop.
-    pub fn start() -> Self {
+    pub(crate) fn start(report_hang: HangReporter) -> Self {
         let run = Arc::new(AtomicBool::new(true));
         let run_clone = run.clone();
 
         let handle = match thread::Builder::new()
             .name("gheap-watchdog".into())
-            .spawn(move || watchdog_loop(run_clone))
+            .spawn(move || watchdog_loop(run_clone, report_hang))
         {
             Ok(handle) => Some(handle),
             Err(err) => {
@@ -250,7 +251,7 @@ impl Drop for Watchdog {
     }
 }
 
-fn watchdog_loop(run: Arc<AtomicBool>) {
+fn watchdog_loop(run: Arc<AtomicBool>, report_hang: HangReporter) {
     let mut poll_count: u32 = 0;
     let mut prev_rate: i32 = 0;
 
@@ -284,20 +285,20 @@ fn watchdog_loop(run: Arc<AtomicBool>) {
             GROWTH_RATE.store(prev_rate, Ordering::Relaxed);
 
             // --- Diagnostic logging ---
-            log_diagnostics(poll_count, &info);
+            log_diagnostics(poll_count, &info, report_hang);
         }
     }
 }
 
-fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo) {
+fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: HangReporter) {
     if !poll_count.is_multiple_of(DETAIL_INTERVAL) {
         return;
     }
 
-    super::hang::log_if_main_stale();
+    super::hang::log_if_main_stale(report_hang);
 
     let vas = super::vas::sample();
-    let free_state = log_pressure(
+    log_pressure(
         info.get_current_commit(),
         vas.map(|summary| summary.total_free),
     );
@@ -322,6 +323,17 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo) {
     let pool_overflow_metadata_mb = super::pool::overflow_metadata_reserved_bytes() / 1024 / 1024;
     let blocks = super::block::try_snapshot();
     let block_sample = if blocks.is_some() { "fresh" } else { "miss" };
+    if let Some(vas) = vas
+        && let Some(pressure) = PressureRelief::instance()
+    {
+        pressure.observe_vas(
+            vas.total_free,
+            vas.largest_free,
+            blocks
+                .as_ref()
+                .map(|blocks| blocks.reclaimable_reserved_bytes),
+        );
+    }
     let blocks = blocks.unwrap_or_default();
     let va_live = super::va_alloc::live_bytes() / 1024 / 1024;
     let va_peak = super::va_alloc::peak_live_bytes() / 1024 / 1024;
@@ -332,9 +344,9 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo) {
         pool_metadata_mb,
         pool_metadata_reserved_mb,
         pool_reserved_mb,
+        pool_live,
         pool_overflow_user_mb,
         pool_overflow_metadata_mb,
-        pool_live,
         blocks.slots,
         blocks.virtual_alloc_slots,
         blocks.default_tail_slots,
@@ -400,22 +412,25 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo) {
             vas.regions,
             vas.holes,
         );
-        let hole_state = log_largest_hole_pressure(vas);
-        if (free_state == Some(PressureState::High) || hole_state == PressureState::High)
-            && let Some(pressure) = PressureRelief::instance()
-        {
-            pressure.publish_vas_pressure(vas.total_free, vas.largest_free);
-        }
+        log_largest_hole_pressure(vas);
 
         if poll_count.is_multiple_of(INFO_SUMMARY_INTERVAL) {
+            let block_summary = if block_sample == "fresh" {
+                format!(
+                    "{} blocks, {}MB reclaimable",
+                    blocks.slots,
+                    blocks.reclaimable_reserved_bytes / super::vas::MB,
+                )
+            } else {
+                "block statistics unavailable".into()
+            };
             log::info!(
-                "[MEM] Commit {}MB (peak {}MB), pool {}/{}MB, {} blocks, {}MB reclaimable, {}MB virtual memory live, largest free {}MB, total free {}MB, growth {}/s",
+                "[MEM] Commit {} (peak {}), pool {}/{}MB, {}, {}MB virtual memory live, largest free {}MB, total free {}MB, growth {}/s",
                 info.virtual_memory_usage_human(),
                 libpsycho::common::helpers::format_bytes(info.get_peak_commit()),
                 pool_mb,
                 pool_reserved_mb,
-                blocks.slots,
-                blocks.reclaimable_reserved_bytes / super::vas::MB,
+                block_summary,
                 va_live,
                 vas.largest_free / super::vas::MB,
                 vas.total_free / super::vas::MB,
@@ -551,9 +566,9 @@ fn log_largest_hole_pressure(vas: super::vas::Summary) -> PressureState {
 }
 
 fn classify_free_vas(free_vas: usize) -> PressureState {
-    if free_vas <= super::allocator::VAS_EMERGENCY_REMAINING {
+    if free_vas <= super::vas::VAS_EMERGENCY_REMAINING {
         PressureState::High
-    } else if free_vas <= super::allocator::VAS_CRITICAL_REMAINING {
+    } else if free_vas <= super::vas::VAS_CRITICAL_REMAINING {
         PressureState::Watch
     } else {
         PressureState::Normal
@@ -628,11 +643,11 @@ mod tests {
     #[test]
     fn only_established_high_vas_states_request_emergency_relief() {
         assert!(matches!(
-            classify_free_vas(super::super::allocator::VAS_EMERGENCY_REMAINING + 1),
+            classify_free_vas(super::super::vas::VAS_EMERGENCY_REMAINING + 1),
             PressureState::Watch
         ));
         assert!(matches!(
-            classify_free_vas(super::super::allocator::VAS_EMERGENCY_REMAINING),
+            classify_free_vas(super::super::vas::VAS_EMERGENCY_REMAINING),
             PressureState::High
         ));
         assert!(matches!(

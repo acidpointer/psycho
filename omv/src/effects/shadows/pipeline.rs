@@ -52,16 +52,16 @@ use super::{
     contract::{
         CASCADE_COUNT, CascadeDirty, CascadeScheduler, CascadeSplit, ClipmapRect, ClipmapScroll,
         DirectionalRootSetSignature, LightScissorRect, MAX_CLIPMAP_STRIP_WIDTH,
-        NVR_CASCADE_RESOLUTION, POINT_CONSUMER_BATCH_SIZE, POINT_LIGHT_CAPACITY,
+        NVR_CASCADE_RESOLUTION, POINT_CONSUMER_BATCH_SIZE, POINT_LIGHT_CAPACITY, PointConsumerPlan,
         PointFaceOperation, PointMapCache, PointMapPlan, PointMapSignature, PointStaticFaceCache,
         SceneKind, ShadowConsumerWorkPlan, ShadowMapUpdate, ShadowPublicationIdentity,
         SunCompetition, cascade_minimum_caster_radius, clipmap_texel_delta,
         consumer_has_shadow_work, directional_caster_work, directional_root_set_dirty,
-        effective_contact_distance, evsm4_moments, local_light_clear_coverage,
-        nvr_contact_sample_offsets, point_caster_inventory_is_complete, point_consumer_plan,
-        point_light_scissor, point_shadow_presentation_weight, point_shadow_transition,
-        practical_cascade_splits, publication_epoch_is_usable, publication_identity_is_usable,
-        retained_cascade_refresh, sphere_intersects_cube_face,
+        effective_contact_distance, evsm4_moments, nvr_contact_sample_offsets,
+        point_caster_inventory_is_complete, point_consumer_plan, point_light_scissor,
+        point_shadow_presentation_weight, point_shadow_transition, practical_cascade_splits,
+        publication_epoch_is_usable, publication_identity_is_usable, retained_cascade_refresh,
+        sphere_intersects_cube_face, sphere_intersects_point_light,
     },
     math::{
         CascadeProjection, ShadowCamera, cascade_projection, directional_generation_sun,
@@ -2111,7 +2111,8 @@ fn point_actor_region(
 /// full render would have produced.
 fn point_bounds_region(
     bounds: &[[f32; 4]],
-    point: &native::PointLight,
+    light_position: [f32; 3],
+    light_radius: f32,
     matrix: [[f32; 4]; 4],
     origin: [f32; 3],
     face: usize,
@@ -2119,10 +2120,20 @@ fn point_bounds_region(
 ) -> PointActorRegion {
     let mut region = PointActorRegion::Empty;
     for bound in bounds {
+        // Use the caster inventory's finite influence sphere for both old and
+        // new bounds. A distant change cannot alter radial depth on this light.
+        if !sphere_intersects_point_light(
+            [bound[0], bound[1], bound[2]],
+            bound[3],
+            light_position,
+            light_radius,
+        ) {
+            continue;
+        }
         let center_from_light = [
-            bound[0] - point.position[0],
-            bound[1] - point.position[1],
-            bound[2] - point.position[2],
+            bound[0] - light_position[0],
+            bound[1] - light_position[1],
+            bound[2] - light_position[2],
         ];
         if !sphere_intersects_cube_face(center_from_light, bound[3], face) {
             continue;
@@ -2298,6 +2309,54 @@ impl PointResources {
             .and_then(|base| base.checked_add(face))
             .ok_or_else(direct3d_failure)?;
         self.point_surfaces.get(index).ok_or_else(direct3d_failure)
+    }
+
+    /// Clear the changed region in the face that owns current scenery depth.
+    /// The caller submits identical static casters under the resulting scissor.
+    fn begin_static_refresh(
+        &self,
+        device: &Device9Ref<'_>,
+        light: usize,
+        face: usize,
+        region: PointActorRegion,
+        sampled: bool,
+    ) -> Direct3DResult<()> {
+        crate::render_state::clear_sampler(device, 1)?;
+        let target = if sampled {
+            self.point_surface(light, face)?
+        } else {
+            self.static_surface(light, face)?
+        };
+        device.set_render_target(0, target)?;
+        device.set_depth_stencil_surface(Some(&self.point_depth))?;
+        set_viewport(device, 0, 0, self.resolution, self.resolution)?;
+        let flags = (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) as u32;
+        if let PointActorRegion::Rect(rect) = region {
+            let rect = d3d_rect(rect);
+            device.clear_attachment_rect(&rect, flags, 0xFFFF_FFFF, 1.0, 0)?;
+            device.set_render_state(D3DRS_SCISSORTESTENABLE, 1)?;
+            device.set_scissor_rect(rect.left, rect.top, rect.right, rect.bottom)
+        } else {
+            device.clear_attachments(flags, 0xFFFF_FFFF, 1.0, 0)
+        }
+    }
+
+    /// Snapshot the complete current world depth before the first actor write.
+    /// Later actor movement can expose any part of the face.
+    fn save_static_backing(
+        &self,
+        device: &Device9Ref<'_>,
+        light: usize,
+        face: usize,
+    ) -> Direct3DResult<()> {
+        crate::render_state::clear_sampler(device, 1)?;
+        device.stretch_rect(
+            self.point_surface(light, face)?,
+            None,
+            self.static_surface(light, face)?,
+            None,
+            D3DTEXF_NONE,
+        )
     }
 
     /// Return one cached immutable face without a render-time COM query.
@@ -2723,6 +2782,7 @@ impl ShadowResources {
             }
             self.point_demanded_last[index] = demanded[index];
         }
+        let previous_root_signature = self.root_signature_non_lod;
         let current_static_root_signature = has_points.then(|| {
             let (all, non_lod) =
                 native::point_static_root_set_signature_pair(prepared.roots.as_slice());
@@ -2817,7 +2877,10 @@ impl ShadowResources {
             self.retained_static_roots = current;
             self.static_root_scratch = retained;
             self.changed_static_bounds = changed;
-            self.changed_static_full = full;
+            // A failed transaction can advance the root observation before
+            // the corresponding pixels commit. Its next delta alone cannot
+            // describe everything that must be redrawn on the retained faces.
+            self.changed_static_full = full || previous_root_signature != retained_root_signature;
         }
         let mut spatial_attempted = false;
         let mut spatial_complete = false;
@@ -3928,18 +3991,20 @@ impl ShadowResources {
             // shared by the signature and the render so they stay identical.
             let minimum_radius =
                 super::contract::point_caster_minimum_radius(point.cube_radius, point_resolution);
-            unsafe {
-                self.collect_point_static_casters(
-                    device,
-                    scene,
-                    camera,
-                    point,
-                    casters.roots,
-                    casters.static_spatial,
-                    minimum_radius,
-                )?
-            };
-            if plan.dynamic_draw_faces[index] != 0 {
+            if plan.static_faces[index] | plan.direct_faces[index] != 0 {
+                unsafe {
+                    self.collect_point_static_casters(
+                        device,
+                        scene,
+                        camera,
+                        point,
+                        casters.roots,
+                        casters.static_spatial,
+                        minimum_radius,
+                    )?
+                }
+            }
+            if plan.dynamic_draw_faces[index] & plan.render_faces[index] != 0 {
                 let dynamic_roots = if casters.actor_bounds_complete {
                     casters.actor_roots
                 } else {
@@ -3986,13 +4051,9 @@ impl ShadowResources {
                     .ok_or_else(direct3d_failure)?
                     .actor_regions[index][face];
                 let static_dirty = plan.static_faces[index] & (1 << face) != 0;
-                // A partial static mask proves the face was previously valid
-                // (`dirty_faces` returns all six faces otherwise), so its
-                // backing is complete and a scoped re-render cannot expose a
-                // never-built region. All-six or no static dirtiness takes the
-                // full-face path.
-                let scoped_static = static_dirty
-                    && plan.static_faces[index] != super::contract::ALL_CUBE_FACES
+                // A deferred face may have missed earlier changed bounds.
+                // Only an uninterrupted, current face can use this frame's scissor.
+                let scoped_static = plan.scoped_static_faces[index] & (1 << face) != 0
                     && !self.changed_static_full
                     && !self.changed_static_bounds.is_empty();
                 let static_region = if !static_dirty {
@@ -4000,7 +4061,8 @@ impl ShadowResources {
                 } else if scoped_static {
                     match point_bounds_region(
                         &self.changed_static_bounds,
-                        point,
+                        point.position,
+                        point.cube_radius,
                         views[face].world_to_shadow,
                         camera.world_transform.translation,
                         face,
@@ -4064,7 +4126,8 @@ impl ShadowResources {
                                 };
                             }
                         }
-                        PointFaceOperation::RefreshStatic => {
+                        PointFaceOperation::RefreshStatic
+                        | PointFaceOperation::RefreshSampledStatic => {
                             self.debug_log.refresh_faces =
                                 self.debug_log.refresh_faces.saturating_add(1);
                             self.production_stage =
@@ -4074,54 +4137,16 @@ impl ShadowResources {
                                 1,
                             );
                             self.point_texture_writes_started = true;
-                            // The backup owns only immutable geometry. It
-                            // changes solely with the map signature, never
-                            // with actor animation, so walls and clutter are
-                            // not walked at presentation cadence.
-                            crate::render_state::clear_sampler(device, 1)?;
-                            let point_resources =
-                                self.points.as_ref().ok_or_else(direct3d_failure)?;
-                            let static_surface = point_resources.static_surface(index, face)?;
-                            device.set_render_target(0, static_surface)?;
-                            device.set_depth_stencil_surface(Some(&point_resources.point_depth))?;
-                            set_viewport(device, 0, 0, point_resolution, point_resolution)?;
-                            match static_region {
-                                PointActorRegion::Full | PointActorRegion::Empty => {
-                                    device.clear_attachments(
-                                        D3DCLEAR_TARGET as u32
-                                            | D3DCLEAR_ZBUFFER as u32
-                                            | D3DCLEAR_STENCIL as u32,
-                                        0xFFFF_FFFF,
-                                        1.0,
-                                        0,
-                                    )?;
-                                }
-                                region => {
-                                    // Scoped refresh: clear and re-render only
-                                    // the neighborhood of the changed roots. The
-                                    // full static set is still submitted under
-                                    // the scissor, so the region is exact.
-                                    let rect = region
-                                        .rect(point_resolution)
-                                        .ok_or_else(direct3d_failure)?;
-                                    device.clear_attachment_rect(
-                                        &rect,
-                                        D3DCLEAR_TARGET as u32
-                                            | D3DCLEAR_ZBUFFER as u32
-                                            | D3DCLEAR_STENCIL as u32,
-                                        0xFFFF_FFFF,
-                                        1.0,
-                                        0,
-                                    )?;
-                                    device.set_render_state(D3DRS_SCISSORTESTENABLE, 1)?;
-                                    device.set_scissor_rect(
-                                        rect.left,
-                                        rect.top,
-                                        rect.right,
-                                        rect.bottom,
-                                    )?;
-                                }
-                            }
+                            self.points
+                                .as_ref()
+                                .ok_or_else(direct3d_failure)?
+                                .begin_static_refresh(
+                                    device,
+                                    index,
+                                    face,
+                                    static_region,
+                                    operation == PointFaceOperation::RefreshSampledStatic,
+                                )?;
                             unsafe {
                                 self.submit_point_static_face(
                                     device,
@@ -4132,6 +4157,15 @@ impl ShadowResources {
                                     face,
                                 )?
                             };
+                        }
+                        PointFaceOperation::SaveStaticBacking => {
+                            self.production_stage =
+                                ShadowProductionStage::PointPublish(index as u8, face as u8);
+                            self.point_texture_writes_started = true;
+                            self.points
+                                .as_ref()
+                                .ok_or_else(direct3d_failure)?
+                                .save_static_backing(device, index, face)?;
                         }
                         PointFaceOperation::PublishStatic => {
                             self.debug_log.publish_faces =
@@ -4572,9 +4606,12 @@ impl ShadowResources {
         }
         let splits = publication.cascade_splits();
 
+        let mut point_camera = common;
+        point_camera[1] = point_depth_constants(common[1], common[6][0]);
+        point_camera[2] = point_frustum_constants(common[2]);
         if work.has_point_work() {
             let local_lights = targets.local_lights.as_ref().ok_or_else(direct3d_failure)?;
-            let mut constants = common;
+            let mut constants = point_camera;
             constants[6] = [
                 depth.world_projection.reversed_depth_f32(),
                 0.0,
@@ -4584,14 +4621,13 @@ impl ShadowResources {
                     .ok_or_else(direct3d_failure)?
                     .resolution as f32,
             ];
-            device.set_pixel_shader_constant_f(0, &constants)?;
             device.set_render_target(0, &local_lights.deficit_surface)?;
             device.set_render_target(1, &local_lights.total_surface)?;
             set_viewport(device, 0, 0, local_lights.width, local_lights.height)?;
             let plan = work.points();
             let view = shadow_camera(camera).ok_or_else(direct3d_failure)?;
             let current_coverage = plan.coverage();
-            prepare_local_light_accumulation(device, local_lights, current_coverage)?;
+            prepare_local_light_accumulation(device, local_lights)?;
             // Reconstruct depth and the edge-aware normal inside the same
             // scissored draw that consumes the cubes. The equations are
             // identical to the former geometry pass, but its full-resolution
@@ -4785,19 +4821,14 @@ impl ShadowResources {
         } else {
             settings.exterior_darkness
         };
-        device.set_pixel_shader_constant_f(
-            0,
-            if publication.directional {
-                &common[..6]
-            } else if publication.scene != SceneKind::Interior {
-                // Exterior point-only composition reconstructs the same
-                // receiver normal as point accumulation. Interiors retain the
-                // old two-row upload and execute no hidden sunlight work.
-                &common[..6]
-            } else {
-                &common[..2]
-            },
-        )?;
+        let composite_constants = if publication.directional {
+            &common[..6]
+        } else if publication.scene == SceneKind::Interior {
+            &point_camera[..2]
+        } else {
+            &point_camera[..6]
+        };
+        device.set_pixel_shader_constant_f(0, composite_constants)?;
         if publication.directional {
             for (index, matrix) in matrices.iter().enumerate() {
                 device.set_pixel_shader_constant_f((6 + index * 4) as u32, matrix)?;
@@ -4886,17 +4917,9 @@ impl ShadowResources {
         device.set_render_state(D3DRS_ALPHABLENDENABLE, 0)?;
         device.set_render_state(D3DRS_COLORWRITEENABLE, 0xF)?;
         if let Some(coverage) = point_only_coverage {
-            device.set_scissor_rect(
-                coverage.left as i32,
-                coverage.top as i32,
-                coverage.right as i32,
-                coverage.bottom as i32,
-            )?;
-            device.set_render_state(D3DRS_SCISSORTESTENABLE, 1)?;
-        }
-        draw_quad(device, 0, 0, desc.Width, desc.Height)?;
-        if point_only_coverage.is_some() {
-            device.set_render_state(D3DRS_SCISSORTESTENABLE, 0)?;
+            draw_point_composite(device, work.points(), coverage, desc.Width, desc.Height)?;
+        } else {
+            draw_quad(device, 0, 0, desc.Width, desc.Height)?;
         }
         Ok(())
     }
@@ -5010,28 +5033,20 @@ impl LocalLightConsumerTargets {
     }
 }
 
-/// Clear every pixel which can contain point-light data from either frame.
-///
-/// Both FP16 targets must already occupy MRT slots zero and one. D3D9 `Clear`
-/// applies the target clear to all active render targets, so one identical
-/// rectangle transaction resets deficit and total without state divergence.
-/// The previous and current rectangles are unioned because a light leaving a
-/// screen region is just as important as one entering it: clearing only the
-/// current region leaves a stale rectangular shadow island behind.
+/// Clear both MRTs over the last successful batch footprint. The initial
+/// full clear and scissored writes leave all other texels at zero, including
+/// newly entered coverage. Interrupted draws invalidate both targets.
 fn prepare_local_light_accumulation(
     device: &Device9Ref<'_>,
     targets: &LocalLightConsumerTargets,
-    current_coverage: Option<LightScissorRect>,
 ) -> Direct3DResult<()> {
     if !targets.initialized.get() {
-        // Newly allocated render targets have undefined contents. This is the
-        // only full-surface clear in their lifetime.
+        // Allocation and failed transactions both leave target contents unknown.
         device.clear_attachments(D3DCLEAR_TARGET as u32, 0, 1.0, 0)?;
         targets.initialized.set(true);
         return Ok(());
     }
-    let Some(clear) = local_light_clear_coverage(targets.previous_coverage.get(), current_coverage)
-    else {
+    let Some(clear) = targets.previous_coverage.get() else {
         return Ok(());
     };
     device.clear_attachment_rect(
@@ -5265,6 +5280,21 @@ fn consumer_camera_constants(
     ]
 }
 
+/// Fold the uniform depth direction into the point receiver's affine denominator.
+/// The other shader families keep their own constant layouts.
+fn point_depth_constants([product, span, near, far]: [f32; 4], reversed: f32) -> [f32; 4] {
+    if reversed > 0.5 {
+        [product, span, near, far]
+    } else {
+        [product, -span, far, far]
+    }
+}
+
+/// Convert viewport UV directly to a view ray with a multiply and add.
+fn point_frustum_constants([left, right, bottom, top]: [f32; 4]) -> [f32; 4] {
+    [right - left, bottom - top, left, top]
+}
+
 /// Rebase a retained map's camera-relative matrix without changing its image.
 pub(super) fn translate_shadow_matrix(
     matrix: [[f32; 4]; 4],
@@ -5379,6 +5409,55 @@ fn draw_quad(
         ScreenVertex::new(right, bottom, 1.0, 1.0),
     ];
     unsafe { crate::render_state::draw_fullscreen_quad(device, &quad) }
+}
+
+/// Draw point-only color from the immutable scene copy. UVs retain the full
+/// target mapping at each rectangle's D3D9 half-pixel boundary. Overlapping
+/// quads overwrite identical results because blending is disabled.
+fn draw_point_composite(
+    device: &Device9Ref<'_>,
+    plan: PointConsumerPlan,
+    bounds: LightScissorRect,
+    width: u32,
+    height: u32,
+) -> Direct3DResult<()> {
+    let inv_width = 1.0 / width as f32;
+    let inv_height = 1.0 / height as f32;
+    let vertex = |x: u32, y: u32| {
+        ScreenVertex::new(
+            x as f32 - 0.5,
+            y as f32 - 0.5,
+            x as f32 * inv_width,
+            y as f32 * inv_height,
+        )
+    };
+    let quad = |r: LightScissorRect| {
+        [
+            vertex(r.left, r.top),
+            vertex(r.right, r.top),
+            vertex(r.left, r.bottom),
+            vertex(r.right, r.bottom),
+        ]
+    };
+    if !plan.sparse_composition(bounds) {
+        // The caller has bound the fullscreen ScreenVertex FVF.
+        return unsafe { crate::render_state::draw_fullscreen_quad(device, &quad(bounds)) };
+    }
+    let mut vertices = [ScreenVertex::default(); 6 * POINT_LIGHT_CAPACITY];
+    let used = &mut vertices[..6 * plan.draw_count()];
+    for (chunk, draw) in used.chunks_exact_mut(6).zip(plan.draws()) {
+        let [tl, tr, bl, br] = quad(draw.scissor);
+        chunk.copy_from_slice(&[tl, tr, bl, bl, tr, br]);
+    }
+    // Each six-vertex group supplies two complete triangles in ScreenVertex layout.
+    unsafe {
+        crate::render_state::draw_fullscreen_vertices(
+            device,
+            used,
+            libpsycho::os::windows::directx9::D3DPT_TRIANGLELIST,
+            (used.len() / 3) as u32,
+        )
+    }
 }
 
 /// Copy exactly the source pixels sampled by this consumer transaction.
@@ -6051,6 +6130,155 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "explicit D3D9 point-face clear and publication GPU benchmark"]
+    fn benchmark_static_point_face_publication() {
+        use libpsycho::os::windows::directx9::GpuTimer9;
+        libpsycho::logger::Logger::new()
+            .with_level(log::LevelFilter::Info)
+            .init()
+            .unwrap();
+        let owner = raster_test_device();
+        let device = owner.as_ref();
+        let resolution = 512;
+        let resources = PointResources::create(&device, 1, resolution).unwrap();
+        for region in [
+            super::PointActorRegion::Full,
+            super::PointActorRegion::Rect(super::ClipmapRect {
+                left: 64,
+                top: 64,
+                right: 128,
+                bottom: 128,
+            }),
+        ] {
+            let rect = region.rect(resolution).unwrap();
+            let mut samples = [Vec::new(), Vec::new()];
+            // Alternate order and discard the first pair. Time the six actual
+            // target clears and optional publication transfers without casters.
+            for round in 0..8 {
+                for sampled in [round % 2 != 0, round % 2 == 0] {
+                    let mut timer = GpuTimer9::new(&device).unwrap();
+                    device.begin_scene().unwrap();
+                    timer.begin().unwrap();
+                    for _ in 0..8 {
+                        for face in 0..6 {
+                            device
+                                .set_render_state(super::D3DRS_SCISSORTESTENABLE, 0)
+                                .unwrap();
+                            resources
+                                .begin_static_refresh(&device, 0, face, region, sampled)
+                                .unwrap();
+                            if !sampled {
+                                super::restore_static_point_region(
+                                    &device,
+                                    resources.static_surface(0, face).unwrap(),
+                                    resources.point_surface(0, face).unwrap(),
+                                    rect,
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                    timer.end().unwrap();
+                    device.end_scene().unwrap();
+                    let start = std::time::Instant::now();
+                    let seconds = loop {
+                        if let Some(elapsed) = timer.poll_seconds(true).unwrap() {
+                            break elapsed;
+                        }
+                        assert!(start.elapsed().as_secs() < 10);
+                        std::thread::yield_now();
+                    };
+                    if round != 0 {
+                        samples[usize::from(sampled)].push(seconds * 1000.0 / 8.0);
+                    }
+                }
+            }
+            let [backed, direct] = samples.map(|mut times| {
+                times.sort_by(f64::total_cmp);
+                times[times.len() / 2]
+            });
+            log::info!(
+                "[SHADOWS] Six static face clears, region width {}: copied {backed:.4} ms, direct {direct:.4} ms",
+                rect.right - rect.left
+            );
+        }
+        libpsycho::logger::Logger::shutdown();
+    }
+
+    #[test]
+    fn static_refresh_scissor_excludes_changes_beyond_the_light_volume() {
+        let matrix = super::point_cube_views([0.0; 3], 512.0).unwrap()[0].world_to_shadow;
+        let footprint = |bounds: &[[f32; 4]]| {
+            super::point_bounds_region(bounds, [0.0; 3], 512.0, matrix, [0.0; 3], 0, 512)
+                .rect(512)
+                .map(|r| (r.left, r.top, r.right, r.bottom))
+        };
+        let local = [128.0, 50.0, 16.0, 8.0];
+        let remote = [2048.0, -1024.0, -1200.0, 128.0];
+        let crossing = [516.0, 0.0, 0.0, 8.0];
+        let local_rect = footprint(&[local]).unwrap();
+        assert_eq!(footprint(&[local, remote]), Some(local_rect));
+        assert!(footprint(&[remote]).is_none());
+        assert!(footprint(&[crossing]).is_some());
+    }
+
+    #[test]
+    fn scoped_static_refresh_preserves_complete_depth_for_first_actor_and_departure() {
+        let owner = raster_test_device();
+        let device = owner.as_ref();
+        let resources = PointResources::create(&device, 1, 8).unwrap();
+        let sampled = resources.point_surface(0, 2).unwrap();
+        let backing = resources.static_surface(0, 2).unwrap();
+        device.set_depth_stencil_surface(None).unwrap();
+        for (target, color) in [(sampled, 0x0040_0000), (backing, 0x00C0_0000)] {
+            device.set_render_target(0, target).unwrap();
+            device
+                .clear_attachments(D3DCLEAR_TARGET as u32, color, 1.0, 0)
+                .unwrap();
+        }
+
+        let region = super::PointActorRegion::Rect(super::ClipmapRect {
+            left: 2,
+            top: 1,
+            right: 5,
+            bottom: 7,
+        });
+        resources
+            .begin_static_refresh(&device, 0, 2, region, true)
+            .unwrap();
+        resources.save_static_backing(&device, 0, 2).unwrap();
+        let expected = read_r32f(&device, sampled);
+        for y in 0..8 {
+            for x in 0..8 {
+                let depth = if (2..5).contains(&x) && (1..7).contains(&y) {
+                    1.0
+                } else {
+                    64.0 / 255.0
+                };
+                assert!((expected[y * 8 + x] - depth).abs() < 0.001);
+            }
+        }
+        assert_eq!(read_r32f(&device, backing), expected);
+
+        let actor = RECT {
+            left: 1,
+            top: 3,
+            right: 7,
+            bottom: 6,
+        };
+        device
+            .set_render_state(super::D3DRS_SCISSORTESTENABLE, 0)
+            .unwrap();
+        device.set_render_target(0, sampled).unwrap();
+        device
+            .clear_attachment_rect(&actor, D3DCLEAR_TARGET as u32, 0, 1.0, 0)
+            .unwrap();
+        assert_ne!(read_r32f(&device, sampled), expected);
+        super::restore_static_point_region(&device, backing, sampled, actor).unwrap();
+        assert_eq!(read_r32f(&device, sampled), expected);
+    }
+
+    #[test]
     fn point_resources_cache_every_face_with_the_matching_cube_owner() {
         let owner = raster_test_device();
         let device = owner.as_ref();
@@ -6178,8 +6406,7 @@ mod tests {
             right: 2,
             bottom: 2,
         };
-        prepare_local_light_accumulation(&device, &targets, Some(previous))
-            .expect("initial full clear");
+        prepare_local_light_accumulation(&device, &targets).expect("initial full clear");
         device
             .clear_attachment_rect(
                 &RECT {
@@ -6196,14 +6423,31 @@ mod tests {
             .expect("first-frame point data");
         targets.previous_coverage.set(Some(previous));
 
+        // Mark a texel in the gap between coverage rectangles. Readback
+        // distinguishes a redundant MRT write from an untouched pixel.
+        device
+            .clear_attachment_rect(
+                &RECT {
+                    left: 3,
+                    top: 0,
+                    right: 4,
+                    bottom: 1,
+                },
+                D3DCLEAR_TARGET as u32,
+                0x0080_0000,
+                1.0,
+                0,
+            )
+            .expect("instrument the clear footprint");
+
         let current = LightScissorRect {
             left: 2,
             top: 1,
             right: 4,
             bottom: 3,
         };
-        prepare_local_light_accumulation(&device, &targets, Some(current))
-            .expect("previous/current union clear");
+        prepare_local_light_accumulation(&device, &targets)
+            .expect("clear last successful coverage");
         device
             .clear_attachment_rect(
                 &RECT {
@@ -6226,6 +6470,8 @@ mod tests {
             for x in 0..4 {
                 let expected = if (2..4).contains(&x) && (1..3).contains(&y) {
                     1.0
+                } else if x == 3 && y == 0 {
+                    128.0 / 255.0
                 } else {
                     0.0
                 };
@@ -6239,14 +6485,7 @@ mod tests {
 
         targets.previous_coverage.set(Some(current));
         targets.invalidate();
-        let recovery = LightScissorRect {
-            left: 0,
-            top: 3,
-            right: 1,
-            bottom: 4,
-        };
-        prepare_local_light_accumulation(&device, &targets, Some(recovery))
-            .expect("post-failure full clear");
+        prepare_local_light_accumulation(&device, &targets).expect("post-failure full clear");
         device
             .clear_attachment_rect(
                 &RECT {
@@ -6330,6 +6569,205 @@ mod tests {
                     "point-only source copy overwrote ({x}, {y}) outside {coverage:?}: {pixels:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn local_shadow_silhouette_has_coverage_between_lit_and_blocked_receivers() {
+        for reversed in [false, true] {
+            verify_local_shadow_edge(reversed);
+        }
+    }
+
+    fn verify_local_shadow_edge(reversed: bool) {
+        use super::super::shaders::{point_accumulation_source, point_only_composite_source};
+        use libpsycho::os::windows::directx9::D3DFMT_A16B16G16R16F;
+        let owner = raster_test_device();
+        let device = owner.as_ref();
+        const SIZE: u32 = 32;
+        let surface_texture = |format| {
+            device
+                .create_render_target_texture(SIZE, SIZE, format)
+                .unwrap()
+        };
+        let depth = surface_texture(D3DFMT_R32F);
+        let source = surface_texture(D3DFMT_A16B16G16R16F);
+        let deficit = surface_texture(D3DFMT_A16B16G16R16F);
+        let total = surface_texture(D3DFMT_A16B16G16R16F);
+        let output = surface_texture(D3DFMT_R32F);
+        let clear = |surface: &Surface9, size, color| {
+            device.set_render_target(0, surface).unwrap();
+            set_viewport(&device, 0, 0, size, size).unwrap();
+            device
+                .clear_attachments(D3DCLEAR_TARGET as u32, color, 1.0, 0)
+                .unwrap();
+        };
+        bind_fullscreen_state(&device).unwrap();
+        let cube = device
+            .create_cube_render_target_texture(256, D3DFMT_R32F)
+            .unwrap();
+        for face in CUBE_FACES {
+            clear(&cube.surface(face, 0).unwrap(), 256, 0xffffffff);
+        }
+        // A hard blocker ends halfway across the occupied negative-Z face.
+        // The shipped receiver reads radial depth, reconstructs its floor
+        // normal, and publishes real FP16 deficit, total and receiver keys.
+        // The last bound face is negative Z. A sloped silhouette crosses
+        // several raster rows. Leave the farther half of each row clear.
+        for y in 0..256 {
+            device
+                .clear_attachment_rect(
+                    &RECT {
+                        left: 0,
+                        top: y,
+                        right: 128 + (y - 128) / 3,
+                        bottom: y + 1,
+                    },
+                    D3DCLEAR_TARGET as u32,
+                    0x000a0000,
+                    1.0,
+                    0,
+                )
+                .unwrap();
+        }
+        clear(&source.surface_level(0).unwrap(), SIZE, 0xff808080);
+        clear(
+            &depth.surface_level(0).unwrap(),
+            SIZE,
+            if reversed { 0x007f0000 } else { 0x00800000 },
+        );
+        device
+            .clear_attachment_rect(
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: 32,
+                    bottom: 4,
+                },
+                D3DCLEAR_TARGET as u32,
+                if reversed { 0 } else { 0xffffffff },
+                1.0,
+                0,
+            )
+            .unwrap();
+        let program = |name, src: Vec<u8>| {
+            device
+                .create_pixel_shader(
+                    &crate::shaders::compile_hlsl_source_target(name, &src, "ps_3_0").unwrap(),
+                )
+                .unwrap()
+        };
+        let receiver = program("point-silhouette-receiver", point_accumulation_source(1));
+        let compose = program("point-silhouette-compose", point_only_composite_source());
+        let size = SIZE as f32;
+        device
+            .set_render_target(0, &deficit.surface_level(0).unwrap())
+            .unwrap();
+        device
+            .set_render_target(1, &total.surface_level(0).unwrap())
+            .unwrap();
+        device.set_texture(0, &depth).unwrap();
+        device.set_cube_texture(1, &cube).unwrap();
+        for sampler in [0, 1] {
+            set_point_clamp_sampler(&device, sampler).unwrap();
+        }
+        device
+            .set_pixel_shader_constant_f(
+                0,
+                &[
+                    [size, size, 1.0 / size, 1.0 / size],
+                    super::point_depth_constants([5000.0, 995.0, 5.0, 1000.0], f32::from(reversed)),
+                    super::point_frustum_constants([-0.2, 0.2, -0.2, 0.2]),
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.018, 256.0],
+                    [0.0, 0.0, 0.0, 100.0],
+                ],
+            )
+            .unwrap();
+        device
+            .set_pixel_shader_constant_f(19, &[[1.0, 1.0, 1.0, 0.0]])
+            .unwrap();
+        device
+            .set_pixel_shader_constant_f(31, &[[100.0, 1.0, 0.0, 0.0]])
+            .unwrap();
+        device.set_pixel_shader(&receiver).unwrap();
+        device.begin_scene().unwrap();
+        super::draw_quad(&device, 0, 0, SIZE, SIZE).unwrap();
+        device.clear_render_target(1).unwrap();
+        device
+            .set_render_target(0, &output.surface_level(0).unwrap())
+            .unwrap();
+        for (sampler, texture) in [(0, &source), (1, &depth), (3, &deficit), (6, &total)] {
+            device.set_texture(sampler, texture).unwrap();
+            set_point_clamp_sampler(&device, sampler).unwrap();
+        }
+        device.set_pixel_shader_constant_f(23, &[[0.0; 4]]).unwrap();
+        device
+            .set_pixel_shader_constant_f(26, &[[1.0 / 65536.0, 0.0, 0.0, 0.0]])
+            .unwrap();
+        device
+            .set_pixel_shader_constant_f(31, &[[0.0; 4], [1.0, 1.0, 0.0, 0.0]])
+            .unwrap();
+        device.set_pixel_shader(&compose).unwrap();
+        super::draw_quad(&device, 0, 0, SIZE, SIZE).unwrap();
+        device.end_scene().unwrap();
+        let image = read_r32f(&device, &output.surface_level(0).unwrap());
+        let lit = 128.0 / 255.0;
+        assert!(
+            image[..3 * 32].iter().all(|v| (v - lit).abs() < 0.002),
+            "sky acquired shadow"
+        );
+        for row in image.chunks_exact(32).skip(10).take(12) {
+            assert!(
+                row.iter().filter(|&&v| v < 0.002).count() >= 9,
+                "lost blocker: {row:?}"
+            );
+            assert!(
+                row.iter().filter(|&&v| (v - lit).abs() < 0.002).count() >= 9,
+                "lost lit floor: {row:?}"
+            );
+            assert!(
+                row.iter().any(|&v| v > 0.02 && v < lit - 0.02),
+                "binary floor silhouette: {row:?}"
+            );
+        }
+        // Render the same final pixels through two separated light regions.
+        // A sentinel in the gap proves the draw skips it on the real device.
+        let regions = [
+            Some(LightScissorRect {
+                left: 0,
+                top: 2,
+                right: 19,
+                bottom: 22,
+            }),
+            Some(LightScissorRect {
+                left: 24,
+                top: 8,
+                right: 32,
+                bottom: 30,
+            }),
+        ];
+        let plan = super::point_consumer_plan(regions, 2);
+        device
+            .clear_attachments(D3DCLEAR_TARGET as u32, 0x00400000, 1.0, 0)
+            .unwrap();
+        device.begin_scene().unwrap();
+        super::draw_point_composite(&device, plan, plan.coverage().unwrap(), SIZE, SIZE).unwrap();
+        device.end_scene().unwrap();
+        let sparse = read_r32f(&device, &output.surface_level(0).unwrap());
+        for (i, pixel) in sparse.into_iter().enumerate() {
+            let (x, y) = (i as u32 % SIZE, i as u32 / SIZE);
+            let covered = regions
+                .iter()
+                .flatten()
+                .any(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y));
+            let expected = if covered { image[i] } else { 64.0 / 255.0 };
+            assert!(
+                (pixel - expected).abs() < 0.002,
+                "sparse composition at ({x},{y}): {pixel} vs {expected}"
+            );
         }
     }
 

@@ -216,7 +216,10 @@ pub fn initialize_gheap_runtime() -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Transactionally enable the complete gheap + CRT + scrap-heap surface.
-pub fn install_gheap_and_sheap_hooks(hook_realloc_1: bool) -> anyhow::Result<()> {
+pub(crate) fn install_gheap_and_sheap_hooks(
+    hook_realloc_1: bool,
+    report_hang: gheap::hang::HangReporter,
+) -> anyhow::Result<()> {
     let mut transaction = ModificationTransaction::new();
     // All replacement entrypoints must be live before their vanilla providers
     // are disabled. A raw-patch failure then rolls the hooks back in reverse.
@@ -229,7 +232,7 @@ pub fn install_gheap_and_sheap_hooks(hook_realloc_1: bool) -> anyhow::Result<()>
         transaction.apply_patch(patch)?;
     }
     transaction.commit();
-    start_deferred_threads();
+    start_deferred_threads(report_hang);
     log::info!("[GHEAP] Gheap, CRT and scrap_heap activated");
     Ok(())
 }
@@ -363,8 +366,8 @@ fn enable_sheap_hooks(transaction: &mut ModificationTransaction) -> anyhow::Resu
 
 /// Start background monitoring threads. Must be called outside DllMain
 /// (loader lock prevents thread creation).
-fn start_deferred_threads() {
-    let watchdog = gheap::watchdog::Watchdog::start();
+fn start_deferred_threads(report_hang: gheap::hang::HangReporter) {
+    let watchdog = gheap::watchdog::Watchdog::start(report_hang);
     if watchdog.is_running() {
         // Allocator services live for the process lifetime. Dropping the handle
         // would stop and join the thread immediately.

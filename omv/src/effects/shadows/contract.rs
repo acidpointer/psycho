@@ -1335,6 +1335,12 @@ impl PointConsumerPlan {
         self.draws().map(|draw| draw.scissor.pixels()).sum()
     }
 
+    /// Use separate quads only when their total raster footprint, counting
+    /// overlaps, is smaller than the common bounding rectangle.
+    pub(super) fn sparse_composition(self, bounds: LightScissorRect) -> bool {
+        self.len > 1 && self.fragment_count() < bounds.pixels()
+    }
+
     /// Conservative union of all receiver pixels written this frame.
     pub(super) fn coverage(self) -> Option<LightScissorRect> {
         self.draws()
@@ -1428,26 +1434,15 @@ impl ShadowConsumerWorkPlan {
             composite_fragments: if self.directional {
                 pixels
             } else {
-                self.points.coverage().map_or(0, LightScissorRect::pixels)
+                self.points.coverage().map_or(0, |bounds| {
+                    if self.points.sparse_composition(bounds) {
+                        self.points.fragment_count()
+                    } else {
+                        bounds.pixels()
+                    }
+                })
             },
         }
-    }
-}
-
-/// Region which must be neutralized before writing current local-light data.
-///
-/// The previous region removes pixels no longer covered after camera/light
-/// motion; the current region starts every additive accumulation from exact
-/// zero. Their union is the smallest single D3D clear rectangle satisfying
-/// both requirements.
-pub(super) fn local_light_clear_coverage(
-    previous: Option<LightScissorRect>,
-    current: Option<LightScissorRect>,
-) -> Option<LightScissorRect> {
-    match (previous, current) {
-        (Some(previous), Some(current)) => Some(previous.union(current)),
-        (Some(rect), None) | (None, Some(rect)) => Some(rect),
-        (None, None) => None,
     }
 }
 
@@ -2331,6 +2326,9 @@ impl PointMapSignature {
 pub(super) struct PointStaticFaceCache {
     signatures: [[u64; 6]; POINT_LIGHT_CAPACITY],
     root_signatures: [Option<u64>; POINT_LIGHT_CAPACITY],
+    // An actor-free face may hold the only current static depth in the sampled
+    // cube. Its backup must be seeded before the first animated write.
+    sampled_only: [u8; POINT_LIGHT_CAPACITY],
     valid_faces: [u8; POINT_LIGHT_CAPACITY],
 }
 
@@ -2381,6 +2379,10 @@ pub(super) struct PointMapPlan<const N: usize> {
     pub(super) static_faces: [u8; N],
     /// Faces rebuilt directly in the sampled cube from one current projection.
     pub(super) direct_faces: [u8; N],
+    /// Sampled faces to preserve in the backup before the first actor merge.
+    save_static_faces: [u8; N],
+    /// Previously current faces eligible for a single-frame regional refresh.
+    pub(super) scoped_static_faces: [u8; N],
     /// Faces receiving current animated geometry after static restoration.
     pub(super) dynamic_draw_faces: [u8; N],
     /// Map-paired values safe for the consumer to sample.
@@ -2405,6 +2407,10 @@ pub(super) enum PointFaceOperation {
     RebuildPublished,
     /// Rebuild the retained immutable face before publication.
     RefreshStatic,
+    /// Render static geometry directly to the actor-free sampled face.
+    RefreshSampledStatic,
+    /// Preserve the complete static-only sampled face before adding actors.
+    SaveStaticBacking,
     /// Seed the sampled face with the retained immutable depth.
     PublishStatic,
     /// Merge current animated casters by nearest radial depth.
@@ -2421,6 +2427,8 @@ impl<const N: usize> PointMapPlan<N> {
             render_faces: [0; N],
             static_faces: [0; N],
             direct_faces: [0; N],
+            save_static_faces: [0; N],
+            scoped_static_faces: [0; N],
             dynamic_draw_faces: [0; N],
             published: [PointMapSignature::EMPTY; N],
             source_indices: [u8::MAX; N],
@@ -2471,6 +2479,13 @@ impl<const N: usize> PointMapPlan<N> {
             } else {
                 0
             };
+            self.next_static_faces.sampled_only[slot] = if same_projection {
+                previous_static.sampled_only[slot]
+            } else {
+                0
+            };
+            self.save_static_faces[slot] = 0;
+            self.scoped_static_faces[slot] = 0;
             self.render_faces[slot] = 0;
             self.static_faces[slot] = 0;
             self.direct_faces[slot] = 0;
@@ -2499,7 +2514,7 @@ impl<const N: usize> PointMapPlan<N> {
     /// nearest-depth merge after that publication, never an alternative map
     /// owner.
     pub(super) fn face_operations(
-        self,
+        &self,
         slot: usize,
         face: usize,
     ) -> [Option<PointFaceOperation>; 3] {
@@ -2515,6 +2530,15 @@ impl<const N: usize> PointMapPlan<N> {
         }
         if self.direct_faces[slot] & mask != 0 {
             return [Some(PointFaceOperation::RebuildPublished), None, None];
+        }
+        let save_static = self.save_static_faces[slot] & mask != 0;
+        if self.next_static_faces.sampled_only[slot] & mask != 0 || save_static {
+            return [
+                (self.static_faces[slot] & mask != 0)
+                    .then_some(PointFaceOperation::RefreshSampledStatic),
+                save_static.then_some(PointFaceOperation::SaveStaticBacking),
+                save_static.then_some(PointFaceOperation::MergeAnimated),
+            ];
         }
         [
             (self.static_faces[slot] & mask != 0).then_some(PointFaceOperation::RefreshStatic),
@@ -2670,6 +2694,8 @@ impl PointMapCache {
         let mut render_faces = [0; N];
         let mut static_faces = [0; N];
         let mut direct_faces = [0; N];
+        let mut save_static_faces = [0; N];
+        let mut scoped_static_faces = [0; N];
         let mut dynamic_draw_faces = [0; N];
         let mut published = [PointMapSignature::EMPTY; N];
         let mut source_indices = [u8::MAX; N];
@@ -2763,9 +2789,26 @@ impl PointMapCache {
                 next.signatures[slot].caster_signature = current[source].caster_signature;
             }
             if direct_faces[slot] == 0
-                && let Some((_, faces)) = static_face_signatures
+                && let Some((previous, faces)) = static_face_signatures
             {
                 next_static_faces.publish(slot, faces[source]);
+                let (was_sampled_only, old_actors) = if projection_matches {
+                    if static_faces[slot] != ALL_CUBE_FACES {
+                        scoped_static_faces[slot] = static_faces[slot] & self.valid_faces[slot];
+                    }
+                    (previous.sampled_only[slot], self.dynamic_faces[slot])
+                } else {
+                    (0, 0)
+                };
+                // An actor departure can leave a silhouette outside the static
+                // dirty region. Restore that face through its existing backup.
+                next_static_faces.sampled_only[slot] =
+                    (was_sampled_only | static_faces[slot]) & !(old_actors | dynamic_faces[source]);
+                save_static_faces[slot] = was_sampled_only & dynamic_faces[source];
+                // Pose deltas arrive in selection order. Compare coverage in
+                // physical slot order too, so a reorder cannot retain an
+                // abandoned silhouette or omit a first actor write.
+                render_faces[slot] |= (old_actors ^ dynamic_faces[source]) & ALL_CUBE_FACES;
             }
             next.dynamic_faces[slot] = dynamic_faces[source] & ALL_CUBE_FACES;
             dynamic_draw_faces[slot] = next.dynamic_faces[slot];
@@ -2776,6 +2819,8 @@ impl PointMapCache {
             render_faces,
             static_faces,
             direct_faces,
+            save_static_faces,
+            scoped_static_faces,
             dynamic_draw_faces,
             published,
             source_indices,

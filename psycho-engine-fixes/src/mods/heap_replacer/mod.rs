@@ -10,14 +10,16 @@ pub mod gheap;
 pub mod heap_validate;
 mod install;
 mod manifest;
+pub(crate) mod mem_report;
 pub mod mem_stats;
 mod mimalloc;
 mod mode;
 pub mod scrap_heap;
 
+pub(crate) use install::install_gheap_and_sheap_hooks;
 pub use install::{
-    initialize_gheap_runtime, initialize_sheap_runtime, install_gheap_and_sheap_hooks,
-    install_sheap_hooks, prepare_gheap_hooks, prepare_sheap_hooks,
+    initialize_gheap_runtime, initialize_sheap_runtime, install_sheap_hooks, prepare_gheap_hooks,
+    prepare_sheap_hooks,
 };
 pub use manifest::{AllocatorPatchPlan, preflight};
 pub use mimalloc::initialize_mimalloc;

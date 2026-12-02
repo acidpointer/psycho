@@ -32,7 +32,11 @@ use libpsycho::os::windows::winapi::{
 };
 use parking_lot::Mutex;
 
-use super::heap::REGION_SIZE;
+/// Capacity of one standard region and one protected-reserve slot.
+///
+/// A fresh mapping of this size can still fail in a fragmented 32-bit process.
+/// The reusable reserve avoids that mapping dependency.
+pub(super) const REGION_SIZE: usize = 128 * 1024;
 
 /// Preferred number of standard regions retained for mapping-free growth.
 pub const TARGET_REGION_COUNT: usize = 16;

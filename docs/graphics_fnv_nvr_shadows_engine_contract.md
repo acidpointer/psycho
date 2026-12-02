@@ -4507,9 +4507,8 @@ directional entry remains a shader-model-three compile oracle. Interior
 composition remains its independent point-only program.
 
 Local deficit/total targets are fully cleared once after allocation. Later
-frames clear only the conservative union of previous and current point-light
-scissors, which both removes abandoned pixels and starts current additive
-accumulation from exact zero. The two equal-format MRTs are cleared together.
+frames clear the previous successful point-light footprint. The next additive
+accumulation starts at zero. The two equal-format MRTs are cleared together.
 No-face point plans return before sampler unbinding. The device's simultaneous
 render-target count is normalized once at resource creation and reused.
 
@@ -5678,12 +5677,34 @@ reads four neighboring depths to reconstruct sun-facing geometry for sunlight
 competition. These are compiled static ceilings: mutually exclusive branches
 mean they are not claims that every pixel executes every encoded operation.
 
-Later local-target clears use one bounding rectangle equal to the union of
-previous and current total coverage. This is the smallest single D3D9 clear
-rectangle that removes departed pixels and zeroes current additive coverage,
-but large camera/light motion can make it clear an empty bridge between two
-distant regions. Splitting that clear is a draw/API-count versus pixel-count
-tradeoff and requires a work model rather than an unconditional change.
+Local shadow silhouettes are filtered once at final composition across the
+existing Performance, High and Ultra cube resolutions. A receiver with an
+accepted deficit samples its four screen neighbors. The center has weight four
+and each neighbor has weight one. Both FP16 energy samples must identify the
+same receiver depth within the existing tolerance. Rejected neighbors add no
+weight. Each channel's weighted occluded fraction can soften only the shadow
+already present at the center. Sky, lit receivers and unowned color channels
+retain their identity. The footprint is one output pixel, so this resolves the
+hard transition but cannot reconstruct geometry lost at cube resolution.
+
+The same pair of texture instructions runs up to five times per shaded
+receiver and once for a lit center. Cube reads per light, pass count and
+resource formats are unchanged. The point programs use a signed depth slope
+and a precomputed frustum scale and offset per frame. Both depth conventions
+use the same arithmetic. The four support depths for normal reconstruction
+share a vector evaluation and keep the shorter valid support on each axis.
+
+Point-only composition uses the accumulation rectangles if their summed area
+is smaller than their bounding box. All rectangles are submitted together.
+Overlaps read the same frozen source with blending off and produce identical
+color. Dense coverage uses a single quad. The scene copy still covers the
+bounding box. Directional composition still covers the screen.
+
+Both accumulation targets start at zero. Every successful batch writes only
+inside its recorded scissor. Clearing the previous frame's coverage restores
+that invariant before new draws, even if the next light is on the opposite
+side of the screen. This bounds clear writes to the previous footprint with
+one D3D call; an interrupted batch still forces a full clear on recovery.
 
 ### P1: point resource residency and render-thread transition peaks
 
@@ -6248,7 +6269,7 @@ the opposite leak.
 
 The scissored consumer optimization is retained. A real Wine/D3D9 regression
 binds two `R32F` render targets, writes a first-frame rectangle to both, moves
-coverage, clears the production previous/current union, and reads both targets
+coverage, clears the previous footprint, and reads both targets
 back through system memory. It proves departed pixels are neutral in both MRTs
 and current pixels agree. This execution test rejects a current-only clear and
 a target-zero-only clear, the two direct rectangular-island failure classes.
@@ -6260,8 +6281,8 @@ any failed draw. The next admitted frame performs a full clear before accepting
 scissored work. The same D3D regression writes interrupted-frame data, triggers
 invalidation, and proves that only the recovery rectangle remains afterward.
 
-Normal successful frames retain the previous/current union clear, fixed-capacity
-batch plan, full-resolution formats, and existing shader ABI. There is no extra
+Normal successful frames clear only the previous footprint and retain the
+fixed-capacity batch plan and full-resolution formats. There is no extra
 pass, texture, per-frame allocation, blocking lock, readback, logging, or
 fullscreen clear in normal gameplay.
 
@@ -7077,8 +7098,9 @@ conservative sphere touches that finite light and face. Stable exact
 projections still reuse the scene-wide root signature and retained face
 signatures without repeating the regional scan.
 
-Point-only consumer work now uses the union of current receiver scissors for
-both equal-coordinate source copying and final composition. Directional frames
+Point-only consumer work copies the bounding rectangle of current receiver
+scissors at matching coordinates. Final composition can skip the empty space
+between separate light clusters as described above. Directional frames
 remain full-screen because their cascades may affect every receiver. The real
 D3D9 regression seeds distinct source and destination values, copies a 2-by-2
 region of a 4-by-4 target, and proves that all twelve outside pixels remain
@@ -7581,9 +7603,22 @@ cube generation matrix, with outward raster guards. The old/current union is
 restored from immutable color depth; only the current rectangle clears reusable
 depth/stencil and admits the original actor/static minimum merge. Departed
 silhouettes therefore restore to world depth. Unknown bounds, eye-plane
-crossings, changed static faces and changed source projections keep complete
-face work. Metadata commits with the existing successful D3D transaction;
+crossings and changed source projections keep complete face work. Metadata commits with the existing successful D3D transaction;
 interrupted writes invalidate publication and force complete regeneration.
+
+An actor-free face can hold its only current static depth directly in the
+sampled cube. Static refreshes clear and submit the same geometry in the same
+region, eliminating the subsequent face copy. Before the first actor merge on
+such a face, the producer copies the complete sampled face to its immutable
+backup. Future poses and departures restore the affected region from that
+backup. The refresh scissor includes only changed spheres intersecting the
+finite light volume, including spheres crossing its outer edge. When a departing
+actor and a static change coincide, the producer also restores the old
+silhouette outside the static scissor. A deferred static change refreshes the
+whole affected face when it becomes visible. Per-face ownership commits
+with the successful transaction and is discarded on write failure or resource
+replacement. A restore or actor-only merge requires no static hierarchy walk.
+
 At 512 square R32F, a complete face copy writes 1 MiB; a bounded 64 square
 rectangle writes 16 KiB. This is a work budget, not a measured frame-time gain.
 

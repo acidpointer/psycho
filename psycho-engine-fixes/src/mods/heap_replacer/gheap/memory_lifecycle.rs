@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use libc::c_void;
 
-use super::engine::globals;
-use super::{allocator, block};
+use super::block;
+use super::engine::globals::{self, Destruction};
 
 static PRESSURE_REQUEST: AtomicU64 = AtomicU64::new(0);
 static PRESSURE_HANDLED: AtomicU64 = AtomicU64::new(0);
@@ -53,9 +53,10 @@ pub(crate) fn on_main_thread_frame() {
 /// Recover one final allocator failure through the native retry lifecycle.
 ///
 /// # Safety
-/// `size` is the original GameHeap request. The returned pointer has the same
-/// ownership and alignment contract as [`allocator::alloc_once`].
-pub(crate) unsafe fn recover_allocation(size: usize) -> *mut c_void {
+/// `retry` attempts the original GameHeap request once without entering
+/// native recovery. It must return null or an allocation with the requested
+/// ownership and alignment.
+pub(crate) unsafe fn recover_allocation(retry: impl FnMut() -> *mut c_void) -> *mut c_void {
     if !globals::main_thread_id_is_set() {
         return null_mut();
     }
@@ -66,7 +67,7 @@ pub(crate) unsafe fn recover_allocation(size: usize) -> *mut c_void {
         return null_mut();
     }
     if !globals::is_main_thread_by_tid() {
-        return unsafe { recover_worker_allocation(size) };
+        return unsafe { recover_worker_allocation(retry) };
     }
     if RECOVERY_OWNER_THREAD
         .compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire)
@@ -75,7 +76,7 @@ pub(crate) unsafe fn recover_allocation(size: usize) -> *mut c_void {
         return null_mut();
     }
 
-    let result = unsafe { recover_main_allocation(size) };
+    let result = unsafe { recover_main_allocation(retry) };
     RECOVERY_OWNER_THREAD.store(0, Ordering::Release);
     result
 }
@@ -107,38 +108,31 @@ pub(crate) unsafe fn run_guarded_oom_stage(call: impl FnOnce() -> i32) -> Option
 }
 
 unsafe fn run_guarded_oom_stage_owned(call: impl FnOnce() -> i32) -> Option<i32> {
-    let _io_barrier = unsafe { globals::acquire_io_dequeue_barrier(500)? };
-    unsafe { globals::stop_havok_drain() };
-    let mut state = unsafe { globals::pre_destruction_setup() };
+    let _destruction = unsafe { Destruction::begin(500)? };
     let next = call();
     let _ = block::retire_empty_after_engine_cleanup();
-    unsafe { globals::post_destruction_restore(&mut state) };
-    unsafe { globals::start_havok() };
     Some(next)
 }
 
-unsafe fn recover_main_allocation(size: usize) -> *mut c_void {
-    let Some(_io_barrier) = (unsafe { globals::acquire_io_dequeue_barrier(500) }) else {
+unsafe fn recover_main_allocation(mut retry: impl FnMut() -> *mut c_void) -> *mut c_void {
+    let Some(mut destruction) = (unsafe { Destruction::begin(500) }) else {
         return null_mut();
     };
 
-    unsafe { globals::stop_havok_drain() };
-    let mut state = unsafe { globals::pre_destruction_setup() };
     let mut stage = 0i32;
     let mut result = null_mut();
     while stage <= 6 {
-        stage = unsafe { globals::run_original_oom_stage(stage) };
-        result = unsafe { allocator::alloc_once(size) };
+        stage = unsafe { destruction.run_oom_stage(stage) };
+        result = retry();
         if !result.is_null() {
             break;
         }
     }
     let retired = block::retire_empty_after_engine_cleanup();
     if result.is_null() && retired.slots_retired > 0 {
-        result = unsafe { allocator::alloc_once(size) };
+        result = retry();
     }
-    unsafe { globals::post_destruction_restore(&mut state) };
-    unsafe { globals::start_havok() };
+    destruction.restore();
 
     if retired.slots_retired > 0 {
         log::warn!(
@@ -153,11 +147,11 @@ unsafe fn recover_main_allocation(size: usize) -> *mut c_void {
     result
 }
 
-unsafe fn recover_worker_allocation(size: usize) -> *mut c_void {
+unsafe fn recover_worker_allocation(mut retry: impl FnMut() -> *mut c_void) -> *mut c_void {
     let mut stage = 8i32;
     loop {
         let (next, done) = unsafe { globals::run_single_oom_stage(stage) };
-        let result = unsafe { allocator::alloc_once(size) };
+        let result = retry();
         if !result.is_null() {
             return result;
         }
@@ -185,16 +179,13 @@ unsafe fn run_native_memory_free_owned(reason: &'static str) -> bool {
     // Transition pressure is preventative, not an allocation emergency. Never
     // add a frame hitch waiting for active streaming; preserve the request and
     // retry at a later Phase 10 when all native workers are already idle.
-    let Some(_io_barrier) = (unsafe { globals::acquire_io_dequeue_barrier(0) }) else {
+    let Some(mut destruction) = (unsafe { Destruction::begin(0) }) else {
         return false;
     };
 
-    unsafe { globals::stop_havok_drain() };
-    let mut state = unsafe { globals::pre_destruction_setup() };
-    unsafe { globals::deferred_cleanup_small(state[5]) };
+    destruction.cleanup_deferred();
     let retired = block::retire_empty_after_engine_cleanup();
-    unsafe { globals::post_destruction_restore(&mut state) };
-    unsafe { globals::start_havok() };
+    destruction.restore();
 
     log::info!(
         "[MEMORY] Native reclamation complete: reason={} retired={}/{} extents reserved={}MB committed={}MB failures={}",

@@ -252,6 +252,11 @@ asks. Report only the minimum result needed.
   Production `unwrap`/`expect` needs a proven invariant and a comment.
 - One responsibility per module; explicit dependency direction; policy separate
   from mechanism; hot paths separate from setup and diagnostics.
+- Run [`deslop-please`](https://github.com/deterministic-machines/deslop-please)
+  for architecture-affecting code changes. Fix verified in-scope findings at
+  their ownership or interface boundary. Show before and proposed after
+  diagrams for structural fixes. The Psycho skill covers scope, target, and
+  existing debt.
 - Document each module (purpose, ownership, invariants, lifecycle, failure,
   performance) and each public API. Comment non-obvious ownership,
   synchronization, ABI, numerical, and performance decisions.

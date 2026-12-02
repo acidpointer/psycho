@@ -26,38 +26,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use libmimalloc::{mi_is_in_heap_region, mi_usable_size};
 
-use super::super::{
-    allocation_state::{AllocationState, AllocationTier, InvalidAllocationReason},
-    heap_validate,
-};
+use super::super::heap_validate;
 use super::engine::addr;
 use super::statics;
+use super::vas::{VAS_CRITICAL_REMAINING, VAS_EMERGENCY_REMAINING, current_free_vas};
 
 // ---------------------------------------------------------------------------
 // VAS diagnostics (watchdog reads HEADROOM)
 // ---------------------------------------------------------------------------
 
-/// Free VAS threshold below which CRITICAL logging fires.
-pub const VAS_CRITICAL_REMAINING: usize = 400 * 1024 * 1024;
-
-/// Free VAS threshold below which EMERGENCY logging fires.
-pub const VAS_EMERGENCY_REMAINING: usize = 200 * 1024 * 1024;
-
 static HEADROOM: AtomicUsize = AtomicUsize::new(0);
-
-/// Sum the process's actual free address-space holes.
-///
-/// `GlobalMemoryStatusEx::ullAvailVirtual` is documented as process VAS, but
-/// Proton/Wine can report a value that diverges by gigabytes from the regions
-/// VirtualAlloc can actually use. Reservation policy must use the same
-/// VirtualQuery walk that diagnoses fragmentation.
-pub fn current_free_vas() -> Option<usize> {
-    super::vas::sample().map(|summary| summary.total_free)
-}
-
-pub fn overflow_reservation_allowed(free_vas: Option<usize>, reservation_bytes: usize) -> bool {
-    free_vas.is_none_or(|free| free > VAS_CRITICAL_REMAINING.saturating_add(reservation_bytes))
-}
 
 pub fn calibrate_thresholds(baseline: usize) {
     if baseline == 0 {
@@ -81,74 +59,6 @@ pub fn get_headroom() -> usize {
     HEADROOM.load(Ordering::Acquire)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MB: usize = 1024 * 1024;
-
-    #[test]
-    fn overflow_reservation_preserves_process_vas_headroom() {
-        let reservation = 12 * MB;
-
-        assert!(!overflow_reservation_allowed(
-            Some(VAS_CRITICAL_REMAINING + reservation),
-            reservation,
-        ));
-        assert!(overflow_reservation_allowed(
-            Some(VAS_CRITICAL_REMAINING + reservation + 1),
-            reservation,
-        ));
-    }
-
-    #[test]
-    fn unavailable_vas_sample_does_not_create_a_false_oom() {
-        assert!(overflow_reservation_allowed(None, 12 * MB));
-    }
-
-    #[test]
-    fn pool_classifier_distinguishes_exact_live_interior_and_free_cells() {
-        let base = super::super::pool::PoolPtrInfo {
-            pool_index: 1,
-            item_size: 8,
-            cell_index: 0x58001,
-            cell_start: 0xD0AC_0008,
-            offset: 0,
-            committed: true,
-            issued: true,
-            is_free: false,
-        };
-        assert_eq!(
-            classify_pool_info(base),
-            AllocationState::Live {
-                tier: AllocationTier::GheapPool,
-                usable_size: 8,
-            }
-        );
-        assert_eq!(
-            classify_pool_info(super::super::pool::PoolPtrInfo { offset: 5, ..base }),
-            AllocationState::InvalidOwned {
-                tier: AllocationTier::GheapPool,
-                reason: InvalidAllocationReason::Interior {
-                    allocation_start: 0xD0AC_0008,
-                    offset: 5,
-                    usable_size: 8,
-                },
-            }
-        );
-        assert_eq!(
-            classify_pool_info(super::super::pool::PoolPtrInfo {
-                is_free: true,
-                ..base
-            }),
-            AllocationState::InvalidOwned {
-                tier: AllocationTier::GheapPool,
-                reason: InvalidAllocationReason::Free { usable_size: 8 },
-            }
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Block tier overflow diagnostic
 // ---------------------------------------------------------------------------
@@ -161,79 +71,6 @@ static BLOCK_OVERFLOW_COUNT: AtomicU64 = AtomicU64::new(0);
 /// exact-size spill tier could supply storage. Successful spill allocations
 /// are normal tier service and deliberately do not increment this counter.
 static POOL_EXACT_FAILURE_COUNT: AtomicU64 = AtomicU64::new(0);
-
-/// Exact ownership state for cold engine-lifetime guards.
-///
-/// Unlike `msize`, this rejects interior, free, unissued, and uncommitted
-/// pointers. It must not be added to allocator hot paths: pool and owned block
-/// queries acquire allocator locks to read the authoritative side metadata.
-pub(crate) fn allocation_state(ptr: *const c_void) -> AllocationState {
-    if ptr.is_null() {
-        return AllocationState::Unowned;
-    }
-
-    if let Some(info) = super::pool::ptr_info(ptr) {
-        return classify_pool_info(info);
-    }
-
-    if let Some(size) = super::block::live_size_if_owned(ptr) {
-        return match size {
-            Some(usable_size) => AllocationState::Live {
-                tier: AllocationTier::GheapBlock,
-                usable_size,
-            },
-            None => AllocationState::InvalidOwned {
-                tier: AllocationTier::GheapBlock,
-                reason: InvalidAllocationReason::OwnedUnknown,
-            },
-        };
-    }
-
-    if let Some(size) = super::va_alloc::live_size_if_owned(ptr) {
-        return match size {
-            Some(usable_size) => AllocationState::Live {
-                tier: AllocationTier::GheapVirtual,
-                usable_size,
-            },
-            None => AllocationState::InvalidOwned {
-                tier: AllocationTier::GheapVirtual,
-                reason: InvalidAllocationReason::OwnedUnknown,
-            },
-        };
-    }
-
-    AllocationState::Unowned
-}
-
-fn classify_pool_info(info: super::pool::PoolPtrInfo) -> AllocationState {
-    if info.committed && info.issued && info.offset == 0 && !info.is_free {
-        return AllocationState::Live {
-            tier: AllocationTier::GheapPool,
-            usable_size: info.item_size as usize,
-        };
-    }
-    let reason = if !info.committed {
-        InvalidAllocationReason::Uncommitted
-    } else if !info.issued {
-        InvalidAllocationReason::Unissued
-    } else if info.offset != 0 {
-        InvalidAllocationReason::Interior {
-            allocation_start: info.cell_start,
-            offset: info.offset,
-            usable_size: info.item_size as usize,
-        }
-    } else if info.is_free {
-        InvalidAllocationReason::Free {
-            usable_size: info.item_size as usize,
-        }
-    } else {
-        InvalidAllocationReason::OwnedUnknown
-    };
-    AllocationState::InvalidOwned {
-        tier: AllocationTier::GheapPool,
-        reason,
-    }
-}
 
 #[cold]
 fn log_pool_failure(size: usize) {
@@ -275,7 +112,7 @@ pub unsafe fn alloc(size: usize) -> *mut c_void {
     if !pointer.is_null() {
         return pointer;
     }
-    unsafe { super::memory_lifecycle::recover_allocation(size) }
+    unsafe { super::memory_lifecycle::recover_allocation(|| alloc_once(size)) }
 }
 
 /// Perform one allocator-tier attempt without engine cleanup.
@@ -284,7 +121,7 @@ pub unsafe fn alloc(size: usize) -> *mut c_void {
 /// free of engine calls so cleanup-triggered nested allocations fail closed
 /// instead of recursively entering another destruction transaction.
 #[inline]
-pub(crate) unsafe fn alloc_once(size: usize) -> *mut c_void {
+unsafe fn alloc_once(size: usize) -> *mut c_void {
     let size = if size == 0 {
         // Ghidra: vanilla GameHeap::Allocate (0x00AA3E40) rounds any
         // request below 9 bytes up to 8 after the SBM is initialized.
@@ -295,7 +132,7 @@ pub(crate) unsafe fn alloc_once(size: usize) -> *mut c_void {
         size
     };
 
-    if size <= super::pool::POOL_MAX_SIZE {
+    if size <= super::geometry::POOL_MAX_SIZE {
         let ptr = super::pool::alloc(size);
         if !ptr.is_null() {
             return ptr;

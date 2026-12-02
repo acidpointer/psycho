@@ -11,7 +11,10 @@ use crate::{
         load_config,
     },
     mods::{
-        engine_fixes::{install as install_engine_fixes, install_display, repair_install_paths},
+        engine_fixes::{
+            install as install_engine_fixes, install_display, log_allocator_hang,
+            repair_install_paths,
+        },
         heap_replacer::{
             AllocatorMode, AllocatorPatchPlan, decide_mode, initialize_gheap_runtime,
             initialize_mimalloc, initialize_sheap_runtime, install_gheap_and_sheap_hooks,
@@ -146,7 +149,7 @@ fn initialize_gheap_and_scrap_heap(patch_plan: AllocatorPatchPlan) -> anyhow::Re
     initialize_gheap_runtime()?;
     initialize_sheap_runtime()?;
     initialize_mimalloc();
-    install_gheap_and_sheap_hooks(realloc_1_ready)?;
+    install_gheap_and_sheap_hooks(realloc_1_ready, log_allocator_hang)?;
 
     Ok(())
 }

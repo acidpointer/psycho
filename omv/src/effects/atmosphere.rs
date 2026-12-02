@@ -3333,7 +3333,7 @@ fn resolve_directional_sky_source(
 /// Apply the screen-projection contract owned by the optional radial shafts.
 fn resolve_projected_shaft_light(light: DirectionalLight) -> Option<DirectionalLight> {
     let projection = light.projection;
-    if projection.facing <= 0.001 || !projection.on_screen || projection.edge_fade <= 0.0 {
+    if projection.facing <= 0.001 || (!projection.on_screen && projection.edge_fade <= 0.0) {
         return None;
     }
     Some(light)
@@ -7601,37 +7601,32 @@ mod feature_tests {
     }
 
     #[test]
-    fn directional_lighting_fades_continuously_and_stops_at_the_screen_edge() {
+    fn projected_shafts_keep_full_influence_until_the_sun_leaves_the_viewport() {
         let mut frame = valid_frame();
-        frame.sky = Some(valid_sky([1.0, 0.0, 0.0]));
-        let centered = resolve_contributions(frame, {
-            let mut settings = settings();
-            settings.fog_enabled = false;
-            settings.lighting_enabled = true;
-            settings
-        })
-        .light
-        .expect("centered sun");
-
-        let normalize = |direction: [f32; 3]| {
-            let length = direction
-                .into_iter()
-                .map(|value| value * value)
-                .sum::<f32>()
-                .sqrt();
-            direction.map(|value| value / length)
-        };
-        frame.sky = Some(valid_sky(normalize([1.0, 0.0, 0.98])));
-        let near_edge = resolve_directional_light(frame).expect("sun just inside edge");
-        frame.sky = Some(valid_sky(normalize([1.0, 0.0, 1.0])));
-        let at_edge = resolve_directional_light(frame);
-        frame.sky = Some(valid_sky(normalize([1.0, 0.0, 1.02])));
-        let outside = resolve_directional_light(frame);
-
-        assert!(centered.projection.edge_fade > near_edge.projection.edge_fade);
-        assert!(near_edge.projection.edge_fade > 0.0);
-        assert!(at_edge.is_none());
-        assert!(outside.is_none());
+        for [up, right] in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0]] {
+            let mut weights = Vec::new();
+            for offset in [0.98, 1.0, 1.06, 1.18, 1.3] {
+                let direction = [
+                    1.0,
+                    up * offset * frame.camera.frustum_top,
+                    right * offset * frame.camera.frustum_right,
+                ];
+                let length = super::dot3(direction, direction).sqrt();
+                frame.sky = Some(valid_sky(direction.map(|value| value / length)));
+                let light = resolve_directional_light(frame);
+                weights.push(light.map_or(0.0, |source| source.projection.edge_fade));
+            }
+            assert_eq!(weights[0], 1.0, "on-screen sun: {weights:?}");
+            assert!(
+                (weights[1] - 1.0).abs() < 1e-6,
+                "at viewport edge: {weights:?}"
+            );
+            assert!(
+                weights[1] > weights[2] && weights[2] > weights[3] && weights[3] > 0.0,
+                "offscreen transition: {weights:?}"
+            );
+            assert_eq!(weights[4], 0.0);
+        }
     }
 
     #[test]
@@ -7750,38 +7745,6 @@ mod feature_tests {
         frame.sky = None;
         frame.underwater.underwater = true;
         assert!(!directional_source_transient(frame));
-    }
-
-    #[test]
-    fn directional_lighting_entrance_spans_meaningful_viewport_distance() {
-        let mut frame = valid_frame();
-        let normalize = |direction: [f32; 3]| {
-            let length = direction
-                .into_iter()
-                .map(|value| value * value)
-                .sum::<f32>()
-                .sqrt();
-            direction.map(|value| value / length)
-        };
-        let edge_fade_at = |frame: &mut AtmosphereFrame, edge: f32| {
-            let vertical = (1.0 - 2.0 * edge) * frame.camera.frustum_top;
-            frame.sky = Some(valid_sky(normalize([1.0, vertical, 0.0])));
-            resolve_directional_light(*frame).map_or(0.0, |light| light.projection.edge_fade)
-        };
-
-        let first_visible = edge_fade_at(&mut frame, 0.01);
-        let four_percent_inside = edge_fade_at(&mut frame, 0.04);
-        let fully_inside = edge_fade_at(&mut frame, 0.15);
-        let legacy_four_percent_fade = {
-            let value = (0.04_f32 / 0.035).clamp(0.0, 1.0);
-            value * value * (3.0 - 2.0 * value)
-        };
-
-        assert_eq!(legacy_four_percent_fade, 1.0);
-        assert!(first_visible > 0.0);
-        assert!(first_visible < four_percent_inside);
-        assert!(four_percent_inside < fully_inside * 0.4);
-        assert!((fully_inside - 1.0).abs() < 0.000001);
     }
 
     #[test]

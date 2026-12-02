@@ -73,12 +73,18 @@ Source ownership:
 | Area | Files | Contract |
 |---|---|---|
 | Activation | `heap_replacer/install.rs`, `manifest.rs` | Preflight, initialize, then transactionally publish all allocation domains. |
-| Small objects | `gheap/pool.rs` | 34 exact size classes through 3584 bytes; 552 lazy 1 MiB base slabs and 181 dormant 1 MiB overflow slabs with separate metadata. Reservation and commit units match. |
-| Medium objects | `gheap/block.rs` | Four shards; exhausted pool classes use dedicated 1 MiB exact-spill extents, 3,585-byte through 1 MiB requests use bounded segregated variable extents, and larger requests use 64 KiB-rounded request-sized extents; fixed availability indexes and 64 KiB-page ownership dispatch cover 1024 lazy extent slots. |
-| Huge objects | `gheap/va_alloc.rs` | Page-rounded reserve+commit above 16 MiB; exact side-table ownership; release on free. Final failure enters coordinated native recovery. |
-| Dispatch | `gheap/allocator.rs`, `gheap/memory_lifecycle.rs` | Size-only tier selection; pool capacity grows through its matching exact-spill class, while exact resource failure enters native cleanup/retry without contaminating variable extents or re-entering the hooked GameHeap allocator. |
+| Small objects | `gheap/tiers/pool.rs`, `geometry.rs` | 34 exact size classes through 3584 bytes with 552 lazy 1 MiB base slabs and 181 dormant 1 MiB overflow slabs. The initializing thread installs the reservation before publishing address slots and releasing `INIT`. Reservation bounds stay immutable after publication. Commit and FIFO metadata are serialized by the existing per-pool lock. |
+| Medium objects | `gheap/tiers/block.rs`, `address_index.rs` | Four shards. Exhausted pool classes use dedicated 1 MiB exact-spill extents, 3,585-byte through 1 MiB requests use bounded segregated variable extents, and larger requests use 64 KiB-rounded request-sized extents. Fixed availability indexes and a shared 64 KiB-page ownership index cover 1024 lazy extent slots. |
+| Huge objects | `gheap/tiers/va_alloc.rs` | Page-rounded reserve+commit above 16 MiB; exact side-table ownership; release on free. Final failure enters coordinated native recovery. |
+| Dispatch and recovery | `gheap/allocator.rs`, `memory_lifecycle.rs`, `engine/globals.rs` | Size-only dispatch passes a single-attempt allocator to native recovery. The destruction guard owns IO exclusion and restores scene state and Havok after cleanup and empty-extent retirement. |
+| Ownership queries | `heap_replacer/allocation_state.rs`, `allocation_state/native_large_state.rs` | Cold lifetime guards select the active allocator and classify ownership through its existing metadata. Native Default/File snapshots retain the owning lock through validated reads and mutations. |
+| ScrapHeap diagnostics | `heap_replacer/mem_stats.rs`, `mem_report.rs` | Region acquisition and drop update the same relaxed capacity counter read by runtime snapshots and the dashboard. The console report gathers those snapshots on demand. |
 | Pressure | `gheap/vas.rs`, `watchdog.rs`, `pressure.rs`, `memory_lifecycle.rs` | `VirtualQuery` total/holes, commit growth, tier occupancy, and failure counters. Proven VAS pressure is forwarded to one barrier-protected native reclamation transaction; the watchdog never mutates engine or allocator state. |
 | Lifetime safety | pool/block metadata, `memory_lifecycle.rs`, and targeted engine guards | Ordinary free does not overwrite pool/block payload bytes. Independently reserved empty medium extents are released only inside the coordinated IO/Havok/scene destruction boundary. |
+
+The Info command appends engine diagnostics to the allocator report on demand.
+Startup supplies a diagnostic callback when launching the existing watchdog
+after hook activation. The watchdog invokes it only for a stale heartbeat.
 
 Controller-sequence IDTag retirement is a separate engine-object contract, not
 an allocator policy. The August 17 report had ample VAS and an exact
@@ -1299,6 +1305,189 @@ entered its own exact class, and barrier-protected VAS reclamation completed
 without an extent-release failure. The owner accepted the runtime result and
 approved the commit after that session. No configuration, engine cleanup call,
 module classification, or third-party compatibility branch is added.
+
+## November 10, 2026 allocator-switch and sustained-VAS investigation
+
+### Scope, authorization, and evidence
+
+The owner reports an ordinary quicksave made in allocator mode `2` crashing
+when loaded in mode `1`, with an invalid dynamic actor-container diagnostic,
+and sustained VA growth toward critical levels. The incident logs were lost.
+Neither save corruption nor a common cause for the two symptoms is established.
+
+The owner explicitly authorized implementation without a runtime reproduction:
+"This is exception - you cannot reproduce it in runtime". This incident-specific
+authorization permits the allocator ownership and retention candidate below;
+it is broader than the consumer-only exception in
+[psycho_engine_fix_exception.md](psycho_engine_fix_exception.md). It does not
+establish the lost crash's cause or runtime acceptance. The owner also requires
+actual fixes in every candidate, with no diagnostic-only builds. Deployment,
+packaging, and commits are not authorized.
+
+Available evidence:
+
+- The [November 5 mode-1 session](../.reports/20261105-johnny-mainloop-crash/psycho-engine-fixes-latest.log)
+  records `ActorAllocation(Unowned)` load rejections and retirement-time
+  FormCount ownership failures. Its downstream unresolved-radio-reference
+  crash is documented in [save integrity](save_integrity.md#2026-11-05-quicksave-load-crash-unresolved-radio-formids-escape-rejection).
+  These are historical observations, not a reproduction of the lost incident.
+- The [November 6 mode-2 session](../.reports/20261106-havok-constraint-removal/psycho-engine-fixes-latest.log)
+  contains fresh allocator snapshots showing substantial empty-medium
+  retention. Its Havok exception is not attributed to VA pressure.
+- The [archived latest session](../.reports/20261110-allocator-research/psycho-engine-fixes-latest.log)
+  uses mode `2` and has no accompanying exception stack. It cannot establish
+  the mode-1 failure or a sustained-session trend.
+- Verified native evidence covers [dispatch and flags](../analysis/radare2/output/allocator_native_large_heap_contract_20261110.txt),
+  [physical block chains](../analysis/radare2/output/allocator_native_large_heap_chain_20261110.txt),
+  and [heap initialization and lifecycle](../analysis/radare2/output/allocator_native_large_heap_lifecycle_20261110.txt).
+  The raw evidence identifies the supported executable.
+
+### Native ownership correction
+
+Previously, `allocation_state.rs` routed modes `0` and `1` through vanilla
+SBM ownership and then Windows HeapValidate/HeapSize. The verified GameHeap
+allocator at `0x00AA3E40` can use native Default/File allocations after an SBM
+miss; Default is also a fallback. Small object size does not prove SBM ownership.
+The November 5 rejected addresses lie within the logged Default reservation,
+but their block headers were not captured. Their individual liveness remains
+unknown. The coverage omission is proven independently of those allocations.
+
+The new `native_large_state.rs` reader participates in classification, bounded
+field reads, and mutation. It runs only in modes `0` and `1`, after SBM and
+before Windows heaps. Mode `2` retains its existing ownership boundary.
+The relevant native contract is:
+
+| Property | Verified contract |
+|---|---|
+| Owner | GameHeap `0x011F6238`, Default slot `+0x110`, File slot `+0x68`; initialized at `0x00866EDB` / `0x00866FC6` with constructor `0x00AA78A0` |
+| ABI | Native allocator `0x00AA8F50` and free `0x00AA98F0`: thiscall, one stack argument; constructor: thiscall, four stack arguments |
+| Lock | Owner critical section `+0x20D8`, shared by native allocation/free and reader snapshots |
+| Geometry | Capacity `+0x14`, bump `+0x24`, base `+0x30`, physical block count `+0x34`, first/last `+0x38/+0x3C` |
+| Block | Previous physical header at `+0`, size/flags at `+4`, payload at `+8`; size mask `0x0FFFFFFF`, free `0x40000000`, decommitted `0x20000000` |
+| Chain | Next header is `header + 8 + payload size`; native append `0x00AA9CA0`, coalescing `0x00AA9970`, tail retirement `0x00AA9A70`, serialization traversal `0x00AAA430` |
+| Page purge | Free-block virtual `0x00AA7D60` decommits whole payload pages while preserving headers; retail heap-wide walker `0x00AA9FB0` calls the empty `0x00AAA0D0` helper |
+
+The reader walks from the authoritative first block, checks previous links,
+size/alignment, count/last consistency, and checked arithmetic within the used
+reservation. It admits only an exact live payload start. Free, interior,
+unissued, inaccessible, and inconsistent blocks are rejected. VirtualQuery
+protects metadata reads across purged pages; page readability and reservation
+membership never establish allocation ownership. Region caching is confined
+to one ascending walk under the owner lock.
+
+Heap owners have native game lifetime. The reader holds one heap lock through
+bounded reads or the mutation callback and releases it before checking another
+owner. It neither nests Default/File locks nor holds allocator locks during
+native cleanup. `controller_sequence.rs` remains subject to its existing
+native lifetime requirement; its array inspection/mutation now keeps the
+native heap lock just as the SBM path does. There is no new allocation hook,
+side registry, save-format conversion, or per-allocation scan. Cold guard cost
+is linear in preceding native blocks and needs representative load-time
+measurement; the candidate does not claim that cost is negligible.
+
+Save-load diagnostics now say that ownership or structure could not be
+validated, rather than declaring every preflight failure a corrupt dynamic
+actor. They report `allocator_mode` separately from the native
+`inventory_mode` argument. Existing load rejection and radio containment remain
+in force. No inventory entries are discarded to make a load succeed.
+
+### Measured VA retention and candidate policy
+
+Selected fresh November 6 samples, MiB (UTC):
+
+| Time | Free VA | Largest hole | Pool reservation | Medium live / committed | Empty medium reservation | Nonempty medium slack |
+|---|---:|---:|---:|---:|---:|---:|
+| 19:26:03 | 969 | 637 | 218 | 60 / 103 | 38 | 4 |
+| 19:30:03 | 406 | 309 | 297 | 163 / 523 | 314 | 46 |
+| 19:31:03 | 472 | 283 | 365 | 186 / 538 | 326 | 27 |
+| 19:33:03 | 422 | 283 | 416 | 176 / 538 | 304 | 58 |
+
+These observations prove material empty-medium retention, not a leak or
+monotonic VA growth. The former watchdog requested cleanup only at 200 MiB
+free or a largest hole at most 96 MiB. None of these samples qualified.
+
+The candidate makes two behavioral changes:
+
+1. Medium allocation first tries compatible existing capacity in every shard
+   before any shard may reserve a new extent. Exact pool spill similarly
+   checks all existing class FIFOs, then reusable empty variable extents,
+   before growth. Local reuse still takes one shard lock. Cold misses take
+   additional bounded shard locks, one at a time. Conversion keeps the existing
+   exact-class metadata and payload-preservation rules. Concurrent allocation
+   can change availability between probes; this is not a globally atomic fit.
+2. Each complete detailed VAS sample compares empty releasable reservation to
+   `max(total_free - 400 MiB, 0)`. Excess requests coordinated reclamation.
+   Any retained empty reservation also qualifies when the largest hole is at
+   most the existing 128 MiB warning floor. The emergency path remains active
+   even when the block snapshot is unavailable. These are candidate policy
+   limits reusing existing warning floors, not workload-tuned optima. Reclaiming
+   empty extents increases free headroom and reduces retention, providing a
+   natural reset; sustained demand can grow capacity again.
+
+The watchdog still samples and publishes on its one-minute detailed cadence.
+It performs no cleanup. Phase 10 retains deferred requests until pending-cell,
+IO, Havok, renderer, and scene barriers permit the existing native transaction.
+Only fully empty allocator-owned VirtualAlloc extents are released there;
+Default-tail extents and pool slabs retain their existing rules. Empty release
+returns the whole reservation to `MEM_FREE`; decommit alone cannot recover VA.
+This is an eventual pressure policy, not a hard instantaneous memory cap.
+Fast bursts still use existing synchronous OOM recovery. Request rate remains
+bounded to one per minute; shortening that interval needs actual map-walk and
+cleanup-cost measurements.
+
+The accompanying reporting correction puts live pool cells and overflow user /
+metadata MiB into their proper fields. Previously those arguments were rotated;
+the last sample actually had 6,520,061 live cells, 37 MiB overflow user reservation,
+and 3 MiB overflow metadata. The summary now marks missed block snapshots as
+unavailable and avoids duplicated commit units. No new telemetry-only build or
+hot-path reporting is introduced.
+
+### Qualification and remaining work
+
+The production shard-dispatch regression failed before the change by reserving
+a second extent despite compatible capacity in another shard. It passes with
+reuse for variable and exact allocations and with cross-shard conversion of an
+empty variable extent. Existing allocator retirement regressions check actual
+VirtualQuery state after release.
+
+An optional executable-backed regression relocates the verified executable,
+resolves its real kernel imports, initializes its native CRT heap/thread state,
+and executes unchanged native heap constructor, allocation, free, coalescing,
+free-block decommit, and destruction routines. It checks exact/interior/free/
+unissued classification and traversal past a decommitted payload page, and
+confirms the old Windows-heap fallback rejects the native allocation. It runs
+no game entrypoint and does not claim to reproduce a save load. The actual
+pressure mailbox is also exercised with the recorded VAS/retention samples,
+including missing snapshots and emergency pressure. The affected crate suite
+and native regression pass, as do the supported 32-bit release build,
+formatting, and diff checks. These are not game-runtime acceptance.
+
+Three-way tradeoff: reuse and earlier empty retirement reduce demonstrated
+avoidable reservation/retention (OOM/VAS); existing payload readability and
+native destruction barriers are preserved (UAF); local reuse remains unchanged
+but cold shard probes, native ownership walks, and earlier cleanup may add
+contention or load/transition time (performance). No FPS or long-session plateau
+claim follows from the offline tests.
+
+The durable follow-up plan remains evidence-driven:
+
+- **Save acceptance:** when the owner elects to playtest, compare `2 -> 1`,
+  `1 -> 2`, and same-mode quickloads across fresh processes, including main-menu
+  and in-game loads, dynamic inventories, retirement, and another save/reload.
+  The lost crash's attribution and gameplay containment remain unresolved.
+- **VA acceptance:** compare settled checkpoints on a fixed travel/load route.
+  Measure total VA, largest hole, live bytes, empty reservation, actual releases,
+  failures, and cleanup/load latency. The candidate's budget must not be
+  described as tuned or sufficient before this comparison.
+- **Residual growth:** attribute remaining pool occupancy, scrap regions, CRT
+  arenas, and other mappings separately. An empty pool live-count does not
+  prove stale readers have ended; do not release zombie-readable slabs without
+  independent lifecycle authority. Growing live content cannot have a promised
+  fixed VA plateau. No evidence currently authorizes a pool-retirement or
+  unrelated resource-lifetime patch.
+
+No game run, deployment, packaging, or commit was performed. Runtime acceptance
+is explicitly unverified under the owner's reproduction exception.
 
 ## Validation matrix for an extreme setup
 

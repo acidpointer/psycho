@@ -33,22 +33,18 @@ use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossfire::flavor::Queue;
+use crossfire::flavor::{List, Queue};
 use libc::c_void;
 use libpsycho::common::helpers::format_bytes;
 use parking_lot::RwLock;
 use rustc_hash::FxBuildHasher;
 
 use super::heap::Heap;
-use super::heap::REGION_SIZE;
 use super::region::{self, Region};
-use super::reserve::{RegionReserve, ReserveSnapshot};
+use super::reserve::{REGION_SIZE, RegionReserve, ReserveSnapshot};
 
 use super::super::mem_stats;
 use libpsycho::os::windows::winapi::{get_current_thread_id, get_last_error_code, get_tick_count};
-
-/// Unbounded multi-producer queue used for zero-live heap identities.
-pub type SeqQueue<T> = crossfire::flavor::List<T>;
 
 // The collector is deliberately asynchronous during normal operation. The OOM
 // path may drain the same queue synchronously, but still uses checked_purge.
@@ -256,7 +252,7 @@ thread_local! {
 /// addresses make the thread-local raw-pointer cache safe.
 pub struct Runtime {
     pool: Arc<HeapMap<usize, Arc<Heap>>>,
-    gc_queue: Arc<SeqQueue<usize>>,
+    gc_queue: Arc<List<usize>>,
     gc_run: Arc<AtomicBool>,
     gc_handle: Option<JoinHandle<()>>,
     reserve: Option<Arc<RegionReserve>>,
@@ -283,7 +279,7 @@ impl Runtime {
 
         let mut instance = Self {
             pool: Arc::new(HeapMap::default()),
-            gc_queue: Arc::new(SeqQueue::new()),
+            gc_queue: Arc::new(List::new()),
             gc_run: gc_run.clone(),
             gc_handle: None,
             reserve,

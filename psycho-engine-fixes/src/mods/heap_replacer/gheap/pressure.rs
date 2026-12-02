@@ -74,7 +74,33 @@ impl PressureRelief {
         );
     }
 
-    /// Publish one watchdog sample that proves high process VAS pressure.
+    /// Request coordinated cleanup for emergency pressure or excess empty
+    /// retention. Empty extents may consume at most the free headroom above
+    /// the existing 400 MiB warning floor. Below the existing contiguous-hole
+    /// warning floor, any empty reservation is worth returning to the OS.
+    ///
+    /// A missed allocator snapshot is unknown, never zero. Emergency handling
+    /// remains independent of allocator sampling. The watchdog alone calls this
+    /// at its detailed cadence, bounding cleanup requests to one per minute.
+    pub(crate) fn observe_vas(
+        &self,
+        total_free: usize,
+        largest_free: usize,
+        reclaimable_reserved: Option<usize>,
+    ) {
+        let emergency = total_free <= super::vas::VAS_EMERGENCY_REMAINING
+            || largest_free <= 96 * super::vas::MB;
+        let excess_retention = reclaimable_reserved.is_some_and(|empty| {
+            empty > 0
+                && (empty > total_free.saturating_sub(super::vas::VAS_CRITICAL_REMAINING)
+                    || largest_free <= super::vas::CRITICAL_LARGEST_HOLE)
+        });
+        if emergency || excess_retention {
+            self.publish_vas_pressure(total_free, largest_free);
+        }
+    }
+
+    /// Publish one watchdog sample requiring coordinated VAS relief.
     ///
     /// The sampled values are stored before the release publication of the
     /// generation, so Phase 10 observes a coherent request after its acquire
@@ -122,6 +148,29 @@ impl PressureRelief {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_capacity_requests_relief_before_emergency() {
+        let pressure = PressureRelief::new();
+        let mb = super::super::vas::MB;
+        // Fresh November 6 production samples: the former High-only watchdog
+        // never published for any of these total-free / largest-hole pairs.
+        pressure.observe_vas(969 * mb, 637 * mb, Some(38 * mb));
+        assert_eq!(pressure.pending_request(), None);
+        for (free, hole, empty) in [(406, 309, 314), (472, 283, 326), (422, 283, 304)] {
+            pressure.observe_vas(free * mb, hole * mb, Some(empty * mb));
+            let request = pressure.pending_request().expect("excess empty retention");
+            assert_eq!(request.total_free, free * mb);
+            pressure
+                .handled_generation
+                .store(request.generation, Ordering::Release);
+        }
+        pressure.observe_vas(422 * mb, 283 * mb, Some(0));
+        pressure.observe_vas(422 * mb, 283 * mb, None);
+        assert_eq!(pressure.pending_request(), None);
+        pressure.observe_vas(180 * mb, 80 * mb, None);
+        assert!(pressure.pending_request().is_some());
+    }
 
     #[test]
     fn mailbox_keeps_the_latest_unhandled_vas_sample() {

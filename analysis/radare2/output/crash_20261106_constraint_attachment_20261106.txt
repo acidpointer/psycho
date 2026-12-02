@@ -1,0 +1,571 @@
+Psycho radare2 evidence
+UTC: 2026-11-06T19:38:46+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=30 -c s 0x00D27AC0 -c af -c afi -c pdf -c pdg -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x00D27AC0 | af | afi | pdf | pdg
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x00d27ac0
+name: fcn.00d27ac0
+size: 1024
+is-pure: false
+realsz: 1024
+stackframe: 184
+callconv: cdecl
+cyclic-cost: 392
+cyclomatic-complexity: 28
+bits: 32
+type: fcn [NEW]
+num-bbs: 48
+num-instrs: 329
+edges: 74
+minaddr: 0x00d27ac0
+maxaddr: 0x00d27ec0
+is-lineal: true
+end-bbs: 1
+maxbbins: 24
+midbbins: 6.85
+ratbbins: 3.50
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 10
+locals: 30
+args: 1
+
+┌ 1024: fcn.00d27ac0 (int32_t arg_ch);
+│ `- args(sp[0x8..0x8]) vars(30:sp[0x1d..0x84])
+│           0x00d27ac0      55             push ebp
+│           0x00d27ac1      8bec           mov ebp, esp
+│           0x00d27ac3      83e4f0         and esp, 0xfffffff0
+│           0x00d27ac6      83ec74         sub esp, 0x74
+│           0x00d27ac9      53             push ebx
+│           0x00d27aca      56             push esi
+│           0x00d27acb      8b750c         mov esi, dword [arg_ch]
+│           0x00d27ace      57             push edi
+│           0x00d27acf      8bce           mov ecx, esi
+│           0x00d27ad1      e83a8af6ff     call 0xc90510
+│           0x00d27ad6      8b4e0c         mov ecx, dword [esi + 0xc]
+│           0x00d27ad9      8b01           mov eax, dword [ecx]
+│           0x00d27adb      8b403c         mov eax, dword [eax + 0x3c]
+│           0x00d27ade      8d542438       lea edx, [var_38h]
+│           0x00d27ae2      52             push edx
+│           0x00d27ae3      ffd0           call eax
+│           0x00d27ae5      8b4e10         mov ecx, dword [esi + 0x10]
+│           0x00d27ae8      8b4614         mov eax, dword [esi + 0x14]
+│           0x00d27aeb      8b5618         mov edx, dword [esi + 0x18]
+│           0x00d27aee      89742450       mov dword [var_50h], esi
+│           0x00d27af2      89442454       mov dword [var_54h], eax
+│           0x00d27af6      89542458       mov dword [var_58h], edx
+│           0x00d27afa      85c9           test ecx, ecx
+│       ┌─< 0x00d27afc      740a           je 0xd27b08
+│       │   0x00d27afe      894c245c       mov dword [var_5ch], ecx
+│       │   0x00d27b02      668b4910       mov cx, word [ecx + 0x10]
+│      ┌──< 0x00d27b06      eb0d           jmp 0xd27b15
+│      │└─> 0x00d27b08      8b4c2448       mov ecx, dword [var_48h]
+│      │    0x00d27b0c      894c245c       mov dword [var_5ch], ecx
+│      │    0x00d27b10      668b4c244c     mov cx, word [var_4ch]
+│      │    ; CODE XREF from fcn.00d27ac0 @ 0xd27b06(x)
+│      └──> 0x00d27b15      66894c2460     mov word [var_60h], cx
+│           0x00d27b1a      8a4e1c         mov cl, byte [esi + 0x1c]
+│           0x00d27b1d      b305           mov bl, 5
+│           0x00d27b1f      884c2463       mov byte [var_63h], cl
+│           0x00d27b23      3898e8000000   cmp byte [eax + 0xe8], bl
+│       ┌─< 0x00d27b29      742e           je 0xd27b59
+│       │   0x00d27b2b      389ae8000000   cmp byte [edx + 0xe8], bl
+│      ┌──< 0x00d27b31      7420           je 0xd27b53
+│      ││   0x00d27b33      8b88cc000000   mov ecx, dword [eax + 0xcc]
+│      ││   0x00d27b39      3b8acc000000   cmp ecx, dword [edx + 0xcc]
+│     ┌───< 0x00d27b3f      7412           je 0xd27b53
+│     │││   0x00d27b41      52             push edx
+│     │││   0x00d27b42      8b5008         mov edx, dword [eax + 8]
+│     │││   0x00d27b45      50             push eax
+│     │││   0x00d27b46      52             push edx
+│     │││   0x00d27b47      e824daf8ff     call 0xcb5570
+│     │││   0x00d27b4c      8b442460       mov eax, dword [var_54h]
+│     │││   0x00d27b50      83c40c         add esp, 0xc
+│     └└──> 0x00d27b53      3898e8000000   cmp byte [eax + 0xe8], bl
+│       └─> 0x00d27b59      0f94c0         sete al
+│           0x00d27b5c      8844246a       mov byte [var_6ah], al
+│           0x00d27b60      0fb6c0         movzx eax, al
+│           0x00d27b63      8b7c8454       mov edi, dword [esp + eax*4 + 0x54]
+│           0x00d27b67      8b87cc000000   mov eax, dword [edi + 0xcc]
+│           0x00d27b6d      894608         mov dword [esi + 8], eax
+│           0x00d27b70      ff401c         inc dword [eax + 0x1c]
+│           0x00d27b73      8b4c245c       mov ecx, dword [var_5ch]
+│           0x00d27b77      0fb719         movzx ebx, word [ecx]
+│           0x00d27b7a      897c2428       mov dword [var_28h], edi
+│           0x00d27b7e      c644246b01     mov byte [var_6bh], 1
+│           0x00d27b83      c644246200     mov byte [var_62h], 0
+│           0x00d27b88      83fb01         cmp ebx, 1                  ; 1
+│       ┌─< 0x00d27b8b      7532           jne 0xd27bbf
+│       │   0x00d27b8d      8b4e0c         mov ecx, dword [esi + 0xc]
+│       │   0x00d27b90      c644246202     mov byte [var_62h], 2
+│       │   0x00d27b95      8b11           mov edx, dword [ecx]
+│       │   0x00d27b97      8b5234         mov edx, dword [edx + 0x34]
+│       │   0x00d27b9a      8d44241b       lea eax, [var_1bh]
+│       │   0x00d27b9e      50             push eax
+│       │   0x00d27b9f      ffd2           call edx
+│       │   0x00d27ba1      803800         cmp byte [eax], 0
+│      ┌──< 0x00d27ba4      7405           je 0xd27bab
+│      ││   0x00d27ba6      804c246204     or byte [var_62h_2], 4
+│      └──> 0x00d27bab      8b06           mov eax, dword [esi]
+│       │   0x00d27bad      8b5018         mov edx, dword [eax + 0x18]
+│       │   0x00d27bb0      8bce           mov ecx, esi
+│       │   0x00d27bb2      ffd2           call edx
+│       │   0x00d27bb4      85c0           test eax, eax
+│       │   0x00d27bb6      0f94c0         sete al
+│       │   0x00d27bb9      8844246b       mov byte [var_6bh_2], al
+│      ┌──< 0x00d27bbd      eb0a           jmp 0xd27bc9
+│      │└─> 0x00d27bbf      83fb14         cmp ebx, 0x14               ; 20
+│      │┌─< 0x00d27bc2      7505           jne 0xd27bc9
+│      ││   0x00d27bc4      c644246202     mov byte [var_62h], 2
+│      ││   ; CODE XREF from fcn.00d27ac0 @ 0xd27bbd(x)
+│      └└─> 0x00d27bc9      8b4610         mov eax, dword [esi + 0x10]
+│           0x00d27bcc      c644241a00     mov byte [var_1ah], 0
+│           0x00d27bd1      85c0           test eax, eax
+│       ┌─< 0x00d27bd3      7417           je 0xd27bec
+│       │   0x00d27bd5      8d4c241a       lea ecx, [var_1ah]
+│       │   0x00d27bd9      51             push ecx
+│       │   0x00d27bda      8d54243c       lea edx, [var_38h_2]
+│       │   0x00d27bde      52             push edx
+│       │   0x00d27bdf      50             push eax
+│       │   0x00d27be0      e83ba5ffff     call 0xd22120
+│       │   0x00d27be5      83c40c         add esp, 0xc
+│       │   0x00d27be8      08442462       or byte [var_62h], al
+│       └─> 0x00d27bec      83fb16         cmp ebx, 0x16               ; 22
+│       ┌─< 0x00d27bef      752a           jne 0xd27c1b
+│       │   0x00d27bf1      8b4618         mov eax, dword [esi + 0x18]
+│       │   0x00d27bf4      0fb680d200..   movzx eax, byte [eax + 0xd2]
+│       │   0x00d27bfb      8b4e14         mov ecx, dword [esi + 0x14]
+│       │   0x00d27bfe      0a81d2000000   or al, byte [ecx + 0xd2]
+│       │   0x00d27c04      8ad0           mov dl, al
+│       │   0x00d27c06      2254241a       and dl, byte [var_1ah]
+│       │   0x00d27c0a      2ac2           sub al, dl
+│       │   0x00d27c0c      83e007         and eax, 7
+│       │   0x00d27c0f      0fb70445a8..   movzx eax, word [eax*2 + 0x10cb7a8] ; [0x10cb7a8:2]=0
+│       │   0x00d27c17      0144243c       add dword [var_38h], eax
+│       └─> 0x00d27c1b      33c9           xor ecx, ecx
+│           0x00d27c1d      33d2           xor edx, edx
+│           0x00d27c1f      66894c2466     mov word [var_66h], cx
+│           0x00d27c24      6689542468     mov word [var_68h], dx
+│           0x00d27c29      8d542438       lea edx, [var_38h_2]
+│           0x00d27c2d      8d4c2450       lea ecx, [var_50h]
+│           0x00d27c31      52             push edx
+│           0x00d27c32      33c0           xor eax, eax
+│           0x00d27c34      894e30         mov dword [esi + 0x30], ecx
+│           0x00d27c37      8b4e08         mov ecx, dword [esi + 8]
+│           0x00d27c3a      56             push esi
+│           0x00d27c3b      668944246c     mov word [var_6ch], ax
+│           0x00d27c40      e88bf8f8ff     call 0xcb74d0
+│           0x00d27c45      0fb787b000..   movzx eax, word [edi + 0xb0]
+│           0x00d27c4c      81c7ac000000   add edi, 0xac               ; 172
+│           0x00d27c52      89442420       mov dword [var_20h], eax
+│           0x00d27c56      0fb7c0         movzx eax, ax
+│           0x00d27c59      33c9           xor ecx, ecx
+│           0x00d27c5b      897c2424       mov dword [var_24h], edi
+│           0x00d27c5f      894c241c       mov dword [var_1ch], ecx
+│           0x00d27c63      85c0           test eax, eax
+│       ┌─< 0x00d27c65      7e5f           jle 0xd27cc6
+│       │   0x00d27c67      8b07           mov eax, dword [edi]
+│       │   0x00d27c69      8da4240000..   lea esp, [esp]
+│      ┌──> 0x00d27c70      8a5c2463       mov bl, byte [var_63h_2]
+│      ╎│   0x00d27c74      8a5013         mov dl, byte [eax + 0x13]
+│      ╎│   0x00d27c77      3ada           cmp bl, dl
+│     ┌───< 0x00d27c79      724b           jb 0xd27cc6
+│    ┌────< 0x00d27c7b      7738           ja 0xd27cb5
+│    ││╎│   0x00d27c7d      8b542450       mov edx, dword [var_48h]
+│    ││╎│   0x00d27c81      8b18           mov ebx, dword [eax]
+│    ││╎│   0x00d27c83      8b5234         mov edx, dword [edx + 0x34]
+│    ││╎│   0x00d27c86      8b5b34         mov ebx, dword [ebx + 0x34]
+│    ││╎│   0x00d27c89      3bd3           cmp edx, ebx
+│   ┌─────< 0x00d27c8b      7239           jb 0xd27cc6
+│  ┌──────< 0x00d27c8d      7726           ja 0xd27cb5
+│  ││││╎│   0x00d27c8f      8b5008         mov edx, dword [eax + 8]
+│  ││││╎│   0x00d27c92      335004         xor edx, dword [eax + 4]
+│  ││││╎│   0x00d27c95      8b4c2428       mov ecx, dword [var_30h]
+│  ││││╎│   0x00d27c99      33d1           xor edx, ecx
+│  ││││╎│   0x00d27c9b      334c2458       xor ecx, dword [var_50h]
+│  ││││╎│   0x00d27c9f      334c2454       xor ecx, dword [var_4ch]
+│  ││││╎│   0x00d27ca3      8b89d4000000   mov ecx, dword [ecx + 0xd4]
+│  ││││╎│   0x00d27ca9      3b8ad4000000   cmp ecx, dword [edx + 0xd4]
+│  ││││╎│   0x00d27caf      8b4c241c       mov ecx, dword [var_1ch]
+│ ┌───────< 0x00d27cb3      7211           jb 0xd27cc6
+│ │└─└────> 0x00d27cb5      0fb7542420     movzx edx, word [var_20h]
+│ │ │ │╎│   0x00d27cba      41             inc ecx
+│ │ │ │╎│   0x00d27cbb      83c030         add eax, 0x30               ; 48
+│ │ │ │╎│   0x00d27cbe      3bca           cmp ecx, edx
+│ │ │ │╎│   0x00d27cc0      894c241c       mov dword [var_1ch], ecx
+│ │ │ │└──< 0x00d27cc4      7caa           jl 0xd27c70
+│ └─└─└─└─> 0x00d27cc6      668b5706       mov dx, word [edi + 6]
+│           0x00d27cca      b8ff3f0000     mov eax, 0x3fff
+│           0x00d27ccf      6623d0         and dx, ax
+│           0x00d27cd2      6639542420     cmp word [var_20h], dx
+│           0x00d27cd7      8d542450       lea edx, [var_48h]
+│           0x00d27cdb      1bdb           sbb ebx, ebx
+│           0x00d27cdd      52             push edx
+│           0x00d27cde      23d9           and ebx, ecx
+│           0x00d27ce0      51             push ecx
+│           0x00d27ce1      8bcf           mov ecx, edi
+│           0x00d27ce3      e868020000     call 0xd27f50
+│           0x00d27ce8      0fb74704       movzx eax, word [edi + 4]
+│           0x00d27cec      3bd8           cmp ebx, eax
+│       ┌─< 0x00d27cee      7d1c           jge 0xd27d0c
+│       │   0x00d27cf0      8d0c5b         lea ecx, [ebx + ebx*2]
+│       │   0x00d27cf3      c1e104         shl ecx, 4
+│      ┌──> 0x00d27cf6      8b07           mov eax, dword [edi]
+│      ╎│   0x00d27cf8      8b1408         mov edx, dword [eax + ecx]
+│      ╎│   0x00d27cfb      03c1           add eax, ecx
+│      ╎│   0x00d27cfd      894230         mov dword [edx + 0x30], eax
+│      ╎│   0x00d27d00      0fb74704       movzx eax, word [edi + 4]
+│      ╎│   0x00d27d04      43             inc ebx
+│      ╎│   0x00d27d05      83c130         add ecx, 0x30               ; 48
+│      ╎│   0x00d27d08      3bd8           cmp ebx, eax
+│      └──< 0x00d27d0a      7cea           jl 0xd27cf6
+│       └─> 0x00d27d0c      8b5e30         mov ebx, dword [esi + 0x30]
+│           0x00d27d0f      8b0b           mov ecx, dword [ebx]
+│           0x00d27d11      8b490c         mov ecx, dword [ecx + 0xc]
+│           0x00d27d14      8b11           mov edx, dword [ecx]
+│           0x00d27d16      8b5224         mov edx, dword [edx + 0x24]
+│           0x00d27d19      8d442430       lea eax, [var_30h]
+│           0x00d27d1d      50             push eax
+│           0x00d27d1e      0fb6461d       movzx eax, byte [esi + 0x1d]
+│           0x00d27d22      50             push eax
+│           0x00d27d23      ffd2           call edx
+│           0x00d27d25      8b442430       mov eax, dword [var_20h]
+│           0x00d27d29      83c00f         add eax, 0xf                ; 15
+│           0x00d27d2c      83e0f0         and eax, 0xfffffff0         ; 4294967280
+│           0x00d27d2f      89442430       mov dword [var_20h], eax
+│           0x00d27d33      66894320       mov word [ebx + 0x20], ax
+│       ┌─< 0x00d27d37      0f847a010000   je 0xd27eb7
+│       │   0x00d27d3d      8b7c2428       mov edi, dword [var_28h_2]
+│       │   0x00d27d41      8bb7c4000000   mov esi, dword [edi + 0xc4]
+│       │   0x00d27d47      8b8fc0000000   mov ecx, dword [edi + 0xc0]
+│       │   0x00d27d4d      81c7c0000000   add edi, 0xc0               ; 192
+│       │   0x00d27d53      8d1406         lea edx, [esi + eax]
+│       │   0x00d27d56      894c2428       mov dword [var_28h_2], ecx
+│       │   0x00d27d5a      8954242c       mov dword [var_1ch], edx
+│       │   0x00d27d5e      e8edd9f5ff     call 0xc85750
+│       │   0x00d27d63      8b5708         mov edx, dword [edi + 8]
+│       │   0x00d27d66      8b4c242c       mov ecx, dword [var_1ch]
+│       │   0x00d27d6a      81e2ffffff3f   and edx, 0x3fffffff
+│       │   0x00d27d70      3bd1           cmp edx, ecx
+│      ┌──< 0x00d27d72      7d10           jge 0xd27d84
+│      ││   0x00d27d74      8b4010         mov eax, dword [eax + 0x10]
+│      ││   0x00d27d77      6a01           push 1                      ; 1
+│      ││   0x00d27d79      51             push ecx
+│      ││   0x00d27d7a      57             push edi
+│      ││   0x00d27d7b      50             push eax
+│      ││   0x00d27d7c      e83f8bf6ff     call 0xc908c0
+│      ││   0x00d27d81      83c410         add esp, 0x10
+│      └──> 0x00d27d84      8b4c2430       mov ecx, dword [var_20h]
+│       │   0x00d27d88      8b44241c       mov eax, dword [var_1ch_2]
+│       │   0x00d27d8c      03f1           add esi, ecx
+│       │   0x00d27d8e      897704         mov dword [edi + 4], esi
+│       │   0x00d27d91      8b37           mov esi, dword [edi]
+│       │   0x00d27d93      8bd6           mov edx, esi
+│       │   0x00d27d95      2b542428       sub edx, dword [var_28h_2]
+│       │   0x00d27d99      c744242c00..   mov dword [var_1ch], 0
+│       │   0x00d27da1      89542420       mov dword [var_20h_2], edx
+│       │   0x00d27da5      85c0           test eax, eax
+│      ┌──< 0x00d27da7      7e38           jle 0xd27de1
+│      ││   0x00d27da9      c744241c00..   mov dword [var_1ch_2], 0
+│      ││   0x00d27db1      89442428       mov dword [var_28h_2], eax
+│      ││   0x00d27db5      8944242c       mov dword [var_1ch], eax
+│     ┌───> 0x00d27db9      8b442424       mov eax, dword [var_30h_2]
+│     ╎││   0x00d27dbd      8b00           mov eax, dword [eax]
+│     ╎││   0x00d27dbf      0344241c       add eax, dword [var_1ch_2]
+│     ╎││   0x00d27dc3      8b481c         mov ecx, dword [eax + 0x1c]
+│     ╎││   0x00d27dc6      85c9           test ecx, ecx
+│    ┌────< 0x00d27dc8      740b           je 0xd27dd5
+│    │╎││   0x00d27dca      0fb77020       movzx esi, word [eax + 0x20]
+│    │╎││   0x00d27dce      03ca           add ecx, edx
+│    │╎││   0x00d27dd0      89481c         mov dword [eax + 0x1c], ecx
+│    │╎││   0x00d27dd3      03f1           add esi, ecx
+│    └────> 0x00d27dd5      8344241c30     add dword [var_1ch_2], 0x30 ; [0x30:4]=-1 ; 48
+│     ╎││   0x00d27dda      836c242801     sub dword [var_28h_2], 1
+│     └───< 0x00d27ddf      75d8           jne 0xd27db9
+│      └──> 0x00d27de1      0fb74320       movzx eax, word [ebx + 0x20]
+│       │   0x00d27de5      8b4f04         mov ecx, dword [edi + 4]
+│       │   0x00d27de8      2bc8           sub ecx, eax
+│       │   0x00d27dea      2bce           sub ecx, esi
+│       │   0x00d27dec      030f           add ecx, dword [edi]
+│       │   0x00d27dee      03c6           add eax, esi
+│       │   0x00d27df0      51             push ecx
+│       │   0x00d27df1      56             push esi
+│       │   0x00d27df2      50             push eax
+│       │   0x00d27df3      e87894f8ff     call 0xcb1270
+│       │   0x00d27df8      8b7c2430       mov edi, dword [var_30h_2]
+│       │   0x00d27dfc      0fb75320       movzx edx, word [ebx + 0x20]
+│       │   0x00d27e00      8b4c2438       mov ecx, dword [var_1ch]
+│       │   0x00d27e04      0154242c       add dword [var_20h_2], edx
+│       │   0x00d27e08      89731c         mov dword [ebx + 0x1c], esi
+│       │   0x00d27e0b      0fb74704       movzx eax, word [edi + 4]
+│       │   0x00d27e0f      41             inc ecx
+│       │   0x00d27e10      83c40c         add esp, 0xc
+│       │   0x00d27e13      3bc8           cmp ecx, eax
+│      ┌──< 0x00d27e15      7d32           jge 0xd27e49
+│      ││   0x00d27e17      8d3449         lea esi, [ecx + ecx*2]
+│      ││   0x00d27e1a      c1e604         shl esi, 4
+│      ││   0x00d27e1d      8d4900         lea ecx, [ecx]
+│     ┌───> 0x00d27e20      8b07           mov eax, dword [edi]
+│     ╎││   0x00d27e22      8b54301c       mov edx, dword [eax + esi + 0x1c]
+│     ╎││   0x00d27e26      03c6           add eax, esi
+│     ╎││   0x00d27e28      85d2           test edx, edx
+│    ┌────< 0x00d27e2a      740c           je 0xd27e38
+│    │╎││   0x00d27e2c      8b7c2420       mov edi, dword [var_20h_2]
+│    │╎││   0x00d27e30      03d7           add edx, edi
+│    │╎││   0x00d27e32      8b7c2424       mov edi, dword [var_30h_2]
+│   ┌─────< 0x00d27e36      eb02           jmp 0xd27e3a
+│   │└────> 0x00d27e38      33d2           xor edx, edx
+│   │ ╎││   ; CODE XREF from fcn.00d27ac0 @ 0xd27e36(x)
+│   └─────> 0x00d27e3a      89501c         mov dword [eax + 0x1c], edx
+│     ╎││   0x00d27e3d      0fb75704       movzx edx, word [edi + 4]
+│     ╎││   0x00d27e41      41             inc ecx
+│     ╎││   0x00d27e42      83c630         add esi, 0x30               ; 48
+│     ╎││   0x00d27e45      3bca           cmp ecx, edx
+│     └───< 0x00d27e47      7cd7           jl 0xd27e20
+│      └──> 0x00d27e49      8b750c         mov esi, dword [arg_ch]
+│       │   ; CODE XREF from fcn.00d27ac0 @ 0xd27ebe(x)
+│      ┌──> 0x00d27e4c      8b03           mov eax, dword [ebx]
+│      ╎│   0x00d27e4e      8b480c         mov ecx, dword [eax + 0xc]
+│      ╎│   0x00d27e51      0fb74320       movzx eax, word [ebx + 0x20]
+│      ╎│   0x00d27e55      8b11           mov edx, dword [ecx]
+│      ╎│   0x00d27e57      8b522c         mov edx, dword [edx + 0x2c]
+│      ╎│   0x00d27e5a      50             push eax
+│      ╎│   0x00d27e5b      8b431c         mov eax, dword [ebx + 0x1c]
+│      ╎│   0x00d27e5e      50             push eax
+│      ╎│   0x00d27e5f      56             push esi
+│      ╎│   0x00d27e60      ffd2           call edx
+│      ╎│   0x00d27e62      0fb6431a       movzx eax, byte [ebx + 0x1a]
+│      ╎│   0x00d27e66      b902000000     mov ecx, 2
+│      ╎│   0x00d27e6b      2bc8           sub ecx, eax
+│      ╎│   0x00d27e6d      8b048b         mov eax, dword [ebx + ecx*4]
+│      ╎│   0x00d27e70      668b90b800..   mov dx, word [eax + 0xb8]
+│      ╎│   0x00d27e77      66895322       mov word [ebx + 0x22], dx
+│      ╎│   0x00d27e7b      8db8b4000000   lea edi, [eax + 0xb4]
+│      ╎│   0x00d27e81      e8cad8f5ff     call 0xc85750
+│      ╎│   0x00d27e86      8b4f08         mov ecx, dword [edi + 8]
+│      ╎│   0x00d27e89      81e1ffffff3f   and ecx, 0x3fffffff
+│      ╎│   0x00d27e8f      394f04         cmp dword [edi + 4], ecx
+│     ┌───< 0x00d27e92      750f           jne 0xd27ea3
+│     │╎│   0x00d27e94      8b5010         mov edx, dword [eax + 0x10]
+│     │╎│   0x00d27e97      6a04           push 4                      ; 4
+│     │╎│   0x00d27e99      57             push edi
+│     │╎│   0x00d27e9a      52             push edx
+│     │╎│   0x00d27e9b      e8a08af6ff     call 0xc90940
+│     │╎│   0x00d27ea0      83c40c         add esp, 0xc
+│     └───> 0x00d27ea3      8b4704         mov eax, dword [edi + 4]
+│      ╎│   0x00d27ea6      8b0f           mov ecx, dword [edi]
+│      ╎│   0x00d27ea8      8d0481         lea eax, [ecx + eax*4]
+│      ╎│   0x00d27eab      8930           mov dword [eax], esi
+│      ╎│   0x00d27ead      ff4704         inc dword [edi + 4]
+│      ╎│   0x00d27eb0      5f             pop edi
+│      ╎│   0x00d27eb1      5e             pop esi
+│      ╎│   0x00d27eb2      5b             pop ebx
+│      ╎│   0x00d27eb3      8be5           mov esp, ebp
+│      ╎│   0x00d27eb5      5d             pop ebp
+│      ╎│   0x00d27eb6      c3             ret
+│      ╎└─> 0x00d27eb7      c7431c0000..   mov dword [ebx + 0x1c], 0
+└      └──< 0x00d27ebe      eb8c           jmp 0xd27e4c
+
+void __cdecl fcn.00d27ac0(uint noname_0,int32_t arg_ch)
+
+{
+    int16_t iVar1;
+    uint16_t uVar2;
+    uint8_t uVar3;
+    char *pcVar4;
+    int iVar5;
+    int iVar6;
+    uint32_t uVar7;
+    int iVar8;
+    int iVar9;
+    int iVar10;
+    int *unaff_EBX;
+    uint32_t uVar11;
+    int unaff_EDI;
+    int *piVar12;
+    int *piVar13;
+    int iStack_84;
+    uint32_t uStack_80;
+    uint uStack_7c;
+    int *piStack_78;
+    uint32_t auStack_74 [2];
+    int iStack_6c;
+    uchar auStack_5c [4];
+    int aiStack_58 [3];
+    int16_t *piStack_4c;
+    uint32_t uStack_48;
+    uint32_t uStack_44;
+    int iStack_40;
+    int iStack_3c;
+    uint8_t uStack_39;
+    int16_t *piStack_38;
+    int16_t iStack_34;
+    uint8_t uStack_32;
+    uchar uStack_31;
+    ushort uStack_30;
+    ushort uStack_2e;
+    ushort uStack_2c;
+    uchar uStack_2a;
+    bool bStack_29;
+
+    iVar9 = iStack_84;
+    func_0x00c90510();
+    (**(**(arg_ch + 0xc) + 0x3c))(aiStack_58);
+    piStack_38 = *(arg_ch + 0x10);
+    iStack_40 = *(arg_ch + 0x14);
+    iStack_3c = *(arg_ch + 0x18);
+    uStack_44 = arg_ch;
+    if (piStack_38 == NULL) {
+        piStack_38 = piStack_4c;
+        iStack_34 = uStack_48;
+    }
+    else {
+        iStack_34 = piStack_38[8];
+    }
+    uStack_31 = *(arg_ch + 0x1c);
+    uStack_2a = *(iStack_40 + 0xe8) == '\x05';
+    if (!uStack_2a) {
+        if ((*(iStack_3c + 0xe8) != '\x05') && (*(iStack_40 + 0xcc) != *(iStack_3c + 0xcc))) {
+            func_0x00cb5570(*(iStack_40 + 8),iStack_40,iStack_3c);
+        }
+        uStack_2a = *(iStack_40 + 0xe8) == '\x05';
+    }
+    iVar8 = (&iStack_40)[uStack_2a];
+    iVar5 = *(iVar8 + 0xcc);
+    *(arg_ch + 8) = iVar5;
+    piVar12 = iVar5 + 0x1c;
+    *piVar12 = *piVar12 + 1;
+    iVar1 = *piStack_38;
+    bStack_29 = true;
+    uStack_32 = 0;
+    iStack_6c = iVar8;
+    if (iVar1 == 1) {
+        uStack_32 = 2;
+        pcVar4 = (**(**(arg_ch + 0xc) + 0x34))(&uStack_7c + 3);
+        if (*pcVar4 != '\0') {
+            piStack_38 = piStack_38 | 0x40000;
+        }
+        iVar5 = (**(*arg_ch + 0x18))();
+        bStack_29 = iVar5 == 0;
+    }
+    else if (iVar1 == 0x14) {
+        uStack_32 = 2;
+    }
+    uStack_7c._0_3_ = uStack_7c;
+    if (*(arg_ch + 0x10) != 0) {
+        uVar3 = func_0x00d22120(*(arg_ch + 0x10),auStack_5c,&uStack_7c + 2);
+        uStack_32 = uStack_32 | uVar3;
+    }
+    if (iVar1 == 0x16) {
+        uVar3 = *(*(arg_ch + 0x18) + 0xd2) | *(*(arg_ch + 0x14) + 0xd2);
+        aiStack_58[0] = aiStack_58[0] + *((uVar3 - (uVar3 & uStack_7c._2_1_) & 7) * 2 + 0x10cb7a8);
+    }
+    uStack_2e = 0;
+    uStack_2c = 0;
+    *(arg_ch + 0x30) = &uStack_44;
+    uStack_30 = 0;
+    func_0x00cb74d0(arg_ch,auStack_5c);
+    uStack_7c = *(iVar8 + 0xb0);
+    piVar12 = iVar8 + 0xac;
+    uStack_80 = 0;
+    uVar7 = 0;
+    if (uStack_7c != 0) {
+        piVar13 = *piVar12;
+        do {
+            uVar7 = uStack_80;
+            if ((uStack_39 < *(piVar13 + 0x13)) ||
+               ((uStack_39 <= *(piVar13 + 0x13) &&
+                ((*(piStack_4c + 0x1a) < *(*piVar13 + 0x34) ||
+                 ((*(piStack_4c + 0x1a) == *(*piVar13 + 0x34) &&
+                  (*((auStack_74[0] ^ uStack_44 ^ uStack_48) + 0xd4) <
+                   *((piVar13[2] ^ piVar13[1] ^ auStack_74[0]) + 0xd4))))))))) break;
+            uVar7 = uStack_80 + 1;
+            piVar13 = piVar13 + 0xc;
+            uStack_80 = uVar7;
+        } while (uVar7 < uStack_7c);
+    }
+    uVar11 = -(*(iVar8 + 0xb0) < (*(iVar8 + 0xb2) & 0x3fff)) & uVar7;
+    piStack_78 = piVar12;
+    func_0x00d27f50(uVar7,&piStack_4c);
+    if (uVar11 < *(iVar8 + 0xb0)) {
+        iVar5 = uVar11 * 0x30;
+        do {
+            *(*(*piVar12 + iVar5) + 0x30) = *piVar12 + iVar5;
+            uVar11 = uVar11 + 1;
+            iVar5 = iVar5 + 0x30;
+        } while (uVar11 < *(iVar8 + 0xb0));
+    }
+    piVar12 = *(arg_ch + 0x30);
+    (**(**(*piVar12 + 0xc) + 0x24))(*(arg_ch + 0x1d),auStack_74);
+    uStack_7c = uStack_7c + 0xf & 0xfffffff0;
+    *(piVar12 + 8) = uStack_7c;
+    if (uStack_7c == 0) {
+        piVar12[7] = 0;
+    }
+    else {
+        iVar5 = *(iStack_84 + 0xc4);
+        iVar10 = *(iStack_84 + 0xc0);
+        piVar13 = iStack_84 + 0xc0;
+        iVar8 = iVar5 + uStack_7c;
+        iVar6 = func_0x00c85750();
+        if ((*(iStack_84 + 200) & 0x3fffffff) < iVar8) {
+            func_0x00c908c0(*(iVar6 + 0x10),piVar13,iVar8,1);
+        }
+        *(iStack_84 + 0xc4) = iVar5 + uStack_7c;
+        iVar8 = *piVar13;
+        iVar10 = iVar8 - iVar10;
+        uStack_80 = 0;
+        if (0 < unaff_EDI) {
+            iVar5 = 0;
+            iStack_84 = unaff_EDI;
+            do {
+                iVar6 = *unaff_EBX + iVar5;
+                if (*(iVar6 + 0x1c) != 0) {
+                    iVar8 = *(iVar6 + 0x1c) + iVar10;
+                    *(iVar6 + 0x1c) = iVar8;
+                    iVar8 = *(iVar6 + 0x20) + iVar8;
+                }
+                iVar5 = iVar5 + 0x30;
+                iStack_84 = iStack_84 + -1;
+                uStack_80 = unaff_EDI;
+            } while (iStack_84 != 0);
+        }
+        func_0x00cb1270(*(piVar12 + 8) + iVar8,iVar8,((*(iVar9 + 0xc4) - *(piVar12 + 8)) - iVar8) + *piVar13);
+        uVar2 = *(piVar12 + 8);
+        piVar12[7] = iVar8;
+        iVar9 = uStack_80 + 1;
+        if (iVar9 < *(unaff_EBX + 1)) {
+            iVar8 = iVar9 * 0x30;
+            do {
+                iVar5 = *(*unaff_EBX + 0x1c + iVar8);
+                if (iVar5 == 0) {
+                    iVar5 = 0;
+                }
+                else {
+                    iVar5 = iVar5 + iVar10 + uVar2;
+                }
+                *(*unaff_EBX + iVar8 + 0x1c) = iVar5;
+                iVar9 = iVar9 + 1;
+                iVar8 = iVar8 + 0x30;
+            } while (iVar9 < *(unaff_EBX + 1));
+        }
+    }
+    (**(**(*piVar12 + 0xc) + 0x2c))(arg_ch,piVar12[7],piVar12[8]);
+    iVar9 = piVar12[2 - *(piVar12 + 0x1a)];
+    *(piVar12 + 0x22) = *(iVar9 + 0xb8);
+    iVar8 = func_0x00c85750();
+    if (*(iVar9 + 0xb8) == (*(iVar9 + 0xbc) & 0x3fffffff)) {
+        func_0x00c90940(*(iVar8 + 0x10),iVar9 + 0xb4,4);
+    }
+    *(*(iVar9 + 0xb4) + *(iVar9 + 0xb8) * 4) = arg_ch;
+    *(iVar9 + 0xb8) = *(iVar9 + 0xb8) + 1;
+    return;
+}

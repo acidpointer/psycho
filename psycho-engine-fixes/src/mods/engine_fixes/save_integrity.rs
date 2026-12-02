@@ -2009,7 +2009,8 @@ unsafe fn hook_actor_inventory_load(
         let total = ACTOR_CONTAINER_LOAD_REJECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         if total == 1 || total.is_power_of_two() {
             log::error!(
-                "[ACTOR_CONTAINER] rejected corrupt live actor container before Character inventory load: phase={phase} mode={mode} character=0x{:08X} record=0x{record:08X} issue={error:?} total={total}",
+                "[ACTOR_CONTAINER] actor container validation failed before Character inventory load: phase={phase} inventory_mode={mode} allocator_mode={:?} character=0x{:08X} record=0x{record:08X} issue={error:?} total={total}",
+                crate::mods::heap_replacer::current_mode().map(|mode| mode.config_value()),
                 character as usize,
             );
         }
@@ -2017,7 +2018,7 @@ unsafe fn hook_actor_inventory_load(
         // inventory owner. The enclosing Character loader unwinds normally,
         // while the latched owner error prevents its partial state from being
         // reported as a successful load. Live inventory is never detached.
-        mark_load_rejected("invalid dynamic actor container");
+        mark_load_rejected("actor container ownership or structure could not be validated");
     }
 }
 

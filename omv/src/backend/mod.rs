@@ -1044,7 +1044,9 @@ pub(crate) fn project_world_direction(
     SunProjectionFrame {
         uv,
         facing,
-        edge_fade: smooth01((edge / SUN_EDGE_FADE_VIEWPORT_FRACTION).clamp(0.0, 1.0)),
+        // Keep the entire visible viewport at full shaft strength. The existing
+        // transition width lies beyond each edge, in normalized screen space.
+        edge_fade: smooth01((1.0 + edge / SUN_EDGE_FADE_VIEWPORT_FRACTION).clamp(0.0, 1.0)),
         on_screen: edge >= 0.0,
     }
 }

@@ -4,11 +4,12 @@
 //! watchdog thread turns stale heartbeats into diagnostics.
 
 use std::{
+    fmt::Arguments,
     mem::size_of,
     sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
-use crate::mods::{diagnostics, engine_fixes};
+use crate::mods::diagnostics;
 use libc::c_void;
 use libpsycho::os::windows::winapi::is_readable_ptr;
 
@@ -103,7 +104,10 @@ pub fn havok_unlock_enter() {
     HAVOK_UNLOCK_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn log_if_main_stale() {
+/// Formats the engine diagnostics once the watchdog detects a stale heartbeat.
+pub(crate) type HangReporter = fn(now: u32, main_age: u32);
+
+pub(crate) fn log_if_main_stale(report: HangReporter) {
     let now = libpsycho::os::windows::winapi::get_tick_count();
     let last_main = LAST_MAIN_TICK_MS.load(Ordering::Acquire);
     if last_main == 0 {
@@ -121,17 +125,15 @@ pub fn log_if_main_stale() {
     }
     LAST_STALE_REPORT_MS.store(now, Ordering::Release);
 
-    let display = engine_fixes::display_diagnostic_snapshot();
-    let io = engine_fixes::io_hang_snapshot();
+    report(now, main_age);
+}
+
+/// Emit allocator and engine telemetry for the reported heartbeat.
+pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Arguments<'_>) {
     let load = diagnostics::load_snapshot();
-    let display_age = if display.last_transition_ms != 0 {
-        now.wrapping_sub(display.last_transition_ms)
-    } else {
-        0
-    };
 
     log::warn!(
-        "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} hk_lock={} hk_unlock={} ai_active={} havok_active={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} display=create:{}/{}/{}/{}/{} borderless:{} setpos:{} sites:{}/{}/{}/{}/{}/{} windowed:{}/{} reset:{}/{} catchup:{}/{}/{} loss:{} regain:{} lifecycle:{} mismatches:{} failures:{} last_age:{}ms last_ok:{} last_error:{}",
+        "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} hk_lock={} hk_unlock={} ai_active={} havok_active={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} {}",
         main_age,
         site_name(LAST_MAIN_SITE.load(Ordering::Acquire)),
         MAIN_HEARTBEATS.load(Ordering::Relaxed),
@@ -155,41 +157,14 @@ pub fn log_if_main_stale() {
         globals::pdd_queue_count(PddQueue::Generic),
         globals::pdd_queue_count(PddQueue::Anim),
         globals::pdd_queue_count(PddQueue::Texture),
-        display.create_window_installed,
-        display.bootstrap_create_state.name(),
-        display.bootstrap_create_observations,
-        display.bootstrap_create_corrections,
-        display.bootstrap_windowed_corrections,
-        display.borderless_windowed_enabled,
-        display.installed,
-        display.site_states[0].name(),
-        display.site_states[1].name(),
-        display.site_states[2].name(),
-        display.site_states[3].name(),
-        display.site_states[4].name(),
-        display.site_states[5].name(),
-        display.windowed_parent_observations,
-        display.windowed_parent_corrections,
-        display.device_reset_observations,
-        display.device_reset_corrections,
-        display.catch_up_attempts,
-        display.catch_up_successes,
-        display.catch_up_failures,
-        display.loss_suppressions,
-        display.regain_normalizations,
-        display.lifecycle_normalizations,
-        display.contract_mismatches,
-        display.predecessor_failures,
-        display_age,
-        display.last_result,
-        display.last_error,
+        display,
     );
 
     if load.depth != 0
         && let Some(model) = model_loader_snapshot()
     {
         log::warn!(
-            "[HANG_LOAD] manager=0x{:08X} state={} active={} accepted_total={} counts={:?} completed_queues=0x{:08X} external_count=0x{:08X} completion_gate=0x{:08X} progress=0x{:08X} drain_complete={} completion_active={} tree={}/{} speedtree_waiters={} speedtree_scope={} speedtree_tid={}",
+            "[HANG_LOAD] manager=0x{:08X} state={} active={} accepted_total={} counts={:?} completed_queues=0x{:08X} external_count=0x{:08X} completion_gate=0x{:08X} progress=0x{:08X} drain_complete={} completion_active={} {}",
             model.manager,
             model.state,
             model.active,
@@ -201,11 +176,7 @@ pub fn log_if_main_stale() {
             model.progress_callback,
             model.drain_complete,
             model.completion_active,
-            io.tree_started,
-            io.tree_completed,
-            io.transaction_waiters,
-            io.active_scope,
-            io.active_thread,
+            io,
         );
     }
 }

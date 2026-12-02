@@ -1,6 +1,6 @@
 ---
 name: psycho
-description: Use for work in the Psycho Fallout New Vegas repository - engine fixes, OMV graphics, Atom gameplay, libpsycho hooks/WinAPI, crash triage, radare2 reverse engineering, config/MCM/dashboard changes, tests, local builds, and docs. Use when locating the game, logs, reports, or analysis evidence, or when deciding which contract document and validation gate apply.
+description: Use for work in the Psycho Fallout New Vegas repository - engine fixes, OMV graphics, Atom gameplay, libpsycho hooks/WinAPI, crash triage, radare2 reverse engineering, config/MCM/dashboard changes, deslop-please architecture reviews, tests, local builds, and docs. Use when locating the game, logs, reports, or analysis evidence, or when deciding which contract document and validation gate apply.
 compatibility: Requires git. Build work requires cargo, the i686-pc-windows-gnu Rust target, i686-w64-mingw32-gcc, and Wine. Reverse engineering prefers radare2; r2mcp is optional and never required.
 metadata:
   version: "1"
@@ -33,7 +33,10 @@ Repository paths below are relative to the repository root.
    exact functions. Use `rg` to find them; do not dump large files.
 5. State the behavioral acceptance test or observable before editing. For an
    executable defect, run the unchanged path and record the failure first.
-6. Make the smallest coherent change. Do not refactor unrelated code.
+6. For architecture-affecting code changes or a requested audit, use
+   [`references/deslop-please.md`](references/deslop-please.md) to scan the
+   relevant scope before editing and recheck it after changes. Make the smallest
+   coherent change. Do not refactor unrelated code.
 7. Validate in layers: focused check, affected suite, formatting, release build
    when required, `git diff --check`, final diff review.
 8. Update the owning document and report what was not run.

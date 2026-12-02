@@ -31,7 +31,7 @@ type EngineSpinUnlockFn = unsafe extern "fastcall" fn(*mut c_void);
 /// The native reentrant lock at `IOManager+0x20` prevents a worker from
 /// starting another task while the current iterations are drained. Dropping
 /// the guard performs the native lock's proven counter/owner release sequence.
-pub(crate) struct IoDequeueBarrier {
+struct IoDequeueBarrier {
     lock: Option<*mut u32>,
 }
 
@@ -350,7 +350,7 @@ pub unsafe fn run_single_oom_stage(stage: i32) -> (i32, bool) {
 /// destruction transaction: IO dequeue barrier, drained AI/Havok task groups,
 /// and paired pre/post scene ownership. The caller must preserve those
 /// conditions for the complete retry sequence.
-pub unsafe fn run_original_oom_stage(stage: i32) -> i32 {
+unsafe fn run_original_oom_stage(stage: i32) -> i32 {
     let heap_singleton = addr::HEAP_SINGLETON as *mut c_void;
     let primary_heap = unsafe {
         *((heap_singleton as *const u8).add(addr::HEAP_PRIMARY_OFFSET) as *const *mut c_void)
@@ -423,7 +423,7 @@ pub unsafe fn find_cell_to_unload(manager: *mut c_void) -> bool {
 /// passed to `post_destruction_restore`.
 ///
 /// Safety: must be called on the main thread.
-pub unsafe fn pre_destruction_setup() -> [u8; 12] {
+unsafe fn pre_destruction_setup() -> [u8; 12] {
     let setup = unsafe {
         FnPtr::<types::PreDestructionSetupFn>::from_address_unchecked(addr::PRE_DESTRUCTION_SETUP)
     }
@@ -436,7 +436,7 @@ pub unsafe fn pre_destruction_setup() -> [u8; 12] {
 /// Restore scene/renderer ownership and resume the native IOManager workers.
 ///
 /// Safety: must be called after pre_destruction_setup on the main thread.
-pub unsafe fn post_destruction_restore(state: &mut [u8; 12]) {
+unsafe fn post_destruction_restore(state: &mut [u8; 12]) {
     let restore = unsafe {
         FnPtr::<types::PostDestructionRestoreFn>::from_address_unchecked(
             addr::POST_DESTRUCTION_RESTORE,
@@ -450,7 +450,7 @@ pub unsafe fn post_destruction_restore(state: &mut [u8; 12]) {
 /// The param byte comes from state[5] of the pre_destruction_setup output.
 ///
 /// Safety: must be called between pre/post_destruction on the main thread.
-pub unsafe fn deferred_cleanup_small(param: u8) {
+unsafe fn deferred_cleanup_small(param: u8) {
     let cleanup = unsafe {
         FnPtr::<types::DeferredCleanupSmallFn>::from_address_unchecked(addr::DEFERRED_CLEANUP_SMALL)
     }
@@ -491,7 +491,7 @@ pub unsafe fn pdd_purge() {
 /// which access freed Havok collision shapes -> crash at 0x00C94DA5.
 ///
 /// See: analysis/ghidra/output/memory/vanilla_ai_io_drain.txt
-pub unsafe fn stop_havok_drain() {
+unsafe fn stop_havok_drain() {
     let stop = unsafe {
         FnPtr::<types::HavokStopStartFn>::from_address_unchecked(
             super::super::statics::HAVOK_STOP_START_ADDR,
@@ -507,7 +507,7 @@ pub unsafe fn stop_havok_drain() {
 /// prior `stop_havok_drain()` call. Called on the main thread after
 /// `post_destruction_restore()` so the world is unlocked before the
 /// simulation resumes stepping.
-pub unsafe fn start_havok() {
+unsafe fn start_havok() {
     let start = unsafe {
         FnPtr::<types::HavokStopStartFn>::from_address_unchecked(
             super::super::statics::HAVOK_STOP_START_ADDR,
@@ -533,7 +533,7 @@ pub unsafe fn start_havok() {
 /// The executable identity and IOManager layouts must match the validated
 /// addresses in [`addr`]. The caller must be the main thread and must retain
 /// the returned guard across the complete destruction transaction.
-pub(crate) unsafe fn acquire_io_dequeue_barrier(wait_limit_ms: u32) -> Option<IoDequeueBarrier> {
+unsafe fn acquire_io_dequeue_barrier(wait_limit_ms: u32) -> Option<IoDequeueBarrier> {
     let io_mgr = unsafe { *(addr::IO_MANAGER_SINGLETON as *const *mut c_void) };
     if io_mgr.is_null() {
         return Some(IoDequeueBarrier { lock: None });
@@ -665,4 +665,57 @@ pub fn io_barrier_diagnostic_counts() -> (u64, u64) {
         u64::from(IO_BARRIER_LAYOUT_FAILURES.load(Ordering::Relaxed)),
         u64::from(IO_BARRIER_TIMEOUTS.load(Ordering::Relaxed)),
     )
+}
+
+/// Owns the IO barrier and the native scene/Havok teardown interval.
+pub(crate) struct Destruction {
+    _io_barrier: IoDequeueBarrier,
+    state: Option<[u8; 12]>,
+}
+
+impl Destruction {
+    /// Drain background work and enter the native destruction interval.
+    ///
+    /// # Safety
+    /// The caller owns the recovery transaction on the engine main thread.
+    pub(crate) unsafe fn begin(wait_limit_ms: u32) -> Option<Self> {
+        let io_barrier = unsafe { acquire_io_dequeue_barrier(wait_limit_ms)? };
+        unsafe { stop_havok_drain() };
+        let state = unsafe { pre_destruction_setup() };
+        Some(Self {
+            _io_barrier: io_barrier,
+            state: Some(state),
+        })
+    }
+
+    /// Run the captured stage provider while the engine is quiescent.
+    ///
+    /// # Safety
+    /// The interval is active and `stage` is a native main-thread stage.
+    pub(crate) unsafe fn run_oom_stage(&self, stage: i32) -> i32 {
+        debug_assert!(self.state.is_some());
+        unsafe { run_original_oom_stage(stage) }
+    }
+
+    /// Run the deferred cleanup sequence using the native setup byte.
+    pub(crate) fn cleanup_deferred(&self) {
+        if let Some(state) = &self.state {
+            unsafe { deferred_cleanup_small(state[5]) };
+        }
+    }
+
+    /// Restore scene state and restart Havok. The IO guard remains owned
+    /// until drop so callers can finish the transaction's diagnostics.
+    pub(crate) fn restore(&mut self) {
+        if let Some(mut state) = self.state.take() {
+            unsafe { post_destruction_restore(&mut state) };
+            unsafe { start_havok() };
+        }
+    }
+}
+
+impl Drop for Destruction {
+    fn drop(&mut self) {
+        self.restore();
+    }
 }

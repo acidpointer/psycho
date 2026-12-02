@@ -57,17 +57,11 @@ struct PixelInput { float2 uv : TEXCOORD0; };
 float3 ShadowReceiverWorldNormal(float2 uv, float depth);
 
 float3 ViewPosition(float2 uv, float depth) {
-    return float3(
-        lerp(CameraFrustum.x, CameraFrustum.y, uv.x) * depth,
-        lerp(CameraFrustum.w, CameraFrustum.z, uv.y) * depth,
-        depth);
+    return float3((uv * CameraFrustum.xy + CameraFrustum.zw) * depth, depth);
 }
 
 float LinearDepth(float rawDepth) {
-    if (PointControl.x > 0.5f) {
-        return DepthLinearizeData.x / max(rawDepth * DepthLinearizeData.y + DepthLinearizeData.z, 0.001f);
-    }
-    return DepthLinearizeData.x / max(DepthLinearizeData.w - rawDepth * DepthLinearizeData.y, 0.001f);
+    return DepthLinearizeData.x / max(rawDepth * DepthLinearizeData.y + DepthLinearizeData.z, 0.001f);
 }
 
 float2 SnapDepthUv(float2 uv) {

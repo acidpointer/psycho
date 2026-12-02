@@ -62,6 +62,9 @@
 //!   sequence. Only paid once per subpool for the lifetime of the
 //!   process.
 
+use super::geometry::{NUM_POOL_CLASSES, POOL_DESC, POOL_MAX_SIZE, PoolDesc};
+
+use std::cell::UnsafeCell;
 use std::ptr::{self, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{
@@ -115,9 +118,6 @@ const CLASS_STATE_GENERATION_STEP: u32 = 2;
 /// no returned cell to reuse, it commits one more block.
 const POOL_BLOCK_SIZE: usize = 0x0010_0000; // 1 MB
 
-/// Largest allocation the pool tier handles. Matches NVHR.
-pub const POOL_MAX_SIZE: usize = 3584;
-
 /// Size-to-pool lookup length. Index = `(size + 3) >> 2`.
 const SIZE_LOOKUP_LEN: usize = (POOL_MAX_SIZE >> 2) + 1;
 
@@ -146,11 +146,6 @@ fn log_overflow_refusal(class_index: u8, item_size: u32, reason: &'static str, v
 // ---------------------------------------------------------------------------
 // Pool descriptors (static)
 // ---------------------------------------------------------------------------
-
-struct PoolDesc {
-    item_size: u32,
-    max_size: u32,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReserveResult {
@@ -183,203 +178,6 @@ enum ClassAllocResult {
     ResourceFailure,
 }
 
-/// Per-class normal reservation sizes. Sum is 552 MB, but with lazy
-/// reservation (see module docs) only classes that actually get used
-/// consume VA -- total live VA scales to the workload. A class whose
-/// `max_size` is 80 MB but which never receives an alloc reserves 0
-/// bytes for the life of the process.
-///
-/// Historical context: the pre-lazy design reserved the entire 512 MB
-/// sum at heap init, which stole VA from the game's own working budget.
-/// Observed deferred-init largest-hole under heavy TTW modlists was
-/// 13 MB with 640 MB pool / 8 MB with 512 MB pool -- the game's own
-/// init + DirectX texture pools need a larger contiguous hole than
-/// that for coc LOD textures (89 MB request). Lazy reservation
-/// eliminates the eager VA cost so the game enters deferred-init with
-/// full VA available, and our pools appear as the game's actual
-/// working set crosses their size-class thresholds.
-///
-/// Layout (34 classes, 552 MB total):
-///
-///   Hot (TESForm/NiNode churn -- biggest reservations):
-///     80 B:   80 MB   (Run B saw 8K fails at 64 MB; NVHR uses 128 MB,
-///                      80 MB is the "just over observed peak" compromise)
-///     96 B:   64 MB   (Run B saw 256 fails at 64 MB; borderline, not bumped)
-///
-///   Mid-size cascade hotspots:
-///     1024 B:         16 MB
-///     1280 B:         32 MB   (2026-05-25 run exhausted 1028-1224 B)
-///      640 B:         16 MB
-///     2048 B:         16 MB
-///     2560 B:         16 MB   (2026-05-25 run exhausted 2286/2416 B)
-///     3072, 3584 B:   24 MB each
-///      512 B:         16 MB
-///
-///   Small high-frequency classes (Run B saw heavy fails):
-///      8, 16 B:       16 MB each (bumped from 8; keep)
-///      20, 56 B:      8 MB       (reverted from 16 to save VAS; Run B fails
-///                                   were 2K-4K, cascades to 24/32/64 B
-///                                   class acceptable)
-///
-///   Common subclasses:
-///     32, 64, 128, 256, 320 B: 16 MB each
-///
-///   Baseline (never observed saturating): eight lazy 1 MB slabs.
-///
-/// Accepted exhaust risks on 552 MB budget:
-///   - 80 B heavy load (Run B pattern): 80 MB vs 96 MB ideal -> expect
-///     some exhausts under sustained stress + coc, not crashes
-///   - 1024 B remains 16 MB. If any class fills, exact-size overflow grows
-///     under a shared budget instead of consuming unrelated larger classes.
-///
-/// VAS accounting (the real constraint):
-///   pool (552 MB normal + overflow, with a 256 MB diagnostic threshold) +
-///   block tier on-demand + game +
-///   DirectX textures = fits under 3 GB LAA with ~80-100 MB headroom for
-///   contiguous texture allocs at deferred-init. Eagerly reserving this
-///   much would be unsafe; lazy subpools keep startup cost at zero.
-///   Going much above this budget
-///   pool was proven to collapse that headroom to <15 MB and guarantee
-///   coc-transition NULL on 89 MB texture VirtualAlloc.
-const POOL_DESC: &[PoolDesc] = &[
-    PoolDesc {
-        item_size: 8,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 12,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 16,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 20,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 24,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 28,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 32,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 40,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 48,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 56,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 64,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 80,
-        max_size: 80 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 96,
-        max_size: 64 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 112,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 128,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 160,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 192,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 224,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 256,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 320,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 384,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 448,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 512,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 640,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 768,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 896,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 1024,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 1280,
-        max_size: 32 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 1536,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 1792,
-        max_size: 8 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 2048,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 2560,
-        max_size: 16 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 3072,
-        max_size: 24 * 1024 * 1024,
-    },
-    PoolDesc {
-        item_size: 3584,
-        max_size: 24 * 1024 * 1024,
-    },
-];
-
 const fn subpool_count_for(max_size: u32) -> usize {
     let full = max_size / POOL_SUBPOOL_SIZE;
     let extra = if max_size.is_multiple_of(POOL_SUBPOOL_SIZE) {
@@ -401,8 +199,6 @@ const fn count_base_pools() -> usize {
     n
 }
 
-/// Number of exact size classes exposed to the block spill tier.
-pub(crate) const NUM_POOL_CLASSES: usize = POOL_DESC.len();
 const NUM_BASE_POOLS: usize = NUM_POOL_CLASSES;
 const NUM_BASE_SUBPOOLS: usize = count_base_pools();
 
@@ -503,28 +299,28 @@ struct Pool {
 
     /// VA reservation base (POOL_ALIGN-aligned). NULL until `state`
     /// reaches `POOL_STATE_INIT` (lazy reservation).
-    base: *mut u8,
+    base: UnsafeCell<*mut u8>,
     /// End of the committed prefix within the reservation. NULL until lazy
     /// initialization completes.
-    committed_end: *mut u8,
+    committed_end: UnsafeCell<*mut u8>,
     /// End of reservation (base + max_size). NULL until lazy init.
-    end: *mut u8,
+    end: UnsafeCell<*mut u8>,
 
     /// Reserved out-of-band link array (one `FreeLink` per possible cell).
     /// Pages are committed with the matching user-memory prefix. NULL until
     /// lazy initialization.
-    cell_links: *mut FreeLink,
+    cell_links: UnsafeCell<*mut FreeLink>,
     /// Head of the list containing only cells returned by `free`.
-    free_head: *mut FreeLink,
+    free_head: UnsafeCell<*mut FreeLink>,
     /// Tail of the returned-cell list. FIFO reuse spreads allocations across
     /// the released working set instead of immediately recycling the most
     /// recently destroyed engine object.
-    free_tail: *mut FreeLink,
+    free_tail: UnsafeCell<*mut FreeLink>,
     /// First cell never returned to the game. All lower indices have been
     /// issued at least once and therefore have meaningful link state.
-    next_virgin_cell: u32,
+    next_virgin_cell: UnsafeCell<u32>,
     /// Number of complete cells backed by committed user and metadata pages.
-    committed_cell_count: u32,
+    committed_cell_count: UnsafeCell<u32>,
 
     /// Diagnostics: live cell count.
     live_cells: AtomicU32,
@@ -555,10 +351,21 @@ struct Pool {
     lock: AtomicU32,
 }
 
-// Safety: Pool is protected by its own spinlock. Raw pointers inside
-// are not shared with any Rust borrow checker.
+// SAFETY: Descriptor fields are immutable after publication. The winning
+// initializer writes reservation bounds and storage before the release store
+// of INIT. All later commit and queue mutations take the pool lock, and
+// telemetry counters are atomic. The bounds remain immutable after INIT.
 unsafe impl Send for Pool {}
 unsafe impl Sync for Pool {}
+
+struct PoolLock<'a>(&'a AtomicU32);
+
+impl Drop for PoolLock<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
 
 impl Pool {
     const fn empty() -> Self {
@@ -570,14 +377,14 @@ impl Pool {
             subpool_index: 0,
             subpool_count: 0,
             overflow: false,
-            base: ptr::null_mut(),
-            committed_end: ptr::null_mut(),
-            end: ptr::null_mut(),
-            cell_links: ptr::null_mut(),
-            free_head: ptr::null_mut(),
-            free_tail: ptr::null_mut(),
-            next_virgin_cell: 0,
-            committed_cell_count: 0,
+            base: UnsafeCell::new(ptr::null_mut()),
+            committed_end: UnsafeCell::new(ptr::null_mut()),
+            end: UnsafeCell::new(ptr::null_mut()),
+            cell_links: UnsafeCell::new(ptr::null_mut()),
+            free_head: UnsafeCell::new(ptr::null_mut()),
+            free_tail: UnsafeCell::new(ptr::null_mut()),
+            next_virgin_cell: UnsafeCell::new(0),
+            committed_cell_count: UnsafeCell::new(0),
             live_cells: AtomicU32::new(0),
             committed_bytes: AtomicU32::new(0),
             metadata_bytes: AtomicU32::new(0),
@@ -588,20 +395,48 @@ impl Pool {
         }
     }
 
+    /// Populate an unpublished descriptor before reserving any subpool memory.
+    fn assign_descriptor(
+        &mut self,
+        pool_idx: u16,
+        class_idx: u8,
+        desc: &PoolDesc,
+        subpool_idx: u8,
+        subpool_count: u8,
+        overflow: bool,
+    ) {
+        let max_size = if overflow {
+            POOL_SUBPOOL_SIZE
+        } else {
+            let used_before = subpool_idx as u32 * POOL_SUBPOOL_SIZE;
+            desc.max_size
+                .saturating_sub(used_before)
+                .min(POOL_SUBPOOL_SIZE)
+        };
+        self.item_size = desc.item_size;
+        self.max_size = max_size;
+        self.max_cell_count = max_size / desc.item_size;
+        self.class_index = class_idx;
+        self.subpool_index = subpool_idx;
+        self.subpool_count = subpool_count;
+        self.overflow = overflow;
+        self.index = pool_idx;
+    }
+
     #[inline]
     fn is_inited(&self) -> bool {
         self.state.load(Ordering::Acquire) == POOL_STATE_INIT
     }
 
     #[inline]
-    fn acquire(&self) {
+    fn acquire(&self) -> PoolLock<'_> {
         loop {
             if self
                 .lock
                 .compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
             {
-                return;
+                return PoolLock(&self.lock);
             }
             while self.lock.load(Ordering::Relaxed) != 0 {
                 std::hint::spin_loop();
@@ -609,24 +444,36 @@ impl Pool {
         }
     }
 
-    #[inline]
-    fn release(&self) {
-        self.lock.store(0, Ordering::Release);
+    /// Install the reservation selected by the heap before it publishes slots.
+    ///
+    /// SAFETY: The caller owns the pool's INITING state and both mappings.
+    /// No allocation or lookup may access the storage before INIT is published.
+    unsafe fn install_reservation(&self, base: *mut u8, links: *mut FreeLink) {
+        unsafe {
+            *self.base.get() = base;
+            *self.committed_end.get() = base;
+            *self.end.get() = base.add(self.max_size as usize);
+            *self.cell_links.get() = links;
+        }
+        // Empty descriptors already have an empty queue and zero committed
+        // counters. Reservation failures occur before this operation.
     }
 
     /// Convert a FreeLink pointer (inside cell_links array) to the
     /// matching user cell address inside the pool's VA range.
     #[inline]
-    fn link_to_cell(&self, link: *mut FreeLink) -> *mut u8 {
-        let link_idx = (link as usize - self.cell_links as usize) / std::mem::size_of::<FreeLink>();
-        unsafe { self.base.add(link_idx * self.item_size as usize) }
+    unsafe fn link_to_cell(&self, link: *mut FreeLink) -> *mut u8 {
+        let links = unsafe { *self.cell_links.get() };
+        let link_idx = (link as usize - links as usize) / std::mem::size_of::<FreeLink>();
+        unsafe { (*self.base.get()).add(link_idx * self.item_size as usize) }
     }
 
     /// Convert a user cell address to the matching `FreeLink` pointer.
     #[inline]
-    fn cell_to_link(&self, cell: *mut u8) -> *mut FreeLink {
-        let cell_idx = (cell as usize - self.base as usize) / self.item_size as usize;
-        unsafe { self.cell_links.add(cell_idx) }
+    unsafe fn cell_to_link(&self, cell: *mut u8) -> *mut FreeLink {
+        let base = unsafe { *self.base.get() };
+        let cell_idx = (cell as usize - base as usize) / self.item_size as usize;
+        unsafe { (*self.cell_links.get()).add(cell_idx) }
     }
 
     /// Commit one more `POOL_BLOCK_SIZE` prefix from the reservation.
@@ -637,16 +484,17 @@ impl Pool {
     /// be retried safely. Virgin cells need no initialization: committed
     /// metadata pages are zero-filled and a zero link becomes the live-cell
     /// state when its virgin cell is issued.
-    unsafe fn grow(&mut self) -> GrowResult {
-        if self.committed_end >= self.end {
+    unsafe fn grow(&self) -> GrowResult {
+        let (block_start, end) = unsafe { (*self.committed_end.get(), *self.end.get()) };
+        if block_start >= end {
             return GrowResult::Full;
         }
 
-        let block_start = self.committed_end;
-        let remaining = self.end as usize - block_start as usize;
+        let remaining = end as usize - block_start as usize;
         let commit_size = remaining.min(POOL_BLOCK_SIZE);
         let new_committed_end = unsafe { block_start.add(commit_size) };
-        let committed_user_bytes = new_committed_end as usize - self.base as usize;
+        let committed_user_bytes =
+            new_committed_end as usize - unsafe { *self.base.get() } as usize;
         let committed_cell_count =
             (committed_user_bytes / self.item_size as usize).min(self.max_cell_count as usize);
         let metadata_required =
@@ -655,8 +503,9 @@ impl Pool {
 
         if metadata_required > metadata_committed {
             let metadata_delta = metadata_required - metadata_committed;
-            let metadata_start =
-                unsafe { (self.cell_links as *mut u8).add(metadata_committed) as *const c_void };
+            let metadata_start = unsafe {
+                ((*self.cell_links.get()) as *mut u8).add(metadata_committed) as *const c_void
+            };
             let metadata_commit = unsafe { virtual_commit(metadata_start, metadata_delta) };
             if metadata_commit.is_null() {
                 log::error!(
@@ -684,8 +533,10 @@ impl Pool {
             return GrowResult::CommitFailed;
         }
 
-        self.committed_end = new_committed_end;
-        self.committed_cell_count = committed_cell_count as u32;
+        unsafe {
+            *self.committed_end.get() = new_committed_end;
+            *self.committed_cell_count.get() = committed_cell_count as u32;
+        }
         self.committed_bytes
             .fetch_add(commit_size as u32, Ordering::Relaxed);
 
@@ -694,35 +545,37 @@ impl Pool {
 
     /// Fast path allocation. Reuse returned cells in release order before
     /// advancing through the committed virgin-cell prefix.
-    unsafe fn alloc(&mut self) -> PoolAllocResult {
-        let cell = if !self.free_head.is_null() {
-            let link = self.free_head;
+    ///
+    /// SAFETY: The caller has acquired INIT and holds the pool lock.
+    unsafe fn alloc(&self) -> PoolAllocResult {
+        let head = unsafe { *self.free_head.get() };
+        let cell = if !head.is_null() {
             unsafe {
-                let next = (*link).next;
-                self.free_head = if next == FREE_LINK_TAIL {
-                    self.free_tail = null_mut();
+                let next = (*head).next;
+                *self.free_head.get() = if next == FREE_LINK_TAIL {
+                    *self.free_tail.get() = null_mut();
                     null_mut()
                 } else {
                     next
                 };
-                (*link).next = null_mut();
+                (*head).next = null_mut();
+                self.link_to_cell(head)
             }
-            self.link_to_cell(link)
         } else {
-            if self.next_virgin_cell >= self.committed_cell_count {
+            let virgin = unsafe { &mut *self.next_virgin_cell.get() };
+            if *virgin >= unsafe { *self.committed_cell_count.get() } {
                 match unsafe { self.grow() } {
                     GrowResult::Grown => {}
                     GrowResult::Full => return PoolAllocResult::Full,
                     GrowResult::CommitFailed => return PoolAllocResult::CommitFailed,
                 }
             }
-            if self.next_virgin_cell >= self.committed_cell_count {
+            if *virgin >= unsafe { *self.committed_cell_count.get() } {
                 return PoolAllocResult::Full;
             }
-
-            let cell_index = self.next_virgin_cell as usize;
-            self.next_virgin_cell += 1;
-            unsafe { self.base.add(cell_index * self.item_size as usize) }
+            let cell_index = *virgin as usize;
+            *virgin += 1;
+            unsafe { (*self.base.get()).add(cell_index * self.item_size as usize) }
         };
 
         self.live_cells.fetch_add(1, Ordering::Relaxed);
@@ -832,8 +685,11 @@ impl Pool {
     /// untouched zombie bytes while maximizing reuse distance within the
     /// class; specific engine guards remain responsible for stale pointers
     /// that outlive the complete returned-cell queue.
-    unsafe fn free(&mut self, cell: *mut u8) -> bool {
-        let link = self.cell_to_link(cell);
+    ///
+    /// SAFETY: The caller holds the lock and has validated the exact cell
+    /// start in the committed, issued prefix.
+    unsafe fn free(&self, cell: *mut u8) -> bool {
+        let link = unsafe { self.cell_to_link(cell) };
         unsafe {
             // Double-free guard: free cells always have either a real
             // next pointer or FREE_LINK_TAIL. Allocated cells are the
@@ -847,43 +703,46 @@ impl Pool {
                 return false;
             }
             (*link).next = FREE_LINK_TAIL;
-            if self.free_head.is_null() {
-                self.free_head = link;
-                self.free_tail = link;
+            if (*self.free_head.get()).is_null() {
+                *self.free_head.get() = link;
             } else {
-                debug_assert!(!self.free_tail.is_null());
-                (*self.free_tail).next = link;
-                self.free_tail = link;
+                let tail = *self.free_tail.get();
+                debug_assert!(!tail.is_null());
+                (*tail).next = link;
             }
+            *self.free_tail.get() = link;
         }
         self.live_cells.fetch_sub(1, Ordering::Relaxed);
         true
     }
 
     /// Return true if `addr` is inside this pool's reservation.
+    ///
+    /// SAFETY: The caller has acquired INIT for this pool.
     #[inline]
-    fn contains(&self, addr: *const c_void) -> bool {
+    unsafe fn contains(&self, addr: *const c_void) -> bool {
         let a = addr as usize;
-        a >= self.base as usize && a < self.end as usize
+        unsafe { a >= *self.base.get() as usize && a < *self.end.get() as usize }
     }
 
     /// Inspect one pool cell while the caller holds `self.lock`.
-    fn ptr_info_locked(&self, addr: *const c_void) -> Option<PoolPtrInfo> {
-        if !self.contains(addr) {
+    unsafe fn ptr_info_locked(&self, addr: *const c_void) -> Option<PoolPtrInfo> {
+        if !unsafe { self.contains(addr) } {
             return None;
         }
 
         let addr = addr as usize;
-        let cell_offset = addr - self.base as usize;
+        let base = unsafe { *self.base.get() } as usize;
+        let cell_offset = addr - base;
         let cell_index = cell_offset / self.item_size as usize;
         if cell_index >= self.max_cell_count as usize {
             return None;
         }
 
-        let cell_start = self.base as usize + cell_index * self.item_size as usize;
-        let committed = cell_index < self.committed_cell_count as usize;
-        let issued = cell_index < self.next_virgin_cell as usize;
-        let link = unsafe { self.cell_links.add(cell_index) };
+        let cell_start = base + cell_index * self.item_size as usize;
+        let committed = cell_index < unsafe { *self.committed_cell_count.get() } as usize;
+        let issued = cell_index < unsafe { *self.next_virgin_cell.get() } as usize;
+        let link = unsafe { (*self.cell_links.get()).add(cell_index) };
         Some(PoolPtrInfo {
             pool_index: self.index,
             item_size: self.item_size,
@@ -898,8 +757,8 @@ impl Pool {
         })
     }
 
-    fn pin_task_refcount_locked(&self, task: *mut c_void) -> PoolTaskPinResult {
-        let Some(info) = self.ptr_info_locked(task) else {
+    unsafe fn pin_task_refcount_locked(&self, task: *mut c_void) -> PoolTaskPinResult {
+        let Some(info) = (unsafe { self.ptr_info_locked(task) }) else {
             return PoolTaskPinResult::Rejected(0);
         };
         if !info.committed
@@ -930,12 +789,12 @@ impl Pool {
     }
 
     unsafe fn tombstone_free_cell(
-        &mut self,
+        &self,
         ptr: *mut c_void,
         vtable: usize,
         refcount: i32,
     ) -> Option<PoolPtrInfo> {
-        let info = self.ptr_info_locked(ptr)?;
+        let info = unsafe { self.ptr_info_locked(ptr)? };
         if !info.committed || !info.issued || info.offset != 0 || info.item_size < 12 {
             return None;
         }
@@ -994,37 +853,6 @@ pub struct PoolHeap {
 unsafe impl Send for PoolHeap {}
 unsafe impl Sync for PoolHeap {}
 
-/// Populate a concrete subpool descriptor. Called at heap-create time
-/// so size dispatch works before any subpool has lazy-inited.
-fn assign_pool_desc(
-    pool: &mut Pool,
-    pool_idx: u16,
-    class_idx: u8,
-    desc: &PoolDesc,
-    subpool_idx: u8,
-    subpool_count: u8,
-    overflow: bool,
-) {
-    let max_size = if overflow {
-        POOL_SUBPOOL_SIZE
-    } else {
-        let used_before = subpool_idx as u32 * POOL_SUBPOOL_SIZE;
-        desc.max_size
-            .saturating_sub(used_before)
-            .min(POOL_SUBPOOL_SIZE)
-    };
-    let max_cell_count = max_size / desc.item_size;
-    pool.item_size = desc.item_size;
-    pool.max_size = max_size;
-    pool.max_cell_count = max_cell_count;
-    pool.class_index = class_idx;
-    pool.subpool_index = subpool_idx;
-    pool.subpool_count = subpool_count;
-    pool.overflow = overflow;
-    pool.index = pool_idx;
-    // Address fields and cell_links stay NULL until lazy initialization.
-}
-
 impl PoolHeap {
     /// Create the heap shell. Assigns subpool descriptors and the
     /// size_to_class lookup, but does NOT reserve any VA. Individual
@@ -1061,8 +889,7 @@ impl PoolHeap {
                     );
                     return None;
                 };
-                assign_pool_desc(
-                    pool,
+                pool.assign_descriptor(
                     pool_idx as u16,
                     class_idx as u8,
                     desc,
@@ -1196,19 +1023,14 @@ impl PoolHeap {
             Err(p) => p.into_inner(),
         };
 
-        // We hold init_lock (serialises addr_to_pool writes) and own
-        // the pool's INITING state (no other thread mutates this pool's
-        // address or allocation state). Access via raw pointer to avoid the
-        // invalid-reference-cast lint while still respecting the lock.
-        let pool_ptr: *mut Pool = &self.pools[idx] as *const Pool as *mut Pool;
-
-        let item_size = unsafe { (*pool_ptr).item_size };
-        let max_size = unsafe { (*pool_ptr).max_size };
-        let max_cell_count = unsafe { (*pool_ptr).max_cell_count };
-        let class_index = unsafe { (*pool_ptr).class_index };
-        let subpool_index = unsafe { (*pool_ptr).subpool_index };
-        let subpool_count = unsafe { (*pool_ptr).subpool_count };
-        let overflow = unsafe { (*pool_ptr).overflow };
+        let pool = &self.pools[idx];
+        let item_size = pool.item_size;
+        let max_size = pool.max_size;
+        let max_cell_count = pool.max_cell_count;
+        let class_index = pool.class_index;
+        let subpool_index = pool.subpool_index;
+        let subpool_count = pool.subpool_count;
+        let overflow = pool.overflow;
         let metadata_reserved_bytes =
             (max_cell_count as usize * std::mem::size_of::<FreeLink>()).div_ceil(0x1000) * 0x1000;
 
@@ -1229,8 +1051,8 @@ impl PoolHeap {
                 );
             }
 
-            let free_vas = super::allocator::current_free_vas();
-            if !super::allocator::overflow_reservation_allowed(free_vas, reservation_bytes) {
+            let free_vas = super::vas::current_free_vas();
+            if !super::vas::overflow_reservation_allowed(free_vas, reservation_bytes) {
                 log_overflow_refusal(
                     class_index,
                     item_size,
@@ -1334,7 +1156,10 @@ impl PoolHeap {
                     }
                 }
                 if clear
-                    && super::block::range_overlaps_extent(slot * POOL_ALIGN, max_size as usize)
+                    && super::address_index::range_overlaps_extent(
+                        slot * POOL_ALIGN,
+                        max_size as usize,
+                    )
                 {
                     clear = false;
                 }
@@ -1365,18 +1190,8 @@ impl PoolHeap {
             return ReserveResult::Retryable;
         }
 
-        // Commit the pool's state via raw pointer writes.
-        unsafe {
-            (*pool_ptr).base = reserved_base;
-            (*pool_ptr).committed_end = reserved_base;
-            (*pool_ptr).end = reserved_base.add(max_size as usize);
-            (*pool_ptr).cell_links = metadata_ptr as *mut FreeLink;
-            (*pool_ptr).free_head = ptr::null_mut();
-            (*pool_ptr).free_tail = ptr::null_mut();
-            (*pool_ptr).next_virgin_cell = 0;
-            (*pool_ptr).committed_cell_count = 0;
-            (*pool_ptr).metadata_bytes.store(0, Ordering::Relaxed);
-        }
+        // SAFETY: This thread owns INITING and both complete reservations.
+        unsafe { pool.install_reservation(reserved_base, metadata_ptr.cast()) };
 
         // Claim addr_to_pool slots. Readers on the hot path will see
         // our writes once state flips to INIT (Release pair in
@@ -1435,7 +1250,7 @@ impl PoolHeap {
         // Slot ownership is a coarse filter; verify the address falls
         // inside the pool's actual reservation (the slot could also
         // straddle the last POOL_ALIGN boundary beyond pool->end).
-        if pool.contains(addr) {
+        if unsafe { pool.contains(addr) } {
             Some(pool)
         } else {
             None
@@ -1449,13 +1264,8 @@ impl PoolHeap {
             InitResult::ResourceFailure => return PoolAllocResult::CommitFailed,
         }
         let pool = &self.pools[pool_idx];
-        unsafe {
-            let p = pool as *const Pool as *mut Pool;
-            (*p).acquire();
-            let result = (*p).alloc();
-            (*p).release();
-            result
-        }
+        let _lock = pool.acquire();
+        unsafe { pool.alloc() }
     }
 
     fn alloc_from_class(&self, class_idx: usize) -> ClassAllocResult {
@@ -1554,13 +1364,12 @@ impl PoolHeap {
         };
         let class_idx = pool.class_index as usize;
         let subpool_idx = pool.subpool_index;
-        unsafe {
-            let p = pool as *const Pool as *mut Pool;
-            (*p).acquire();
-            let freed = match (*p).ptr_info_locked(ptr) {
-                Some(info) if info.committed && info.issued && info.offset == 0 => {
-                    (*p).free(info.cell_start as *mut u8)
-                }
+        let freed = {
+            let _lock = pool.acquire();
+            match unsafe { pool.ptr_info_locked(ptr) } {
+                Some(info) if info.committed && info.issued && info.offset == 0 => unsafe {
+                    pool.free(info.cell_start as *mut u8)
+                },
                 Some(info) => {
                     log::error!(
                         "[POOL] Invalid free ignored: pool={} ptr={:p} offset={} committed={} issued={}",
@@ -1573,11 +1382,10 @@ impl PoolHeap {
                     false
                 }
                 None => false,
-            };
-            (*p).release();
-            if !freed {
-                return true;
             }
+        };
+        if !freed {
+            return true;
         }
         self.class_hint[class_idx].store(subpool_idx, Ordering::Relaxed);
         Self::mark_class_available(&self.class_state[class_idx]);
@@ -1609,26 +1417,16 @@ impl PoolHeap {
 
     pub fn ptr_info(&self, ptr: *const c_void) -> Option<PoolPtrInfo> {
         let pool = self.pool_from_addr(ptr)?;
-        unsafe {
-            let p = pool as *const Pool as *mut Pool;
-            (*p).acquire();
-            let result = (*p).ptr_info_locked(ptr);
-            (*p).release();
-            result
-        }
+        let _lock = pool.acquire();
+        unsafe { pool.ptr_info_locked(ptr) }
     }
 
     pub fn pin_task_refcount(&self, task: *mut c_void) -> PoolTaskPinResult {
         let Some(pool) = self.pool_from_addr(task) else {
             return PoolTaskPinResult::NotOwned;
         };
-        unsafe {
-            let pool = pool as *const Pool as *mut Pool;
-            (*pool).acquire();
-            let result = (*pool).pin_task_refcount_locked(task);
-            (*pool).release();
-            result
-        }
+        let _lock = pool.acquire();
+        unsafe { pool.pin_task_refcount_locked(task) }
     }
 
     pub fn tombstone_free_cell(
@@ -1638,13 +1436,8 @@ impl PoolHeap {
         refcount: i32,
     ) -> Option<PoolPtrInfo> {
         let pool = self.pool_from_addr(ptr)?;
-        unsafe {
-            let p = pool as *const Pool as *mut Pool;
-            (*p).acquire();
-            let result = (*p).tombstone_free_cell(ptr, vtable, refcount);
-            (*p).release();
-            result
-        }
+        let _lock = pool.acquire();
+        unsafe { pool.tombstone_free_cell(ptr, vtable, refcount) }
     }
 
     pub fn committed_bytes(&self) -> usize {
@@ -1834,6 +1627,7 @@ pub fn overflow_metadata_reserved_bytes() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::Barrier, thread};
 
     #[test]
     fn first_small_class_allocation_reserves_only_its_commit_unit() {
@@ -1844,6 +1638,41 @@ mod tests {
         assert_eq!(heap.committed_bytes(), POOL_BLOCK_SIZE);
         assert_eq!(heap.reserved_bytes(), POOL_BLOCK_SIZE);
         assert!(heap.free(allocation));
+    }
+
+    #[test]
+    fn concurrent_first_use_publishes_one_pool_with_distinct_cells() {
+        super::super::vanilla_large_heap::disable_default_tail_for_tests();
+        let heap = PoolHeap::create().expect("pool heap shell");
+        let start = Barrier::new(4);
+        let cells = thread::scope(|scope| {
+            let workers = std::array::from_fn::<_, 4, _>(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    heap.alloc(POOL_MAX_SIZE) as usize
+                })
+            });
+            workers.map(|worker| worker.join().expect("allocation worker"))
+        });
+
+        for (i, &address) in cells.iter().enumerate() {
+            assert_ne!(address, 0);
+            assert!(!cells[..i].contains(&address));
+            let info = heap
+                .ptr_info(address as *const c_void)
+                .expect("published cell");
+            assert_eq!(info.offset, 0);
+            assert!(info.committed && info.issued && !info.is_free);
+        }
+        assert_eq!(heap.reserved_bytes(), POOL_BLOCK_SIZE);
+        assert_eq!(heap.committed_bytes(), POOL_BLOCK_SIZE);
+
+        for address in cells {
+            let pointer = address as *mut u8;
+            unsafe { pointer.write(0xa5) };
+            assert!(heap.free(pointer.cast()));
+            assert_eq!(unsafe { pointer.read() }, 0xa5);
+        }
     }
 
     #[test]

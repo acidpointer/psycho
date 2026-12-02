@@ -659,38 +659,20 @@ That contradicted the epoch-coherent projection contract below: screen
 projection describes only the radial shaft mask, while medium scattering is a
 view-independent response to the native sun direction and color.
 
-Base directional scattering now remains available when the sun is behind or
-outside the viewport. Only radial shaft allocation and modulation require a
-front-facing, on-screen projection and use the edge fade. This correction
-supersedes the 2026-07-19 edge policy below that faded the entire directional
-light to zero; that policy incorrectly fixed an unoccluded-wash symptom by
-removing the requested physical contribution. Logs, draw calls, and static
-tests still cannot accept final pixels. The required installed comparison
-rotates the sun from screen center through every edge and behind the camera:
-base scattering must remain stable and visibly respond to the toggle, while
-the radial shafts alone fade at the projection boundary.
+Base directional scattering remains available when the sun is behind or outside
+the viewport. The screen-space atmosphere shaft field uses the projected sun
+at full strength through each viewport edge. Beyond the edge its influence
+falls smoothly across the existing 12% transition width. Once that weight
+reaches zero the radial subpass is skipped. Radial sampling excludes offscreen
+samples from both occlusion and normalization. The offscreen transition can
+therefore use visible blockers without treating unseen geometry as opaque.
 
-Screen-entrance correction on 2026-07-20: ordinary camera motion could move the
-projected sun through the old 3.5% viewport-edge ramp in one or two frames.
-Although that mapping was mathematically continuous, directional scattering,
-the disk lobe, and both shaft pipelines consequently looked as if they switched
-on when the sun entered the screen. The shared `project_world_direction` edge
-weight now uses a smooth 12% viewport ramp. At 4% inside the viewport the new
-weight is about 0.26 instead of the old 1.0, and it remains exactly zero on and
-beyond the edge. This preserves the accepted protection against off-screen,
-unoccluded yellow wash while giving normal head movement enough screen distance
-to reveal the sun progressively.
-
-The correction is owned by `omv/src/backend/mod.rs`; atmosphere and legacy
-Sunshafts consume the same copied projection weight, so the disk lighting and
-both ray systems cannot disagree at the boundary. It adds no render pass,
-texture, allocation, lock, history, or per-pixel work. The deterministic
-`directional_lighting_entrance_spans_meaningful_viewport_distance` regression
-includes the old 3.5% mapping as a negative control, proves monotonic bounded
-growth, and proves full native daylight is recovered away from the edge. Static
-validation cannot prove the perceived timing under a player's mouse/controller;
-the final runtime acceptance is a normal slow and fast look through each screen
-edge with Volumetric Lighting and optional legacy Sunshafts enabled.
+This weight applies only to the atmosphere radial field. World-cascade lighting
+uses its own visibility, and the independent legacy Sunshafts pass retains its
+viewport-clipped path and facing weight. The transition reuses the existing
+targets and shader variants and extends the angular interval in which the
+radial passes can run. The production projection regression exercises the full
+weight at the edge and its falloff beyond all four edges and a corner.
 
 Static validation on 2026-07-20 passed all 179 OMV tests under
 `i686-pc-windows-gnu`, including the real HLSL compiler tests, and the explicit

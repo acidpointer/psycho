@@ -15,7 +15,7 @@ use crate::mods::{
     heap_replacer::{
         AllocatorMode, current_mode,
         gheap::{allocator, block, pool, va_alloc, vas, watchdog},
-        mem_stats,
+        mem_report, mem_stats,
     },
 };
 
@@ -36,7 +36,11 @@ impl Command {
 
     fn run(self) -> CommandResponse {
         match self {
-            Self::Info => CommandResponse::text(mem_stats::MemStats::detailed_report()),
+            Self::Info => {
+                let mut report = mem_report::detailed_report();
+                engine_fixes::append_diagnostic_report(&mut report);
+                CommandResponse::text(report)
+            }
         }
     }
 }

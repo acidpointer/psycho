@@ -837,7 +837,7 @@ The original actor rejection remains unresolved. `Unowned` means the classifier
 could not establish an admitted allocation, not that serialized inventory was
 proven corrupt. `allocation_state.rs` handles gheap, vanilla SBM cells, and
 cached Windows heaps. It has no branch for the native Default/File large-heap
-block metadata described in `gheap/vanilla_large_heap.rs`. Several rejected
+block metadata described in `gheap/tiers/vanilla_large_heap.rs`. Several rejected
 addresses lie within the logged Default heap reservation. That is evidence to
 investigate an ownership-coverage gap; range membership alone does not prove
 an individual allocation is live or valid. Do not weaken validation or declare
@@ -980,3 +980,14 @@ activity. It contains no `[RADIO_LOAD]` withholding event, so guard activation
 in that session is not claimed. Actor-allocation attribution, complete
 malformed-load recovery, audible radio behavior and broad startup compatibility
 remain unproven by this report.
+
+The [November 10 allocator investigation](gheap_large_modlist_compatibility.md#november-10-2026-allocator-switch-and-sustained-vas-investigation)
+continues ownership attribution after a reported ordinary quicksave failed
+across allocator modes. It confirms missing native large-heap coverage in the
+shared classifier, without proving the rejected runtime blocks were valid.
+Under the owner's explicit no-reproduction exception, the unreleased candidate
+adds lock-held native Default/File ownership to modes 0/1 classification,
+bounded reads, and mutation. Rejections now distinguish allocator mode from
+the native inventory-call mode and avoid labeling unknown ownership as proven
+save corruption. Existing failed-load containment is preserved. The native
+allocator regression passes offline; cross-mode save loading remains unverified.

@@ -1,0 +1,37 @@
+Psycho radare2 evidence
+UTC: 2026-11-06T19:39:01+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=30 -c pd 26 @ 0x00DD0450 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 26 @ 0x00DD0450
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00dd0450      0400           add al, 0
+            0x00dd0452      cc             int3
+            0x00dd0453      cc             int3
+            0x00dd0454      cc             int3
+            0x00dd0455      cc             int3
+            0x00dd0456      cc             int3
+            0x00dd0457      cc             int3
+            0x00dd0458      cc             int3
+            0x00dd0459      cc             int3
+            0x00dd045a      cc             int3
+            0x00dd045b      cc             int3
+            0x00dd045c      cc             int3
+            0x00dd045d      cc             int3
+            0x00dd045e      cc             int3
+            0x00dd045f      cc             int3
+            0x00dd0460      8b442404       mov eax, dword [esp + 4]
+            0x00dd0464      56             push esi
+            0x00dd0465      8b7008         mov esi, dword [eax + 8]
+            0x00dd0468      ff8694000000   inc dword [esi + 0x94]
+            0x00dd046e      57             push edi
+            0x00dd046f      8bf9           mov edi, ecx
+            0x00dd0471      8b4f44         mov ecx, dword [edi + 0x44]
+            0x00dd0474      51             push ecx
+            0x00dd0475      8bce           mov ecx, esi
+            0x00dd0477      e89470ecff     call 0xc97510
+            0x00dd047c      57             push edi

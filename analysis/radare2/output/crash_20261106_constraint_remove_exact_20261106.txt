@@ -1,0 +1,125 @@
+Psycho radare2 evidence
+UTC: 2026-11-06T19:37:01+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=30 -c pd 114 @ 0x00D27820 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 114 @ 0x00D27820
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00d27820      53             push ebx
+            0x00d27821      55             push ebp
+            0x00d27822      8b6c240c       mov ebp, dword [esp + 0xc]
+            0x00d27826      8b4d08         mov ecx, dword [ebp + 8]
+            0x00d27829      8a4125         mov al, byte [ecx + 0x25]
+            0x00d2782c      24fd           and al, 0xfd                ; 253
+            0x00d2782e      56             push esi
+            0x00d2782f      8b7530         mov esi, dword [ebp + 0x30]
+            0x00d27832      0c01           or al, 1
+            0x00d27834      884125         mov byte [ecx + 0x25], al
+            0x00d27837      837d3000       cmp dword [ebp + 0x30], 0
+            0x00d2783b      0fb75614       movzx edx, word [esi + 0x14]
+            0x00d2783f      0fb75e18       movzx ebx, word [esi + 0x18]
+            0x00d27843      57             push edi
+            0x00d27844      0fb77e16       movzx edi, word [esi + 0x16]
+        ┌─< 0x00d27848      741e           je 0xd27868
+        │   0x00d2784a      8b4508         mov eax, dword [ebp + 8]
+        │   0x00d2784d      29500c         sub dword [eax + 0xc], edx
+        │   0x00d27850      297810         sub dword [eax + 0x10], edi
+        │   0x00d27853      295814         sub dword [eax + 0x14], ebx
+        │   0x00d27856      83c008         add eax, 8
+        │   0x00d27859      8b4530         mov eax, dword [ebp + 0x30]
+        │   0x00d2785c      66297816       sub word [eax + 0x16], di
+        │   0x00d27860      66295818       sub word [eax + 0x18], bx
+        │   0x00d27864      66295014       sub word [eax + 0x14], dx
+        └─> 0x00d27868      ff491c         dec dword [ecx + 0x1c]
+            0x00d2786b      c745080000..   mov dword [ebp + 8], 0
+            0x00d27872      0fb6561a       movzx edx, byte [esi + 0x1a]
+            0x00d27876      0fb74e22       movzx ecx, word [esi + 0x22]
+            0x00d2787a      b802000000     mov eax, 2
+            0x00d2787f      2bc2           sub eax, edx
+            0x00d27881      8b0486         mov eax, dword [esi + eax*4]
+            0x00d27884      8b90b4000000   mov edx, dword [eax + 0xb4]
+            0x00d2788a      8bb8b8000000   mov edi, dword [eax + 0xb8]
+            0x00d27890      8b7cbafc       mov edi, dword [edx + edi*4 - 4]
+            0x00d27894      05b4000000     add eax, 0xb4               ; 180
+            0x00d27899      0fb7d9         movzx ebx, cx
+            0x00d2789c      893c9a         mov dword [edx + ebx*4], edi
+            0x00d2789f      ff4804         dec dword [eax + 4]
+            0x00d278a2      8b5730         mov edx, dword [edi + 0x30]
+            0x00d278a5      66894a22       mov word [edx + 0x22], cx
+            0x00d278a9      0fb6461a       movzx eax, byte [esi + 0x1a]
+            0x00d278ad      8b5c8604       mov ebx, dword [esi + eax*4 + 4]
+            0x00d278b1      8b461c         mov eax, dword [esi + 0x1c]
+            0x00d278b4      33ff           xor edi, edi
+            0x00d278b6      897c2414       mov dword [esp + 0x14], edi
+            0x00d278ba      3bc7           cmp eax, edi
+        ┌─< 0x00d278bc      7435           je 0xd278f3
+        │   0x00d278be      0fb75620       movzx edx, word [esi + 0x20]
+        │   0x00d278c2      8bca           mov ecx, edx
+        │   0x00d278c4      f7d9           neg ecx
+        │   0x00d278c6      894c2414       mov dword [esp + 0x14], ecx
+        │   0x00d278ca      8d0c02         lea ecx, [edx + eax]
+        │   0x00d278cd      8b93c4000000   mov edx, dword [ebx + 0xc4]
+        │   0x00d278d3      2bd1           sub edx, ecx
+        │   0x00d278d5      0393c0000000   add edx, dword [ebx + 0xc0]
+        │   0x00d278db      52             push edx
+        │   0x00d278dc      51             push ecx
+        │   0x00d278dd      50             push eax
+        │   0x00d278de      e88d99f8ff     call 0xcb1270
+        │   0x00d278e3      0fb74620       movzx eax, word [esi + 0x20]
+        │   0x00d278e7      83c40c         add esp, 0xc
+        │   0x00d278ea      2983c4000000   sub dword [ebx + 0xc4], eax
+        │   0x00d278f0      897e1c         mov dword [esi + 0x1c], edi
+        └─> 0x00d278f3      897d30         mov dword [ebp + 0x30], edi
+            0x00d278f6      0fb78bb000..   movzx ecx, word [ebx + 0xb0]
+            0x00d278fd      8b93ac000000   mov edx, dword [ebx + 0xac]
+            0x00d27903      8d0c49         lea ecx, [ecx + ecx*2]
+            0x00d27906      c1e104         shl ecx, 4
+            0x00d27909      8d5411d0       lea edx, [ecx + edx - 0x30]
+            0x00d2790d      8bc6           mov eax, esi
+            0x00d2790f      3bf2           cmp esi, edx
+        ┌─< 0x00d27911      732c           jae 0xd2793f
+        │   0x00d27913      8d7030         lea esi, [eax + 0x30]
+        │   0x00d27916      b90c000000     mov ecx, 0xc                ; 12
+        │   0x00d2791b      8bf8           mov edi, eax
+        │   0x00d2791d      f3a5           rep movsd dword es:[edi], dword [esi]
+        │   0x00d2791f      8b08           mov ecx, dword [eax]
+        │   0x00d27921      894130         mov dword [ecx + 0x30], eax
+        │   0x00d27924      8b481c         mov ecx, dword [eax + 0x1c]
+        │   0x00d27927      85c9           test ecx, ecx
+        │   0x00d27929      7408           je 0xd27933
+        │   0x00d2792b      8b742414       mov esi, dword [esp + 0x14]
+        │   0x00d2792f      03ce           add ecx, esi
+        │   0x00d27931      eb02           jmp 0xd27935
+        │   0x00d27933      33c9           xor ecx, ecx
+        │   0x00d27935      89481c         mov dword [eax + 0x1c], ecx
+        │   0x00d27938      83c030         add eax, 0x30               ; 48
+        │   0x00d2793b      3bc2           cmp eax, edx
+        │   0x00d2793d      72d4           jb 0xd27913
+        └─> 0x00d2793f      5f             pop edi
+            0x00d27940      5e             pop esi
+            0x00d27941      baffff0000     mov edx, 0xffff
+            0x00d27946      660193b000..   add word [ebx + 0xb0], dx
+            0x00d2794d      8bcd           mov ecx, ebp
+            0x00d2794f      5d             pop ebp
+            0x00d27950      5b             pop ebx
+            0x00d27951      e95a8cf6ff     jmp 0xc905b0
+            0x00d27956      cc             int3
+            0x00d27957      cc             int3
+            0x00d27958      cc             int3
+            0x00d27959      cc             int3
+            0x00d2795a      cc             int3
+            0x00d2795b      cc             int3
+            0x00d2795c      cc             int3
+            0x00d2795d      cc             int3
+            0x00d2795e      cc             int3
+            0x00d2795f      cc             int3
+            0x00d27960      83ec18         sub esp, 0x18
+            0x00d27963      53             push ebx
+            0x00d27964      55             push ebp
+            0x00d27965      8b6c2428       mov ebp, dword [esp + 0x28]
+            0x00d27969      8b4500         mov eax, dword [ebp]
+            0x00d2796c      8b5018         mov edx, dword [eax + 0x18]

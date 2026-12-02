@@ -14,20 +14,14 @@
 //! that prevents a queued identity from purging allocations created later.
 
 use super::region::{ALLOCATION_HEADER_SIZE, AllocationHeader, Region};
-use super::runtime::SeqQueue;
+use super::reserve::REGION_SIZE;
 
-use crossfire::flavor::Queue;
+use crossfire::flavor::{List, Queue};
 use libc::c_void;
 use parking_lot::Mutex;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-
-/// Capacity of one standard region and one protected-reserve slot.
-///
-/// A fresh mapping of this size can still fail in a fragmented 32-bit process;
-/// the reusable reserve exists specifically to avoid that mapping dependency.
-pub const REGION_SIZE: usize = 128 * 1024;
 
 const CACHE_LINE: usize = 64;
 
@@ -62,13 +56,13 @@ pub struct Heap {
     // === Cache line 3+: cold ===
     state: Mutex<HeapState>,
     gc_queued: AtomicBool,
-    gc_queue: Arc<SeqQueue<usize>>,
+    gc_queue: Arc<List<usize>>,
     sheap_id: usize,
 }
 
 impl Heap {
     /// Create an empty allocator for one native ScrapHeap identity.
-    pub fn new(sheap_id: usize, gc_queue: Arc<SeqQueue<usize>>) -> Self {
+    pub fn new(sheap_id: usize, gc_queue: Arc<List<usize>>) -> Self {
         Self {
             hot_region: AtomicPtr::new(ptr::null_mut()),
             generation: AtomicUsize::new(0),
@@ -398,14 +392,13 @@ impl Heap {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Heap, REGION_SIZE};
+    use super::{Heap, List, REGION_SIZE};
     use crate::mods::heap_replacer::scrap_heap::region::Region;
     use crate::mods::heap_replacer::scrap_heap::reserve::RegionReserve;
-    use crate::mods::heap_replacer::scrap_heap::runtime::SeqQueue;
 
     fn heap_and_reserve() -> (Heap, Arc<RegionReserve>) {
         (
-            Heap::new(0x1234, Arc::new(SeqQueue::new())),
+            Heap::new(0x1234, Arc::new(List::new())),
             RegionReserve::create().unwrap(),
         )
     }
@@ -445,7 +438,7 @@ mod tests {
 
     #[test]
     fn shared_heap_concurrent_alloc_free_keeps_one_region_owned() {
-        let heap = Arc::new(Heap::new(0x5678, Arc::new(SeqQueue::new())));
+        let heap = Arc::new(Heap::new(0x5678, Arc::new(List::new())));
         let reserve = RegionReserve::create().unwrap();
         let mut threads = Vec::new();
 

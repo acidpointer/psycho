@@ -1,637 +1,413 @@
 [center][size=6][b]Psycho Engine Fixes[/b][/size][/center]
-[center][i]Early-loading engine fixes and performance patches for Fallout: New Vegas.[/i][/center]
-
-[center][b]Memory fixes. Faster loading paths. Better fullscreen alt-tab.
-Useful crash diagnostics.[/b][/center]
+[center][i]Strong(er) chems for your Gamebryo[/i][/center]
 
 
-[b]READ THIS FIRST[/b]
+[center]Comprehensive engine repair and optimizations. You want more fps? You want better game stability? Here you go![/center]
+[center][/center]
+[center][size=5]Feature list:[/size][/center]
+[left][list]
+[*][b]Heap replacer[/b] - deep repair for game's memory management[/*]
+[*][b]Zlib patch[/b] - better loading times and assets streaming[/*]
+[*][b]Display tweaks[/b] - fix for multi monitor setups, alt-tab fix, multimedia keys fix[/*]
+[*][b]Resolution fix[/b] - fixes in-game UIs on high resolutions, no additional mods needed[/*]
+[*][b]Multi-threaded LOD streaming[/b] - much better loading for LODs, fix for stale LODs[/*]
+[*][b]Save integrity fix[/b] - stop save corruption by true validation of save file content[/*]
+[*][b]Radio fix[/b] - fix high CPU usage for stations scan, music play, etc. ([i]in simple words - you get more stable framepacing chart[/i])[/*]
+[*][b]Runtime occlusion planes[/b] - the first true engine native draw calls fixer! Places correct occlusion planes in runtime, thus game stop rendering invisible geometry, objects, npcs, etc. Just some free fps[/*]
+[*]Many [b]engine guards[/b] to fix various crashes - at least [b][u]40[/u][/b] (!!!) confirmed crash sources were guarded. Read config description for details. ([i]huge appreciation to all feedback i get[/i])[/*]
+[/list]
+[/left]
+[center][/center]
+[center][/center]
+[center][size=5]Detailed config:[/size][/center]
+[left][b][i]All configuration can be done interactively via ImGui menu in-game. Just install psycho nvse helper and press F10[/i][/b]
+[code]# =============================================================================
+# PSYCHO ENGINE FIXES - USER CONFIGURATION
+# =============================================================================
+#
+# Most players should leave everything as shipped.
+#
+# - true = on, false = off.
+# - Change one setting at a time when testing a conflict.
+# - Save the file and fully restart the game after any change.
+# - With the companion plugin, press F10 to edit these settings in game.
+#
+# Support: include psycho-engine-fixes-latest.log in bug reports.
+# If Crash Logger is installed, include CrashLogger.log too.
 
-Psycho is not a normal "drop one dll into NVSE/plugins" mod anymore.
+# =============================================================================
+# MEMORY
+# =============================================================================
+[memory]
 
-The main engine-fixes DLL is loaded early by [b]dinput8.dll[/b], before xNVSE
-plugins start. This is needed because some fixes must happen early enough to
-help with address-space pressure, heap setup, fullscreen startup, and other
-engine-level problems.
+# Allocator mode:
+#   2 = Full gheap + scrap heap. Best performance. Recommended.
+#   1 = Scrap heap only. Safer fallback; leaves the main object heap vanilla.
+#   0 = Vanilla allocators. Diagnostic only; disables both replacements.
+#
+# The game is 32-bit. Mode 2 reserves memory carefully to reduce address-space
+# fragmentation. If mode 2 seems involved in a crash, test mode 1, then mode 0.
+allocator = 2
 
-[b]Install the core archive into the FalloutNV.exe folder.[/b]
+# Experimental: force the game's cleanup queue to fully drain every 10 seconds
+# in mode 2. Can cause hitches. Leave off for normal play.
+gheap_periodic_pdd_purge = false
 
-The optional xNVSE helper is only for console commands and late xNVSE messages.
-It does not load the main mod by itself.
+# =============================================================================
+# ENGINE FIXES
+# =============================================================================
+[engine_fixes]
 
+# These fixes prevent known crashes and broken behavior. Leave them on unless
+# support asks you to test one as a possible mod conflict. Normal valid game
+# behavior is preserved; a guard only rejects bad data.
 
-[b]REQUIREMENTS[/b]
+# --- Installation paths -----------------------------------------------------
 
-[list]
-[*][b]Fallout: New Vegas[/b]
-Normal 32-bit FalloutNV.exe. TTW is fine if it runs through the normal New
-Vegas executable.
+# Repair Bethesda's 32-bit "Installed Path" registry values at startup.
+# Leave on for Windows, Wine, and Proton.
+install_path_registry_repair = true
 
-[*][b]4GB / Large Address Aware executable[/b]
-Strongly recommended. Heavy modlists need this. Psycho helps memory behavior,
-but it cannot make a 32-bit game unlimited.
+# Optional Fallout 3 folder for TTW and tools that use Bethesda's Fallout 3
+# registry key. Empty = repair FalloutNV only. Relative paths are resolved from
+# the folder containing FalloutNV.exe. Examples:
+#   fallout3_install_path = '..\Fallout 3'
+#   fallout3_install_path = 'Z:\Games\Fallout 3'
+fallout3_install_path = ''
 
-[*][b]Latest xNVSE[/b]
-Required for the optional helper and [b]psyinfo[/b] console command. Strongly
-recommended for any modern New Vegas setup.
+# --- Display and input ------------------------------------------------------
 
-[*][b]Root-folder install support[/b]
-The core archive must place [b]dinput8.dll[/b] beside [b]FalloutNV.exe[/b].
-A pure Data-folder install is not enough.
+# Fix broken fullscreen size, placement, and Alt-Tab behavior at startup,
+# renderer reset, and focus changes. Leave on unless another window mod conflicts.
+display_alt_tab = true
 
-[*][b]Crash Logger[/b]
-Optional, but very useful for bug reports.
+# When FalloutPrefs.ini has bFull Screen=0, use a borderless window at the
+# configured size. bFull Screen=1 always stays native fullscreen.
+display_borderless_windowed = true
+
+# Improve Pip-Boy, terminal, and character creation screen resolution, and
+# fade coverage at all resolutions.
+resolution_fixes = true
+
+# Keep the mouse inside the game window while it is active. Framed windows keep
+# their title bar and resize border usable. The cursor is released when the game
+# loses focus.
+window_cursor_lock = true
+
+# Let Windows receive the Super/Windows key, PrintScreen, and media keys while
+# the game is active. Normal game keyboard input still works.
+input_system_key_passthrough = true
+
+# --- Saves and load safety --------------------------------------------------
+
+# Write saves durably and reject corrupt load records. A failed save does not
+# replace your previous save. Leave on.
+save_integrity_fix = true
+
+# Treat a tiny invalid pathfinding pointer as "no path" instead of crashing.
+navmesh_low_pointer_guard = true
+
+# Drop broken inventory entries during save/load. Other items are untouched.
+# Inventory save guard rejects the whole save instead when active.
+entrydata_invalid_form_guard = true
+
+# Detach a corrupt inventory list from a generated NPC or creature while it is
+# being destroyed. Valid lists are untouched; a corrupt list may leak.
+actor_container_retirement_guard = true
+
+# Skip inventory resets with broken base-item lists instead of crashing.
+# Valid inventories are unchanged; rejected resets leave items untouched.
+inventory_reset_guard = true
+
+# Reject broken inventory saves instead of crashing.
+# Valid inventories are unchanged; a failed save keeps your previous save.
+# Requires save_integrity_fix.
+inventory_list_save_guard = true
+
+# Prevent a crash when a broken animation is cleaned up. Valid animations are
+# unchanged.
+animation_sequence_idtag_retirement_guard = true
+
+# Treat an invalid item owner as "no owner" instead of following a bad pointer.
+extraownership_invalid_owner_guard = true
+
+# Remove an invalid encounter-zone link, then fall back to a valid cell or
+# worldspace zone.
+encounter_zone_invalid_form_guard = true
+
+# Ignore a stale patrol owner ID that now belongs to a different kind of form.
+patrol_owner_form_id_guard = true
+
+# Remove a dead reference from its cell render list before it is used. Live
+# references are untouched.
+cell_render_reference_retirement_fix = true
+
+# Ignore a stale linked-reference child list during a save transition.
+linked_ref_children_stale_list_guard = true
+
+# Skip a linked reference whose target has a broken base form.
+linked_ref_target_base_form_guard = true
+
+# Skip unreadable actor links during object fading instead of crashing.
+# Normal fading is unchanged.
+fade_linked_owner_guard = true
+
+# Skip unreadable object links during physics lookups instead of crashing.
+# Valid links are unchanged.
+scene_reference_owner_guard = true
+
+# Stop cleanup at broken list links instead of crashing.
+# Valid lists are unchanged; a damaged tail may leak.
+list_cleanup_guard = true
+
+# Skip occlusion-plane data without native read/cache-write access during
+# visibility checks. Valid occlusion is unchanged.
+occlusion_link_guard = true
+
+# --- Physics ----------------------------------------------------------------
+
+# Skip a ragdoll update until its bone table is ready, then retry next frame.
+ragdoll_null_bone_guard = true
+
+# Treat a ragdoll raycast against a detached physics body as "no hit" for that
+# frame.
+ragdoll_detached_phantom_guard = true
+
+# Skip empty slots when adding physics entities. Valid entities still load.
+# This also enables shared physics NULL protection.
+havok_add_entity_batch_null_guard = true
+
+# Skip empty slots in the pending physics add list. Valid objects still load.
+# Shared NULL protection stays on while either this or the add-batch option is on.
+havok_pending_add_null_guard = true
+
+# Drop an invalid collision pair before physics dispatch. Valid collisions are
+# unchanged.
+havok_narrowphase_invalid_pair_guard = true
+
+# Skip the AddedToWorld callback when physics supplies no entity.
+havok_post_add_null_entity_guard = true
+
+# Remove an unsafe second read during physics-agent removal. The required unlock
+# is preserved.
+havok_remove_agent_null_reread_guard = true
+
+# --- Memory and background tasks -------------------------------------------
+
+# Stop two out-of-memory paths from writing through a null pointer, and abort an
+# incomplete texture conversion instead of crashing.
+memset_null_dst_guard = true
+
+# Keep actor location lists from freeing references they do not own, and contain
+# corrupt entries while saving.
+lowprocess_generic_locations_fix = true
+
+# Prevent model loading from racing over shared model-processing state. Model
+# output is unchanged.
+model_postprocess_serialization_fix = true
+
+# Ignore a model-cache entry with a missing name instead of crashing. Valid
+# model lookups are unchanged.
+model_cache_keys = true
+
+# Reject dead or malformed background tasks before dispatch or release. Valid
+# tasks are unchanged.
+queued_task_lifetime_guard = true
+
+# Reject an invalid texture-cache object before its callbacks are used. Valid
+# textures are unchanged.
+source_texture_cache_publication_guard = true
+
+# Remove empty slots from a UI tile value list before lookup. Valid tile values
+# are untouched.
+tile_value_null_slot_guard = true
+
+# --- Radio ------------------------------------------------------------------
+
+# Repair repeating or missing radio music and reduce station-scan work.
+# The game still chooses stations and checks their signal.
+radio_fix = true
+
+# =============================================================================
+# NATIVE IO
+# =============================================================================
+[io]
+
+# Use two loading workers while guarding shared game state. Keep on for faster
+# loading; turn off only to isolate a loading-related conflict.
+parallel_enabled = true
+
+# =============================================================================
+# LOD STREAMING
+# =============================================================================
+[lod]
+
+# Improve distant terrain, object, and tree loading. Keep on.
+enabled = true
+
+# Request distant scenery slightly before it becomes visible. Reduces pop-in.
+prefetch_enabled = true
+
+# Stop stale lifetime counters from unloading distant scenery that is still
+# needed.
+handoff_fix_enabled = true
+
+# Give visible distant loading priority over background prefetch work.
+priority_boost_enabled = true
+
+# Limit ordinary model attachment work at the game's loading deadline.
+# Restart required.
+attachment_budget_enabled = true
+
+# Prefetch and retention multipliers, 1.0 to 2.0.
+# Higher prefetch = load earlier and reduce pop-in.
+# Higher retention = keep distant scenery longer and use more memory.
+object_prefetch_multiplier = 1.35
+object_retention_multiplier = 1.50
+tree_prefetch_multiplier = 1.35
+tree_retention_multiplier = 1.50
+
+# Terrain uses smaller margins because it grows work and memory faster.
+terrain_prefetch_multiplier = 1.10
+terrain_retention_multiplier = 1.20
+
+# =============================================================================
+# PERFORMANCE
+# =============================================================================
+[performance]
+
+# Faster random numbers. Ranges and game cases remain compatible; the exact
+# sequence differs from vanilla.
+rng = true
+
+# Faster decompression for saves and archives. Content is unchanged.
+zlib = true
+
+# Finish post-load cleanup before the first playable frame.
+post_load_reconciliation_prepass = true
+
+# Visibility and lighting speedups. They remove repeated CPU work; the final
+# image and visibility decisions are unchanged.
+#
+# Reuse repeated light math when sorting an object's lights.
+light_property_score_reuse = true
+# Search each scene-light list once instead of restarting from the beginning.
+scene_light_sequential_scan = true
+# Remove redundant setup in object-bounds visibility tests.
+multibound_frustum_tests = true
+# Remove redundant setup in compound and portal visibility bounds.
+multibound_vertex_setup = true
+# Reduce repeated bookkeeping in compound visibility loops.
+multibound_loop_bookkeeping = true
+# Combine room lookup and insertion into one search.
+scene_root_admission = true
+# Remove redundant index work when building object transforms.
+inverse_world_index_setup = true
+
+# Add invisible occluders to cells without authored visibility data, so hidden
+# objects behind large solid buildings are rejected earlier.
+# Enabled by default; set false to disable generated occluders.
+occlusion_planes = true
+
+# Shared budget and per-cell cap for generated occluders (1 to 256). Nearby
+# cells share the same budget.
+occlusion_planes_max_per_cell = 128
+
+# 0 = player cell only. 1 or 2 = also reuse cached occluders from nearby loaded
+# cells after bounded live source validation; no neighbor rectangle generation.
+occlusion_planes_grid_radius = 0
+
+# Content-keyed local mesh analysis cache, relative to the game folder or absolute.
+occlusion_planes_cache_path = "syringe/psycho_occlusion_planes.cache"
+
+# Verbose occlusion-plane diagnostics. Off for normal play; requires debug_log.
+occlusion_planes_debug_log = false
+
+# =============================================================================
+# DIAGNOSTICS
+# =============================================================================
+[diagnostics]
+
+# Detailed log for bug reports. Keep on.
+debug_log = true
+
+# Open a separate Windows console with live log output. Off for normal play.
+console = false
+
+# Record the last 256 queued-task events for crash research.
+# Requires queued_task_lifetime_guard = true.
+task_lifetime_trace = false
+
+# Record LOD streaming events for troubleshooting.
+lod_streaming_trace = false[/code]
+[/left]
+[center][/center]
+[center][size=5][b]Known incompatibilities[/b][/size]
+[left][/left]
+[left]- [url=https://www.nexusmods.com/newvegas/mods/69779]NVHR[/url] - [u]ABSOLUTELY INCOMPATIBLE! [/u]Delete all NVHR dlls before use this mod[/left]
+[left]- [url=https://www.nexusmods.com/newvegas/mods/85267]zlibUpdated[/url] - Psycho handle this with zlib patch[/left]
+[left]- [url=https://www.nexusmods.com/newvegas/mods/96982]Faster Decompression[/url] - Psycho handle this with zlib patch[/left]
+[left]- [url=https://www.nexusmods.com/newvegas/mods/79211]One Tweak[/url] - Psycho handle this with display fixes patch[/left]
+[left]- [url=https://www.nexusmods.com/newvegas/mods/94219]RPMalloc overdrive[/url] - Psycho handle memory in different, incompatible way
+- [url=https://www.nexusmods.com/newvegas/mods/77989]High resolution screens[/url] - Psycho now handle this automatically
+- [url=https://www.nexusmods.com/newvegas/mods/68621]Ultrawide Black Box Fix[/url] - Psycho now handle this automatically[/left]
+[left]- G.E.C.K - psycho currently doesn't gets automatically disabled in geck, disable manually to use it.[/left]
+[/center]
+[center][/center]
+[center][/center]
+[center][color=#00ff00][size=5][b]INSTALLATION[/b][/size][/color][/center]
+[center][/center]
+[list=1]
+[*]Extract [b]psycho-engine-fixes-vX.Y.Z.zip[/b] into the folder where [b]FalloutNV.exe[/b] is located.[/*]
+[*][url=https://performance.moddinglinked.com/falloutnv.html][/url]Install [b]psycho-engine-fixes-nvse-helper-vX.Y.Z.zip[/b] as regular NVSE mod [/*]
+[*](Optional) Follow [url=https://performance.moddinglinked.com/falloutnv.html]VNV performance guide[/url][/*]
 [/list]
 
+[b]After install of main mod, you should have:[/b]
+[code]FalloutNV/
+  FalloutNV.exe
+  dinput8.dll
+  syringe/
+    psycho_engine_fixes.dll
+    psycho_engine_fixes.toml[/code]
 
-[b]WHAT TO DOWNLOAD[/b]
+[b]After install of nvse-helper mod, you should have:[/b]
+[code]FalloutNV/
+  Data/
+    NVSE/
+      plugins/
+        psycho_engine_fixes_helper.dll[/code]
 
-[list]
-[*][b]psycho-engine-fixes-vX.Y.Z.zip[/b]
-The main mod. Extract it directly into the folder containing
-[b]FalloutNV.exe[/b]. It includes the early loader, engine-fixes DLL, and config.
-
-[*][b]psycho-engine-fixes-nvse-helper-vX.Y.Z.zip[/b]
-Optional xNVSE helper. Install it as a normal mod or merge its [b]Data[/b]
-directory into the game. It adds the [b]PsychoInfo[/b] / [b]psyinfo[/b] console
-command.
-[/list]
-
-
-[b]CURRENT STATE[/b]
-
-Psycho is usable now, but the heap replacer is still the most sensitive part.
-
-[list]
-[*][b]scrap_heap mode[/b] is the safer mode. Good for very heavy modlists and troubleshooting.
-[*][b]gheap + scrap_heap mode[/b] gives the strongest performance improvement,
-but huge modlists can still hit Fallout NV's 32-bit address-space limit.
-[*]If the game crashes only with gheap enabled, set [b]memory.allocator = 1[/b] and send logs.
-[*]This mod cannot make New Vegas a 64-bit game. VAS/OOM problems can still
-exist with very large texture/model setups.
-[/list]
-
-Default config currently uses the full allocator mode because that is the main
-goal of the mod. If your setup is too heavy or unstable, use the safer mode
-first.
-
-
-[b]COMPLETE FEATURE LIST[/b]
-
-The list below covers the shipped core, including features that are useful in
-vanilla allocator mode. Exact config keys are shown where a feature has its own
-switch. Most fixes are enabled by default and can be isolated individually for
-compatibility testing.
-
-[b]Early startup and compatibility[/b]
-
-[list]
-[*][b]Pre-CRT loading through Syringe[/b] installs the core at the proven early
-startup boundary, before ordinary xNVSE plugin initialization and before the
-game has fragmented its 32-bit address space.
-[*][b]Validated, transactional installation[/b] checks address-sensitive game
-code before patching and uses transactions where several writes must succeed
-together. An unsupported path is reported and left on its safe native fallback.
-[*][b]Mod-agnostic hook chaining[/b] is used by fixes that can safely wrap an
-existing executable hook owner. The fixes do not require a particular version
-of Stewie Tweaks, ITR, NVTF, or another mod.
-[*][b]Allocator-independent engine fixes[/b] remain active with vanilla heap,
-scrap_heap only, or gheap + scrap_heap unless a description explicitly says
-otherwise.
-[/list]
-
-[b]Memory allocator modes ([b]memory.allocator[/b])[/b]
-
-[list]
-[*][b]Mode 0: vanilla allocators[/b] leaves both game allocators unchanged while
-keeping the independent engine fixes available.
-[*][b]Mode 1: scrap_heap only[/b] replaces the temporary scratch heaps with
-per-heap, per-thread bump regions backed by a protected reusable reserve. It
-keeps the vanilla main object heap and is the broad-compatibility allocator
-mode.
-[*][b]Mode 2: gheap + scrap_heap[/b] installs the complete early main-heap
-replacement plus the scrap-heap replacement for the strongest allocator
-performance improvement.
-[*][b]32-bit address-space pressure handling[/b] reserves gheap backing early,
-commits it on demand, monitors actual virtual-address-space holes, and performs
-bounded recovery before a failed allocation is returned as NULL.
-[*][b]Freed-object preservation and lifetime protection[/b] keeps gheap free
-metadata outside freed game-object payloads and combines this with targeted
-guards for proven stale-reader failures.
-[*][b]Optional periodic PDD purge[/b]
-([b]memory.gheap_periodic_pdd_purge[/b]) is an advanced, off-by-default
-experiment for draining Process Deferred Destruction more aggressively. It is
-not recommended for normal play.
-[/list]
-
-[b]Display, saves, and loaded data[/b]
-
-[list]
-[*][b]Fullscreen and Alt-Tab repair[/b]
-([b]engine_fixes.display_alt_tab[/b]) fixes fullscreen size and placement at
-startup, renderer reset, focus changes, and Alt-Tab. Windowed mode starts
-borderless and centered by default while bFull Screen=1 remains native
-fullscreen.
-[*][b]Save integrity and load-record validation[/b]
-([b]engine_fixes.save_integrity_fix[/b]) flushes and closes completed saves,
-rotates backups, atomically promotes the new file, preserves the old save when
-promotion fails, rejects malformed changed records, and safely skips records
-whose source plugin is unavailable.
-[*][b]NavMesh low-pointer guard[/b]
-([b]engine_fixes.navmesh_low_pointer_guard[/b]) treats a tiny invalid
-NavMeshInfo pointer as no path identity instead of dereferencing it.
-[*][b]Container entry form guard[/b]
-([b]engine_fixes.entrydata_invalid_form_guard[/b]) drops corrupt container
-entries before save/load code dereferences their invalid item form.
-[*][b]Dynamic actor container retirement guard[/b]
-([b]engine_fixes.actor_container_retirement_guard[/b]) validates an expiring
-generated actor's container list and safely detaches an uncertain corrupt list
-rather than risking an invalid free or use-after-free.
-[*][b]ExtraOwnership owner guard[/b]
-([b]engine_fixes.extraownership_invalid_owner_guard[/b]) converts an invalid
-ownership pointer to no owner.
-[*][b]Linked-reference child-list guard[/b]
-([b]engine_fixes.linked_ref_children_stale_list_guard[/b]) ignores a stale
-linked-reference child list during deleted or unloading reference cleanup.
-[*][b]Linked-reference target guard[/b]
-([b]engine_fixes.linked_ref_target_base_form_guard[/b]) skips an optional
-ExtraLinkedRef target whose base form is invalid.
-[/list]
-
-[b]Ragdoll and Havok physics[/b]
-
-[list]
-[*][b]Incomplete ragdoll bone-table guard[/b]
-([b]engine_fixes.ragdoll_null_bone_guard[/b]) skips only the unsafe update and
-tries the ragdoll again on the next frame.
-[*][b]Detached ragdoll phantom guard[/b]
-([b]engine_fixes.ragdoll_detached_phantom_guard[/b]) treats a best-effort
-penetration raycast as no hit for one frame after its phantom leaves the world.
-[*][b]Havok add-entity batch guard[/b]
-([b]engine_fixes.havok_add_entity_batch_null_guard[/b]) removes NULL entries
-from a batch while retaining every valid entity.
-[*][b]Havok pending-add guard[/b]
-([b]engine_fixes.havok_pending_add_null_guard[/b]) removes NULL entries before
-the engine flushes its pending-add array.
-[*][b]Havok narrowphase pair guard[/b]
-([b]engine_fixes.havok_narrowphase_invalid_pair_guard[/b]) rejects invalid
-collision pairs before collision-agent dispatch.
-[*][b]Havok post-add callback guard[/b]
-([b]engine_fixes.havok_post_add_null_entity_guard[/b]) skips AddedToWorld when
-Havok supplies a NULL entity.
-[*][b]Havok remove-agent reread guard[/b]
-([b]engine_fixes.havok_remove_agent_null_reread_guard[/b]) preserves the
-AI-thread critical-section unlock while removing an unsafe, unused reread of a
-broadphase slot that may already be NULL.
-[/list]
-
-[b]Allocation failure and object lifetime[/b]
-
-[list]
-[*][b]Known NULL allocation-consumer guards[/b]
-([b]engine_fixes.memset_null_dst_guard[/b]) prevent two proven out-of-memory
-paths from writing an alignment marker or clearing memory through address zero.
-The allocation failure is returned to its caller.
-[*][b]LowProcess generic-location ownership fix[/b]
-([b]engine_fixes.lowprocess_generic_locations_fix[/b]) removes list nodes
-without freeing non-owned TESObjectREFR payloads, contains corrupt entries
-during live-reference scans, and prevents invalid forms from being serialized.
-It chains a current valid executable owner and works in allocator modes 0-2.
-[*][b]Model post-process serialization[/b]
-([b]engine_fixes.model_postprocess_serialization_fix[/b]) serializes the
-engine's process-global EditorMarker/model traversal transaction. It protects
-main-thread/worker overlap even when parallel I/O is disabled, chains a current
-valid executable owner, and performs no allocation or free.
-[*][b]Queued-task lifetime guard[/b]
-([b]engine_fixes.queued_task_lifetime_guard[/b]) rejects virtual dispatch and
-final-release paths after an intrusive task reference count has reached zero.
-It is useful in every allocator mode.
-[/list]
-
-[b]Native I/O and model streaming[/b]
-
-[list]
-[*][b]Two-worker native I/O[/b] ([b]io.parallel_enabled[/b]) uses exactly two
-engine IOManager workers and expands the engine's per-thread task-map capacity.
-Unrelated safe I/O tasks remain parallel.
-[*][b]BSFile cache-allocation recovery[/b] falls back to native raw reads when
-an optional file-cache allocation cannot be obtained.
-[*][b]Exterior-cell ownership serialization[/b] protects the engine's
-process-global exterior-cell load owner while parallel work continues around
-it.
-[*][b]SpeedTree streaming guards[/b] protect slow materialization, global
-Compute scratch state, and clone lifetime/ownership.
-[*][b]Static vertex-buffer guards[/b] protect allocation, publication, and
-retirement of engine-global model buffers.
-[*][b]Parallel-I/O-off compatibility[/b] keeps independent correctness fixes,
-including model post-process serialization, active when
-[b]io.parallel_enabled = false[/b].
-[/list]
-
-[b]LOD streaming[/b]
-
-[list]
-[*][b]LOD master switch[/b] ([b]lod.enabled[/b]) controls the complete LOD
-streaming, handoff, and priority subsystem.
-[*][b]Earlier terrain, object, and tree requests[/b]
-([b]lod.prefetch_enabled[/b]) move existing native work ahead of the vanilla
-visibility boundary without adding a new worker or scene-publication path.
-[*][b]Configurable prefetch and retention margins[/b] separately control
-terrain, distant objects, and trees. Retention margins reduce repeated
-load/unload churn near cell boundaries. The six settings are
-[b]object_prefetch_multiplier[/b], [b]object_retention_multiplier[/b],
-[b]tree_prefetch_multiplier[/b], [b]tree_retention_multiplier[/b],
-[b]terrain_prefetch_multiplier[/b], and
-[b]terrain_retention_multiplier[/b] under [b][lod][/b].
-[*][b]Current-identity LOD handoff[/b]
-([b]lod.handoff_fix_enabled[/b]) replaces stale lifetime-total readiness with
-the current cell/reference identity before distant geometry is retired.
-[*][b]Native LOD priority boost[/b]
-([b]lod.priority_boost_enabled[/b]) raises LOD tasks and their dependencies to
-the engine's highest native priority without changing task classes or ordering.
-[/list]
-
-[b]Other performance features[/b]
-
-[list]
-[*][b]Fast per-thread RNG[/b] ([b]performance.rng[/b]) replaces the old
-Mersenne Twister while preserving expected output ranges and special game call
-cases. The exact random sequence intentionally differs from vanilla.
-[*][b]Faster zlib decompression[/b] ([b]performance.zlib[/b]) accelerates
-compressed archives and game data while preserving output bytes and verifying
-the Adler-32 checksum. It does not alter asset quality or file formats.
-[*][b]Post-load reconciliation prepass[/b]
-([b]performance.post_load_reconciliation_prepass[/b]) performs vanilla's
-process-manager reconciliation before a successful load returns, moving that
-backlog out of the first playable frame.
-[*][b]Cooperative radio path scans[/b] move the periodic radio distance
-generation onto native tasklet workers and consume the previous complete
-generation, reducing movement/camera hitches. Direct station selection remains
-native and synchronous, and unsupported provider layouts fall back safely.
-[/list]
-
-[b]Diagnostics and support tools[/b]
-
-[list]
-[*][b]Rotating core log[/b] writes
-[b]psycho-engine-fixes-latest.log[/b] with startup validation, active feature
-state, allocator/VAS information, pressure and recovery events, engine-fix
-counters, and failure details.
-[*][b]Debug detail[/b] ([b]diagnostics.debug_log[/b]) adds the information
-needed for allocator, compatibility, and crash reports without disabling the
-normal log when turned off.
-[*][b]Live console[/b] ([b]diagnostics.console[/b]) mirrors log output in a
-separate Windows console for development and startup testing.
-[*][b]Hitch profiling[/b] ([b]diagnostics.hitch_profiling[/b]) adds focused
-high-resolution [b][HITCH][/b] reports and radio-scan attribution while
-reproducing a performance problem.
-[*][b]Queued-task lifetime trace[/b]
-([b]diagnostics.task_lifetime_trace[/b]) records the last 256 relevant retain,
-release, dispatch, and rejection events for focused crash research.
-[*][b]LOD streaming trace[/b]
-([b]diagnostics.lod_streaming_trace[/b]) records the last 256 meaningful LOD
-membership, readiness, gate, and reset events.
-[*][b]Optional in-game helper[/b] adds the [b]PsychoInfo[/b] /
-[b]psyinfo[/b] console command and an [b]F10[/b] control deck with live
-memory/VAS trends, allocator and engine-fix counters, recent log output, and a
-restart-required config editor. The helper only forwards to an already-loaded
-core and never loads or initializes it.
-[/list]
-
-
-[b]INSTALLATION[/b]
-
-[b]Manual install is the clearest way.[/b]
-
-Extract [b]psycho-engine-fixes-vX.Y.Z.zip[/b] into the folder where [b]FalloutNV.exe[/b] is located.
-
-After install, you should have:
-
-[code]
-FalloutNV/
-  FalloutNV.exe
-  dinput8.dll
-  syringe/
-    psycho_engine_fixes.dll
-    psycho_engine_fixes.toml
-[/code]
-
-Then install the optional helper if you want the console command:
-
-[code]
-FalloutNV/
-  Data/
-    NVSE/
-      plugins/
-        psycho_engine_fixes_helper.dll
-[/code]
-
-[b]Important for mod managers:[/b]
-
-Normal MO2/Data-only installs may not place [b]dinput8.dll[/b] beside
-[b]FalloutNV.exe[/b]. If your mod manager does not support root-folder files,
-install the core archive manually or use a root-folder install tool.
-
-
-[b]UPDATING FROM THE OLD NVSE-ONLY VERSION[/b]
-
-Old versions were loaded as an xNVSE plugin. New versions are loaded early from the game root.
-
-[b]Before installing the new version, remove old files if they exist:[/b]
-
-[code]
-FalloutNV/Data/NVSE/Plugins/psycho_nvse.dll
+[b]Remove old files if they exist:[/b]
+[code]FalloutNV/Data/NVSE/Plugins/psycho_nvse.dll
 FalloutNV/Data/NVSE/Plugins/psycho_nvse_helper.dll
 FalloutNV/Data/NVSE/Plugins/psycho.toml
 FalloutNV/Data/NVSE/Plugins/psycho-nvse.toml
 
 FalloutNV/mods/psycho.dll
-FalloutNV/mods/psycho.toml
-[/code]
-
-Then install:
-
-[code]
-FalloutNV/dinput8.dll
-FalloutNV/syringe/psycho_engine_fixes.dll
-FalloutNV/syringe/psycho_engine_fixes.toml
-FalloutNV/Data/NVSE/plugins/psycho_engine_fixes_helper.dll   optional
-[/code]
-
-[b]Do not put psycho_engine_fixes.dll into Data/NVSE/plugins.[/b]
-It belongs in [b]FalloutNV/syringe[/b] and is loaded by [b]dinput8.dll[/b].
+FalloutNV/mods/psycho.toml[/code]
 
 
-[b]WHAT TO EXPECT IN GAME[/b]
+[center][i][b][size=5][color=#ffd966]SAFE TO INSTALL/UNINSTALL ANYTIME[/color][/size]
 
-[list]
-[*]The game should start normally. There is no MCM and no big UI.
-[*]A log file is written to the game folder:
-  FalloutNV/psycho-engine-fixes-latest.log
-[*]If the helper is installed, open console and run:
-  psyinfo
-[*]Native-fullscreen startup and safe fullscreen Alt-Tab placement are corrected.
-[*]Some loading and decompression paths should be faster, especially on modded setups.
+
+[color=#ffff00][size=5]Linux is 100% supported and tested[/size][/color][/b][/i][/center]
+
+[center][/center]
+[center][/center]
+[center][/center]
+[center][b][size=5]Source Code & SDK[/size][/b][/center]
+[center][/center]
+[center][size=4]Source is available on GitHub: [/size][url=https://github.com/acidpointer/psycho][b][size=4]https://github.com/acidpointer/psycho[/size][/b][/url][/center]
+
+[center][/center]
+[center][b][size=5]Feedback & Bug Reports[/size][/b][/center]
+[center][/center]
+[b][size=4]What you need to post high quality bug/problem report?[/size][/b]
+
+[list=1]
+[*][size=4]Enable debug logs[/size][/*]
+[*][size=4]After debug logs enabled, replay and crash your game. Or produce in-game action.[/size][/*]
+[*][size=4]Prepare [b]psycho-engine-fixes-latest.log[/b] and [b]CrashLogger.log  - [/b]both available in game directory[/size][/*]
+[*][size=4]Explain issue in all details and attach both logs. [u][b]Without this i totally unable to help[/b][/u][/size][/*]
 [/list]
-
-
-[b]CONFIGURATION[/b]
-
-Config file:
-
-[code]
-FalloutNV/syringe/psycho_engine_fixes.toml
-[/code]
-
-The file is commented. Most users should start with defaults.
-
-[b]Main option: memory.allocator[/b]
-
-[code]
-0 = vanilla game allocators
-1 = scrap_heap only
-2 = gheap + scrap_heap
-[/code]
-
-[b]Use mode 2[/b] for best performance.
-
-[b]Use mode 1[/b] if:
-
-[list]
-[*]the game crashes only with full gheap
-[*]you use a very heavy modlist
-[*]you want safer troubleshooting
-[*]you need to confirm whether a crash is allocator-related
-[/list]
-
-[b]Use mode 0[/b] only to test whether Psycho's heap replacement is involved in a crash.
-
-
-[b]OTHER IMPORTANT OPTIONS[/b]
-
-[list]
-[*][b]performance.zlib[/b]
-Faster decompression path. Recommended on.
-
-[*][b]performance.rng[/b]
-Faster compatible RNG path. Recommended on.
-
-[*][b]engine_fixes.display_alt_tab[/b]
-Fixes fullscreen startup, reset, and Alt-Tab placement without replacing the
-game's focus or D3D9 recovery logic. It also preserves the live top-level
-position when the windowed renderer is recreated.
-
-[*][b]engine_fixes.display_borderless_windowed[/b]
-When FalloutPrefs.ini uses bFull Screen=0, creates an undecorated window at the
-configured render size and centers it when both location values are zero.
-bFull Screen=1 always takes precedence and remains native fullscreen.
-
-[*][b]diagnostics.debug_log[/b]
-Keeps useful logs for crash reports. Recommended on.
-
-[*][b]diagnostics.console[/b]
-Opens a live console window. Usually off unless testing.
-[/list]
-
-
-[b]TROUBLESHOOTING[/b]
-
-[b]No log file appears[/b]
-
-Psycho probably did not load.
-
-Check:
-
-[code]
-FalloutNV/dinput8.dll
-FalloutNV/syringe/psycho_engine_fixes.dll
-FalloutNV/syringe/psycho_engine_fixes.toml
-[/code]
-
-Also check that another mod did not replace [b]dinput8.dll[/b].
-
-
-[b]Game starts, but psyinfo command does not exist[/b]
-
-The main mod may be loaded, but the optional helper is missing.
-
-Install:
-
-[code]
-FalloutNV/Data/NVSE/plugins/psycho_engine_fixes_helper.dll
-[/code]
-
-You also need xNVSE.
-
-
-[b]Crash on startup or save load[/b]
-
-First test allocator mode:
-
-[code]
-[memory]
-allocator = 1
-[/code]
-
-If it still crashes, test:
-
-[code]
-allocator = 0
-[/code]
-
-If mode 1 works but mode 2 crashes, the crash is probably related to gheap,
-memory pressure, stale pointers, or address-space exhaustion. Please report it
-with logs.
-
-
-[b]Out-of-memory, VAS, or random crashes in heavy modlists[/b]
-
-Fallout NV is a 32-bit game. Heavy texture/model setups can fragment address space even on modern PCs.
-
-Try:
-
-[list]
-[*]set [b]memory.allocator = 1[/b]
-[*]keep [b]diagnostics.debug_log = true[/b]
-[*]check whether the crash happens at the same location/save
-[*]include CrashLogger output if you have it
-[/list]
-
-
-[b]Fullscreen problem after alt-tab[/b]
-
-Normally keep the fix enabled:
-
-[code]
-[engine_fixes]
-display_alt_tab = true
-display_borderless_windowed = true
-[/code]
-
-If the problem remains, include your log and name any other fullscreen/window
-plugin. Psycho reports callsites owned directly by another mod and leaves them
-untouched. With bFull Screen=0, Psycho uses borderless-windowed mode by default;
-set display_borderless_windowed=false for a framed window. With
-bFull Screen=1, native fullscreen always takes precedence.
-
-
-[b]HOW TO REPORT A BUG[/b]
-
-Please include:
-
-[list]
-[*]FalloutNV/psycho-engine-fixes-latest.log
-[*]CrashLogger.log, if installed
-[*]FalloutNV/syringe/psycho_engine_fixes.toml
-[*]your allocator mode: 0, 1, or 2
-[*]whether changing allocator mode changes the crash
-[*]what you were doing: startup, loading save, entering location, fast travel, combat, etc.
-[*]whether the crash is instant, delayed, random, or same place every time
-[/list]
-
-Reports without logs are usually impossible to fix. Memory crashes need exact context.
-
-
-[b]INCOMPATIBLE / CONFLICTING MODS[/b]
-
-Psycho is a low-level engine mod. Most normal gameplay mods are fine, but mods
-that replace the same engine systems can conflict.
-
-[b]Do not use together:[/b]
-
-[list]
-[*][b]Old Psycho / old psycho-nvse files[/b]
-Remove old [b]psycho_nvse.dll[/b], old configs, and old helper DLLs before
-installing this version.
-
-[*][b]Other heap replacers, for example New Vegas Heap Replacer[/b]
-Do not run another game-heap replacer together with Psycho's heap replacement.
-Choose one allocator mod, not two.
-
-If you want to keep another heap replacer, set Psycho to:
-
-[code]
-[memory]
-allocator = 0
-[/code]
-
-That disables Psycho's heap replacement and leaves only non-allocator fixes.
-
-[*][b]Another dinput8.dll proxy[/b]
-Only one file can be named [b]FalloutNV/dinput8.dll[/b]. If another mod also
-uses dinput8.dll, it will conflict unless the loaders are manually chained or
-one of the mods is configured to use a different proxy DLL.
-[/list]
-
-[b]Use caution / test carefully:[/b]
-
-[list]
-[*][b]New Vegas Stutter Remover heap or critical-section features[/b]
-NVSR is old and its heap-related features can fight with modern engine fixes.
-If you still use NVSR, disable its heap replacement features or remove it.
-
-[*][b]New Vegas Tick Fix memory/heap features[/b]
-Normal NVTF timing features should be fine. If you enabled any memory manager,
-heap replacement, or similar experimental option there, disable that overlap
-before testing Psycho.
-
-[*][b]Overlapping engine patch mods[/b]
-Any mod that patches the same allocator, zlib, RNG, fullscreen, or D3D startup
-paths can conflict.
-It may work, but if something breaks, disable overlapping features one by one.
-
-[*][b]ENB/ReShade/SpecialK/DXVK-style proxy setups[/b]
-These are not automatically incompatible. The problem is only when they use the
-same proxy DLL name or patch the same display/device path. If they use
-[b]d3d9.dll[/b] and Psycho uses [b]dinput8.dll[/b], that part is usually fine.
-[/list]
-
-[b]Expected to work in normal setups:[/b]
-
-[list]
-[*]xNVSE
-[*]JIP LN
-[*]JohnnyGuitar
-[*]Crash Logger
-[*]Stewie Tweaks
-[*]New Vegas Tick Fix with normal timing settings
-[*]normal gameplay, quest, texture, mesh, and animation mods
-[/list]
-
-The optional helper is not the main mod. It only talks to the already-loaded
-core DLL.
-
-
-[b]FOR DEVELOPERS[/b]
-
-The included [b]Syringe[/b] is generic. It loads DLLs from:
-
-[code]
-FalloutNV/syringe/*.dll
-[/code]
-
-If a loaded DLL exports:
-
-[code]
-Syringe_ModInit
-[/code]
-
-the loader calls it after LoadLibrary returns, outside the loaded DLL's
-loader-lock callback. This gives early-loaded mods a clean startup point without
-doing real work inside DllMain.
-
-Basic rules:
-
-[list]
-[*]put early DLLs in FalloutNV/syringe
-[*]keep DllMain minimal
-[*]do real startup from Syringe_ModInit
-[*]use xNVSE only for features that actually need xNVSE
-[/list]
-
-
-[b]SOURCE[/b]
-
-[code]
-https://github.com/acidpointer/psycho
-[/code]

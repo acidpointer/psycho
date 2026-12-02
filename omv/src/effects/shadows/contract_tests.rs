@@ -1,29 +1,28 @@
 use super::contract::{
     ActorOverlayProjectionPlan, AlphaCasterMode, CASCADE_COUNT, CascadeDirty, CascadeScheduler,
     CascadeSphereSelection, CasterAdmission, CasterPolicy, DeferredReceiverPlan,
-    DirectionalRootSetSignature, HookAction, LightScissorRect, NVR_CASCADE_RESOLUTION,
-    NVR_POINT_DRAW_DISTANCE, NVR_POINT_LIGHT_COUNT, NVR_POINT_RADIUS_MULTIPLIER,
-    PointFaceOperation, PointLightCandidate, PointMapCache, PointMapSignature,
-    PointStaticFaceCache, ProducerResourcePlan, SceneKind, ShadowConsumerWorkPlan, ShadowFramePlan,
-    ShadowMapUpdate, ShadowPublicationIdentity, ShadowSettings, SkinIndexEncoding, SunCompetition,
-    TransactionState, TraversalBudget, actor_overlay_edge_visibility,
-    actor_overlay_projection_plan, alpha_caster_mode, cascade_minimum_caster_radius,
-    cascade_sphere_selection, clipmap_texel_delta, complete_bounded_count, composite_shadow_factor,
-    consumer_has_shadow_work, contact_consumer_work, depth_sample_is_geometry,
-    directional_actor_root_is_active, directional_caster_work, directional_contact_visibility,
-    directional_form_type_is_enabled, directional_receiver_position, directional_root_set_dirty,
-    dismember_partition_is_renderable, effective_contact_distance, evsm4_moments, evsm4_visibility,
-    exterior_point_shadow_radiance, interior_shadow_factor, local_light_clear_coverage,
-    local_light_shadow_energy, local_light_shadow_weight, manager_light_chain_is_complete,
-    nvr_contact_sample_offsets, point_caster_depth, point_caster_inventory_is_complete,
-    point_caster_minimum_radius, point_consumer_plan, point_light_distance_fade,
-    point_light_influence_is_eligible, point_light_radii, point_only_shadow_radiance,
-    point_shadow_presentation_weight, point_shadow_transition, point_shadow_visibility,
-    practical_cascade_splits, publication_epoch_is_usable, publication_identity_is_usable,
-    retained_cascade_refresh, select_point_lights, select_point_lights_stable,
-    shadow_receiver_is_valid, skinned_position_reference, snap_shadow_center,
-    source_owned_shadow_radiance, sphere_intersects_cube_face, sphere_intersects_point_light,
-    terrain_lod_shadow_z,
+    DirectionalRootSetSignature, HookAction, NVR_CASCADE_RESOLUTION, NVR_POINT_DRAW_DISTANCE,
+    NVR_POINT_LIGHT_COUNT, NVR_POINT_RADIUS_MULTIPLIER, PointFaceOperation, PointLightCandidate,
+    PointMapCache, PointMapSignature, PointStaticFaceCache, ProducerResourcePlan, SceneKind,
+    ShadowConsumerWorkPlan, ShadowFramePlan, ShadowMapUpdate, ShadowPublicationIdentity,
+    ShadowSettings, SkinIndexEncoding, SunCompetition, TransactionState, TraversalBudget,
+    actor_overlay_edge_visibility, actor_overlay_projection_plan, alpha_caster_mode,
+    cascade_minimum_caster_radius, cascade_sphere_selection, clipmap_texel_delta,
+    complete_bounded_count, composite_shadow_factor, consumer_has_shadow_work,
+    contact_consumer_work, depth_sample_is_geometry, directional_actor_root_is_active,
+    directional_caster_work, directional_contact_visibility, directional_form_type_is_enabled,
+    directional_receiver_position, directional_root_set_dirty, dismember_partition_is_renderable,
+    effective_contact_distance, evsm4_moments, evsm4_visibility, exterior_point_shadow_radiance,
+    interior_shadow_factor, local_light_shadow_energy, local_light_shadow_weight,
+    manager_light_chain_is_complete, nvr_contact_sample_offsets, point_caster_depth,
+    point_caster_inventory_is_complete, point_caster_minimum_radius, point_consumer_plan,
+    point_light_distance_fade, point_light_influence_is_eligible, point_light_radii,
+    point_only_shadow_radiance, point_shadow_presentation_weight, point_shadow_transition,
+    point_shadow_visibility, practical_cascade_splits, publication_epoch_is_usable,
+    publication_identity_is_usable, retained_cascade_refresh, select_point_lights,
+    select_point_lights_stable, shadow_receiver_is_valid, skinned_position_reference,
+    snap_shadow_center, source_owned_shadow_radiance, sphere_intersects_cube_face,
+    sphere_intersects_point_light, terrain_lod_shadow_z,
 };
 use super::engine::{
     EngineCallAbi, FNV_EXE_SHA256, GeometryKind, HookSiteContract, NativeBound, NativeLayout,
@@ -177,36 +176,6 @@ fn point_sampler_unbinds_exist_only_when_a_cube_face_is_scheduled() {
 
     assert_eq!(idle.sampler_unbind_count(), 0);
     assert_eq!(one_face.sampler_unbind_count(), 16);
-}
-
-#[test]
-fn local_light_clear_covers_old_and_current_scissors_without_fullscreen_work() {
-    let previous = LightScissorRect {
-        left: 100,
-        top: 200,
-        right: 500,
-        bottom: 600,
-    };
-    let current = LightScissorRect {
-        left: 300,
-        top: 100,
-        right: 700,
-        bottom: 450,
-    };
-    assert_eq!(
-        local_light_clear_coverage(Some(previous), Some(current)),
-        Some(LightScissorRect {
-            left: 100,
-            top: 100,
-            right: 700,
-            bottom: 600,
-        })
-    );
-    assert_eq!(
-        local_light_clear_coverage(Some(previous), None),
-        Some(previous)
-    );
-    assert_eq!(local_light_clear_coverage(None, None), None);
 }
 
 #[test]
@@ -1791,6 +1760,134 @@ fn stationary_actor_keeps_retained_faces_and_only_changes_refresh() {
         departed.face_operations(0, 2),
         [None, Some(PointFaceOperation::PublishStatic), None],
         "abandoned actor face was not restored to retained static depth"
+    );
+}
+
+#[test]
+fn static_only_point_faces_publish_without_copying_and_restore_departing_actors() {
+    let light = [PointMapSignature {
+        identity: 1,
+        position: [0.0; 3],
+        radius: 512.0,
+        caster_signature: 1,
+    }];
+    let mut faces = [[1; 6]];
+    let initial = PointMapCache::default().plan_with_static_faces_and_delta(
+        PointStaticFaceCache::default(),
+        light,
+        faces,
+        [0],
+        [0],
+        1,
+    );
+    use PointFaceOperation::{
+        MergeAnimated, PublishStatic, RefreshSampledStatic, SaveStaticBacking,
+    };
+    let static_only = [Some(RefreshSampledStatic), None, None];
+    for face in 0..6 {
+        assert_eq!(initial.face_operations(0, face), static_only);
+    }
+    faces[0][2] += 1;
+    let changed = initial.next.plan_with_static_faces_and_delta(
+        initial.next_static_faces,
+        light,
+        faces,
+        [0],
+        [0],
+        1,
+    );
+    assert_eq!(changed.render_faces, [4]);
+    assert_eq!(changed.face_operations(0, 2), static_only);
+    let entered = changed.next.plan_with_static_faces_and_delta(
+        changed.next_static_faces,
+        light,
+        faces,
+        [4],
+        [4],
+        1,
+    );
+    assert_eq!(entered.render_faces, [4]);
+    assert_eq!(
+        entered.static_faces,
+        [0],
+        "unchanged scenery was submitted again on actor entry"
+    );
+    assert_eq!(
+        entered.face_operations(0, 2),
+        [None, Some(SaveStaticBacking), Some(MergeAnimated)]
+    );
+    let departed = entered.next.plan_with_static_faces_and_delta(
+        entered.next_static_faces,
+        light,
+        faces,
+        [0],
+        [4],
+        1,
+    );
+    assert_eq!(
+        departed.face_operations(0, 2),
+        [None, Some(PublishStatic), None]
+    );
+
+    // Two sources can exchange nearest-order indices with the same coverage
+    // at each input index. The physical slot must still erase its old actor.
+    let other = PointMapSignature {
+        identity: 2,
+        ..light[0]
+    };
+    let pair = PointMapCache::default().plan_with_static_faces_and_delta(
+        PointStaticFaceCache::default(),
+        [light[0], other],
+        [faces[0]; 2],
+        [4, 0],
+        [4, 0],
+        2,
+    );
+    let reordered = pair.next.plan_with_static_faces_and_delta(
+        pair.next_static_faces,
+        [other, light[0]],
+        [faces[0]; 2],
+        [4, 0],
+        [0, 0],
+        2,
+    );
+    assert_eq!(
+        reordered.face_operations(0, 2),
+        [None, Some(PublishStatic), None]
+    );
+    assert_eq!(
+        reordered.face_operations(1, 2),
+        [None, Some(SaveStaticBacking), Some(MergeAnimated)]
+    );
+
+    // An offscreen slot never commits a planned write. On return the sampled
+    // face must catch up in full before becoming the first actor's backup.
+    faces[0][2] += 1;
+    let mut hidden = changed.next.plan_with_static_faces_and_delta(
+        changed.next_static_faces,
+        light,
+        faces,
+        [4],
+        [4],
+        1,
+    );
+    hidden.defer_unobserved([false], changed.next, changed.next_static_faces);
+    let visible = hidden.next.plan_with_static_faces_and_delta(
+        hidden.next_static_faces,
+        light,
+        faces,
+        [4],
+        [4],
+        1,
+    );
+    assert_eq!(visible.scoped_static_faces, [0]);
+    assert_eq!(
+        visible.face_operations(0, 2),
+        [
+            Some(RefreshSampledStatic),
+            Some(SaveStaticBacking),
+            Some(MergeAnimated)
+        ]
     );
 }
 

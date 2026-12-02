@@ -1,0 +1,421 @@
+//! Behavioral coverage for medium extents, exact spills and shard dispatch.
+
+use super::*;
+
+const TEST_BLOCK_SIZE: usize = 64 * 1024;
+
+fn test_block(storage: &mut [u8]) -> Block {
+    Block::try_new(
+        storage.as_mut_ptr(),
+        TEST_BLOCK_SIZE as u32,
+        BlockBacking::VirtualAlloc,
+        ExtentKind::Small,
+        TEST_BLOCK_SIZE,
+    )
+    .expect("test block metadata")
+}
+
+#[test]
+fn split_free_and_coalesce_restore_the_complete_block() {
+    let mut storage = vec![0u8; TEST_BLOCK_SIZE];
+    let mut block = test_block(&mut storage);
+    let first = block.alloc(8 * 1024).expect("first allocation");
+    let second = block.alloc(12 * 1024).expect("second allocation");
+    let third = block.alloc(4 * 1024).expect("third allocation");
+    let first_offset = block.cells[first as usize].offset;
+    let second_offset = block.cells[second as usize].offset;
+    let third_offset = block.cells[third as usize].offset;
+    assert!(block.free(second_offset));
+    assert!(block.free(first_offset));
+    assert!(block.free(third_offset));
+    assert!(!block.free(first_offset));
+    assert!(block.is_empty());
+    assert_eq!(block.live_bytes, 0);
+    assert_eq!(block.largest_free(), Some(TEST_BLOCK_SIZE as u32));
+}
+
+#[test]
+fn free_does_not_overwrite_zombie_payload() {
+    let mut storage = vec![0u8; TEST_BLOCK_SIZE];
+    let mut block = test_block(&mut storage);
+    let cell = block.alloc(8 * 1024).expect("allocation");
+    let offset = block.cells[cell as usize].offset as usize;
+    let size = block.cells[cell as usize].size as usize;
+    storage[offset..offset + size].fill(0xa5);
+    assert!(block.free(offset as u32));
+    assert!(
+        storage[offset..offset + size]
+            .iter()
+            .all(|byte| *byte == 0xa5)
+    );
+}
+
+#[test]
+fn variable_churn_uses_fixed_metadata_and_restores_the_extent() {
+    let mut storage = vec![0u8; TEST_BLOCK_SIZE];
+    let mut block = test_block(&mut storage);
+    let cell_capacity = block.cells.capacity();
+    let retired_capacity = block.free_slots.capacity();
+    let start_capacity = block.used_by_start.capacity();
+    let head_capacity = block.free_heads.capacity();
+    let bitmap_capacity = block.free_second_bitmap.capacity();
+    let requests = [3585u32, 4097, 6145, 8193, 12_289, 16_385];
+
+    for cycle in 0..32 {
+        let mut allocations = Vec::new();
+        for step in 0..requests.len() {
+            let requested = requests[(cycle + step) % requests.len()];
+            let Some(cell) = block.alloc(requested) else {
+                break;
+            };
+            let offset = block.cells[cell as usize].offset;
+            let usable = block.cells[cell as usize].size;
+            assert!(usable >= requested);
+            assert!(usable - requested < requested.div_ceil(32));
+            allocations.push(offset);
+        }
+        for offset in allocations.into_iter().rev() {
+            assert!(block.free(offset));
+        }
+        assert!(block.is_empty());
+        assert_eq!(block.largest_free(), Some(TEST_BLOCK_SIZE as u32));
+    }
+
+    assert_eq!(block.cells.capacity(), cell_capacity);
+    assert_eq!(block.free_slots.capacity(), retired_capacity);
+    assert_eq!(block.used_by_start.capacity(), start_capacity);
+    assert_eq!(block.free_heads.capacity(), head_capacity);
+    assert_eq!(block.free_second_bitmap.capacity(), bitmap_capacity);
+}
+
+#[test]
+fn every_variable_request_maps_to_a_guaranteed_fitting_class() {
+    for requested in MIN_VARIABLE_REQUEST..=SMALL_EXTENT_SIZE as u32 {
+        let rounded = round_variable_request(requested);
+        assert!(rounded >= requested);
+        assert!((rounded - requested) as u64 * (VARIABLE_SECOND_LEVELS as u64) < requested as u64);
+        let (first, second) = variable_bin(rounded);
+        assert_eq!(variable_bin_lower(first, second), rounded);
+    }
+}
+
+#[test]
+fn every_large_size_class_is_found_without_scanning_slots() {
+    let mut heap = BlockHeap::without_default_tail();
+    for large in 0..LARGE_AVAILABLE_BINS {
+        let size = (large + LARGE_FIRST_UNIT) * EXTENT_GRANULARITY;
+        let slot = heap.blocks.len() as u16;
+        heap.blocks.push(Some(Block::new_large(
+            null_mut(),
+            size as u32,
+            BlockBacking::VirtualAlloc,
+            0,
+        )));
+        heap.add_availability(slot);
+    }
+    for large in 0..LARGE_AVAILABLE_BINS {
+        let size = (large + LARGE_FIRST_UNIT) * EXTENT_GRANULARITY;
+        let slot = heap
+            .find_available(ExtentKind::Large, size as u32)
+            .expect("large class available");
+        assert_eq!(
+            heap.blocks[slot as usize].as_ref().unwrap().size,
+            size as u32
+        );
+    }
+}
+
+#[test]
+fn definitely_foreign_page_does_not_require_a_shard_lock() {
+    assert_eq!(owner_for_address(0x0001_0000usize as *const c_void), None);
+}
+
+#[test]
+fn pressure_retirement_releases_only_empty_virtualalloc_extents() {
+    fn reserved_block() -> Block {
+        let base = unsafe { virtual_reserve(None, SMALL_EXTENT_SIZE) };
+        assert!(!base.is_null());
+        let committed = unsafe { virtual_commit(base.cast_const(), COMMIT_CHUNK) };
+        assert_eq!(committed, base);
+        Block::try_new(
+            base.cast(),
+            SMALL_EXTENT_SIZE as u32,
+            BlockBacking::VirtualAlloc,
+            ExtentKind::Small,
+            COMMIT_CHUNK,
+        )
+        .expect("reserved block metadata")
+    }
+
+    let mut heap = BlockHeap::without_default_tail();
+    let mut live = reserved_block();
+    let live_cell = live.alloc(8 * 1024).expect("live allocation");
+    let live_offset = live.cells[live_cell as usize].offset as usize;
+    unsafe { live.base.add(live_offset).write_bytes(0xa5, 8 * 1024) };
+    let live_base = live.base;
+    heap.blocks.push(Some(live));
+    assert!(map_extent_address(0, 0, live_base, SMALL_EXTENT_SIZE));
+    heap.add_availability(0);
+
+    let empty = reserved_block();
+    let empty_base = empty.base;
+    heap.blocks.push(Some(empty));
+    assert!(map_extent_address(0, 1, empty_base, SMALL_EXTENT_SIZE));
+    heap.add_availability(1);
+
+    let mut default_storage = vec![0u8; TEST_BLOCK_SIZE];
+    heap.blocks.push(Some(
+        Block::try_new(
+            default_storage.as_mut_ptr(),
+            TEST_BLOCK_SIZE as u32,
+            BlockBacking::DefaultHeapTail,
+            ExtentKind::Small,
+            TEST_BLOCK_SIZE,
+        )
+        .expect("default-tail test metadata"),
+    ));
+    heap.add_availability(2);
+
+    let result = heap.retire_empty(0);
+    assert_eq!(result.slots_retired, 1);
+    assert_eq!(result.reserved_bytes, SMALL_EXTENT_SIZE);
+    assert_eq!(
+        virtual_query(empty_base.cast()).unwrap().memory_state(),
+        MemoryState::Free,
+    );
+    let live = heap.blocks[0].as_ref().expect("live extent retained");
+    assert!(unsafe {
+        std::slice::from_raw_parts(live.base.add(live_offset), 8 * 1024)
+            .iter()
+            .all(|byte| *byte == 0xa5)
+    });
+    assert_eq!(heap.free_if_owned(0, live_base.cast()), Some(true));
+    let cleanup = heap.retire_empty(0);
+    assert_eq!(cleanup.slots_retired, 1);
+    heap.blocks[2] = None;
+}
+
+#[test]
+fn published_owner_fails_closed_after_extent_retirement() {
+    let base = unsafe { virtual_reserve(None, SMALL_EXTENT_SIZE) };
+    assert!(!base.is_null());
+    let committed = unsafe { virtual_commit(base.cast_const(), COMMIT_CHUNK) };
+    assert_eq!(committed, base);
+
+    let mut heap = BlockHeap::without_default_tail();
+    heap.blocks.push(Some(
+        Block::try_new(
+            base.cast(),
+            SMALL_EXTENT_SIZE as u32,
+            BlockBacking::VirtualAlloc,
+            ExtentKind::Small,
+            COMMIT_CHUNK,
+        )
+        .expect("retired block metadata"),
+    ));
+    assert!(map_extent_address(0, 0, base.cast(), SMALL_EXTENT_SIZE));
+    heap.add_availability(0);
+    assert_eq!(owner_for_address(base.cast()), Some((0, 0)));
+
+    let retired = heap.retire_empty(0);
+    assert_eq!(retired.slots_retired, 1);
+    assert_eq!(heap.free_if_owned(0, base), Some(false));
+}
+
+#[test]
+fn exact_spill_reuses_an_empty_extent_without_mixing_sizes() {
+    let mut heap = BlockHeap::without_default_tail();
+    let variable = heap.alloc(8 * 1024, 0);
+    assert!(!variable.is_null());
+    let (_, original_slot) = owner_for_address(variable).expect("owned variable allocation");
+    assert_eq!(heap.free_if_owned(original_slot, variable), Some(true));
+
+    let first = heap.alloc_exact(21, 448, 0);
+    let second = heap.alloc_exact(21, 448, 0);
+    assert!(!first.is_null());
+    assert!(!second.is_null());
+    let (_, exact_slot) = owner_for_address(first).expect("owned exact allocation");
+    assert_eq!(exact_slot, original_slot);
+    assert_eq!(owner_for_address(second), Some((0, exact_slot)));
+    assert_eq!(heap.size_of(exact_slot, first), Some(448));
+
+    let variable_after_conversion = heap.alloc(8 * 1024, 0);
+    assert!(!variable_after_conversion.is_null());
+    let (_, variable_slot) =
+        owner_for_address(variable_after_conversion).expect("owned variable allocation");
+    assert_ne!(variable_slot, exact_slot);
+
+    unsafe {
+        first.cast::<u8>().write(0xa5);
+        second.cast::<u8>().write(0x5a);
+    }
+    assert_eq!(heap.free_if_owned(exact_slot, first), Some(true));
+    assert_eq!(heap.free_if_owned(exact_slot, second), Some(true));
+    assert_eq!(heap.alloc_exact(21, 448, 0), first);
+    assert_eq!(unsafe { first.cast::<u8>().read() }, 0xa5);
+    assert_eq!(heap.alloc_exact(21, 448, 0), second);
+    assert_eq!(unsafe { second.cast::<u8>().read() }, 0x5a);
+
+    assert_eq!(heap.free_if_owned(exact_slot, first), Some(true));
+    assert_eq!(heap.free_if_owned(exact_slot, second), Some(true));
+    assert_eq!(
+        heap.free_if_owned(variable_slot, variable_after_conversion),
+        Some(true)
+    );
+    let cleanup = heap.retire_empty(0);
+    assert_eq!(cleanup.slots_retired, 2);
+}
+
+#[test]
+fn full_exact_extent_leaves_and_reenters_the_available_class_head() {
+    const CLASS_INDEX: u8 = 33;
+    const ITEM_SIZE: u32 = 3584;
+    let mut heap = BlockHeap::without_default_tail();
+    let capacity = SMALL_EXTENT_SIZE / ITEM_SIZE as usize;
+    let mut first_extent = Vec::with_capacity(capacity);
+    for _ in 0..capacity {
+        let allocation = heap.alloc_exact(CLASS_INDEX, ITEM_SIZE, 0);
+        assert!(!allocation.is_null());
+        first_extent.push(allocation);
+    }
+    let (_, first_slot) = owner_for_address(first_extent[0]).expect("first exact extent");
+    assert!(!heap.exact_linked[first_slot as usize]);
+
+    let second_extent = heap.alloc_exact(CLASS_INDEX, ITEM_SIZE, 0);
+    let (_, second_slot) = owner_for_address(second_extent).expect("second exact extent");
+    assert_ne!(first_slot, second_slot);
+    assert_eq!(heap.exact_head[CLASS_INDEX as usize], second_slot);
+
+    assert_eq!(heap.free_if_owned(first_slot, first_extent[0]), Some(true));
+    assert_eq!(heap.exact_head[CLASS_INDEX as usize], first_slot);
+    assert_eq!(heap.alloc_exact(CLASS_INDEX, ITEM_SIZE, 0), first_extent[0]);
+
+    for allocation in first_extent {
+        assert_eq!(heap.free_if_owned(first_slot, allocation), Some(true));
+    }
+    assert_eq!(heap.free_if_owned(second_slot, second_extent), Some(true));
+    let cleanup = heap.retire_empty(0);
+    assert_eq!(cleanup.slots_retired, 2);
+}
+
+#[test]
+fn request_sized_large_extent_uses_single_allocation_metadata() {
+    const REQUEST: usize = SMALL_EXTENT_SIZE + 17;
+    let mut heap = BlockHeap::without_default_tail();
+    let allocation = heap.alloc(REQUEST, 0);
+    assert!(!allocation.is_null());
+    let (_, slot) = owner_for_address(allocation).expect("owned large allocation");
+    let block = heap.blocks[slot as usize].as_ref().expect("large extent");
+    assert!(matches!(block.mode, BlockMode::Large(_)));
+    assert!(block.cells.is_empty());
+    assert!(block.used_by_start.is_empty());
+    assert_eq!(
+        heap.size_of(slot, allocation),
+        Some(round_up(REQUEST as u32, CELL_ALIGN) as usize)
+    );
+    assert_eq!(heap.free_if_owned(slot, allocation), Some(true));
+    let cleanup = heap.retire_empty(0);
+    assert_eq!(cleanup.slots_retired, 1);
+}
+
+#[test]
+fn maximum_large_extent_reuses_the_fixed_availability_index() {
+    let mut heap = BlockHeap::without_default_tail();
+    let first = heap.alloc(BLOCK_SIZE, 0);
+    assert!(!first.is_null());
+    let (_, slot) = owner_for_address(first).expect("owned maximum extent");
+    assert_eq!(heap.free_if_owned(slot, first), Some(true));
+
+    let reused = heap.alloc(BLOCK_SIZE, 0);
+    assert_eq!(reused, first);
+    assert_eq!(heap.free_if_owned(slot, reused), Some(true));
+    let cleanup = heap.retire_empty(0);
+    assert_eq!(cleanup.slots_retired, 1);
+}
+
+#[test]
+fn transition_sized_churn_does_not_pin_large_extents_behind_small_survivors() {
+    const TRANSITIONS: usize = 12;
+    const ANCHOR_SIZE: usize = MIN_CELL as usize;
+    const TRANSIENT_SIZE: usize = BLOCK_SIZE - ANCHOR_SIZE;
+
+    let mut heap = BlockHeap::without_default_tail();
+    let mut anchors = Vec::with_capacity(TRANSITIONS);
+    let mut transients = Vec::with_capacity(TRANSITIONS);
+    for _ in 0..TRANSITIONS {
+        let anchor = heap.alloc(ANCHOR_SIZE, 0);
+        assert!(!anchor.is_null());
+        anchors.push(anchor);
+        let transient = heap.alloc(TRANSIENT_SIZE, 0);
+        assert!(!transient.is_null());
+        transients.push(transient);
+    }
+    for transient in transients {
+        let (_, slot) = owner_for_address(transient).expect("owned transient");
+        assert_eq!(heap.free_if_owned(slot, transient), Some(true));
+    }
+    let pressure = heap.retire_empty(0);
+    let mut retained = BlockSnapshot::default();
+    heap.accumulate_snapshot(&mut retained);
+    for anchor in anchors {
+        let (_, slot) = owner_for_address(anchor).expect("owned anchor");
+        assert_eq!(heap.free_if_owned(slot, anchor), Some(true));
+    }
+    let _ = heap.retire_empty(0);
+
+    assert_eq!(pressure.slots_retired, TRANSITIONS);
+    assert!(
+        retained.stranded_committed_bytes <= TRANSITIONS * SMALL_EXTENT_SIZE,
+        "{} MiB remained pinned by {} KiB of survivors",
+        retained.stranded_committed_bytes / 1024 / 1024,
+        retained.live_bytes / 1024,
+    );
+}
+
+#[test]
+fn existing_other_shard_capacity_is_reused_before_reservation() {
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    assert!(init());
+    // The report's ordinary medium and exact 448-byte paths both use the
+    // shipped global shard dispatcher. Seed only a different shard, then
+    // require allocation to reuse that actual mapped storage.
+    for (size, exact) in [(MIN_CELL as usize, false), (448, true)] {
+        let preferred = preferred_shard(size);
+        let other = (preferred + 1) % SHARD_COUNT;
+        let pointer = if exact {
+            HEAPS[other].lock().alloc_exact(21, size as u32, other)
+        } else {
+            HEAPS[other].lock().alloc(size, other)
+        };
+        assert!(!pointer.is_null());
+        assert_eq!(free_if_owned(pointer), Some(true));
+        let before = snapshot().slots;
+        let reused = if exact {
+            alloc_pool_spill(21, size as u32)
+        } else {
+            alloc(size)
+        };
+        let after = snapshot().slots;
+        assert_eq!(free_if_owned(reused), Some(true));
+        assert_eq!(
+            after, before,
+            "reserved an extent despite existing capacity"
+        );
+        assert_eq!(reused, pointer);
+    }
+    retire_empty_after_engine_cleanup();
+    // Conversion is also existing capacity: do not reserve a new exact
+    // extent when another shard owns an empty variable extent.
+    let preferred = preferred_shard(448);
+    let other = (preferred + 1) % SHARD_COUNT;
+    let pointer = HEAPS[other].lock().alloc(MIN_CELL as usize, other);
+    assert!(!pointer.is_null());
+    assert_eq!(free_if_owned(pointer), Some(true));
+    let before = snapshot().slots;
+    let converted = alloc_pool_spill(21, 448);
+    assert!(!converted.is_null());
+    assert_eq!(snapshot().slots, before);
+    assert_eq!(owner_for_address(converted).unwrap().0, other);
+    assert_eq!(free_if_owned(converted), Some(true));
+    retire_empty_after_engine_cleanup();
+}

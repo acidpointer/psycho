@@ -1,0 +1,51 @@
+Psycho radare2 evidence
+UTC: 2026-11-06T19:37:29+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=30 -c pd 40 @ 0x00CFD2C0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 40 @ 0x00CFD2C0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00cfd2c0      296814         sub dword [eax + 0x14], ebp
+            0x00cfd2c3      8b4130         mov eax, dword [ecx + 0x30]
+            0x00cfd2c6      66295016       sub word [eax + 0x16], dx
+            0x00cfd2ca      66296818       sub word [eax + 0x18], bp
+            0x00cfd2ce      66295814       sub word [eax + 0x14], bx
+            0x00cfd2d2      807c243000     cmp byte [esp + 0x30], 0
+        ┌─< 0x00cfd2d7      7424           je 0xcfd2fd
+        │   0x00cfd2d9      8b4628         mov eax, dword [esi + 0x28]
+        │   0x00cfd2dc      0fb75002       movzx edx, word [eax + 2]
+        │   0x00cfd2e0      8b4e24         mov ecx, dword [esi + 0x24]
+        │   0x00cfd2e3      52             push edx
+        │   0x00cfd2e4      50             push eax
+        │   0x00cfd2e5      8b442418       mov eax, dword [esp + 0x18]
+        │   0x00cfd2e9      50             push eax
+        │   0x00cfd2ea      51             push ecx
+        │   0x00cfd2eb      e8b0a20200     call 0xd275a0
+        │   0x00cfd2f0      8b5628         mov edx, dword [esi + 0x28]
+        │   0x00cfd2f3      0fb74202       movzx eax, word [edx + 2]
+        │   0x00cfd2f7      83c410         add esp, 0x10
+        │   0x00cfd2fa      89462c         mov dword [esi + 0x2c], eax
+        └─> 0x00cfd2fd      66834f1005     or word [edi + 0x10], 5
+            0x00cfd302      8b442414       mov eax, dword [esp + 0x14]
+            0x00cfd306      5f             pop edi
+            0x00cfd307      5e             pop esi
+            0x00cfd308      5d             pop ebp
+            0x00cfd309      48             dec eax
+            0x00cfd30a      5b             pop ebx
+            0x00cfd30b      83c418         add esp, 0x18
+            0x00cfd30e      c20800         ret 8
+            0x00cfd311      cc             int3
+            0x00cfd312      cc             int3
+            0x00cfd313      cc             int3
+            0x00cfd314      cc             int3
+            0x00cfd315      cc             int3
+            0x00cfd316      cc             int3
+            0x00cfd317      cc             int3
+            0x00cfd318      cc             int3
+            0x00cfd319      cc             int3
+            0x00cfd31a      cc             int3
+            0x00cfd31b      cc             int3

@@ -4,37 +4,34 @@
 #ifndef OMV_SHADOW_RECEIVER_NORMAL
 #define OMV_SHADOW_RECEIVER_NORMAL 1
 
-float3 ShadowReceiverViewPosition(float2 uv, float depth) {
-    return float3(
-        lerp(CameraFrustum.x, CameraFrustum.y, uv.x) * depth,
-        lerp(CameraFrustum.w, CameraFrustum.z, uv.y) * depth,
-        depth);
-}
-
-float3 ShadowReceiverNeighbor(float2 texel, float3 center) {
-    float2 sampledUv = (clamp(texel, 0.0f, ScreenData.xy - 1.0f) + 0.5f) * ScreenData.zw;
-    float rawDepth = tex2Dlod(SceneDepth, float4(sampledUv, 0.0f, 0.0f)).r;
-    bool valid = rawDepth > 1.0f / 65536.0f && rawDepth < 1.0f - 1.0f / 65536.0f;
-    float depth = LinearDepth(rawDepth);
-    valid = valid && depth > 0.0f && depth < DepthLinearizeData.w;
-    return valid ? ShadowReceiverViewPosition(sampledUv, depth) : center;
+float ShadowSupportDepth(float2 uv) {
+    return tex2Dlod(SceneDepth, float4(uv, 0.0f, 0.0f)).r;
 }
 
 float3 ShadowReceiverWorldNormal(float2 uv, float depth) {
     float2 texel = floor(uv * ScreenData.xy);
-    float3 center = ShadowReceiverViewPosition((texel + 0.5f) * ScreenData.zw, depth);
-    float3 left = center - ShadowReceiverNeighbor(texel - float2(1.0f, 0.0f), center);
-    float3 right = ShadowReceiverNeighbor(texel + float2(1.0f, 0.0f), center) - center;
-    float3 up = center - ShadowReceiverNeighbor(texel - float2(0.0f, 1.0f), center);
-    float3 down = ShadowReceiverNeighbor(texel + float2(0.0f, 1.0f), center) - center;
-    // Clamping at an image border samples the center again. That is not a
-    // supporting edge; select the inward neighbor instead.
-    float leftLength = dot(left, left);
-    float rightLength = dot(right, right);
-    float upLength = dot(up, up);
-    float downLength = dot(down, down);
-    float3 dx = leftLength > 0.0f && (rightLength == 0.0f || leftLength < rightLength) ? left : right;
-    float3 dy = upLength > 0.0f && (downLength == 0.0f || upLength < downLength) ? up : down;
+    float2 centerUv = (texel + 0.5f) * ScreenData.zw;
+    float2 lo = (max(texel - 1.0f, 0.0f) + 0.5f) * ScreenData.zw;
+    float2 hi = (min(texel + 1.0f, ScreenData.xy - 1.0f) + 0.5f) * ScreenData.zw;
+    // Process the four support depths in the same vector. Clamped border
+    // samples and invalid neighbors have zero displacement and cannot win.
+    float4 raw = float4(
+        ShadowSupportDepth(float2(lo.x, centerUv.y)),
+        ShadowSupportDepth(float2(hi.x, centerUv.y)),
+        ShadowSupportDepth(float2(centerUv.x, lo.y)),
+        ShadowSupportDepth(float2(centerUv.x, hi.y)));
+    float4 z = DepthLinearizeData.x / max(raw * DepthLinearizeData.y + DepthLinearizeData.z, 0.001f);
+    bool4 validDepth = (raw > 1.0f / 65536.0f) && (raw < 1.0f - 1.0f / 65536.0f)
+        && (z > 0.0f) && (z < DepthLinearizeData.w);
+    float2 center = (centerUv * CameraFrustum.xy + CameraFrustum.zw) * depth;
+    float4 x = (float4(lo.x, hi.x, centerUv.x, centerUv.x) * CameraFrustum.x + CameraFrustum.z) * z - center.x;
+    float4 y = (float4(centerUv.y, centerUv.y, lo.y, hi.y) * CameraFrustum.y + CameraFrustum.w) * z - center.y;
+    z -= depth;
+    float4 lengths = validDepth ? x * x + y * y + z * z : 0.0f;
+    float3 dx = lengths.x > 0.0f && (lengths.y == 0.0f || lengths.x < lengths.y)
+        ? -float3(x.x, y.x, z.x) : (lengths.y > 0.0f ? float3(x.y, y.y, z.y) : 0.0f);
+    float3 dy = lengths.z > 0.0f && (lengths.w == 0.0f || lengths.z < lengths.w)
+        ? -float3(x.z, y.z, z.z) : (lengths.w > 0.0f ? float3(x.w, y.w, z.w) : 0.0f);
     float3 viewNormal = cross(dx, dy);
     float4 normalVector = float4(viewNormal, 0.0f);
     float3 worldNormal = float3(dot(ViewToWorld0, normalVector), dot(ViewToWorld1, normalVector), dot(ViewToWorld2, normalVector));

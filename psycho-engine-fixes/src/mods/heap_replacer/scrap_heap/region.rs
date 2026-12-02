@@ -24,7 +24,7 @@ use std::{
 };
 
 use super::super::mem_stats;
-use super::reserve::ReservedSlot;
+use super::reserve::{REGION_SIZE, ReservedSlot};
 
 use libpsycho::os::windows::winapi::{virtual_release, virtual_reserve_commit};
 
@@ -158,10 +158,10 @@ unsafe impl Sync for Region {}
 impl Region {
     /// Build a standard region that owns one protected-reserve lease.
     pub fn from_reserved(slot: ReservedSlot) -> Self {
-        mem_stats::global().scrap_heap_add(super::heap::REGION_SIZE as u64);
+        mem_stats::global().scrap_heap_add(REGION_SIZE as u64);
         Self {
             start: slot.start(),
-            capacity: super::heap::REGION_SIZE,
+            capacity: REGION_SIZE,
             offset: AtomicUsize::new(0),
             backing: RegionBacking::Reserved { _lease: slot },
         }

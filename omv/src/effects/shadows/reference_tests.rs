@@ -1475,6 +1475,12 @@ fn point_consumer_batches_spatial_clusters_without_bridging_empty_screen() {
         bottom: 120,
     });
     let plan = point_consumer_plan(scissors, 4);
+    let work = ShadowConsumerWorkPlan::new(false, plan).expect("two visible clusters");
+    assert_eq!(
+        work.metrics(1130, 120, false).composite_fragments,
+        2 * 130 * 120,
+        "local-only composition shaded the gap between the light clusters"
+    );
     let draws: Vec<_> = plan.draws().collect();
     assert_eq!(draws.len(), 2, "two overlap clusters lost receiver sharing");
     assert!(draws.iter().all(|draw| draw.count == 2));

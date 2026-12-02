@@ -178,9 +178,48 @@ pub fn refresh_for_dashboard() -> Option<Summary> {
     refreshed.or_else(|| cached().map(|(summary, _)| summary))
 }
 
+/// Free VAS threshold below which CRITICAL logging fires.
+pub const VAS_CRITICAL_REMAINING: usize = 400 * 1024 * 1024;
+
+/// Free VAS threshold below which EMERGENCY logging fires.
+pub const VAS_EMERGENCY_REMAINING: usize = 200 * 1024 * 1024;
+
+/// Sum the process's actual free address-space holes.
+///
+/// `GlobalMemoryStatusEx::ullAvailVirtual` is documented as process VAS, but
+/// Proton/Wine can report a value that diverges by gigabytes from the regions
+/// VirtualAlloc can actually use. Reservation policy must use the same
+/// VirtualQuery walk that diagnoses fragmentation.
+pub fn current_free_vas() -> Option<usize> {
+    sample().map(|summary| summary.total_free)
+}
+
+pub fn overflow_reservation_allowed(free_vas: Option<usize>, reservation_bytes: usize) -> bool {
+    free_vas.is_none_or(|free| free > VAS_CRITICAL_REMAINING.saturating_add(reservation_bytes))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::next_region_address;
+    use super::*;
+
+    #[test]
+    fn overflow_reservation_preserves_process_vas_headroom() {
+        let reservation = 12 * MB;
+
+        assert!(!overflow_reservation_allowed(
+            Some(VAS_CRITICAL_REMAINING + reservation),
+            reservation,
+        ));
+        assert!(overflow_reservation_allowed(
+            Some(VAS_CRITICAL_REMAINING + reservation + 1),
+            reservation,
+        ));
+    }
+
+    #[test]
+    fn unavailable_vas_sample_does_not_create_a_false_oom() {
+        assert!(overflow_reservation_allowed(None, 12 * MB));
+    }
 
     #[test]
     fn query_walk_requires_forward_progress() {
