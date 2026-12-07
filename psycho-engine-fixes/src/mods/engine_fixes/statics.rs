@@ -216,7 +216,6 @@ pub const CELL_FORM_INSERT_ADDR: usize = 0x0055_0500;
 pub const AUTO_WATER_BUILD_ADDR: usize = 0x0049_C860;
 pub const IO_MANAGER_WORKER_PATCH_ADDR: usize = 0x00C3_DA7A;
 pub const IO_MANAGER_SELECT_WORKER_SLOT_ADDR: usize = 0x010C_165C;
-pub const IO_MANAGER_SUBMIT_ADDR: usize = 0x00C3_FB50;
 pub const IO_WORKER_CONSTRUCTOR_ADDR: usize = 0x00C3_EE70;
 pub const IO_TASK_PHASE_ONE_ADDR: usize = 0x00C3_FC80;
 pub const IO_TASK_PHASE_TWO_ADDR: usize = 0x00C3_FCA0;
@@ -263,8 +262,6 @@ pub static BSFILE_OPEN_STATE_HOOK: LazyLock<InlineHookContainer<BsFileOpenStateF
 pub static CELL_FORM_INSERT_HOOK: LazyLock<InlineHookContainer<CellFormInsertFn>> =
     LazyLock::new(InlineHookContainer::new);
 pub static AUTO_WATER_BUILD_HOOK: LazyLock<InlineHookContainer<AutoWaterBuildFn>> =
-    LazyLock::new(InlineHookContainer::new);
-pub static IO_MANAGER_SUBMIT_HOOK: LazyLock<InlineHookContainer<IoManagerSubmitFn>> =
     LazyLock::new(InlineHookContainer::new);
 pub static IO_WORKER_CONSTRUCTOR_HOOK: LazyLock<InlineHookContainer<IoWorkerConstructorFn>> =
     LazyLock::new(InlineHookContainer::new);

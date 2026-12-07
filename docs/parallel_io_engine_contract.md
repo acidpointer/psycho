@@ -40,11 +40,11 @@ The public switch is:
 parallel_enabled = true
 ```
 
-It creates exactly two native `IOManager` workers, but does not expose both as
-an unrestricted equal-priority drain pool. Worker zero remains the primary.
-Worker one is a below-normal-priority supplemental worker, is selected only
-while the primary is executing a task, and returns to the native wait path
-after one task. There is intentionally no compatibility alias under `[lod]`:
+It creates exactly two native `IOManager` workers. Worker zero receives
+every accepted submission's native wake. Worker one runs below normal
+priority and can receive an additional wake while the primary executes a
+task. It yields after a completed task and follows native queue traversal
+after an unsuccessful claim. There is intentionally no compatibility alias under `[lod]`:
 configuration ownership moved rather than being duplicated. The
 implementation is likewise owned by
 `psycho-engine-fixes/src/mods/engine_fixes/io/`:
@@ -113,17 +113,15 @@ intervention boundary:
 | `0x010C165C` | IOManager vtable worker-selector slot used by submission. |
 | `0x008D0560` | Vanilla selector target returning zero. This is a shared generic stub and must not be hooked globally. |
 | `0x00C3FB50` | Submission calls vtable `+0x58`; successful insertion then increments the queue count and signals `manager + 0x50[index]`. |
+| `0x00C3FC5F` | Accepted-submission wake call. The original wake uses the selected worker in ECX. |
 | `0x00C3FC80`, `0x00C3FCA0` | Manager task phases used to observe worker activity without replacing task execution. |
 | `0x00C41302` | Post-task branch in the worker loop. Vanilla jumps to `0x00C41148` and continues draining; `0x00C41307` is cleanup/wait. |
 
-Psycho patches only the IOManager vtable slot, not shared function
-`0x008D0560`. The selector reserves worker one with an atomic
-`idle -> reserved` transition only while worker zero is inside a task phase.
-The submission wrapper returns a reservation to idle if native priority-queue
-insertion fails. Phase hooks publish `running` and `idle`, and the post-task
-branch sends the supplemental worker to cleanup/wait after one task. A
-reservation made after phase two is preserved so an already-signaled next wake
-is not lost.
+Psycho verifies the native selector. The accepted-submission wake calls
+the native primary provider first and can use one advisory supplemental
+wake per primary task. Native resume wakes are independent. The worker's
+native claim byte controls the supplemental yield at the post-iteration
+branch. Unsuccessful acquisitions preserve native traversal and exhaustion.
 
 The supplemental thread is set to Win32 below-normal priority while it is
 still suspended. Around a process-global Psycho safety lock only, it is
@@ -132,10 +130,9 @@ This prevents a normal-priority engine thread from waiting behind a
 deliberately backgrounded lock owner while keeping ordinary supplemental CPU
 and allocation work in the background.
 
-The policy is deliberately work-conserving only up to one supplemental task:
-the primary retains vanilla ownership, the supplemental worker cannot be
-double-selected, and a queue burst cannot turn one wake into an unbounded
-second equal-priority drain loop.
+Each supplemental wake permits at most one completed task. The native
+primary path remains responsible for queue progress while the supplemental
+worker yields.
 
 ## Atomic installation contract
 
@@ -154,10 +151,10 @@ The worker-count patch is committed only with all scheduler prerequisites:
 | `0x00550500` | Per-form cell construction | Serialize the exact transaction that publishes and clears the process-global current-cell owner. |
 | `0x0049C860` | BGSAutoWater cell build | Serialize teardown, initialization, geometry construction, and publication of both process-global AutoWater scratch owners. |
 | `0x00C3EE70` | Worker construction | Capture native identity and establish supplemental priority before resume. |
-| `0x00C3FB50` | IOManager submission | Release an unused supplemental reservation on queue-insertion failure. |
-| `0x00C3FC80`, `0x00C3FCA0` | Task phases | Track primary activity and supplemental reservation state. |
-| `0x010C165C` | IOManager selector slot | Install primary-first, single-owner supplemental admission. |
-| `0x00C41302` | Worker post-task branch | Limit the supplemental worker to one task per wake. |
+| `0x00C3FC5F` | Accepted-submission wake | Preserve the primary wake and optionally wake the supplemental worker. |
+| `0x00C3FC80`, `0x00C3FCA0` | Task phases | Open and close the primary task's advisory wake budget. |
+| `0x010C165C` | IOManager selector slot | Verify the native worker-zero provider before installing two workers. |
+| `0x00C41302` | Worker post-iteration branch | Yield the supplemental worker after one completed task. |
 | `0x00C3DA7A` | IOManager worker-count immediate | Change the verified one-worker instruction to exactly two workers. |
 
 The allocator-independent model postprocess guard at `0x0043AFAC` must also
@@ -686,8 +683,8 @@ There is a concrete mismatch in the supplemental worker quantum. At
 `0x00C41208` and `0x00C41234`, the native worker bypasses both task phases
 when a candidate is no longer queued or its claim loses the compare exchange.
 Both paths still reach `0x00C41302`. The native branch continues the queue
-scan at `0x00C41148`. Psycho's supplemental dispatch sends even these
-iterations to cleanup and then the blocking wait at `0x00C41106`. Returning
+scan at `0x00C41148`. The previous Psycho supplemental dispatch sent even
+these iterations to cleanup and the blocking wait at `0x00C41106`. Returning
 to wait can spend a submission wake before finding runnable work elsewhere
 in the shared queue. This audit establishes the skipped scan. The reports
 contain neither the worker's claim result nor the identity of the outstanding
@@ -743,7 +740,7 @@ and state that can be reused after it. The
 [cold-load disassembly](../analysis/radare2/output/perf/quicksave_cold_load_20261207.txt)
 records the native paths below.
 
-1. **Native resume wakes can invalidate a producer's supplemental reservation.**
+1. **Native resume wakes could invalidate a producer's supplemental reservation.**
    The changed-form owner pauses IO at `0x00847FEF`. Finalization resumes
    it at `0x00849354` before entering mode 5, and the mode transition at
    `0x00C3E1B0` has another pause/rekey/resume pair. The outermost native
@@ -753,9 +750,9 @@ records the native paths below.
    can coalesce signals. There is no one-to-one mapping between wake and
    task.
 
-   Psycho's selector changes the supplemental state from idle to reserved
-   before native insertion. It admits the producer while the primary is
-   active. An independently resumed supplemental worker can reach a
+   The previous Psycho selector changed the supplemental state from idle
+   to reserved before native insertion while the primary was active. An
+   independently resumed supplemental worker could reach a
    no-claim iteration while that producer is still between selection and
    insertion. Its quantum dispatch clears whichever reservation is present
    without checking its owner or generation. A second producer can then
@@ -766,11 +763,9 @@ records the native paths below.
    wake contract also applies to reloads. The failing snapshots cannot
    establish that either outstanding item was stranded by this race.
 
-   The scheduler owns the correction. Keep native scanning after a failed
-   claim, account for a completed phase before yielding, and pair reservation
-   cleanup with the actual submitting owner. Prove available runnable work
-   retains a wake through native resume, coalesced notifications, and a
-   submission racing an early yield. Preserve the native completion barrier.
+   The scheduler correction below moves supplemental admission after
+   successful publication, preserves the primary's wake and keeps native
+   scanning after a failed claim.
 
 2. **First-use BSTree materialization can block a load completion.** Both
    the worker at `0x0043DA59` and main-thread reference completion at
@@ -804,13 +799,90 @@ finalizer `0x008492B0`, but the call passes zero and bypasses the mode-5
 drain. The ordinary frame attachment budget and the successful-load
 reconciliation prepass also cannot account for the observed stall boundary.
 
+### Scheduler correction
+
+**Before.** Submission selects one worker before the native insert. A
+supplemental reservation gates who receives the submission wake. The
+supplemental worker can clear that reservation while handling a native resume
+wake and can yield on an unsuccessful scan.
+
+**After.** Every accepted submission follows the native primary wake path.
+While the primary is busy, the same publication may also wake the
+supplemental worker. The supplemental worker yields after one successful
+task, or returns through native cleanup after exhausting its scan.
+
+1. **Preserve publication and the primary wake.** In `io/scheduler.rs`,
+   retire the selector replacement at `0x010C165C` and verify that the slot
+   retains its native provider `0x008D0560` (worker zero). At the accepted
+   submission callsite `0x00C3FC5F`, chain the native wake
+   `0x00442600(this: worker)` first with the original ECX receiver. The
+   callsite follows both native increments and is unreachable on a failed
+   insert. A supplemental wake is advisory. It uses the verified native wake
+   and reads slot one from the primary's live manager. The receiver must
+   match the worker published by the supplemental constructor.
+   Require the primary receiver to match the constructor-published primary
+   and the supplemental priority setup to have succeeded. Preserve the
+   native result and LastError after the primary wake across the optional
+   extra call. Native transition/resume continues to use its own callsite.
+2. **Use one budget per primary task.** The existing primary phase hooks
+   open and close an advisory budget. When the primary begins a task, one
+   successful publication may claim the budget atomically and issue the
+   extra wake. Phase two closes it after the native provider returns.
+   The three states are inactive, active with a wake available, and active
+   with the wake issued. A phase change or an unrelated native resume can
+   make the extra wake redundant. Every publication still wakes the primary.
+   This policy deliberately caps assistance during a long primary task and
+   needs throughput validation on that workload. Remove the submit-entry
+   rollback hook, producer identity and reservation generation,
+   supplemental reservation state, and phase-per-iteration flag.
+3. **Yield on a completed claim.** Keep the exact worker splice at
+   `0x00C41302`. Native code resets the current-wake byte
+   `[EBP-0x2D]` at `0x00C41144` and sets it at `0x00C41236` after
+   the successful task-state compare exchange. The splice is reached after
+   both native task phases and worker reference/semaphore cleanup. For the
+   supplemental worker, a set byte takes `0x00C41307`. A clear byte
+   follows `0x00C41148`, allowing native traversal to continue after a
+   lost claim or an empty shard. Native exhaustion reaches
+   `0x00C41307` independently at `0x00C41157`. The primary always
+   follows native continuation. Validate the frame, branches, claim byte,
+   dispatched call ABI, and overwritten instruction bytes before writing.
+4. **Keep one install transaction.** Replace the scheduler's existing
+   hooks and patches under the same pre-CRT ownership checks. Verify both
+   sites and the selector before changing the worker count. Publish the
+   two-worker count last and retain the existing one-worker fallback if the
+   transaction cannot be installed. Shared-state guards, config and helper
+   ABI remain on their existing owners. Review the
+   [startup footprint](nvse_startup_phase_safety.md) and run the scoped
+   `deslop-please` scan before and after. Keep the module interfaces and
+   production hot path free of new logging, wait loops and allocations.
+
+The standalone worker probe executed the compiled Psycho splice and native
+scan and wait instructions with an unsuccessful claim. The old splice
+reached wait while the native iterator still had work to examine. The
+corrected splice continues the scan in that case, yields after a claim and
+preserves native exhaustion. A separate 32-bit probe ran the compiled
+submission-wake wrapper and relocated native provider against real Win32
+semaphores. It observed the primary notification for every call, one
+supplemental notification per primary task, and preserved LastError.
+These probes qualify the isolated worker and wake boundaries. Native
+publication, worker interaction and mode-5 completion require game validation.
+The rebuilt core matches the deployed pre-change core's imports, exports and
+TLS footprint. The core and helper offline suites and release build passed.
+
+Runtime acceptance is user-owned. Use repeated fresh launches into the
+reported save, then a same-process reload and the normal streaming route
+with two workers. Require mode 5 to drain and reach usable gameplay with
+native task completion intact. Compare load and traversal cost against the
+previous scheduler, including a long primary task. The remaining BSTree and
+allocator candidates are independent investigations if the hang recurs.
+
 ## Diagnostics
 
 Startup must include lines equivalent to:
 
 ```text
 [IO] BSTree materialization, SpeedTree Compute, and clone lifetime serialized; cache-hit lookup remains concurrent; native registry lock 0x011F8BC4
-[IO] Bounded two-worker IOManager armed: primary-first selection, one-task supplemental quantum, below-normal supplemental priority, per-form cell-owner and AutoWater transaction serialization, three-thread BSTree TLS, and BSFile cache fallback
+[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority
 [LOD] Demand-aware task priority installed: visible=0, Psycho-only speculative=native
 [IO] Active parallel=true speedtree=true vertex_buffers=true model_postprocess=true
 ```
@@ -837,7 +909,7 @@ The concurrency regressions prove that two Compute operations and two
 AutoWater build transactions cannot overlap, an independent Compute blocks
 behind a tree materializer, and nested SpeedTree hooks preserve the
 materialization scope without self-deadlocking. Scheduler tests also prove
-single-owner supplemental reservation and exact control-flow patch targets.
+completed-task supplemental yield and exact control-flow patch targets.
 LOD tests prove one-shot speculative provenance, category separation,
 visible-demand cancellation, and worldspace reset. Configuration tests prove
 `[io].parallel_enabled` ownership and the enabled default without retaining

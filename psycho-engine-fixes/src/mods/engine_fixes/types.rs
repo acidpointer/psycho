@@ -137,12 +137,6 @@ pub type LockFreeMapConstructorFn =
 /// publishes the final open flag at `this + 0x2C`.
 pub type BsFileOpenStateFn = unsafe extern "fastcall" fn(*mut c_void);
 
-/// IOManager task submission at `0x00C3FB50`.
-///
-/// The manager is in `ECX`, the queued task is the sole stack argument, and
-/// `AL` reports whether insertion into the native priority queue succeeded.
-pub type IoManagerSubmitFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void) -> u8;
-
 /// BSTaskManagerThread constructor at `0x00C3EE70`.
 ///
 /// `thread_number` is the engine's one-based task-thread number plus one:
