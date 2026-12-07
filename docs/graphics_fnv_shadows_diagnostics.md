@@ -238,6 +238,20 @@ Direct-source facts (no guessing):
 - A moved selected light runs `RebuildPublished`: all six faces cleared, every
   intersecting static root and actor re-submitted.
 
+### Point cache reuse across the selected-light list
+
+The point producer stores its previous source order beside its actor masks and
+camera demand flags. It reconciles those entries by native light identity
+before comparing poses and coverage. Nearest-order changes therefore leave an
+unchanged light's actor faces valid. Actual pose changes, departures and
+projection changes still schedule the affected faces.
+
+A camera-unobserved light can keep valid static faces when its retained light
+projection and the complete static root signature still match. With no exact
+match, the deferred path leaves the static signature unknown and validates it
+when the light is visible again. This keeps coverage deferral from forcing a
+six-face redraw of an unchanged cube.
+
 ### Frame-ordering constraint (decisive)
 
 The producer runs at the common shadow hook, inside the world render, before

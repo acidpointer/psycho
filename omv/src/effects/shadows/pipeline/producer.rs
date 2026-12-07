@@ -43,6 +43,10 @@ impl ShadowResources {
                 })
             })
         });
+        let source_identities =
+            std::array::from_fn(|index| points.get(index).map_or(0, |point| point.identity));
+        let previous_sources =
+            previous_point_sources(&self.point_source_identities_last, source_identities);
         let has_points = points.len() != 0;
         prepared.roots_complete = !(directional || has_points)
             || unsafe { native::collect_directional_roots(scene, &mut prepared.roots) };
@@ -81,8 +85,9 @@ impl ShadowResources {
         // covering actor's pose changed, entered, or left. The complete current
         // footprint (`prepared_dynamic_faces`) still drives which faces submit
         // actor geometry; this delta drives which faces actually re-render.
-        let mut dynamic_dirty_faces = [0_u8; POINT_LIGHT_CAPACITY];
-        if prepared_dynamic_faces.is_some() && prepared.actor_bounds_complete {
+        let mut dynamic_dirty_faces = if prepared_dynamic_faces.is_some()
+            && prepared.actor_bounds_complete
+        {
             let mut current_actors = core::mem::take(&mut self.actor_pose_scratch);
             current_actors.clear();
             for (actor_index, root) in prepared.actor_roots.iter().enumerate() {
@@ -102,59 +107,28 @@ impl ShadowResources {
             current_actors.sort_unstable_by_key(|actor| actor.root);
             let mut retained = core::mem::take(&mut self.retained_actor_pose);
             retained.sort_unstable_by_key(|actor| actor.root);
-            let (mut retained_index, mut current_index) = (0_usize, 0_usize);
-            while retained_index < retained.len() || current_index < current_actors.len() {
-                if retained_index < retained.len()
-                    && (current_index == current_actors.len()
-                        || retained[retained_index].root < current_actors[current_index].root)
-                {
-                    // Departed actor: erase each retained silhouette this frame.
-                    for face in 0..POINT_LIGHT_CAPACITY {
-                        dynamic_dirty_faces[face] |= retained[retained_index].masks[face];
-                    }
-                    retained_index += 1;
-                    continue;
-                }
-                if current_index < current_actors.len()
-                    && (retained_index == retained.len()
-                        || current_actors[current_index].root < retained[retained_index].root)
-                {
-                    // New actor: submit every face it now covers.
-                    for face in 0..POINT_LIGHT_CAPACITY {
-                        dynamic_dirty_faces[face] |= current_actors[current_index].masks[face];
-                    }
-                    current_index += 1;
-                    continue;
-                }
-                // Same actor: refresh faces whose coverage changed or whose pose
-                // changed.
-                let previous = retained[retained_index];
-                let current = current_actors[current_index];
-                for face in 0..POINT_LIGHT_CAPACITY {
-                    dynamic_dirty_faces[face] |= previous.masks[face] ^ current.masks[face];
-                    if previous.fingerprint != current.fingerprint {
-                        dynamic_dirty_faces[face] |= current.masks[face];
-                    }
-                }
-                retained_index += 1;
-                current_index += 1;
-            }
+            let dirty_faces = actor_face_delta(&retained, &current_actors, previous_sources);
             self.retained_actor_pose = current_actors;
             self.actor_pose_scratch = retained;
+            dirty_faces
         } else {
-            dynamic_dirty_faces = [super::super::contract::ALL_CUBE_FACES; POINT_LIGHT_CAPACITY];
             self.retained_actor_pose.clear();
-        }
+            [super::super::contract::ALL_CUBE_FACES; POINT_LIGHT_CAPACITY]
+        };
         // A light that becomes camera-observable after being deferred must
         // redraw its actor coverage once, because its retained faces were frozen
         // while it was not demanded.
         for index in 0..points.len().min(POINT_LIGHT_CAPACITY) {
-            if !self.point_demanded_last[index] && demanded[index] {
+            if demanded[index]
+                && !previous_sources[index]
+                    .is_some_and(|previous| self.point_demanded_last[previous])
+            {
                 dynamic_dirty_faces[index] |= prepared_dynamic_faces
                     .map_or(super::super::contract::ALL_CUBE_FACES, |faces| faces[index]);
             }
-            self.point_demanded_last[index] = demanded[index];
         }
+        self.point_demanded_last = demanded;
+        self.point_source_identities_last = source_identities;
         let previous_root_signature = self.root_signature_non_lod;
         let current_static_root_signature = has_points.then(|| {
             let (all, non_lod) =
@@ -293,24 +267,19 @@ impl ShadowResources {
                     (false, false) => {}
                 }
             }
-            if !demanded[index] {
-                signature.caster_signature = u64::MAX;
-                current[index] = signature;
-                current_static_faces[index] = [u64::MAX; 6];
-                continue;
-            }
             let minimum_radius = super::super::contract::point_caster_minimum_radius(
                 point.cube_radius,
                 point_resolution,
             );
-            let retained = (can_reuse_static_signatures
-                && active_cache.static_roots_match(
-                    active_static_faces,
-                    signature,
-                    current_static_root_signature,
-                ))
-            .then(|| active_cache.retained_static_signatures(active_static_faces, signature));
-            let (cube_signature, face_signatures) = retained.flatten().unwrap_or_else(|| {
+            let retained = retained_static_signatures_for_source(
+                active_cache,
+                active_static_faces,
+                signature,
+                current_static_root_signature,
+                can_reuse_static_signatures,
+                demanded[index],
+            );
+            let (cube_signature, face_signatures) = retained.unwrap_or_else(|| {
                 let current = if static_masks_complete {
                     if prepared.static_face_masks.is_empty() && !prepared.roots.is_empty() {
                         // Stable rooms do not touch the 512 KiB mask buffer.
@@ -370,7 +339,9 @@ impl ShadowResources {
             signature.caster_signature = cube_signature;
             current[index] = signature;
             current_static_faces[index] = face_signatures;
-            dynamic_faces[index] = current_dynamic_faces;
+            if demanded[index] {
+                dynamic_faces[index] = current_dynamic_faces;
+            }
         }
         prepared.points = active_cache.plan_with_static_faces_and_delta(
             active_static_faces,
@@ -941,5 +912,216 @@ impl ShadowResources {
             point_count: points.len(),
             sun_competition,
         }))
+    }
+}
+
+/// Reconcile the two source lists before comparing per-light observations.
+fn previous_point_sources(
+    previous: &[usize; POINT_LIGHT_CAPACITY],
+    current: [usize; POINT_LIGHT_CAPACITY],
+) -> [Option<usize>; POINT_LIGHT_CAPACITY] {
+    if *previous == current {
+        return std::array::from_fn(Some);
+    }
+    current.map(|identity| {
+        (identity != 0)
+            .then(|| previous.iter().position(|&source| source == identity))
+            .flatten()
+    })
+}
+
+/// Compare sorted actor poses and return the dirty mask for each selected light.
+fn actor_face_delta(
+    retained: &[RetainedActorPose],
+    current_actors: &[RetainedActorPose],
+    previous_sources: [Option<usize>; POINT_LIGHT_CAPACITY],
+) -> [u8; POINT_LIGHT_CAPACITY] {
+    let mut dynamic_dirty_faces = [0; POINT_LIGHT_CAPACITY];
+    let (mut retained_index, mut current_index) = (0_usize, 0_usize);
+    while retained_index < retained.len() || current_index < current_actors.len() {
+        if retained_index < retained.len()
+            && (current_index == current_actors.len()
+                || retained[retained_index].root < current_actors[current_index].root)
+        {
+            // Departed actor: erase each retained silhouette this frame.
+            for (source, &previous) in previous_sources.iter().enumerate() {
+                if let Some(previous) = previous {
+                    dynamic_dirty_faces[source] |= retained[retained_index].masks[previous];
+                }
+            }
+            retained_index += 1;
+            continue;
+        }
+        if current_index < current_actors.len()
+            && (retained_index == retained.len()
+                || current_actors[current_index].root < retained[retained_index].root)
+        {
+            // New actor: submit every face it now covers.
+            for (dirty, mask) in dynamic_dirty_faces
+                .iter_mut()
+                .zip(current_actors[current_index].masks)
+            {
+                *dirty |= mask;
+            }
+            current_index += 1;
+            continue;
+        }
+        // Same actor: refresh faces whose coverage changed or whose pose
+        // changed.
+        let previous = retained[retained_index];
+        let current = current_actors[current_index];
+        for (source, &previous_source) in previous_sources.iter().enumerate() {
+            let previous_faces = previous_source.map_or(0, |index| previous.masks[index]);
+            let current_faces = current.masks[source];
+            dynamic_dirty_faces[source] |= previous_faces ^ current_faces;
+            if previous.fingerprint != current.fingerprint {
+                dynamic_dirty_faces[source] |= current_faces;
+            }
+        }
+        retained_index += 1;
+        current_index += 1;
+    }
+    dynamic_dirty_faces
+}
+
+/// Reuse a known static signature, or leave a deferred light's caster set unobserved.
+fn retained_static_signatures_for_source(
+    cache: PointMapCache,
+    faces: PointStaticFaceCache,
+    light: PointMapSignature,
+    roots: Option<u64>,
+    can_reuse: bool,
+    demanded: bool,
+) -> Option<(u64, [u64; 6])> {
+    (can_reuse && cache.static_roots_match(faces, light, roots))
+        .then(|| cache.retained_static_signatures(faces, light))
+        .flatten()
+        .or_else(|| (!demanded).then_some((u64::MAX, [u64::MAX; 6])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point_light(identity: usize) -> PointMapSignature {
+        PointMapSignature {
+            identity,
+            position: [0.0; 3],
+            radius: 512.0,
+            caster_signature: 11,
+        }
+    }
+
+    fn actor(masks: [u8; 2]) -> RetainedActorPose {
+        let mut faces = [0; POINT_LIGHT_CAPACITY];
+        faces[..2].copy_from_slice(&masks);
+        RetainedActorPose {
+            root: 1,
+            fingerprint: 2,
+            masks: faces,
+        }
+    }
+
+    #[test]
+    fn stationary_reordered_lights_reuse_actor_cubes() {
+        let lights = [point_light(1), point_light(2)];
+        let faces = [[12; 6]; 2];
+        let poses = [actor([1, 4])];
+        let initial = PointMapCache::default().plan_with_static_faces_and_delta(
+            PointStaticFaceCache::default(),
+            lights,
+            faces,
+            [1, 4],
+            [1, 4],
+            2,
+        );
+        let current = [actor([4, 1])];
+        let mut previous_ids = [0; POINT_LIGHT_CAPACITY];
+        previous_ids[..2].copy_from_slice(&[lights[0].identity, lights[1].identity]);
+        let mut current_ids = previous_ids;
+        current_ids.swap(0, 1);
+        let previous_sources = previous_point_sources(&previous_ids, current_ids);
+        let dirty = actor_face_delta(&poses, &current, previous_sources);
+        let next = initial.next.plan_with_static_faces_and_delta(
+            initial.next_static_faces,
+            [lights[1], lights[0]],
+            faces,
+            [4, 1],
+            [dirty[0], dirty[1]],
+            2,
+        );
+        assert!(next.map_is_valid(0) && next.map_is_valid(1));
+        assert!(
+            !next.requires_draw(),
+            "reordering published exact projections scheduled shadow draws"
+        );
+
+        let changed = [RetainedActorPose {
+            fingerprint: 3,
+            ..current[0]
+        }];
+        let changed_faces = actor_face_delta(&poses, &changed, previous_sources);
+        assert_eq!(
+            &changed_faces[..2],
+            &[4, 1],
+            "a changed pose redraws only covered faces"
+        );
+        let departed = actor_face_delta(&poses, &[], previous_sources);
+        assert_eq!(
+            &departed[..2],
+            &[4, 1],
+            "departure still restores old silhouettes"
+        );
+    }
+
+    #[test]
+    fn unchanged_static_cube_survives_an_unobserved_frame() {
+        let light = point_light(1);
+        let faces = [[12; 6]];
+        let roots = Some(13);
+        let mut initial = PointMapCache::default().plan_with_static_faces_and_delta(
+            PointStaticFaceCache::default(),
+            [light],
+            faces,
+            [0],
+            [0],
+            1,
+        );
+        initial.tag_static_roots(roots);
+        let (cube_signature, face_signatures) = retained_static_signatures_for_source(
+            initial.next,
+            initial.next_static_faces,
+            light,
+            roots,
+            true,
+            false,
+        )
+        .unwrap();
+        let mut deferred = initial.next.plan_with_static_faces_and_delta(
+            initial.next_static_faces,
+            [PointMapSignature {
+                caster_signature: cube_signature,
+                ..light
+            }],
+            [face_signatures],
+            [0],
+            [0],
+            1,
+        );
+        deferred.tag_static_roots(roots);
+        deferred.defer_unobserved([false], initial.next, initial.next_static_faces);
+        let next = deferred.next.plan_with_static_faces_and_delta(
+            deferred.next_static_faces,
+            [light],
+            faces,
+            [0],
+            [0],
+            1,
+        );
+        assert!(
+            !next.requires_draw(),
+            "an unchanged light redrew its six faces after deferral"
+        );
+        assert!(next.map_is_valid(0));
     }
 }

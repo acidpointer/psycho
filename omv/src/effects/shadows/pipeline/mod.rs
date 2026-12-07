@@ -1422,6 +1422,8 @@ struct ShadowResources {
     /// Whether each selected light was demanded (camera-observable) last
     /// transaction, used to force one actor redraw after a deferral.
     point_demanded_last: [bool; POINT_LIGHT_CAPACITY],
+    /// Native light identities in the previous actor-mask and demand order.
+    point_source_identities_last: [usize; POINT_LIGHT_CAPACITY],
     directional_roots: Vec<DirectionalRoot>,
     point_actor_bounds: Vec<[f32; 4]>,
     point_actor_roots: Vec<DirectionalRoot>,
@@ -1722,6 +1724,7 @@ impl ShadowResources {
             actor_pose_scratch: Vec::new(),
             actor_fingerprint_stack: Vec::with_capacity(MAX_NODE_FINGERPRINT_STACK),
             point_demanded_last: [false; POINT_LIGHT_CAPACITY],
+            point_source_identities_last: [0; POINT_LIGHT_CAPACITY],
             retained_static_roots: Vec::new(),
             static_root_scratch: Vec::new(),
             changed_static_bounds: Vec::new(),
