@@ -8,7 +8,9 @@ Task routing, playbooks, environment discovery, and the documentation index live
 in `.agents/skills/psycho/`. Load `psycho` (`$psycho` in Codex, `/psycho` in
 Claude Code, `@psycho` in OpenCode), or read its `SKILL.md` directly.
 `CLAUDE.md` imports this file, and `.claude/skills/psycho` links the skill.
-`AGENTS.md` remains authoritative.
+`AGENTS.md` remains authoritative. The user-only runtime policy below applies
+throughout the repository and takes precedence over subtree rules, skill
+instructions, contracts, and plans.
 
 ## Priorities
 
@@ -21,19 +23,46 @@ In order:
 
 Do not trade correctness for speed. Do not add process, diagnostics, or abstraction without a concrete need.
 
+## Runtime testing and acceptance are user-only
+
+- Agents must never perform runtime testing or launch, restart, or drive a game
+  instance, Mod Organizer, a game launcher, or any equivalent tool. This applies
+  to direct execution and indirect routes such as scripts, Steam, Proton, Wine,
+  remote tools, and automation. Agents must also never attach to or control a
+  running game session to conduct a test.
+- Delegate all runtime testing to the user, including reproduction, startup,
+  gameplay, in-game graphics and performance, and live mod compatibility. Give
+  the user the setup, steps, and expected result. Agents may analyze logs,
+  captures, and other evidence supplied by the user.
+- Runtime acceptance requires the user's explicit confirmation that the bugfix
+  works or the feature behaves as expected in the real runtime. Until then,
+  report runtime acceptance as pending, even after offline qualification. Do
+  not release, package, commit, or call the change ready before the gate passes.
+- A change qualifies for the runtime acceptance exception only when evidence
+  shows that it preserves existing behavior and introduces no new behavior.
+  Examples include behavior-preserving refactors, code-style fixes, and
+  desloping. Applicable offline checks still apply.
+- Agents may run repository-local offline tests and benchmarks, including
+  standalone Rust and shader test harnesses, and may build locally and perform
+  static analysis. Offline checks must run independently of the game, its
+  launcher, the mod manager, and the deployed mod stack.
+
 ## Default workflow
 
 1. State the outcome, files, invariants, and constraints.
 2. Inspect only relevant code, tests, docs, and `git status`; use `rg`, batch reads.
 3. Resolve every material unknown from direct evidence. Never assume; if
    inspection cannot prove it, stop and ask for the evidence or decision.
-4. Define the behavioral acceptance test. For troubleshooting, run it against the
-   unchanged behavior and record the failure before research or edits.
+4. Define the behavioral acceptance test. For troubleshooting, preserve the
+   unchanged failure from an offline test or from the user's runtime evidence
+   before research or edits, subject to the baseline exceptions below.
 5. Research the proven failing path; make the smallest coherent change. Avoid
    opportunistic refactors and unrelated formatting.
-6. Run the same test and validate in layers: focused check, affected suite, one
-   release build when required.
-7. Inspect the final diff and report outcome, evidence, and remaining gate.
+6. Rerun the applicable offline test, then validate with the focused check,
+   affected suite, and one release build when required. Hand off runtime checks
+   to the user.
+7. Inspect the final diff and report outcome, evidence, and runtime acceptance
+   status.
 
 Stop when the outcome is proven. Do not continue speculative cleanup or research.
 
@@ -68,11 +97,10 @@ supported 32-bit release build succeeds when code or build inputs changed;
 `git diff --check` passes; the diff has no unintended edits; and unverified
 runtime behavior is reported honestly.
 
-Except for the OMV exception, the behavioral gate has no static-evidence
-exception. If the exact behavior cannot be tested, implementation is blocked.
-Do not release, package, commit, or call it ready before the gate passes.
-Documentation-only changes need document checks and diff review, not a Rust
-build. Compilation never proves runtime or image correctness.
+User confirmation closes the runtime acceptance gate for behavior changes.
+Agents may hand off an offline-qualified candidate while that gate is pending.
+Documentation-only changes need document checks and diff review. Compilation
+never proves runtime or image correctness.
 
 ## No guessing and behavioral-test gate
 
@@ -89,26 +117,26 @@ references, synthetic lookalikes, compilation, logs, builds, bytecode, and
 static contracts do not substitute. Visual tests use the affected assets,
 materials, passes, state, order, and composition. Performance tests use the
 same workload and settings against an explicit metric. Startup, gameplay,
-native-hook, and engine behavior runs through the real runtime.
+native-hook, and engine behavior that requires the real runtime is tested only
+by the user.
 
-Define expectations and the test before implementation; completion requires
-every expected behavior. For troubleshooting, run it against the unchanged
-defect and preserve the failure before research. Fix only the proven path; the
-same test must pass after. No reproduction or authorized environment means
-stop, with no production edit. Test-only instrumentation may expose the
-boundary but must not alter behavior.
+Define expectations and the test before implementation. For troubleshooting,
+run the applicable offline test against the unchanged defect or obtain the
+user's runtime reproduction evidence. Fix only the proven path. Recheck the
+same case after the fix through the same offline test or through user runtime
+testing. If the baseline cannot be reproduced or evidenced, stop before
+production edits unless a baseline exception below applies. Test-only
+instrumentation may expose the boundary but must preserve behavior.
 
 Add or rewrite tests only when behavioral, or as essential support beside an
 established behavioral test. Never add coverage-only, mirrored, mocked,
 source/order, symbol/manifest, or process tests.
 
-### Explicit OMV no-game-runtime exception
+### OMV offline qualification
 
-For `omv` only, a local game run is not an implementation, qualification,
-handoff, release, packaging, or commit gate. The owner alone decides whether and
-when to playtest. Do not request, require, schedule, or wait for it. This
-overrides the real-runtime, fail-first, same-test, and no-production-edit
-requirements for OMV work.
+For `omv`, offline evidence can support implementation and candidate handoff
+when the exact behavior requires the game. The user-only runtime acceptance
+gate still applies to behavior changes.
 
 Before editing, establish an offline behavioral test wherever the shipped
 behavior can execute outside the game. Exercise the actual production Rust or
@@ -123,17 +151,17 @@ Qualify with applicable offline regressions, all production shader variants and
 budgets, the affected crate suite, supported 32-bit release build, formatting,
 `git diff --check`, and final diff review. Compare deterministic work budgets
 and executable benchmarks where available; never convert them into an FPS
-claim. Report offline qualification and identify game-only image, integration,
-and performance behavior as not run.
+claim. Report offline qualification and hand off applicable game-only image,
+integration, and performance checks to the user.
 
 ### Explicit reporter-only Psycho engine-fix exception
 
 For `psycho-engine-fixes` only, an explicit user authorization may permit an
-unreleased defensive candidate for a supplied real-runtime report when neither
-the reporter's workload nor a local reproduction is available. Read
-`docs/psycho_engine_fix_exception.md` completely before using it. It overrides
-only the fail-first, same-test, and no-production-edit rules for that incident;
-all other rules remain.
+unreleased defensive candidate for a supplied real-runtime report when the user
+cannot reproduce the reporter's workload. Read
+`docs/psycho_engine_fix_exception.md` completely before using it. The exception
+applies to the baseline reproduction and permits candidate handoff. The user's
+runtime acceptance is still required.
 
 ## Commit creation
 
@@ -156,8 +184,8 @@ cargo build --release --target i686-pc-windows-gnu -p syringe -p psycho-engine-f
 cargo test --target i686-pc-windows-gnu -p <crate>
 ```
 
-Cargo runs Windows tests through Wine. Use the narrowest test filter while
-iterating, then the affected suite and release build once. See
+Cargo runs standalone Windows test binaries through Wine. Use the narrowest
+test filter while iterating, then the affected suite and release build once. See
 `.agents/skills/psycho/references/validation.md` for filters, ignored
 benchmarks, GPU/Wine, formatting, and packaging.
 
@@ -174,7 +202,6 @@ Crate ownership and startup order are in
 - `psycho-engine-fixes` owns engine behavior and shared state.
 - `psycho-engine-fixes-helper` never loads or initializes the core.
 - `omv` and `atom` own their graphics and gameplay systems.
-- `libf4se` is deprecated; do not extend it.
 
 Core startup belongs in Syringe's pre-CRT barrier, not `DllMain` or TLS; the
 core refuses activation without that barrier. The helper may register xNVSE
@@ -188,8 +215,8 @@ are allowed only where wrapper overhead is material per allocation.
 
 - **Startup**: before changing loader-visible imports, TLS, statics, config
   layout, workers, callbacks, or shared-library codegen, read
-  `docs/nvse_startup_phase_safety.md` completely. It is repository-wide. Outside
-  the OMV exception, a Proton load-to-gameplay playtest is required. Never
+  `docs/nvse_startup_phase_safety.md` completely. It is repository-wide. Delegate
+  Proton load-to-gameplay checks for startup behavior changes to the user. Never
   detect, patch, hook, reorder, or add a compatibility path for another mod.
 - **OMV graphics**: read `omv/AGENTS.md`. PBR also reads
   `docs/graphics_fnv_pbr_errata.md`; startup/config/hooks also read
@@ -286,5 +313,5 @@ asks. Report only the minimum result needed.
 - `.research/` and `fnv_reverse/` are optional, gitignored inputs.
 - **User-only deployment:** `build_fnv.sh`, `build.sh`, `release.sh`,
   packaging, and installation are run only by the user. Agents must never run
-  them or deploy artifacts. Agents build and test locally only.
+  them or deploy artifacts. Agents may build locally and run offline checks.
 - `ln_logs.sh` creates optional log symlinks; agents must not run it.

@@ -56,8 +56,9 @@ Read the incident/contract first. Do not start from a hook address.
    prohibited-opcode budgets per variant.
 7. Add config, preset, diagnostics, and menu wiring only where the contract
    requires it.
-8. Run the OMV suite and release build. Report image/gameplay behavior as not
-   run under the OMV exception.
+8. Run the OMV suite and release build. Hand off applicable game-only image and
+   gameplay checks to the user and report runtime acceptance as pending until
+   they confirm the result.
 
 ## OMV shader change
 

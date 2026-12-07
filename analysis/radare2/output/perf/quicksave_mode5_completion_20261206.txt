@@ -1,0 +1,49 @@
+42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c  /data/storage0/Games/FalloutNV_TTW/FalloutNV/FalloutNV.exe
+arch     x86
+baddr    0x400000
+bits     32
+            0x00456520      55             push ebp
+            0x00456521      8bec           mov ebp, esp
+            0x00456523      51             push ecx
+            0x00456524      894dfc         mov dword [ebp - 4], ecx
+            0x00456527      6a05           push 5                      ; 5
+            0x00456529      8b4dfc         mov ecx, dword [ebp - 4]
+            0x0045652c      e86f7a7e00     call 0xc3dfa0
+            0x00456531      8be5           mov esp, ebp
+            0x00c3e017      8b4de0         mov ecx, dword [ebp - 0x20]
+            0x00c3e01a      8b5508         mov edx, dword [ebp + 8]
+            0x00c3e01d      895168         mov dword [ecx + 0x68], edx
+            0x00c3e020      6a00           push 0
+            0x00c3e022      8b4508         mov eax, dword [ebp + 8]
+            0x00c3e025      50             push eax
+            0x00c3e026      8b4de0         mov ecx, dword [ebp - 0x20]
+            0x00c3e029      e882010000     call 0xc3e1b0
+            0x00c3e100      3945e8         cmp dword [ebp - 0x18], eax
+        ┌─< 0x00c3e103      7608           jbe 0xc3e10d
+        │   0x00c3e105      6a32           push 0x32                   ; '2' ; 50
+        │   0x00c3e107      ff1504f1fd00   call dword [sym.imp.KERNEL32.dll_Sleep] ; 0xfdf104 ; VOID Sleep(DWORD dwMilliseconds)
+        └─> 0x00c3e10d      8b4de0         mov ecx, dword [ebp - 0x20]
+            0x00c3e110      e8dbfaffff     call 0xc3dbf0
+            0x00c3e115      8845fb         mov byte [ebp - 5], al
+            0x00c3e118      8b4de0         mov ecx, dword [ebp - 0x20]
+            0x00c3e11b      8b5164         mov edx, dword [ecx + 0x64]
+            0x00c3e11e      8b45e0         mov eax, dword [ebp - 0x20]
+            0x00c3e121      8b4864         mov ecx, dword [eax + 0x64]
+            0x00c3dc18      898d70ffffff   mov dword [ebp - 0x90], ecx
+            0x00c3dc1e      0fb605d82d..   movzx eax, byte [0x1202dd8] ; [0x1202dd8:1]=0
+            0x00c3dc25      85c0           test eax, eax
+        ┌─< 0x00c3dc27      7407           je 0xc3dc30
+        │   0x00c3dc29      b001           mov al, 1
+       ┌──< 0x00c3dc2b      e937020000     jmp 0xc3de67
+       │└─> 0x00c3dc30      c645ef01       mov byte [ebp - 0x11], 1
+       │    0x00c3dc34      c605d82d20..   mov byte [0x1202dd8], 1     ; [0x1202dd8:1]=0
+       │    0x00c3dc3b      c745e80000..   mov dword [ebp - 0x18], 0
+       │    0x00c3dc42      8b8d70ffffff   mov ecx, dword [ebp - 0x90]
+       │    0x00c3dc48      83796806       cmp dword [ecx + 0x68], 6
+       │┌─< 0x00c3dc4c      753c           jne 0xc3dc8a
+       ││   0x00c3dc4e      baa82d2001     mov edx, 0x1202da8
+            0x00c3de42      c605d82d20..   mov byte [0x1202dd8], 0     ; [0x1202dd8:1]=0
+            0x00c3de49      8a55ef         mov dl, byte [ebp - 0x11]
+            0x00c3de4c      8855d3         mov byte [ebp - 0x2d], dl
+            0x00c3de4f      c745fcffff..   mov dword [ebp - 4], 0xffffffff ; -1
+            0x00c3de56      837df000       cmp dword [ebp - 0x10], 0

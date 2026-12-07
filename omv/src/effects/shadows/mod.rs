@@ -645,23 +645,33 @@ pub(crate) fn volumetric_directional_shadows(
 }
 
 /// Composite the newest compatible shadow publication after opaque geometry.
+/// Return whether a complete shadowed image was written to the supplied offscreen target.
 ///
 /// # Safety
 ///
 /// `device_ptr` must own the live main-world RT0 at the engine's validated
 /// pre-alpha boundary. The consumer resolves the matching world depth before
 /// drawing and never falls forward to a later image-space phase.
-pub(crate) unsafe fn apply_before_alpha(device_ptr: *mut c_void) {
+pub(crate) unsafe fn apply_before_alpha(
+    device_ptr: *mut c_void,
+    full_color_target: impl FnOnce(
+        &libpsycho::os::windows::directx9::D3DSURFACE_DESC,
+    ) -> Option<libpsycho::os::windows::directx9::Surface9>,
+) -> bool {
     let settings = current_settings().with_master_enabled(crate::lifecycle::effects_enabled());
     if !ROUTE_READY.load(Ordering::Acquire) || !settings.enabled {
-        return;
+        return false;
     }
     let Some(mut pipeline) = PIPELINE.try_lock() else {
-        return;
+        return false;
     };
-    if let Err(error) = unsafe { pipeline.consume_before_alpha(device_ptr, settings) } {
-        log::warn!("[SHADOWS] Pre-alpha composition failed: {error}");
-        pipeline.invalidate_publication();
+    match unsafe { pipeline.consume_before_alpha(device_ptr, settings, full_color_target) } {
+        Ok(output) => output == pipeline::ShadowComposite::Staged,
+        Err(error) => {
+            log::warn!("[SHADOWS] Pre-alpha composition failed: {error}");
+            pipeline.invalidate_publication();
+            false
+        }
     }
 }
 

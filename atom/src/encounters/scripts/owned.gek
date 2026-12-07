@@ -1,0 +1,22 @@
+begin Function { int ownedMod, int ownedLocal, int actorMod, int actorLocal, int retire }
+    let ref ownedRef := BuildRef ownedMod ownedLocal
+    let ref actorBase := BuildRef actorMod actorLocal
+    if eval !(IsFormValid ownedRef)
+        SetFunctionValue 0
+    elseif eval actorBase != (ownedRef.GetBaseForm)
+        SetFunctionValue -1
+    else
+        let ref actorWorld := ownedRef.GetParentWorldspace
+        let ref actorCell := ownedRef.GetParentCell
+        let ref currentWorld := player.GetParentWorldspace
+        let int distant := actorWorld != currentWorld
+        if eval !distant
+            let distant := (ownedRef.GetDistance player) > 4096
+        endif
+        if eval retire && !(ownedRef.IsInCombat) && distant && !(player.GetLOS ownedRef)
+            ownedRef.Disable
+            ownedRef.MarkForDelete
+        endif
+        SetFunctionValue (Ar_List actorWorld, actorCell, (ownedRef.GetPos X), (ownedRef.GetPos Y), (ownedRef.GetPos Z), (ownedRef.GetDead))
+    endif
+end

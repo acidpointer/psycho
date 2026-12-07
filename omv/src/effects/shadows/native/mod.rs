@@ -1072,16 +1072,9 @@ fn point_static_root_identity(root: DirectionalRoot) -> u64 {
 /// Stable point cubes can reuse their retained regional and face-local
 /// signatures when that complete identity is unchanged instead of rescanning
 /// every root for every light.
+#[cfg(test)]
 pub(super) fn point_static_root_set_signature(roots: &[DirectionalRoot]) -> u64 {
-    let mut signature = StaticSignatureAccumulator::default();
-    for root in roots
-        .iter()
-        .copied()
-        .filter(|root| !root.is_land && !root.is_dynamic_actor())
-    {
-        signature.include(point_static_root_identity(root));
-    }
-    signature.finish()
+    point_static_root_set_signature_pair(roots).0
 }
 
 /// Return the scene-wide static root signature both including and excluding

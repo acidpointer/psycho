@@ -299,15 +299,7 @@ pub(crate) fn capture(frame_id: u32) -> KeyboardEventBatch {
 
     batch.len = count.min(EVENT_CAPACITY as u32) as u8;
     batch.overflowed = result == DI_BUFFEROVERFLOW || count > EVENT_CAPACITY as u32;
-    if batch.overflowed {
-        BUFFER_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
-    }
-    let previously_overflowed = mirror.overflowed;
-    mirror.append(batch.events());
-    mirror.overflowed |= batch.overflowed;
-    if mirror.overflowed && !previously_overflowed && !batch.overflowed {
-        BUFFER_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
-    }
+    mirror.capture_batch(batch);
     batch
 }
 
@@ -388,7 +380,7 @@ unsafe fn peek_events(
                     .min(requested),
             );
         }
-        return merged_result(result, mirror.overflowed);
+        return mirror.peek_result(result);
     }
 
     // xNVSE cannot safely service non-NULL DIGDD_PEEK while its injected queue
@@ -404,7 +396,7 @@ unsafe fn peek_events(
     let copied = requested.min(mirror.len as u32) as usize;
     unsafe { mirror.copy_to(output, copied) };
     unsafe { core::ptr::write(count, copied as u32) };
-    merged_result(result, mirror.overflowed)
+    mirror.peek_result(result)
 }
 
 unsafe fn consume_events(
@@ -452,13 +444,7 @@ unsafe fn consume_events(
                 .min(requested),
         );
     }
-    let overflowed = mirror.overflowed;
-    // Match the researched Wine acknowledgement boundary: a successful
-    // non-peek read reports prior overflow, then clears it even for zero
-    // requested events. Keeping it until empty makes FNV's one-event reader
-    // reject every remaining event, since that reader accepts only DI_OK.
-    mirror.overflowed = false;
-    merged_result(result, overflowed)
+    mirror.consume_result(result)
 }
 
 fn fill_from_predecessor(
@@ -497,11 +483,7 @@ fn fill_from_predecessor(
         NATIVE_FAILURES.fetch_add(1, Ordering::Relaxed);
         return result;
     }
-    mirror.append(&events[..count.min(remaining as u32) as usize]);
-    if result == DI_BUFFEROVERFLOW {
-        mirror.overflowed = true;
-        BUFFER_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
-    }
+    mirror.provider_read(&events[..count.min(remaining as u32) as usize], result);
     result
 }
 
@@ -538,6 +520,36 @@ impl MirrorState {
             len: 0,
             overflowed: false,
         }
+    }
+
+    fn capture_batch(&mut self, batch: KeyboardEventBatch) {
+        if batch.overflowed {
+            BUFFER_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+        }
+        let previously_overflowed = self.overflowed;
+        self.append(batch.events());
+        self.overflowed |= batch.overflowed;
+        if self.overflowed && !previously_overflowed && !batch.overflowed {
+            BUFFER_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn provider_read(&mut self, events: &[DirectInputEvent], result: i32) {
+        self.append(events);
+        if result == DI_BUFFEROVERFLOW {
+            self.overflowed = true;
+            BUFFER_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn peek_result(&self, result: i32) -> i32 {
+        merged_result(result, self.overflowed)
+    }
+
+    fn consume_result(&mut self, result: i32) -> i32 {
+        // A successful non-peek read acknowledges overflow even for zero
+        // requested events. FNV's one-event reader accepts only DI_OK.
+        merged_result(result, core::mem::take(&mut self.overflowed))
     }
 
     fn append(&mut self, events: &[DirectInputEvent]) {
@@ -654,6 +666,27 @@ impl KeyboardBatchStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_stays_pending_until_a_successful_consume_acknowledges_it() {
+        let event = DirectInputEvent::new(1, 0x80, 0, 0, 0);
+        let mut mirror = MirrorState::new();
+        mirror.capture_batch(KeyboardEventBatch::from_events(1, &[event; EVENT_CAPACITY]));
+        assert_eq!(mirror.peek_result(DI_OK), DI_OK);
+
+        // The next capture evicts one event and latches the mirror overflow.
+        mirror.capture_batch(KeyboardEventBatch::from_events(2, &[event]));
+        assert_eq!(mirror.peek_result(DI_OK), DI_BUFFEROVERFLOW);
+        assert_eq!(mirror.peek_result(DI_OK), DI_BUFFEROVERFLOW);
+        assert_eq!(mirror.consume_result(DI_OK), DI_BUFFEROVERFLOW);
+        assert_eq!(mirror.peek_result(DI_OK), DI_OK);
+
+        // A provider overflow is retained even when it supplies no events.
+        mirror.provider_read(&[], DI_BUFFEROVERFLOW);
+        assert_eq!(mirror.peek_result(DI_OK), DI_BUFFEROVERFLOW);
+        assert_eq!(mirror.consume_result(DI_OK), DI_BUFFEROVERFLOW);
+        assert_eq!(mirror.peek_result(DI_OK), DI_OK);
+    }
 
     static NATIVE_EVENTS: Mutex<Vec<DirectInputEvent>> = Mutex::new(Vec::new());
     static LAST_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);

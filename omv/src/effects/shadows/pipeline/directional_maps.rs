@@ -30,7 +30,7 @@ impl ShadowResources {
         // surface before any geometry writes moments.
         device.set_depth_stencil_surface(Some(&directional.directional_depth))?;
         render::configure_generation_state(device)?;
-        render::begin_directional_map(device, &self.programs, projection.world_to_shadow)?;
+        render::begin_directional_map(device, &self.programs, projection.world_to_shadow, false)?;
         let mut draw_result = Ok(());
         let mut draw_root = |root: *mut u8, is_land: bool, is_lod: bool| {
             if draw_result.is_ok() {
@@ -133,6 +133,7 @@ impl ShadowResources {
                 device,
                 &self.programs,
                 strip_projection.world_to_shadow,
+                false,
             )?;
             for root in roots.iter().copied().filter(|root| {
                 root.enabled_for(cascade) && !(exclude_dynamic_actors && root.is_dynamic_actor())
@@ -227,7 +228,7 @@ impl ShadowResources {
             0,
         )?;
         render::configure_generation_state(device)?;
-        render::begin_directional_map(device, &self.programs, projection.world_to_shadow)?;
+        render::begin_directional_map(device, &self.programs, projection.world_to_shadow, true)?;
         for root in roots
             .iter()
             .copied()

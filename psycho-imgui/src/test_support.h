@@ -2,6 +2,7 @@
 // compiled only by the test-support feature; release backends do not include it.
 #include <string>
 #include <vector>
+#include "imgui_internal.h"
 
 struct PsychoTestItem {
 	std::string label;
@@ -9,6 +10,7 @@ struct PsychoTestItem {
 	ImVec2 max;
 };
 static std::vector<PsychoTestItem> psycho_test_items;
+static std::string psycho_test_rendered_text;
 static bool psycho_test_active = false;
 
 static void psycho_test_record(const char* label) {
@@ -34,6 +36,7 @@ void psycho_imgui_test_destroy() {
 	ImGui::DestroyContext();
 	psycho_test_active = false;
 	psycho_test_items.clear();
+	psycho_test_rendered_text.clear();
 }
 void psycho_imgui_test_begin(float width, float height) {
 	psycho_test_items.clear();
@@ -42,7 +45,16 @@ void psycho_imgui_test_begin(float width, float height) {
 	io.DeltaTime = 1.0f / 60.0f;
 	ImGui::NewFrame();
 }
-void psycho_imgui_test_end() { ImGui::Render(); }
+void psycho_imgui_test_end() {
+	psycho_test_rendered_text.clear();
+	if (GImGui->LogEnabled) {
+		psycho_test_rendered_text = GImGui->LogBuffer.c_str();
+		ImGui::LogFinish();
+	}
+	ImGui::Render();
+}
+void psycho_imgui_test_capture_text() { ImGui::LogToBuffer(); }
+const char* psycho_imgui_test_rendered_text() { return psycho_test_rendered_text.c_str(); }
 void psycho_imgui_test_pointer(float x, float y, bool down) {
 	ImGui::GetIO().AddMousePosEvent(x, y);
 	ImGui::GetIO().AddMouseButtonEvent(0, down);

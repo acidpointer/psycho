@@ -1,0 +1,8 @@
+begin Function { int ownedMod, int ownedLocal }
+    let ref ownedRef := BuildRef ownedMod ownedLocal
+    if eval IsFormValid ownedRef
+        ownedRef.Disable
+        ownedRef.MarkForDelete
+    endif
+    SetFunctionValue 1
+end

@@ -530,14 +530,6 @@ pub(super) fn texture_hook_ready() -> bool {
             .is_some_and(|hooks| hooks.clear.is_enabled() && hooks.remove.is_enabled())
 }
 
-pub(super) fn selection_predecessor() -> Option<usize> {
-    SET_SHADERS_HOOK.predecessor_address().ok()
-}
-
-pub(super) fn texture_predecessor() -> Option<usize> {
-    SET_TEXTURE_HOOK.predecessor_address().ok()
-}
-
 /// Probe the live terrain shader family without using provider module names.
 ///
 /// The rows below are the complete native inputs consumed by OMV's LandLOD,

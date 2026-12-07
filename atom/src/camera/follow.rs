@@ -9,7 +9,7 @@
 
 use core::ops::{Add, AddAssign, Mul, Sub};
 
-use super::third_person::ThirdPersonConfig;
+use super::third_person_config::ThirdPersonConfig;
 
 const MAX_STEP_SECONDS: f32 = 0.1;
 const TELEPORT_DISTANCE: f32 = 512.0;

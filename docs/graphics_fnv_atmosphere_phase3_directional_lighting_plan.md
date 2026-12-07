@@ -7,6 +7,40 @@ and compiled HLSL paths. Game-only images, native integration, startup and FPS
 are not established by this qualification; gameplay validation belongs to the
 repository owner.
 
+## Screen-space and unshadowed integration
+
+On devices with two render targets and an available paired shader, every
+admitted atmosphere medium writes its matching near and far FP16 layers in
+one draw. This includes the default screen-space occlusion mode, fog-only
+frames, and unshadowed sunlight. The paired shader shares ray, sun response and
+projected shaft setup. The radial visibility, endpoint integration, near/far
+depth weights, and final composition still use their existing inputs and
+formats. RT1 is detached before local-light additions or composition. Devices
+without the paired program retain the sequential path.
+
+Screen-space shafts with atmosphere composition use five draws instead of
+six. Fog-only or unshadowed composition uses three instead of four. These
+counts cover depth reduction, any projected shaft draws, integration and
+composition. They exclude local-light additions. The offline test runs the
+full effect in both modes with fog, sunlight, mixed depths and all quality
+tiers, and compares the final FP16 color and alpha.
+
+## Full-resolution composition work
+
+The existing composition draw shares the depth decode scale and reciprocal
+match tolerance across its four reduced-resolution taps. Point-clamp sampling
+keeps the edge taps on the same texels. When the reduced depth endpoints are
+identical, the tap uses only the near layer. Integration publishes the same
+base medium at both endpoints and local lights add only to the near layer for
+that interval. Mixed-depth taps still sample and blend both layers. Alpha and
+the debug view's widest accepted depth span remain part of the composition
+contract.
+
+The released shader family uses the same two layer textures and pass graph.
+The compositor's shared-depth path issues up to four fewer half-float layer
+fetches per output pixel. Compiled Shader Model 3 work is bounded at 325
+instruction tokens and 14 texture instructions for the mixed-depth path.
+
 ## Shared underwater-publication dropout (2026-10-20)
 
 The owner reports random sustained directional-light disappearance in every

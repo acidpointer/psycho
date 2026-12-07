@@ -603,6 +603,10 @@ impl ScreenShaderRuntime {
                 continue;
             };
 
+            let _gpu = crate::graphics_diagnostics::gpu_span(
+                device,
+                crate::graphics_diagnostics::GpuPass::ExternalShaders,
+            );
             for _ in 0..source.pass_count {
                 let (output, output_location) =
                     color_graph.output(backbuffer, stages_remaining > 1);
@@ -707,6 +711,10 @@ impl ScreenShaderRuntime {
         let Some(effect) = self.ambient_occlusion.as_mut() else {
             return Ok(false);
         };
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::AmbientOcclusion,
+        );
         effect.draw(
             device,
             output,
@@ -740,6 +748,10 @@ impl ScreenShaderRuntime {
         let Some(effect) = self.anti_aliasing.as_mut() else {
             return Ok(false);
         };
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::SpatialAa,
+        );
         effect.draw(device, output, desc, source, scene_color)?;
         Ok(true)
     }
@@ -808,6 +820,10 @@ impl ScreenShaderRuntime {
             return Ok(false);
         };
         let timing = self.present_timing.sample();
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::FinalColor,
+        );
         effect.draw(
             device,
             output,
@@ -871,6 +887,10 @@ impl ScreenShaderRuntime {
         let Some(effect) = self.sunshafts.as_mut() else {
             return Ok(false);
         };
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::Sunshafts,
+        );
         effect.draw(
             device,
             output,
@@ -923,6 +943,10 @@ impl ScreenShaderRuntime {
         let Some(effect) = self.depth_of_field.as_mut() else {
             return Ok(false);
         };
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::DepthOfField,
+        );
         effect.draw(
             device,
             output,
@@ -987,6 +1011,10 @@ impl ScreenShaderRuntime {
         let Some(effect) = self.motion_blur.as_mut() else {
             return Ok(false);
         };
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::MotionBlur,
+        );
         effect.draw(
             device,
             output,

@@ -9,6 +9,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use super::super::aim::view_direction;
 use super::Vec3;
 use super::motion::MAX_TRANSLATION_LENGTH;
 
@@ -144,6 +145,96 @@ fn apply_motion_fraction(native_position: Vec3, motion: Vec3, fraction: f32) -> 
     }
     let resolved = native_position + motion * fraction;
     resolved.is_finite().then_some(resolved)
+}
+
+/// Restrict follow lag to the current three-dimensional view axis.
+///
+/// The returned displacement may change chase distance but is collinear with
+/// the logical view direction, so applying it to FNV's desired camera point
+/// cannot steer yaw, pitch, or lateral framing. Invalid input is rejected.
+pub fn axial_follow_offset(solved: Vec3, view_yaw: f32, view_pitch: f32) -> Option<Vec3> {
+    if !solved.is_finite() {
+        return None;
+    }
+    let view_axis = view_direction(view_yaw, view_pitch)?;
+    // Actor Z follows every contour under the capsule. Feeding that vertical
+    // movement into chase distance makes holes and small road rocks lengthen
+    // the downward camera ray, which turns harmless terrain into repeated
+    // native collision contractions. Horizontal locomotion may retain axial
+    // follow lag; terrain height must remain native camera translation only.
+    let distance = solved.x.mul_add(view_axis.x, solved.y * view_axis.y);
+    let projected = view_axis * distance;
+    projected.is_finite().then_some(projected)
+}
+
+/// Compose follow distance onto FNV's exact native pivot-to-camera ray.
+///
+/// Shoulder placement and other native camera geometry may make that ray
+/// differ slightly from the logical view axis. Reprojecting at the native
+/// seam guarantees follow can change only distance. Degenerate geometry, a
+/// request that would cross the pivot, or non-finite input returns `None` so
+/// the hook can chain the untouched native values.
+pub fn compose_follow_camera(desired: Vec3, pivot: Vec3, follow: Vec3) -> Option<Vec3> {
+    if !desired.is_finite() || !pivot.is_finite() || !follow.is_finite() {
+        return None;
+    }
+    if follow == Vec3::default() {
+        return Some(desired);
+    }
+    let ray = desired - pivot;
+    let native_distance = ray.length();
+    if !native_distance.is_finite() || native_distance <= f32::EPSILON {
+        return None;
+    }
+    let direction = ray * native_distance.recip();
+    let distance_delta = follow.x.mul_add(
+        direction.x,
+        follow.y.mul_add(direction.y, follow.z * direction.z),
+    );
+    if !distance_delta.is_finite() {
+        return None;
+    }
+    if distance_delta.abs() <= 0.000_01 {
+        return Some(desired);
+    }
+    let final_distance = native_distance + distance_delta;
+    if !final_distance.is_finite() || final_distance <= f32::EPSILON {
+        return None;
+    }
+    let composed = pivot + direction * final_distance;
+    composed.is_finite().then_some(composed)
+}
+
+/// Rotate procedural local translation into the yaw-aligned world basis.
+#[inline]
+pub(super) fn camera_motion_to_world(local: Vec3, view_yaw: f32) -> Option<Vec3> {
+    if !local.is_finite() || !view_yaw.is_finite() {
+        return None;
+    }
+    let (sin_yaw, cos_yaw) = view_yaw.sin_cos();
+    let world = Vec3::new(
+        cos_yaw.mul_add(local.x, sin_yaw * local.y),
+        (-sin_yaw).mul_add(local.x, cos_yaw * local.y),
+        local.z,
+    );
+    world.is_finite().then_some(world)
+}
+
+/// Axial magnitude of a follow offset in game units.
+///
+/// This is the same view-axis projection `axial_follow_offset` publishes, so
+/// the recorded release drop equals the chase-distance delta that was live
+/// when the epoch released. A non-finite offset or a degenerate view axis
+/// records nothing instead of inventing a magnitude.
+pub(super) fn dropped_axial_units(offset: Vec3, view_yaw: f32, view_pitch: f32) -> Option<f32> {
+    if !offset.is_finite() {
+        return None;
+    }
+    let axis = view_direction(view_yaw, view_pitch)?;
+    let projected = offset
+        .x
+        .mul_add(axis.x, offset.y.mul_add(axis.y, offset.z * axis.z));
+    projected.is_finite().then_some(projected.abs())
 }
 
 #[cfg(test)]

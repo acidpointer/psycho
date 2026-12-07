@@ -35,10 +35,11 @@ barrier), and performance (sharded hot paths, bounded metadata, minimal
 synchronization). State which dimension improves and the cost or risk to the
 other two. A change that silently worsens one dimension is not complete.
 
-For crash fixes, reproduce through the real runtime boundary and preserve
-fail-first evidence. Then follow the root research rule: search durable docs and
-analysis, use radare2 (MCP or CLI), and prove caller, ownership, layout,
-lifetime, concurrency, ABI, and intervention point before patching. Run the same
-test afterward. Create or update the owning `docs/` feature document with the
-three-way tradeoff and evidence paths, then run focused checks and the supported
-32-bit release build.
+For crash fixes, obtain fail-first reproduction evidence from the user at the
+real runtime boundary, subject to the root reporter-only exception. Follow the
+root research rule. Search durable docs and analysis, use radare2 (MCP or CLI),
+and prove caller, ownership, layout, lifetime, concurrency, ABI, and intervention
+point before patching. Hand off the same runtime case to the user for acceptance.
+Create or update the owning `docs/` feature document with the three-way tradeoff
+and evidence paths, then run focused offline checks and the supported 32-bit
+release build.

@@ -208,3 +208,172 @@ impl OwnershipMachine {
         }
     }
 }
+
+/// Maximum interval integrated from a single native frame.
+pub(super) const MAX_DT: f32 = 0.1;
+const NATIVE_HANDOFF_SETTLE_SECONDS: f32 = 0.15;
+
+/// World-validity gaps shorter than this never release an owned epoch.
+///
+/// Rough terrain transiently removes the mover, collision owner, controller,
+/// or active 3D for isolated frames while nothing observable takes the
+/// third-person view. Releasing on the first such frame discarded the whole
+/// spatial composition and snapped the camera by the current axial follow
+/// delta; the retained-scope machinery already publishes that composition
+/// across gap frames, so ownership only needs to survive with it.
+pub(super) const WORLD_GAP_RELEASE_SECONDS: f32 = 0.25;
+
+pub(super) fn bounded_delta(dt: f32) -> f32 {
+    if dt.is_finite() && dt > 0.0 {
+        dt.min(MAX_DT)
+    } else {
+        0.0
+    }
+}
+
+/// Consecutive-normal-state gate for returning from a native camera owner.
+///
+/// FNV's Pip-Boy close path starts its player animation before clearing the UI
+/// owner byte, so one nominally normal sample does not prove that presentation
+/// has settled. This fixed, allocation-free timer resets on every interrupted
+/// sample and admits Atom only after a short continuous gameplay interval.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeHandoffGuard {
+    stable_seconds: f32,
+}
+
+impl NativeHandoffGuard {
+    /// Construct a handoff that initially leaves camera ownership native.
+    pub const fn new() -> Self {
+        Self {
+            stable_seconds: 0.0,
+        }
+    }
+
+    /// Discard all accumulated normal-state time.
+    pub fn reset(&mut self) {
+        self.stable_seconds = 0.0;
+    }
+
+    /// Observe one native state and return whether Atom may begin acquisition.
+    ///
+    /// `normal_state` must already combine every hard owner and world-validity
+    /// predicate. Invalid or negative time is fail-native. Zero time preserves
+    /// an already-complete handoff but cannot advance an incomplete one.
+    pub fn advance(&mut self, normal_state: bool, delta_seconds: f32) -> bool {
+        if !normal_state || !delta_seconds.is_finite() || delta_seconds < 0.0 {
+            self.reset();
+            return false;
+        }
+        let bounded_delta = if delta_seconds <= MAX_DT {
+            delta_seconds
+        } else {
+            0.0
+        };
+        self.stable_seconds =
+            (self.stable_seconds + bounded_delta).min(NATIVE_HANDOFF_SETTLE_SECONDS);
+        self.stable_seconds >= NATIVE_HANDOFF_SETTLE_SECONDS
+    }
+}
+
+/// Result of one world-validity observation while an epoch is owned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorldGapDecision {
+    /// This frame was fully valid; no gap is accumulating.
+    Clear,
+    /// The frame was invalid but the gap has not outlived its budget; keep
+    /// the epoch and publish last-complete spatial output.
+    Hold,
+    /// The gap outlived [`WORLD_GAP_RELEASE_SECONDS`]; release the epoch.
+    ReleasePersisted,
+}
+
+/// Persistence gate for world-validity gaps during an owned epoch.
+///
+/// Genuine visible owners (VATS, menus, TFC, death, external tokens) are
+/// decided before this guard runs and release immediately regardless of its
+/// state. This guard accumulates only capability-input gaps such as a missing
+/// mover, process, collision owner, active 3D, or action frame, or non-finite
+/// sampled values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorldGapGuard {
+    held_seconds: f32,
+}
+
+impl WorldGapGuard {
+    /// Construct a guard with no accumulated gap time.
+    pub const fn new() -> Self {
+        Self { held_seconds: 0.0 }
+    }
+
+    /// Discard all accumulated gap time.
+    pub fn reset(&mut self) {
+        self.held_seconds = 0.0;
+    }
+
+    /// Classify one owned-epoch frame against the world-gap budget.
+    ///
+    /// `owner_active` short-circuits to a clean state: genuine owners decide
+    /// the epoch elsewhere and must never inherit stale accumulation. Time
+    /// advances only on fresh input frames so repeated native callers within
+    /// one input frame cannot double-count.
+    pub fn advance(
+        &mut self,
+        owned: bool,
+        owner_active: bool,
+        world_valid: bool,
+        delta_seconds: f32,
+    ) -> WorldGapDecision {
+        if !owned
+            || owner_active
+            || world_valid
+            || !delta_seconds.is_finite()
+            || delta_seconds < 0.0
+        {
+            self.reset();
+            return WorldGapDecision::Clear;
+        }
+        let bounded_delta = bounded_delta(delta_seconds);
+        self.held_seconds = (self.held_seconds + bounded_delta).min(WORLD_GAP_RELEASE_SECONDS);
+        if self.held_seconds >= WORLD_GAP_RELEASE_SECONDS {
+            WorldGapDecision::ReleasePersisted
+        } else {
+            WorldGapDecision::Hold
+        }
+    }
+}
+
+/// Decision for one observed parent-cell token change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CellObservation {
+    /// The swap is a continuous exterior-grid crossing or equivalent
+    /// relocation of the same player under clear ownership; adopt the token
+    /// and keep the epoch, springs, and retained composition alive.
+    Adopt(u32),
+    /// Anything else (load, player swap, owner takeover, zero token): revoke
+    /// exactly as before.
+    Revoke,
+}
+
+/// Decide whether an observed parent-cell change preserves ownership.
+///
+/// Walking across an exterior grid boundary swaps the player's parent-cell
+/// pointer continuously. Revoking on that swap discarded the follow solver
+/// mid-stride and snapped the camera at every border crossing, so adoption
+/// requires the full continuity contract instead: same player, stable third
+/// person, every owner predicate clear, and both tokens non-zero.
+pub fn resolve_cell_observation(
+    previous_cell: u32,
+    observed_cell: u32,
+    owned_or_acquiring: bool,
+    stable_third_person: bool,
+    owner_clear: bool,
+    player_unchanged: bool,
+) -> CellObservation {
+    let different = previous_cell != 0 && observed_cell != 0 && previous_cell != observed_cell;
+    if different && owned_or_acquiring && stable_third_person && owner_clear && player_unchanged {
+        CellObservation::Adopt(observed_cell)
+    } else {
+        CellObservation::Revoke
+    }
+}

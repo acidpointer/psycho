@@ -32,6 +32,7 @@ mod movement;
 mod native;
 mod pose;
 mod state;
+mod third_person_config;
 
 pub mod third_person;
 
@@ -389,34 +390,39 @@ pub(crate) fn set_external_owner(owner_token: u32, active: bool) -> bool {
     false
 }
 
-/// Route final horizontal look to the active third-person ownership epoch.
-pub(crate) fn consume_horizontal_heading(player: *mut c_void, heading: f32) -> bool {
-    third_person::consume_horizontal_heading(player, heading)
-}
+/// Camera ownership policy selected when the input hooks are installed.
+pub(crate) struct HeadingRouter;
 
-/// Refresh third-person AIM/Combat yaw after the native Actor route runs.
-pub(crate) fn observe_native_horizontal_heading(player: *mut c_void) {
-    third_person::observe_native_horizontal_heading(player);
-}
+impl crate::input::HeadingRoute for HeadingRouter {
+    #[inline]
+    unsafe fn horizontal(
+        player: *mut c_void,
+        heading: f32,
+        predecessor: crate::input::HeadingConsumerFn,
+    ) {
+        // Explore can divert yaw. AIM and Combat retain the native Actor write
+        // and adopt its absolute yaw afterwards.
+        if !third_person::consume_horizontal_heading(player, heading) {
+            third_person::prepare_native_horizontal_heading(player);
+            unsafe { predecessor(player, heading) };
+            third_person::observe_native_horizontal_heading(player);
+        }
+    }
 
-/// Rejoin an Atom-owned third-person yaw offset before native look executes.
-pub(crate) fn prepare_native_horizontal_heading(player: *mut c_void) {
-    third_person::prepare_native_horizontal_heading(player);
-}
-
-/// Route final vertical look to the active third-person ownership epoch.
-pub(crate) fn consume_vertical_heading(player: *mut c_void, heading: f32) -> bool {
-    third_person::consume_vertical_heading(player, heading)
-}
-
-/// Align an owned third-person camera pitch before native AIM look executes.
-pub(crate) fn prepare_native_vertical_heading(player: *mut c_void) {
-    third_person::prepare_native_vertical_heading(player);
-}
-
-/// Refresh third-person Combat pitch after the native Actor route runs.
-pub(crate) fn observe_native_vertical_heading(player: *mut c_void) {
-    third_person::observe_native_vertical_heading(player);
+    #[inline]
+    unsafe fn vertical(
+        player: *mut c_void,
+        heading: f32,
+        predecessor: crate::input::HeadingConsumerFn,
+    ) {
+        // Explore owns camera pitch. Combat keeps the native Actor result
+        // so aim presentation and gameplay direction use the same pitch.
+        if !third_person::consume_vertical_heading(player, heading) {
+            third_person::prepare_native_vertical_heading(player);
+            unsafe { predecessor(player, heading) };
+            third_person::observe_native_vertical_heading(player);
+        }
+    }
 }
 
 /// Advance the generator after the chained native UpdateCamera returns.

@@ -352,6 +352,89 @@ fn load_observations() -> [u32; NativeRejection::COUNT] {
     values
 }
 
+/// Write a requested third-person path summary outside native callbacks.
+pub(crate) fn log_diagnostics_summary() {
+    let snapshot = snapshot();
+    let runtime = super::RUNTIME.with_mut(|state| {
+        (
+            state.ownership.state(),
+            state.ownership.epoch(),
+            state.last_frame_id,
+        )
+    });
+    log::info!("[CAMERA_TELEMETRY] Requested third-person path summary");
+    log::info!(
+        "[CAMERA_TELEMETRY] Third-person look: delta_calls={}, consumed={}, camera_heading_calls={}, overridden={}",
+        snapshot.heading_calls,
+        snapshot.heading_consumed,
+        snapshot.camera_heading_calls,
+        snapshot.camera_heading_overrides,
+    );
+    log::info!(
+        "[CAMERA_TELEMETRY] Third-person follow: calls={}, admitted={}, nonzero_offsets={}",
+        snapshot.follow_calls,
+        snapshot.follow_offsets,
+        snapshot.nonzero_follow_offsets,
+    );
+    log::info!(
+        "[CAMERA_TELEMETRY] Native camera collision: samples={}, distance_drops={}, max_contraction={:.3}, max_frame_drop={:.3}, max_unexplained_drop={:.3}",
+        snapshot.follow_collision_samples,
+        snapshot.follow_distance_drops,
+        f32::from_bits(snapshot.max_collision_contraction_bits),
+        f32::from_bits(snapshot.max_resolved_distance_drop_bits),
+        f32::from_bits(snapshot.max_unexplained_distance_drop_bits),
+    );
+    log::info!(
+        "[CAMERA_TELEMETRY] Third-person movement: scope_calls={}, admitted_scopes={}, wrapper_calls={}, overridden={}",
+        snapshot.movement_scope_calls,
+        snapshot.movement_scopes_admitted,
+        snapshot.movement_calls,
+        snapshot.movement_overrides,
+    );
+    log::info!(
+        "[CAMERA_TELEMETRY] Third-person stability: transient_heading_holds={}, internal_pitch_holds={}, vertical_recenter_suppressions={}, recenter_starts={}",
+        snapshot.heading_holds,
+        snapshot.pitch_holds,
+        snapshot.recenter_suppressions,
+        snapshot.recenter_starts,
+    );
+    log::info!(
+        "[CAMERA_TELEMETRY] Third-person releases: owner={}, world_gap_persisted={}, identity_swap={}, max_dropped_follow={:.3}",
+        snapshot.releases_owner,
+        snapshot.releases_world_gap,
+        snapshot.releases_identity,
+        f32::from_bits(snapshot.max_release_drop_bits),
+    );
+    if let Some((state, epoch, frame_id)) = runtime {
+        log::info!(
+            "[CAMERA_TELEMETRY] Third-person owner: state={state:?}, epoch={epoch}, frame_id={frame_id}, owned_observations={}",
+            snapshot.owned_observations,
+        );
+    } else {
+        log::info!(
+            "[CAMERA_TELEMETRY] Third-person owner: state snapshot busy, owned_observations={}",
+            snapshot.owned_observations,
+        );
+    }
+    log::info!(
+        "[CAMERA_TELEMETRY] Third-person native state accepted: {}",
+        snapshot.observations(NativeRejection::Accepted),
+    );
+    for reason in NativeRejection::ALL {
+        if reason == NativeRejection::Accepted {
+            continue;
+        }
+        let count = snapshot.observations(reason);
+        if count != 0 {
+            log::info!(
+                "[CAMERA_TELEMETRY] Third-person rejected by {}: {}",
+                reason.label(),
+                count,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{NativeRejection, configure, mark_observation, reset, snapshot};

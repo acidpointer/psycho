@@ -848,6 +848,13 @@ ownership only and establishes the mandatory gheap and ScrapHeap reservations
 before mimalloc takes its optional CRT arena. The 64 KB mimalloc arena ceiling
 is unchanged.
 
+Mimalloc v3.7.2 initializes its own metadata when Windows loads the MinGW-built
+core DLL and uses native TLS callbacks for thread cleanup. Under the default
+upstream options, this initialization reserves no CRT arena. The explicit
+mode `2` arena reservation still follows the mandatory gheap and ScrapHeap
+reserves. Syringe's pre-CRT barrier still controls whether the engine allocator
+hooks can activate.
+
 ### Lifetime, locking, and accounting invariants
 
 The existing five-second collector and last-free enqueue timing remain

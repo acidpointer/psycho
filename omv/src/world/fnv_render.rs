@@ -158,51 +158,24 @@ fn publish_depth_stage_hook_states(states: DepthStageHookStates) {
     crate::lifecycle::publish_depth_stage_mask(states.mask());
 }
 
-/// Read-only scene-route ownership evidence for diagnostics.
-///
-/// Each array preserves callsite order so a mixed external owner is visible
-/// without collapsing independent predecessors into one guessed "original."
+/// Scene hook readiness for the DeferredInit log.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SceneInteropStatus {
     pub(crate) image_space_ready: bool,
-    pub(crate) image_space_predecessor: Option<usize>,
     pub(crate) water_ready: bool,
-    pub(crate) water_predecessors: [Option<usize>; 3],
     pub(crate) world_ready: bool,
-    pub(crate) world_predecessors: [Option<usize>; 2],
     pub(crate) first_person_ready: bool,
-    pub(crate) first_person_predecessors: [Option<usize>; 3],
     pub(crate) pre_alpha_ready: bool,
-    pub(crate) pre_alpha_predecessors: [Option<usize>; 2],
 }
 
 pub(crate) fn interoperability_status() -> SceneInteropStatus {
     let states = depth_stage_hook_states();
     SceneInteropStatus {
         image_space_ready: PROCESS_IMAGE_SPACE_HOOK.is_enabled(),
-        image_space_predecessor: PROCESS_IMAGE_SPACE_HOOK.predecessor_address().ok(),
         water_ready: states.underwater,
-        water_predecessors: [
-            WATER_HOOK_A.predecessor_address().ok(),
-            WATER_HOOK_B.predecessor_address().ok(),
-            WATER_HOOK_C.predecessor_address().ok(),
-        ],
         world_ready: states.world,
-        world_predecessors: [
-            WORLD_HOOK_A.predecessor_address().ok(),
-            WORLD_HOOK_B.predecessor_address().ok(),
-        ],
         first_person_ready: states.first_person,
-        first_person_predecessors: [
-            FIRST_PERSON_HOOK_A.predecessor_address().ok(),
-            FIRST_PERSON_HOOK_B.predecessor_address().ok(),
-            FIRST_PERSON_HOOK_C.predecessor_address().ok(),
-        ],
         pre_alpha_ready: states.pre_alpha,
-        pre_alpha_predecessors: [
-            PRE_ALPHA_HOOK_A.predecessor_address().ok(),
-            PRE_ALPHA_HOOK_B.predecessor_address().ok(),
-        ],
     }
 }
 
@@ -697,8 +670,25 @@ unsafe fn render_pre_depth_groups_body(original: RenderPreDepthGroupsFn, accumul
     // execute later and therefore remain visually on top of the shadowed
     // scene instead of being multiplied by it.
     run_pre_alpha_world_effects(
-        || unsafe { crate::effects::shadows::apply_before_alpha(device_ptr) },
-        || unsafe { crate::fnv_world_pipeline::apply_before_alpha(device_ptr) },
+        || {
+            let mut scratch = None;
+            let staged = unsafe {
+                crate::effects::shadows::apply_before_alpha(device_ptr, |desc| {
+                    let color = crate::fnv_world_pipeline::borrow_shadow_color(device_ptr, desc)?;
+                    let surface = color.surface().clone();
+                    scratch = Some(color);
+                    Some(surface)
+                })
+            };
+            scratch.filter(|_| staged)
+        },
+        |shadowed| unsafe {
+            crate::fnv_world_pipeline::apply_before_alpha(
+                device_ptr,
+                expected_target,
+                shadowed.as_ref(),
+            );
+        },
     );
     if let Some(context) = shadow_receiver_context {
         crate::effects::shadows::end_world_context(context);
@@ -712,12 +702,11 @@ unsafe fn render_pre_depth_groups_body(original: RenderPreDepthGroupsFn, accumul
 /// executable helper lets tests reject the visually invalid inverse order
 /// without inspecting Rust source text.
 #[inline]
-fn run_pre_alpha_world_effects(
-    mut apply_surface_shadows: impl FnMut(),
-    mut apply_atmosphere: impl FnMut(),
+fn run_pre_alpha_world_effects<C>(
+    apply_surface_shadows: impl FnOnce() -> C,
+    apply_atmosphere: impl FnOnce(C),
 ) {
-    apply_surface_shadows();
-    apply_atmosphere();
+    apply_atmosphere(apply_surface_shadows());
 }
 
 fn current_render_target() -> Option<usize> {
@@ -1086,7 +1075,7 @@ mod final_color_phase_contract_tests {
                 assert_eq!(phase.get(), 0);
                 phase.set(1);
             },
-            || {
+            |()| {
                 assert_eq!(phase.get(), 1);
                 phase.set(2);
             },

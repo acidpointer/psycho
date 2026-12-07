@@ -440,6 +440,9 @@ pub(crate) fn fnv_image_space_viewport(
     target: *mut c_void,
     desc: &D3DSURFACE_DESC,
 ) -> Result<libpsycho::os::windows::directx9::D3DVIEWPORT9, &'static str> {
+    if !crate::lifecycle::deferred_graphics_ready() {
+        return Err("native image-space viewport is unavailable before DeferredInit");
+    }
     fnv::image_space_viewport(target, desc)
 }
 
@@ -594,11 +597,6 @@ pub(crate) unsafe fn publish_external_depth_after_world(
 /// Return fixed-size marker counters for runtime diagnostics.
 pub(crate) fn provider_marker_counters() -> ProviderMarkerCounters {
     fnv::provider_marker_counters()
-}
-
-/// Describe effective native MSAA/depth ownership without changing policy.
-pub(crate) fn owned_depth_status_label() -> &'static str {
-    fnv::owned_depth::status_label()
 }
 
 /// Return physical depth-copy and exact-cache counters.

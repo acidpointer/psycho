@@ -1,9 +1,8 @@
 # OMV graphics rules
 
-OMV inherits all root rules; these are subtree deltas. Graphics quality and
-performance are separate release gates. The root OMV no-game-runtime exception
-applies. Agents use offline executable tests and direct static evidence, never a
-game run. Gameplay validation belongs to the owner and is never an agent gate.
+OMV inherits all root rules. Graphics quality and performance are separate
+release gates. Follow the root OMV offline qualification procedure and hand
+off applicable runtime acceptance checks to the user.
 No guessing: a synthetic scene or reconstructed shader cannot evidence a
 reported path without direct proof that it is exact.
 
@@ -47,11 +46,11 @@ executed: investigate only the load-time delta, never shader/D3D/depth/vendor
 policy. BaseObjectSwapper is an observed fault site, not a patch target or proof
 of attribution.
 
-Run applicable existing checks, the OMV suite, and the release build. Static
-success cannot establish startup safety. Report startup behavior as not run
-unless the owner provides a gameplay result; do not require or request a
-BaseObjectSwapper load-to-gameplay test. Record durable accepted conclusions,
-never hashes or routine artifact inventories.
+Run applicable existing checks, the OMV suite, and the release build. For a
+startup behavior change, give the user the startup contract's load-to-gameplay
+procedure and report startup acceptance as pending until they confirm it.
+Record durable accepted conclusions. Omit hashes and routine artifact
+inventories from developer documentation.
 
 ## Effect contract
 
@@ -153,10 +152,9 @@ before expensive setup.
 
 Static counts prove bounded work, not FPS. Establish a fail-first deterministic
 work budget or executable benchmark for each affected cost that can be tested
-offline. A game-only performance report from the owner defines the remaining
-requirement but is not an agent gate. Claim only the measured offline cost
-change; do not claim an FPS or gameplay-performance gain without owner-supplied
-runtime evidence.
+offline. Hand off game-only performance checks to the user. Claim the measured
+offline cost change and use user-supplied runtime evidence for FPS or gameplay
+performance claims.
 
 ## Change sequence
 
@@ -174,6 +172,5 @@ runtime evidence.
    create a substitute mocked test.
 6. Run `cargo test --target i686-pc-windows-gnu -p omv`, then
    `cargo build --release --target i686-pc-windows-gnu -p omv` once.
-7. Inspect the diff, report offline qualification, and state which game-only
-   behavior was not run. Gameplay validation occurs only if the owner
-   independently chooses it.
+7. Inspect the diff, report offline qualification, and give the user the setup,
+   steps, and expected results for applicable game-only acceptance checks.

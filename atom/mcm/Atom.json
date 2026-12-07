@@ -1338,6 +1338,52 @@
           ]
         }
       }
+    },
+    "5": {
+      "columns": 1,
+      "listTitle": "Encounters",
+      "pageTitle": "Encounters",
+      "enable": 1,
+      "options": {
+        "1": {
+          "type": 4,
+          "title": "Enable Encounters",
+          "mouse": "Dynamic encounters",
+          "enable": 1,
+          "vars": [
+            {
+              "configINI": "Encounters:bEnabled",
+              "default": 0
+            }
+          ]
+        },
+        "2": {
+          "type": 1,
+          "title": "Encounter Pace",
+          "mouse": "Encounter frequency",
+          "enable": 1,
+          "strings": ["Sparse", "Standard", "Frequent"],
+          "vars": [
+            {
+              "configINI": "Encounters:iPace",
+              "default": 1
+            }
+          ]
+        },
+        "3": {
+          "type": 1,
+          "title": "Threat Level",
+          "mouse": "Enemy difficulty",
+          "enable": 1,
+          "strings": ["Low", "Standard", "High"],
+          "vars": [
+            {
+              "configINI": "Encounters:iThreat",
+              "default": 1
+            }
+          ]
+        }
+      }
     }
   }
 }

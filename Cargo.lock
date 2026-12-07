@@ -664,18 +664,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libf4se"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "libpsycho",
- "log",
- "parking_lot",
- "thiserror",
-]
-
-[[package]]
 name = "libgit2-sys"
 version = "0.18.3+1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

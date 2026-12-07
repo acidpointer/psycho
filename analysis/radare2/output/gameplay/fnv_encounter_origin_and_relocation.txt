@@ -1,0 +1,95 @@
+0x0111e4f0  0x00000000 0x00000000 0x00000000 0x011a106c  ............l...
+0x0111e500  0x0111e504 0x00000000                        ........
+0x010870a8  0x0111e4f0 0x00483710 0x00483710 0x00485340  .....7H..7H.@SH.
+0x010871e4  0x0087f920 0x00578a80 0x00935f60 0x00579220   .....W.`_.. .W.
+            0x0087f920      55             push ebp
+            0x0087f921      8bec           mov ebp, esp
+            0x0087f923      51             push ecx
+            0x0087f924      894dfc         mov dword [ebp - 4], ecx
+            0x0087f927      8b45fc         mov eax, dword [ebp - 4]
+            0x0087f92a      83b8700100..   cmp dword [eax + 0x170], 0
+        ┌─< 0x0087f931      7504           jne 0x87f937
+        │   0x0087f933      32c0           xor al, al
+       ┌──< 0x0087f935      eb4a           jmp 0x87f981
+       │└─> 0x0087f937      8b4dfc         mov ecx, dword [ebp - 4]
+       │    0x0087f93a      81c160010000   add ecx, 0x160              ; 352
+       │    0x0087f940      8b5508         mov edx, dword [ebp + 8]
+       │    0x0087f943      8b01           mov eax, dword [ecx]
+       │    0x0087f945      8902           mov dword [edx], eax
+       │    0x0087f947      8b4104         mov eax, dword [ecx + 4]
+       │    0x0087f94a      894204         mov dword [edx + 4], eax
+       │    0x0087f94d      8b4908         mov ecx, dword [ecx + 8]
+       │    0x0087f950      894a08         mov dword [edx + 8], ecx
+       │    0x0087f953      8b550c         mov edx, dword [ebp + 0xc]
+       │    0x0087f956      d9ee           fldz
+       │    0x0087f958      d91a           fstp dword [edx]
+       │    0x0087f95a      8b450c         mov eax, dword [ebp + 0xc]
+       │    0x0087f95d      d9ee           fldz
+       │    0x0087f95f      d95804         fstp dword [eax + 4]
+       │    0x0087f962      8b4d0c         mov ecx, dword [ebp + 0xc]
+       │    0x0087f965      8b55fc         mov edx, dword [ebp - 4]
+       │    0x0087f968      d9826c010000   fld dword [edx + 0x16c]
+       │    0x0087f96e      d95908         fstp dword [ecx + 8]
+       │    0x0087f971      8b4510         mov eax, dword [ebp + 0x10]
+       │    0x0087f974      8b4dfc         mov ecx, dword [ebp - 4]
+       │    0x0087f977      8b9170010000   mov edx, dword [ecx + 0x170]
+       │    0x0087f97d      8910           mov dword [eax], edx
+       │    0x0087f97f      b001           mov al, 1
+       └──> 0x0087f981      8be5           mov esp, ebp
+            0x0087f983      5d             pop ebp
+            0x0087f984      c21000         ret 0x10
+            0x005cd0b1      51             push ecx
+            0x005cd0b2      d945f0         fld dword [ebp - 0x10]
+            0x005cd0b5      d91c24         fstp dword [esp]
+            0x005cd0b8      51             push ecx
+            0x005cd0b9      d945f4         fld dword [ebp - 0xc]
+            0x005cd0bc      d91c24         fstp dword [esp]
+            0x005cd0bf      51             push ecx
+            0x005cd0c0      d945f8         fld dword [ebp - 8]
+            0x005cd0c3      d91c24         fstp dword [esp]
+            0x005cd0c6      8b45fc         mov eax, dword [ebp - 4]
+            0x005cd0c9      50             push eax
+            0x005cd0ca      8b4d10         mov ecx, dword [ebp + 0x10]
+            0x005cd0cd      51             push ecx
+            0x005cd0ce      e84dfaffff     call 0x5ccb20
+            0x005cd0d3      83c414         add esp, 0x14
+            0x005cd0d6      b001           mov al, 1
+            0x005cd0d8      8be5           mov esp, ebp
+            0x005cd0da      5d             pop ebp
+            0x005cd0db      c3             ret
+            0x005cd0dc      cc             int3
+            0x005cd0dd      cc             int3
+            0x00572c80      55             push ebp
+            0x00572c81      8bec           mov ebp, esp
+            0x00572c83      83ec08         sub esp, 8
+            0x00572c86      894dfc         mov dword [ebp - 4], ecx
+            0x00572c89      8b4dfc         mov ecx, dword [ebp - 4]
+            0x00572c8c      e80fb72d00     call 0x84e3a0
+            0x00572c91      50             push eax
+            0x00572c92      8b0d2c3f1c01   mov ecx, dword [0x11c3f2c]  ; [0x11c3f2c:4]=0
+            0x00572c98      e8c36befff     call 0x469860
+            0x00572c9d      0fb6c0         movzx eax, al
+            0x00572ca0      85c0           test eax, eax
+        ┌─< 0x00572ca2      7404           je 0x572ca8
+        │   0x00572ca4      b001           mov al, 1
+       ┌──< 0x00572ca6      eb4b           jmp 0x572cf3
+       │└─> 0x00572ca8      8b4dfc         mov ecx, dword [ebp - 4]
+       │    0x00572cab      e880c72300     call 0x7af430
+       │    0x00572cb0      8bc8           mov ecx, eax
+       │    0x00572cb2      e8b9e4e8ff     call 0x401170
+       │    0x00572cb7      8945f8         mov dword [ebp - 8], eax
+       │    0x00572cba      8b4df8         mov ecx, dword [ebp - 8]
+       │    0x00572cbd      83e920         sub ecx, 0x20               ; 32
+       │    0x00572cc0      894df8         mov dword [ebp - 8], ecx
+       │    0x00572cc3      837df807       cmp dword [ebp - 8], 7
+       │┌─< 0x00572cc7      7728           ja 0x572cf1
+            0x00469860      55             push ebp
+            0x00469861      8bec           mov ebp, esp
+            0x00469863      51             push ecx
+            0x00469864      894dfc         mov dword [ebp - 4], ecx
+            0x00469867      817d080000..   cmp dword [ebp + 8], 0xff000000
+            0x0046986e      1bc0           sbb eax, eax
+            0x00469870      83c001         add eax, 1
+            0x00469873      8be5           mov esp, ebp
+            0x00469875      5d             pop ebp
+            0x00469876      c20400         ret 4

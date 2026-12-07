@@ -324,6 +324,7 @@ pub(crate) enum ShadowTextureFormat {
 
 impl ShadowTextureFormat {
     /// Return the receiver bias required by the native texture encoding.
+    #[cfg(test)]
     pub(crate) fn bias(self) -> f32 {
         match self {
             Self::R32F => 0.001_171_875,
@@ -580,7 +581,7 @@ pub(crate) struct LocalShadowValues {
     /// Native combined projection matrix. For an OMV cube, `[0][0..3]` stores
     /// cube radius, receiver bias and occlusion weight so the fixed-size owner does not
     /// grow a second tagged payload.
-    pub(crate) shadow_matrix: [[f32; 4]; 4],
+    pub(crate) _shadow_matrix: [[f32; 4]; 4],
     #[allow(dead_code)]
     /// Native shadow view matrix retained as part of the complete contract.
     pub(crate) shadow_view_matrix: [[f32; 4]; 4],
@@ -596,7 +597,7 @@ impl LocalShadowValues {
         let mut shadow_matrix = [[0.0; 4]; 4];
         shadow_matrix[0] = [cube_radius, receiver_bias, shadow_weight, 0.0];
         Self {
-            shadow_matrix,
+            _shadow_matrix: shadow_matrix,
             shadow_view_matrix: [[0.0; 4]; 4],
             shadow_projection_matrix: [[0.0; 4]; 4],
             format: ShadowTextureFormat::OmvCube,
@@ -604,11 +605,12 @@ impl LocalShadowValues {
     }
 
     /// Return cube radius, comparison bias and current occlusion-only weight.
+    #[cfg(test)]
     pub(crate) fn omv_cube_contract(self) -> Option<(f32, f32, f32)> {
         (self.format == ShadowTextureFormat::OmvCube).then_some((
-            self.shadow_matrix[0][0],
-            self.shadow_matrix[0][1],
-            self.shadow_matrix[0][2],
+            self._shadow_matrix[0][0],
+            self._shadow_matrix[0][1],
+            self._shadow_matrix[0][2],
         ))
     }
 }
@@ -627,13 +629,14 @@ impl LocalVolumetricLight {
     ///
     /// A device mismatch rejects stale reset-era resources without consulting
     /// engine objects or issuing a D3D getter.
+    #[cfg(test)]
     pub(crate) fn shadow_binding(&self, device_identity: usize) -> Option<LocalShadowBinding> {
         let shadow = self.shadow.as_ref()?;
-        if shadow.device_identity != device_identity {
+        if shadow._device_identity != device_identity {
             return None;
         }
         Some(LocalShadowBinding {
-            texture: shadow.texture.as_raw(),
+            texture: shadow._texture.as_raw(),
             values: shadow.values,
         })
     }
@@ -649,21 +652,23 @@ impl LocalVolumetricLight {
 pub(crate) struct LocalShadowBinding {
     /// Borrowed `IDirect3DBaseTexture9*` kept live by the owning epoch.
     pub(crate) texture: *mut c_void,
-    /// Copied shadow sampling contract.
+    /// Copied shadow sampling contract used by the shadowed shader tests.
+    #[cfg(test)]
     pub(crate) values: LocalShadowValues,
 }
 
 struct LocalShadow {
     values: LocalShadowValues,
-    texture: LocalShadowTexture,
-    device_identity: usize,
+    // Retain the native references through the lifetime of the epoch.
+    _texture: LocalShadowTexture,
+    _device_identity: usize,
 }
 
 /// Two base-interface references preserve the released two-pointer resource
 /// owner layout while accepting either a 2D native map or an OMV cube.
 struct LocalShadowTexture {
-    sampled: BaseTexture9,
-    retained: BaseTexture9,
+    _sampled: BaseTexture9,
+    _retained: BaseTexture9,
 }
 
 impl LocalShadowTexture {
@@ -673,14 +678,14 @@ impl LocalShadowTexture {
 
     fn from_base(sampled: BaseTexture9) -> Self {
         Self {
-            retained: sampled.clone(),
-            sampled,
+            _retained: sampled.clone(),
+            _sampled: sampled,
         }
     }
 
+    #[cfg(test)]
     fn as_raw(&self) -> *mut c_void {
-        let _keep_alive = &self.retained;
-        self.sampled.as_raw()
+        self._sampled.as_raw()
     }
 }
 
@@ -744,54 +749,11 @@ pub(crate) enum PublishedEpochAccess {
     Empty,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-/// Bounded local-light counters displayed by OMV diagnostics.
-pub(crate) struct LocalLightTelemetry {
-    /// Whether the authoritative world transaction hook is resident.
-    pub(crate) hooks_ready: bool,
-    /// Whether optional completed-shadow enrichment is resident.
-    pub(crate) shadow_hook_ready: bool,
-    /// Whether atmosphere, rather than scalar-only terrain, requests capture.
-    pub(crate) capture_enabled: bool,
-    /// Authoritative atmosphere manager traversals.
-    pub(crate) traversals: u32,
-    /// Native completed-shadow callbacks observed.
-    pub(crate) captured: u32,
-    /// Native completed shadows accepted and retained.
-    pub(crate) accepted: u32,
-    /// Native completed shadows rejected by the resource contract.
-    pub(crate) rejected: u32,
-    /// Completed-shadow slots beyond OMV's fixed retention budget.
-    pub(crate) overflow: u32,
-    /// Accepted R32F native shadows.
-    pub(crate) r32f: u32,
-    /// Accepted A8R8G8B8 native shadows.
-    pub(crate) a8r8g8b8: u32,
-    /// Native shadow resources rejected for unsupported formats.
-    pub(crate) rejected_formats: u32,
-    /// Local volumes rendered by the atmosphere consumer.
-    pub(crate) rendered: u32,
-    /// Nonblocking staging-mailbox misses.
-    pub(crate) staging_busy: u32,
-    /// Nonblocking publication-mailbox misses.
-    pub(crate) publish_busy: u32,
-    /// Nonblocking consumer-mailbox misses.
-    pub(crate) consume_busy: u32,
-    /// Reset attempts deferred by a busy light owner.
-    pub(crate) reset_busy: u32,
-    /// Eligible scalar scene lights observed.
-    pub(crate) scene_lights: u32,
-    /// Published atmosphere lights matched with retained shadows.
-    pub(crate) shadowed_lights: u32,
-}
-
-/// Hook ownership snapshot used only by startup and menu diagnostics.
+/// Local-light hook readiness for the DeferredInit log.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LocalLightInteropStatus {
     pub(crate) epoch_ready: bool,
-    pub(crate) epoch_predecessors: [Option<usize>; 3],
     pub(crate) completed_shadow_ready: bool,
-    pub(crate) completed_shadow_predecessor: Option<usize>,
     pub(crate) native_shadow_replacement_ready: bool,
 }
 
@@ -1040,43 +1002,10 @@ pub(crate) fn set_diagnostics_active(active: bool) {
     }
 }
 
-/// Read the current bounded local-light telemetry snapshot.
-pub(crate) fn telemetry() -> LocalLightTelemetry {
-    LocalLightTelemetry {
-        hooks_ready: HOOKS_READY.load(Ordering::Acquire),
-        shadow_hook_ready: SHADOW_HOOK_READY.load(Ordering::Acquire),
-        // This telemetry is rendered inside the volumetric-lighting menu.
-        // Terrain's scalar-only consumer must not impersonate atmosphere
-        // capture or make a disabled volumetric toggle report active.
-        capture_enabled: atmosphere_capture_enabled(),
-        traversals: CAPTURE_TRAVERSALS.load(Ordering::Relaxed),
-        captured: CAPTURED_LIGHTS.load(Ordering::Relaxed),
-        accepted: ACCEPTED_LIGHTS.load(Ordering::Relaxed),
-        rejected: REJECTED_LIGHTS.load(Ordering::Relaxed),
-        overflow: OVERFLOW_LIGHTS.load(Ordering::Relaxed),
-        r32f: R32F_LIGHTS.load(Ordering::Relaxed),
-        a8r8g8b8: A8_LIGHTS.load(Ordering::Relaxed),
-        rejected_formats: REJECTED_FORMATS.load(Ordering::Relaxed),
-        rendered: RENDERED_LIGHTS.load(Ordering::Relaxed),
-        staging_busy: STAGING_BUSY.load(Ordering::Relaxed),
-        publish_busy: PUBLISH_BUSY.load(Ordering::Relaxed),
-        consume_busy: CONSUME_BUSY.load(Ordering::Relaxed),
-        reset_busy: RESET_BUSY.load(Ordering::Relaxed),
-        scene_lights: SCENE_LIGHTS.load(Ordering::Relaxed),
-        shadowed_lights: SHADOWED_LIGHTS.load(Ordering::Relaxed),
-    }
-}
-
 pub(crate) fn interoperability_status() -> LocalLightInteropStatus {
     LocalLightInteropStatus {
         epoch_ready: HOOKS_READY.load(Ordering::Acquire),
-        epoch_predecessors: [
-            WORLD_LIGHT_VARIANT_A_HOOK.predecessor_address().ok(),
-            WORLD_LIGHT_VARIANT_B_HOOK.predecessor_address().ok(),
-            WORLD_LIGHT_VARIANT_C_HOOK.predecessor_address().ok(),
-        ],
         completed_shadow_ready: SHADOW_HOOK_READY.load(Ordering::Acquire),
-        completed_shadow_predecessor: RENDER_LOCAL_SHADOW_HOOK.predecessor_address().ok(),
         native_shadow_replacement_ready: NATIVE_SHADOW_REPLACEMENT_READY.load(Ordering::Acquire),
     }
 }

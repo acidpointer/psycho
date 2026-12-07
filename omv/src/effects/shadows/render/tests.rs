@@ -129,6 +129,11 @@ fn point_multibound_is_read_only_from_an_engine_confirmed_owner() {
     unsafe {
         write(
             object.as_mut_ptr(),
+            0,
+            node_vtable.as_ptr() as *const core::ffi::c_void,
+        );
+        write(
+            object.as_mut_ptr(),
             BS_MULTIBOUND,
             core::ptr::null::<core::ffi::c_void>(),
         );

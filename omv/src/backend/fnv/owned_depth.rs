@@ -512,20 +512,6 @@ pub(crate) fn install(release_reset_resources: unsafe fn(*mut c_void) -> bool) -
     Ok(())
 }
 
-/// Effective native attachment policy for the existing graphics diagnostics.
-/// No setting or native object is changed by this query.
-pub(crate) fn status_label() -> &'static str {
-    let Some(hooks) = HOOKS.get().filter(|h| h.admitted()) else {
-        return "Not installed";
-    };
-    match hooks.policy.load(Ordering::Acquire) {
-        DORMANT => "Waiting for device",
-        ADMITTED => "Waiting for allocation policy",
-        ACTIVE => "Single-sample acquisition; OMV AA settings apply",
-        _ => "Owned depth initialization unavailable",
-    }
-}
-
 /// Whether deferred admission is waiting for safe allocation-policy activation.
 pub(super) fn preparing() -> bool {
     HOOKS.get().is_some_and(|h| {

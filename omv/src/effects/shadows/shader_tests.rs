@@ -1,11 +1,11 @@
 use super::contract::SkinIndexEncoding;
 use super::contract::contact_consumer_work;
 use super::shaders::{
-    COMPOSITE_PIXEL_SOURCE, CONTACT_SOURCE, CUBE_PIXEL_SOURCE, CUBE_VERTEX_SOURCE,
-    DIRECTIONAL_MASK_SOURCE, DIRECTIONAL_PIXEL_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
-    FAR_CLEAR_PIXEL_SOURCE, POINT_ACCUMULATION_SOURCE, directional_composite_source,
-    exterior_composite_source, exterior_point_only_composite_source, point_accumulation_source,
-    point_only_composite_source, skin_vertex_source,
+    ACTOR_DEPTH_PIXEL_SOURCE, COMPOSITE_PIXEL_SOURCE, CONTACT_SOURCE, CUBE_PIXEL_SOURCE,
+    CUBE_VERTEX_SOURCE, DIRECTIONAL_MASK_SOURCE, DIRECTIONAL_PIXEL_SOURCE,
+    DIRECTIONAL_VERTEX_SOURCE, FAR_CLEAR_PIXEL_SOURCE, POINT_ACCUMULATION_SOURCE,
+    directional_composite_source, exterior_composite_source, exterior_point_only_composite_source,
+    point_accumulation_source, point_only_composite_source, skin_vertex_source,
 };
 
 fn instruction_count(bytecode: &[u32]) -> usize {
@@ -144,7 +144,13 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
             "shadow_directional.ps",
             DIRECTIONAL_PIXEL_SOURCE,
             "ps_3_0",
-            96,
+            21,
+        ),
+        (
+            "shadow_directional_actor.ps",
+            ACTOR_DEPTH_PIXEL_SOURCE,
+            "ps_3_0",
+            15,
         ),
         ("shadow_cube.vs", CUBE_VERTEX_SOURCE, "vs_3_0", 190),
         ("shadow_cube.ps", CUBE_PIXEL_SOURCE, "ps_3_0", 64),
@@ -186,7 +192,7 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
             "ps_3_0",
             // NVR-quality EVSM and actor coverage run for every receiver; the
             // compositor is budgeted independently below.
-            1_856,
+            975,
         ),
         (
             "shadow_composite.ps",
@@ -218,7 +224,7 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
             "ps_3_0",
             // Directional EVSM evaluation is fused into this already-required
             // source pass. The old two-pass total was up to 2,168 tokens.
-            2_050,
+            1_075,
         ),
     ];
     let mut compiled_programs: Vec<(&str, Vec<u32>)> = Vec::with_capacity(variants.len());
@@ -246,7 +252,7 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
         );
         compiled_programs.push((name, bytecode));
     }
-    assert_eq!(compiled_programs.len(), 14);
+    assert_eq!(compiled_programs.len(), 15);
 }
 
 #[test]
@@ -306,7 +312,11 @@ fn full_resolution_exterior_receiver_work_has_a_fixed_shader_budget() {
     .expect("deferred directional mask must compile");
     let receiver_instructions = instruction_count(&directional_mask);
     assert!(
-        directional_instructions <= 2_050,
+        mixed_instructions <= 1_160,
+        "mixed exterior path uses {mixed_instructions} instructions"
+    );
+    assert!(
+        directional_instructions <= 1_075,
         "point-free exterior path uses {directional_instructions} instructions"
     );
     assert!(

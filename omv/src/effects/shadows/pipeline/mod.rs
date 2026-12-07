@@ -38,6 +38,13 @@ use sampling::{
 
 mod receiver_resources;
 use receiver_resources::ConsumerTargets;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShadowComposite {
+    Skipped,
+    Native,
+    Staged,
+}
 #[cfg(test)]
 use receiver_resources::{LocalLightConsumerTargets, prepare_local_light_accumulation};
 
@@ -995,6 +1002,10 @@ impl ShadowPipeline {
         let resources = self.resources.as_mut().ok_or_else(direct3d_failure)?;
         let publication =
             resources.run_generation(device, &attachments, scene.renderer, |resources| unsafe {
+                let _gpu = crate::graphics_diagnostics::gpu_span(
+                    device,
+                    crate::graphics_diagnostics::GpuPass::ShadowMaps,
+                );
                 resources.draw_maps(
                     device,
                     identity,
@@ -1046,45 +1057,54 @@ impl ShadowPipeline {
         &mut self,
         device_ptr: *mut c_void,
         settings: NativeShadowsSettings,
-    ) -> Direct3DResult<bool> {
+        full_color_target: impl FnOnce(&D3DSURFACE_DESC) -> Option<Surface9>,
+    ) -> Direct3DResult<ShadowComposite> {
         let Some(context) = self.active_world_context else {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         };
         let Some(publication) = self.published else {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         };
         if !publication_epoch_is_usable(
             publication.identity.render_epoch,
             crate::lifecycle::render_epoch(),
         ) {
             self.published = None;
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         if publication.identity.transaction != 0 {
             let expected = context.identity(publication.scene, publication.identity.invocation);
             if !publication_identity_is_usable(publication.identity, expected) {
                 self.published = None;
-                return Ok(false);
+                return Ok(ShadowComposite::Skipped);
             }
         }
         let Some(device) = (unsafe { Device9Ref::from_raw_void(device_ptr) }) else {
             return Err(direct3d_failure());
         };
         let Some(resources) = self.resources.as_mut() else {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         };
         if resources.device_identity != device_ptr as usize {
             self.release();
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         let now_millis = self
             .clock_origin
             .elapsed()
             .as_millis()
             .min(u64::MAX as u128) as u64;
-        let composed =
-            unsafe { resources.consume(device, context, publication, now_millis, settings)? };
-        if composed {
+        let composed = unsafe {
+            resources.consume(
+                device,
+                context,
+                publication,
+                now_millis,
+                settings,
+                full_color_target,
+            )?
+        };
+        if composed != ShadowComposite::Skipped {
             let branch = scene_branch_index(publication.scene);
             if !self.composition_logged[branch] {
                 log::debug!(
@@ -1688,6 +1708,7 @@ impl ShadowResources {
                     device.create_vertex_shader(&bytecode.directional_vertex[2])?,
                 ],
                 directional_pixel: device.create_pixel_shader(&bytecode.directional_pixel)?,
+                actor_depth_pixel: device.create_pixel_shader(&bytecode.actor_depth_pixel)?,
                 cube_vertex: [
                     device.create_vertex_shader(&bytecode.cube_vertex[0])?,
                     device.create_vertex_shader(&bytecode.cube_vertex[1])?,

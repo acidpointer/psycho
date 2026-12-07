@@ -32,7 +32,8 @@ impl ShadowResources {
                 continue;
             }
             self.debug_log.dirty_lights = self.debug_log.dirty_lights.saturating_add(1);
-            if plan.cube_moves(index) {
+            let moving = plan.cube_moves(index);
+            if moving {
                 self.debug_log.moving_lights = self.debug_log.moving_lights.saturating_add(1);
             }
             let source = plan.source_index(index).ok_or_else(direct3d_failure)?;
@@ -60,7 +61,8 @@ impl ShadowResources {
                     )?
                 }
             }
-            if plan.cube_needs_animated_casters(index) {
+            let collects_actors = plan.cube_needs_animated_casters(index);
+            if collects_actors {
                 let dynamic_roots = if casters.actor_bounds_complete {
                     casters.actor_roots
                 } else {
@@ -82,6 +84,18 @@ impl ShadowResources {
                     )?
                 };
             }
+            let (moving_static_faces, moving_actor_faces) = if moving {
+                (
+                    render::point_caster_faces(&self.static_caster_records),
+                    if collects_actors {
+                        render::point_caster_faces(&self.dynamic_caster_records)
+                    } else {
+                        0
+                    },
+                )
+            } else {
+                (0, 0)
+            };
             for face in 0..6 {
                 if !plan.face_needs_draw(index, face) {
                     continue;
@@ -134,38 +148,44 @@ impl ShadowResources {
                 for operation in plan.face_operations(index, face).into_iter().flatten() {
                     match operation {
                         PointFaceOperation::RebuildPublished => {
-                            self.debug_log.rebuilt_faces =
-                                self.debug_log.rebuilt_faces.saturating_add(1);
                             self.production_stage =
                                 ShadowProductionStage::PointDirect(index as u8, face as u8);
-                            crate::graphics_diagnostics::add(
-                                crate::graphics_diagnostics::Counter::ShadowFaceStatic,
-                                1,
-                            );
-                            self.point_texture_writes_started = true;
-                            crate::render_state::clear_sampler(device, 1)?;
-                            let point_resources =
-                                self.points.as_ref().ok_or_else(direct3d_failure)?;
-                            point_resources.bind_published_face(device, index, face)?;
-                            device.clear_attachments(
-                                D3DCLEAR_TARGET as u32
-                                    | D3DCLEAR_ZBUFFER as u32
-                                    | D3DCLEAR_STENCIL as u32,
-                                0xFFFF_FFFF,
-                                1.0,
-                                0,
-                            )?;
-                            unsafe {
-                                self.submit_point_static_face(
+                            let face_bit = 1 << face;
+                            let has_static = moving_static_faces & face_bit != 0;
+                            let has_actors = plan.face_draws_actors(index, face)
+                                && moving_actor_faces & face_bit != 0;
+                            let cleared = self
+                                .points
+                                .as_ref()
+                                .ok_or_else(direct3d_failure)?
+                                .prepare_moving_face(
                                     device,
-                                    scene,
-                                    camera,
-                                    point,
-                                    views[face].world_to_shadow,
+                                    index,
                                     face,
-                                )?
-                            };
-                            if plan.face_draws_actors(index, face) {
+                                    has_static || has_actors,
+                                    &mut self.point_texture_writes_started,
+                                )?;
+                            if cleared {
+                                self.debug_log.rebuilt_faces =
+                                    self.debug_log.rebuilt_faces.saturating_add(1);
+                                crate::graphics_diagnostics::add(
+                                    crate::graphics_diagnostics::Counter::ShadowFaceStatic,
+                                    1,
+                                );
+                            }
+                            if has_static {
+                                unsafe {
+                                    self.submit_point_static_face(
+                                        device,
+                                        scene,
+                                        camera,
+                                        point,
+                                        views[face].world_to_shadow,
+                                        face,
+                                    )?
+                                };
+                            }
+                            if has_actors {
                                 unsafe {
                                     self.submit_point_dynamic_face(
                                         device,
@@ -228,20 +248,13 @@ impl ShadowResources {
                             self.point_texture_writes_started = true;
                             let point_resources =
                                 self.points.as_ref().ok_or_else(direct3d_failure)?;
-                            let static_surface = point_resources.static_surface(index, face)?;
-                            let published_surface = point_resources.point_surface(index, face)?;
                             // The sampled cube always starts as the complete
                             // retained world. Replacing this copy with a far
                             // clear produces an animated-only map: static
                             // shadows disappear while every producer and
                             // receiver cost remains.
                             if let Some(rect) = restore_region.rect(point_resolution) {
-                                restore_static_point_region(
-                                    device,
-                                    &static_surface,
-                                    &published_surface,
-                                    rect,
-                                )?;
+                                point_resources.publish_static_region(device, index, face, rect)?;
                             }
                         }
                         PointFaceOperation::MergeAnimated => {

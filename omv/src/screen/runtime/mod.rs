@@ -225,11 +225,6 @@ static FNV_SCENE_REQUIREMENTS: AtomicU32 = AtomicU32::new(0);
 static FNV_FIRST_PERSON_MOTION_BLUR_ADMITTED: AtomicBool = AtomicBool::new(false);
 static FNV_FIRST_PERSON_MOTION_BLUR_PENDING_EPOCH: AtomicU32 = AtomicU32::new(0);
 static FNV_FIRST_PERSON_MOTION_BLUR_PENDING_TARGET: AtomicUsize = AtomicUsize::new(0);
-static PRESENT_APPLY_BUSY: AtomicU32 = AtomicU32::new(0);
-static PRESENT_FINISH_BUSY: AtomicU32 = AtomicU32::new(0);
-static SCENE_PHASE_BUSY: AtomicU32 = AtomicU32::new(0);
-static WORLD_COLOR_BUSY: AtomicU32 = AtomicU32::new(0);
-static RESET_BUSY: AtomicU32 = AtomicU32::new(0);
 const FNV_REQUIRE_WORLD_DEPTH: u32 = 1 << 0;
 const FNV_REQUIRE_FIRST_PERSON_DEPTH: u32 = 1 << 1;
 const FNV_REQUIRE_WORLD_COLOR: u32 = 1 << 2;
@@ -280,22 +275,6 @@ fn clear_first_person_motion_blur_retry() {
     FNV_FIRST_PERSON_MOTION_BLUR_PENDING_EPOCH.store(0, Ordering::Relaxed);
 }
 
-#[derive(Clone, Copy, Default)]
-struct RuntimeLockTelemetry {
-    present_apply: u32,
-    present_finish: u32,
-    scene_phase: u32,
-    world_color: u32,
-    reset: u32,
-}
-
-impl RuntimeLockTelemetry {
-    fn has_rejections(self) -> bool {
-        self.present_apply | self.present_finish | self.scene_phase | self.world_color | self.reset
-            != 0
-    }
-}
-
 fn diagnostics_state_transition(state: u32, active: bool) -> Option<u32> {
     if (state & MENU_DIAGNOSTICS_ACTIVE_BIT != 0) == active {
         return None;
@@ -324,11 +303,7 @@ fn set_menu_diagnostics_active(active: bool) {
         }
     }
     pbr::set_menu_diagnostics_active(active);
-    // The user dashboard no longer consumes local-light counters or fog
-    // calibration. Preserve their production owners and error accounting,
-    // but do not request successful-work telemetry that has no visible reader.
     crate::fnv_local_lights::set_diagnostics_active(false);
-    crate::fnv_world_pipeline::set_diagnostics_active(false);
 }
 
 /// Configure only the runtime work established in the accepted load baseline.
@@ -526,7 +501,6 @@ pub(crate) unsafe fn apply_present_frame(
     loading_screen: bool,
 ) {
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        PRESENT_APPLY_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -555,7 +529,6 @@ pub(crate) unsafe fn apply_fnv_ao_after_world(device_ptr: *mut c_void) {
         return;
     }
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        SCENE_PHASE_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -618,7 +591,6 @@ pub(crate) unsafe fn apply_fnv_motion_blur_after_world(device_ptr: *mut c_void) 
         return;
     };
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        SCENE_PHASE_BUSY.fetch_add(1, Ordering::Relaxed);
         arm_first_person_motion_blur_retry(epoch, target);
         return;
     };
@@ -705,7 +677,6 @@ pub(crate) unsafe fn retry_fnv_motion_blur_before_first_person(
     clear_first_person_motion_blur_retry();
 
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        SCENE_PHASE_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -733,7 +704,6 @@ pub(crate) unsafe fn apply_fnv_scene_pre_image_space(
         return;
     }
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        SCENE_PHASE_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -761,7 +731,6 @@ pub(crate) unsafe fn apply_fnv_scene_post_image_space(
         return;
     }
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        SCENE_PHASE_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -787,7 +756,6 @@ pub(crate) unsafe fn apply_fnv_final_image_space(device_ptr: *mut c_void) {
         return;
     }
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        SCENE_PHASE_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -808,7 +776,6 @@ pub(crate) unsafe fn apply_fnv_final_image_space(device_ptr: *mut c_void) {
 
 pub(crate) unsafe fn capture_fnv_world_color(device_ptr: *mut c_void) {
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        WORLD_COLOR_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
     runtime.begin_render_epoch(crate::lifecycle::render_epoch());
@@ -848,7 +815,6 @@ pub(crate) unsafe fn try_release_device_resources(device_ptr: *mut c_void) -> bo
     // runtime owner prevents immediate resource teardown.
     clear_first_person_motion_blur_retry();
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        RESET_BUSY.fetch_add(1, Ordering::Relaxed);
         return false;
     };
     if !crate::fnv_world_pipeline::try_release_device_resources_after(device_ptr, || {
@@ -856,7 +822,6 @@ pub(crate) unsafe fn try_release_device_resources(device_ptr: *mut c_void) -> bo
             backend::try_reset_depth_resources()
         })
     }) {
-        RESET_BUSY.fetch_add(1, Ordering::Relaxed);
         return false;
     }
     runtime.release_if_device(device_ptr);
@@ -892,22 +857,11 @@ pub(crate) unsafe fn finish_present_frame(
         return;
     }
     let Some(mut runtime) = RUNTIME.try_lock() else {
-        PRESENT_FINISH_BUSY.fetch_add(1, Ordering::Relaxed);
         return;
     };
 
     runtime.begin_render_epoch(render_epoch);
     runtime.finish_present_frame(render_epoch, present_started_at.production_instant);
-}
-
-fn runtime_lock_telemetry() -> RuntimeLockTelemetry {
-    RuntimeLockTelemetry {
-        present_apply: PRESENT_APPLY_BUSY.load(Ordering::Relaxed),
-        present_finish: PRESENT_FINISH_BUSY.load(Ordering::Relaxed),
-        scene_phase: SCENE_PHASE_BUSY.load(Ordering::Relaxed),
-        world_color: WORLD_COLOR_BUSY.load(Ordering::Relaxed),
-        reset: RESET_BUSY.load(Ordering::Relaxed),
-    }
 }
 
 pub(crate) fn handle_window_message(

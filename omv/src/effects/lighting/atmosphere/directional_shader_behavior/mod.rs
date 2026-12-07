@@ -1232,6 +1232,90 @@ fn calibration_modes_preserve_final_composition_and_source_alpha() {
 }
 
 #[test]
+fn screen_space_atmosphere_integrates_both_layers_in_one_draw() {
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let bytecode = AtmosphereBytecode::compile().unwrap();
+    let mut effect = AtmosphereEffect::create_from_bytecode(&device, &bytecode).unwrap();
+    let mrt_count = effect.render_target_count;
+    assert!(mrt_count >= 2);
+    let source = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    device
+        .set_render_target(0, &source.surface_level(0).unwrap())
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0x80406080, 1.0, 0)
+        .unwrap();
+    let output = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let surface = output.surface_level(0).unwrap();
+    let desc = surface.desc().unwrap();
+
+    for quality in [
+        AtmosphereQuality::Performance,
+        AtmosphereQuality::High,
+        AtmosphereQuality::Ultra,
+    ] {
+        for (fog, lighting) in [(true, false), (false, true), (true, true)] {
+            for mixed in [false, true] {
+                let depth = raw_depth(&device, mixed);
+                let mut frame = frame(&depth, [1.0, 0.0, 0.0]);
+                frame.sky.as_mut().unwrap().sun_light = [1.0, 0.9, 0.8];
+                let mut config = settings(lighting);
+                config.directional_occlusion = DirectionalOcclusionSource::ScreenSpace;
+                config.quality = quality;
+                config.fog_enabled = fog;
+                config.height_density = 0.000_003;
+                config.noise_amount = 0.18;
+                let mut render = |target_count| {
+                    effect.render_target_count = target_count;
+                    let before = effect.integration_draws;
+                    let shafts_before = effect.shaft_draws;
+                    device.begin_scene().unwrap();
+                    let outcome = effect
+                        .draw(
+                            &device,
+                            &surface,
+                            &desc,
+                            frame,
+                            Some(&source),
+                            config,
+                            false,
+                            false,
+                            None,
+                        )
+                        .unwrap();
+                    device.end_scene().unwrap();
+                    assert!(outcome.drew());
+                    (
+                        effect.integration_draws - before,
+                        effect.shaft_draws - shafts_before,
+                        sun_work_readback(&device, &output),
+                    )
+                };
+                let (sequential_draws, shafts, reference) = render(1);
+                let (paired_draws, paired_shafts, paired) = render(mrt_count);
+                assert_eq!(shafts, if lighting { 2 } else { 0 });
+                assert_eq!(paired_shafts, shafts);
+                assert_eq!(sequential_draws, 2);
+                assert_eq!(paired_draws, 1);
+                for (reference, paired) in reference.into_iter().zip(paired) {
+                    for (before, after) in reference.into_iter().zip(paired) {
+                        assert!(
+                            sun_work_adjacent_fp16(before, after),
+                            "{quality:?}, fog={fog}, lighting={lighting}, mixed={mixed}: {before} -> {after}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn default_directional_scattering_is_bounded_and_visible_away_from_sun() {
     let owner = raster_device();
     let device = owner.as_ref();

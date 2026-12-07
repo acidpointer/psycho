@@ -1,0 +1,40 @@
+begin Function { }
+    ; 200 is the xNVSE actor filter. Depth one includes attached neighbors.
+    let array_var actors := GetRefs 200 1
+    let int count := Ar_Size actors
+    let array_var sample := Ar_List count
+    let int index := 0
+    ref actorRef
+    ref permanentBase
+    ref actorCell
+    ref actorWorld
+    ref combatTarget
+    array_var row
+    int candidate
+    int partyTarget
+    while index < count && index < 96
+        let actorRef := actors[index]
+        if eval actorRef && actorRef != player && !(actorRef.GetDisabled)
+            let permanentBase := actorRef.GetBaseForm
+            let actorCell := actorRef.GetParentCell
+            let actorWorld := actorRef.GetParentWorldspace
+            let combatTarget := actorRef.GetCombatTarget
+            let partyTarget := 0
+            if eval combatTarget && (actorRef.IsInCombat)
+                if eval combatTarget == player || (combatTarget.GetPlayerTeammate)
+                    let partyTarget := 1
+                endif
+            endif
+            let candidate := 0
+            if eval actorCell && actorWorld && permanentBase && !(actorRef.IsPersistent) && !(actorRef.IsEssential) && !(actorRef.GetPlayerTeammate) && !(actorRef.IsInInterior)
+                if eval !(actorRef.GetParentCellOwner) && !(IsQuestItem permanentBase) && !(GetScript permanentBase) && (actorRef.GetAV Aggression) >= 2
+                    let candidate := 1
+                endif
+            endif
+            let row := Ar_List actorRef, permanentBase, actorCell, actorWorld, (actorRef.GetPos X), (actorRef.GetPos Y), (actorRef.GetPos Z), (actorRef.GetDead), (actorRef.GetLevel), partyTarget, candidate
+            Ar_Append sample row
+        endif
+        let index += 1
+    loop
+    SetFunctionValue sample
+end

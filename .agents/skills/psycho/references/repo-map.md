@@ -13,9 +13,7 @@
 | `libpsycho` | Shared WinAPI, hooking, patching, logging, config, FFI, hardware, D3D9 test/device helpers. |
 | `libnvse` | xNVSE bindings, plugin context, events, commands, serialization. |
 | `libmimalloc` | CRT-only mimalloc build. |
-| `libf4se` | Deprecated. Do not extend without an explicit request. |
 | `psycho-imgui` | Reusable Dear ImGui Win32/DX9 bridge. |
-| `libpsycho-foundation` | Not a workspace member. Ignore unless the user explicitly asks. |
 
 ## Startup order
 

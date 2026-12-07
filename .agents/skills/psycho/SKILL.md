@@ -31,8 +31,9 @@ Repository paths below are relative to the repository root.
    owning documents.
 4. Read only the owning `docs/` file, the target module's `//!` header, and the
    exact functions. Use `rg` to find them; do not dump large files.
-5. State the behavioral acceptance test or observable before editing. For an
-   executable defect, run the unchanged path and record the failure first.
+5. State the behavioral acceptance test or observable before editing. For a
+   defect, run the unchanged offline path or obtain the user's runtime evidence
+   as required by the root behavioral gate.
 6. For architecture-affecting code changes or a requested audit, use
    [`references/deslop-please.md`](references/deslop-please.md) to scan the
    relevant scope before editing and recheck it after changes. Make the smallest
@@ -102,6 +103,11 @@ See [`references/reverse-engineering.md`](references/reverse-engineering.md).
 ## Non-negotiables
 
 - Unknown means stop and inspect or ask. Never fill a gap with inference.
+- Runtime testing is user-only. Never launch or drive Fallout New Vegas,
+  Mod Organizer, or equivalent tools, or attach to a live game to test it.
+  Offline repository test harnesses are allowed. Give the user the steps and
+  expected results for runtime checks. The user must confirm behavior changes,
+  subject to the root exception for changes proven to preserve behavior.
 - Behavioral tests execute the shipped path. Models, mocks, source-text checks,
   and compilation are not behavioral evidence.
 - Preserve the frozen pre-`DeferredInit` footprint. Read the startup contract
@@ -134,9 +140,9 @@ See [`references/validation.md`](references/validation.md).
 
 ## Report
 
-Report the outcome, files changed, behavioral evidence, commands run, remaining
-unknown or runtime-only behavior, and whether changes are uncommitted. Do not
-claim runtime, image, performance, or startup acceptance that was not executed.
+Report the outcome, files changed, behavioral evidence, commands run, runtime
+acceptance status, and whether changes are uncommitted. State any outstanding
+checks the user must run and the expected result.
 
 ## References
 

@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn fog_integration_gate(
     frame: AtmosphereFrame,
     settings: AtmosphereSettings,

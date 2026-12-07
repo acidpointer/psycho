@@ -2,6 +2,9 @@ use std::env;
 use std::process;
 
 fn main() {
+    println!("cargo:rerun-if-changed=c_src/mimalloc/include");
+    println!("cargo:rerun-if-changed=c_src/mimalloc/src");
+
     let mut build = cc::Build::new();
 
     build.include("c_src/mimalloc/include");

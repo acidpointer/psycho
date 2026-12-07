@@ -761,8 +761,8 @@ mod shader_compile_tests {
         const TEXLD: u16 = 66;
         const TEXLDD: u16 = 93;
         const TEXLDL: u16 = 95;
-        let bytecode =
-            crate::shaders::compile_hlsl_source(name, source).expect("DOF shader bytecode");
+        let bytecode = crate::shaders::compile_hlsl_source_target(name, source, "ps_3_0")
+            .expect("DOF shader bytecode");
         assert_eq!(bytecode[0], 0xffff_0300);
         let mut instructions = 0;
         let mut textures = 0;
@@ -797,17 +797,31 @@ mod shader_compile_tests {
             crate::shaders::assert_hlsl_compiles(name, source, "ps_3_0");
         }
 
-        for (name, source) in [
-            ("dof_far_gather.hlsl", FAR_GATHER_SHADER),
-            ("dof_near_gather.hlsl", NEAR_GATHER_SHADER),
+        for (name, source, work) in [
+            (
+                "dof_far_gather.hlsl",
+                FAR_GATHER_SHADER,
+                [(280, 227, 26), (500, 420, 50), (715, 612, 74)],
+            ),
+            (
+                "dof_near_gather.hlsl",
+                NEAR_GATHER_SHADER,
+                [(250, 196, 27), (420, 341, 51), (600, 496, 75)],
+            ),
         ] {
-            for tap_count in [12, 24, 36] {
-                for soft in [false, true] {
+            for (tap_count, (round_budget, soft_budget, texture_budget)) in
+                [12, 24, 36].into_iter().zip(work)
+            {
+                for (soft, budget) in [(false, round_budget), (true, soft_budget)] {
                     let variant = gather_shader_source(source, tap_count, soft);
-                    crate::shaders::assert_hlsl_compiles(
-                        &format!("{name}:{tap_count}:{}", if soft { "soft" } else { "round" }),
-                        &variant,
-                        "ps_3_0",
+                    let (instructions, textures) = shader_metrics(name, &variant);
+                    assert!(
+                        instructions <= budget,
+                        "{name} ({tap_count}, soft={soft}): {instructions} instructions, limit {budget}"
+                    );
+                    assert_eq!(
+                        textures, texture_budget,
+                        "{name} ({tap_count}, soft={soft}) texture work"
                     );
                 }
             }
@@ -862,28 +876,172 @@ mod shader_compile_tests {
     }
 
     #[test]
+    fn gathers_preserve_near_far_and_border_pixels_at_each_quality() {
+        use super::*;
+        use crate::backend::{CameraFrame, DepthFrame, DepthProjectionFrame};
+        use libpsycho::os::windows::{
+            directx9::{D3DDEVTYPE_HAL, create_direct3d9},
+            winapi::get_desktop_window,
+        };
+
+        let width = 159;
+        let height = 107;
+        let owner = create_direct3d9()
+            .unwrap()
+            .create_windowed_device(get_desktop_window().unwrap(), width, height, D3DDEVTYPE_HAL)
+            .unwrap();
+        let device = owner.as_ref();
+        let source = device
+            .create_dynamic_rgba32f_texture(width, height)
+            .unwrap();
+        let depth = device
+            .create_dynamic_rgba32f_texture(width, height)
+            .unwrap();
+        let mut color_pixels = Vec::new();
+        let mut depth_pixels = Vec::new();
+        let camera = CameraFrame {
+            near_z: 5.0,
+            far_z: 200_000.0,
+            available: true,
+            ..Default::default()
+        };
+        for y in 0..height {
+            for x in 0..width {
+                color_pixels.push([
+                    (x % 9) as f32 / 8.0,
+                    (y % 7) as f32 / 6.0,
+                    ((x + 3 * y) % 11) as f32 / 10.0,
+                    0.625,
+                ]);
+                let view_depth = match (x / 12 + y / 19) % 5 {
+                    0 => 250.0,
+                    1 => 420.0,
+                    2 => 800.0,
+                    3 => 1500.0,
+                    _ => 20_000.0,
+                };
+                let raw = (camera.near_z * camera.far_z / view_depth - camera.near_z)
+                    / (camera.far_z - camera.near_z);
+                depth_pixels.push([raw; 4]);
+            }
+        }
+        source.write_discard(&color_pixels).unwrap();
+        depth.write_discard(&depth_pixels).unwrap();
+        let inputs = FrameInputs {
+            camera,
+            depth: DepthFrame {
+                texture: DepthTexture::new(depth.texture().as_raw_base_texture()),
+                world_projection: DepthProjectionFrame {
+                    camera,
+                    reversed_depth: Some(true),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let output = EffectTarget::create(&device, width, height, D3DFMT_A16B16G16R16F).unwrap();
+        let desc = output.surface.desc().unwrap();
+        let staging = device
+            .create_system_memory_surface(width, height, desc.Format)
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut effect = loop {
+            if let Some(effect) = DepthOfFieldEffect::create(&device).unwrap() {
+                break effect;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "DOF compilation timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+
+        let mut config = DepthOfFieldConfig {
+            focus_mode: DofFocusMode::Manual,
+            respect_vanilla_dof: false,
+            manual_focus_distance: 800.0,
+            near_radius_pixels: 180.0,
+            far_radius_pixels: 220.0,
+            ..Default::default()
+        };
+        // Red-channel probes captured from the previous shipped gather shaders.
+        // The four probes cover near blur, focus, far blur, and an odd-size border.
+        for (quality, style, expected) in [
+            (
+                DofQuality::Balanced,
+                DofBlurStyle::Round,
+                [0.2020, 0.8628, 0.2539, 0.6201],
+            ),
+            (
+                DofQuality::Balanced,
+                DofBlurStyle::Soft,
+                [0.2395, 0.8589, 0.2727, 0.6216],
+            ),
+            (
+                DofQuality::High,
+                DofBlurStyle::Round,
+                [0.2207, 0.8623, 0.2634, 0.6182],
+            ),
+            (
+                DofQuality::High,
+                DofBlurStyle::Soft,
+                [0.2566, 0.8594, 0.2854, 0.6201],
+            ),
+            (
+                DofQuality::Ultra,
+                DofBlurStyle::Round,
+                [0.2268, 0.8623, 0.2639, 0.6177],
+            ),
+            (
+                DofQuality::Ultra,
+                DofBlurStyle::Soft,
+                [0.2537, 0.8608, 0.2844, 0.6191],
+            ),
+        ] {
+            config.quality = quality;
+            config.blur_style = style;
+            device.begin_scene().unwrap();
+            effect
+                .draw(
+                    &device,
+                    &output.surface,
+                    &desc,
+                    &inputs,
+                    config,
+                    source.texture(),
+                    1,
+                    1.0 / 60.0,
+                    false,
+                )
+                .unwrap();
+            device.end_scene().unwrap();
+            device
+                .copy_render_target_data(&output.surface, &staging)
+                .unwrap();
+            let pixels = staging.read_rgba16f().unwrap();
+            assert!(
+                pixels
+                    .iter()
+                    .all(|p| p[3] == 0.625 && p.iter().all(|v| v.is_finite()))
+            );
+            for ((x, y), reference) in [(1, 3), (25, 17), (38, 8), (158, 105)]
+                .into_iter()
+                .zip(expected)
+            {
+                let actual = pixels[y * width as usize + x][0];
+                assert!(
+                    (actual - reference).abs() <= 0.002,
+                    "{quality:?} {style:?} {x},{y}: {actual} vs {reference}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn optimized_dof_variants_stay_within_production_work_budgets() {
         for (name, source, texture_budget) in [
-            (
-                "dof_far_gather:ultra:round",
-                gather_shader_source(FAR_GATHER_SHADER, 36, false),
-                80,
-            ),
-            (
-                "dof_far_gather:ultra:soft",
-                gather_shader_source(FAR_GATHER_SHADER, 36, true),
-                80,
-            ),
-            (
-                "dof_near_gather:ultra:round",
-                gather_shader_source(NEAR_GATHER_SHADER, 36, false),
-                80,
-            ),
-            (
-                "dof_near_gather:ultra:soft",
-                gather_shader_source(NEAR_GATHER_SHADER, 36, true),
-                80,
-            ),
             (
                 "dof_soft_filter:ultra:far",
                 soft_filter_shader_source(13, false),

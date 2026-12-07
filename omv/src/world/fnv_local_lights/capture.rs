@@ -51,13 +51,13 @@ pub(super) unsafe fn capture_shadow(
         native_light_identity: native_light as usize,
         shadow: LocalShadow {
             values: LocalShadowValues {
-                shadow_matrix,
+                _shadow_matrix: shadow_matrix,
                 shadow_view_matrix,
                 shadow_projection_matrix,
                 format: resolved.format,
             },
-            texture: LocalShadowTexture::from_native(&texture),
-            device_identity,
+            _texture: LocalShadowTexture::from_native(&texture),
+            _device_identity: device_identity,
         },
     })
 }
@@ -546,8 +546,8 @@ pub(super) fn build_scene_epoch(
                     point.receiver_bias,
                     point.shadow_weight,
                 ),
-                texture: LocalShadowTexture::from_base(point.texture),
-                device_identity: frame.device_identity,
+                _texture: LocalShadowTexture::from_base(point.texture),
+                _device_identity: frame.device_identity,
             })
         });
         let matching_native_shadow = shadows.iter().position(|shadow| {
@@ -634,8 +634,8 @@ fn build_shadow_point_epoch(
                     point.receiver_bias,
                     point.shadow_weight,
                 ),
-                texture: LocalShadowTexture::from_base(point.texture),
-                device_identity: frame.device_identity,
+                _texture: LocalShadowTexture::from_base(point.texture),
+                _device_identity: frame.device_identity,
             }),
         })
     });

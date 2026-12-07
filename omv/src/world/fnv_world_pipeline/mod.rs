@@ -73,12 +73,9 @@ static PENDING_EPOCH: AtomicU32 = AtomicU32::new(0);
 static PENDING_TARGET: AtomicUsize = AtomicUsize::new(0);
 static APPLIED_EPOCH: AtomicU32 = AtomicU32::new(0);
 static APPLIED_TARGET: AtomicUsize = AtomicUsize::new(0);
-static LAST_DISTANCE_BOUND: AtomicU32 = AtomicU32::new(0);
 static LAST_TRANSMITTANCE: AtomicU32 = AtomicU32::new(0);
 static LAST_ESTIMATE_EPOCH: AtomicU32 = AtomicU32::new(0);
-static LAST_DIAGNOSTIC_ESTIMATE_EPOCH: AtomicU32 = AtomicU32::new(0);
 static LOCAL_LIGHT_GAP_WARNED: AtomicBool = AtomicBool::new(false);
-static DIAGNOSTICS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PRESENTS: AtomicU32 = AtomicU32::new(0);
 static CONFIG_PUBLISH_BUSY: AtomicU32 = AtomicU32::new(0);
 static CONFIG_READ_BUSY: AtomicU32 = AtomicU32::new(0);
@@ -243,7 +240,6 @@ pub(crate) fn publish_config(config: GraphicsMenuConfig) -> bool {
     crate::fnv_local_lights::configure_atmosphere(world_config.local_lights_enabled());
     LOCAL_LIGHTS_CLEAR_PENDING.store(true, Ordering::Release);
     LAST_ESTIMATE_EPOCH.store(0, Ordering::Release);
-    LAST_DIAGNOSTIC_ESTIMATE_EPOCH.store(0, Ordering::Release);
     CONFIG_GENERATION.store(generation, Ordering::Release);
     CONFIG_PUBLISH_PENDING.store(false, Ordering::Release);
     true
@@ -277,21 +273,6 @@ pub(crate) fn needs_atmosphere() -> bool {
 /// enabled world effects as render-stage work.
 pub(crate) fn needs_scene_hooks() -> bool {
     WORLD_REQUIREMENTS.load(Ordering::Acquire) != 0
-}
-
-pub(crate) fn fog_estimate() -> Option<(f32, f32)> {
-    (LAST_DIAGNOSTIC_ESTIMATE_EPOCH.load(Ordering::Acquire) != 0).then(|| {
-        (
-            f32::from_bits(LAST_DISTANCE_BOUND.load(Ordering::Acquire)),
-            f32::from_bits(LAST_TRANSMITTANCE.load(Ordering::Acquire)),
-        )
-    })
-}
-
-pub(crate) fn set_diagnostics_active(active: bool) {
-    if DIAGNOSTICS_ACTIVE.swap(active, Ordering::AcqRel) != active {
-        LAST_DIAGNOSTIC_ESTIMATE_EPOCH.store(0, Ordering::Release);
-    }
 }
 
 /// Return estimated haze opacity (1 - transmittance) only for the current epoch.
@@ -382,20 +363,66 @@ pub(crate) unsafe fn apply_primary(device_ptr: *mut c_void) {
     }
 }
 
-pub(crate) unsafe fn apply_before_alpha(device_ptr: *mut c_void) {
+/// Lend an already allocated exact-format atmosphere texture to a complete
+/// single-sample shadow composite. The lease is local to this render callback.
+pub(crate) fn borrow_shadow_color(
+    device_ptr: *mut c_void,
+    desc: &D3DSURFACE_DESC,
+) -> Option<WorldColorCopy> {
     if !needs_atmosphere() {
-        return;
+        return None;
+    }
+    let runtime = WORLD_PIPELINE.try_lock()?;
+    let epoch = crate::lifecycle::render_epoch();
+    if runtime.device_ptr != device_ptr as usize
+        || (runtime.epoch.epoch == epoch && runtime.epoch.atmosphere_complete)
+    {
+        return None;
+    }
+    runtime
+        .world_color
+        .as_ref()
+        .filter(|color| color.matches(desc))
+        .cloned()
+}
+
+pub(crate) unsafe fn apply_before_alpha(
+    device_ptr: *mut c_void,
+    target: usize,
+    shadowed: Option<&WorldColorCopy>,
+) {
+    let composed = unsafe { compose_pre_alpha_atmosphere(device_ptr, target, shadowed) };
+    if let Some(shadowed) = shadowed
+        && !composed
+        && let Some(device) = unsafe { Device9Ref::from_raw_void(device_ptr) }
+        && let Err(error) = shadowed.commit_if_bound(&device, target)
+        && let Some(mut runtime) = WORLD_PIPELINE.try_lock()
+    {
+        runtime.log_error("shadow_color_commit", &error);
+    }
+}
+
+unsafe fn compose_pre_alpha_atmosphere(
+    device_ptr: *mut c_void,
+    target: usize,
+    shadowed: Option<&WorldColorCopy>,
+) -> bool {
+    if !needs_atmosphere() {
+        return false;
     }
 
     let epoch = crate::lifecycle::render_epoch();
     PRE_ALPHA_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-    let target = current_device_target(device_ptr).unwrap_or(0);
     let Some(mut runtime) = WORLD_PIPELINE.try_lock() else {
         PRE_ALPHA_LOCK_BUSY.fetch_add(1, Ordering::Relaxed);
-        return;
+        return false;
     };
-    if let Err(err) = unsafe { runtime.apply_atmosphere_before_alpha(device_ptr, epoch, target) } {
-        runtime.log_error("before_alpha", &err);
+    match unsafe { runtime.apply_atmosphere_before_alpha(device_ptr, epoch, target, shadowed) } {
+        Ok(composed) => composed,
+        Err(error) => {
+            runtime.log_error("before_alpha", &error);
+            false
+        }
     }
 }
 
@@ -789,27 +816,28 @@ impl FnvWorldPipelineRuntime {
         device_ptr: *mut c_void,
         epoch: u32,
         target: usize,
-    ) -> Direct3DResult<()> {
+        shadowed: Option<&WorldColorCopy>,
+    ) -> Direct3DResult<bool> {
         self.refresh_config();
         self.begin_epoch(epoch);
         let settings = self.config.atmosphere_settings();
         if !settings.requires_world_color() || self.epoch.atmosphere_complete {
-            return Ok(());
+            return Ok(false);
         }
         if target == 0 || current_device_target(device_ptr) != Some(target) {
-            return Ok(());
+            return Ok(false);
         }
         let Some(device) = (unsafe { Device9Ref::from_raw_void(device_ptr) }) else {
-            return Ok(());
+            return Ok(false);
         };
         self.ensure_device(device_ptr);
         let world_target = device.render_target(0)?;
         if world_target.as_raw() as usize != target {
-            return Ok(());
+            return Ok(false);
         }
         let desc = world_target.desc()?;
         if desc.Width == 0 || desc.Height == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let admission_frame = backend::atmosphere_frame_before_depth(
             self.config.depth_provider,
@@ -831,13 +859,13 @@ impl FnvWorldPipelineRuntime {
                 &mut self.epoch,
                 AtmosphereDrawOutcome::NoVisibleContribution,
             );
-            return Ok(());
+            return Ok(false);
         }
         // Shader preparation is process-owned and may still be queued behind
         // another effect family. Create device objects before resolving depth;
         // an unavailable consumer must not generate hidden provider traffic.
         if !self.ensure_atmosphere(&device)? {
-            return Ok(());
+            return Ok(false);
         }
         let projection_override = self
             .temporal_projection_override
@@ -859,16 +887,24 @@ impl FnvWorldPipelineRuntime {
         } {
             DepthResolveOutcome::Busy => {
                 DEPTH_LOCK_BUSY.fetch_add(1, Ordering::Relaxed);
-                return Ok(());
+                return Ok(false);
             }
-            DepthResolveOutcome::Rejected => return Ok(()),
+            DepthResolveOutcome::Rejected => return Ok(false),
             DepthResolveOutcome::Resolved { depth, underwater } => (depth, underwater),
         };
 
-        let outcome =
-            self.draw_atmosphere(&device, &world_target, &desc, depth, settings, true, epoch)?;
+        let outcome = self.draw_atmosphere(
+            &device,
+            &world_target,
+            &desc,
+            depth,
+            settings,
+            true,
+            epoch,
+            shadowed,
+        )?;
         record_pre_alpha_outcome(&mut self.epoch, outcome);
-        Ok(())
+        Ok(outcome.drew())
     }
 
     unsafe fn temporal_aa_jitter(
@@ -1072,6 +1108,10 @@ impl FnvWorldPipelineRuntime {
                     .map_or(depth.0.world_projection.camera, |projection| {
                         projection.output
                     });
+                let _gpu = crate::graphics_diagnostics::gpu_span(
+                    &device,
+                    crate::graphics_diagnostics::GpuPass::TemporalAa,
+                );
                 taa_resolved = effect.draw(
                     &device,
                     &world_target,
@@ -1104,6 +1144,7 @@ impl FnvWorldPipelineRuntime {
                 settings,
                 taa_alpha_ready,
                 epoch,
+                None,
             )?;
             self.epoch.atmosphere_complete = true;
             self.epoch.atmosphere_drew = outcome.drew();
@@ -1123,6 +1164,7 @@ impl FnvWorldPipelineRuntime {
         settings: AtmosphereSettings,
         taa_alpha_ready: bool,
         epoch: u32,
+        shadowed: Option<&WorldColorCopy>,
     ) -> Direct3DResult<AtmosphereDrawOutcome> {
         // Bytecode readiness must precede the color copy. During first-run
         // background preparation there is no shader that can consume the
@@ -1130,7 +1172,11 @@ impl FnvWorldPipelineRuntime {
         if !self.ensure_atmosphere(device)? {
             return Ok(AtmosphereDrawOutcome::Skipped);
         }
-        self.capture_world_color(device, world_target, desc)?;
+        let _gpu = crate::graphics_diagnostics::gpu_span(
+            device,
+            crate::graphics_diagnostics::GpuPass::Atmosphere,
+        );
+        self.ensure_atmosphere_color(device, world_target, desc, shadowed)?;
         self.ensure_state_block(device)?;
         let frame = backend::atmosphere_frame_from_depth(
             self.config.depth_provider,
@@ -1145,7 +1191,9 @@ impl FnvWorldPipelineRuntime {
             .as_ref()
             .ok_or_else(|| runtime_error("missing atmosphere state block"))?;
         crate::render_state::capture_state_block(state_block)?;
-        let world_color = self.world_color.as_ref().map(WorldColorCopy::texture);
+        let world_color = shadowed
+            .or(self.world_color.as_ref())
+            .map(WorldColorCopy::texture);
         let mut result =
             self.atmosphere
                 .as_mut()
@@ -1177,10 +1225,6 @@ impl FnvWorldPipelineRuntime {
                 Ordering::Release,
             );
             LAST_ESTIMATE_EPOCH.store(epoch, Ordering::Release);
-            if DIAGNOSTICS_ACTIVE.load(Ordering::Relaxed) {
-                LAST_DISTANCE_BOUND.store(frame.distance_bound.to_bits(), Ordering::Release);
-                LAST_DIAGNOSTIC_ESTIMATE_EPOCH.store(epoch, Ordering::Release);
-            }
         }
         Ok(outcome)
     }
@@ -1381,12 +1425,16 @@ impl FnvWorldPipelineRuntime {
         Ok(())
     }
 
-    fn capture_world_color(
+    fn ensure_atmosphere_color(
         &mut self,
         device: &Device9Ref<'_>,
         world_target: &Surface9,
         desc: &D3DSURFACE_DESC,
+        shadowed: Option<&WorldColorCopy>,
     ) -> Direct3DResult<()> {
+        if shadowed.is_some() {
+            return Ok(());
+        }
         let needs_copy = self
             .world_color
             .as_ref()
@@ -1434,7 +1482,9 @@ impl FnvWorldPipelineRuntime {
     }
 }
 
-struct WorldColorCopy {
+/// Exact-format scene texture reused by atmosphere and complete shadow draws.
+#[derive(Clone)]
+pub(crate) struct WorldColorCopy {
     width: u32,
     height: u32,
     format: D3DFORMAT,
@@ -1443,6 +1493,23 @@ struct WorldColorCopy {
 }
 
 impl WorldColorCopy {
+    /// Surface written by the shadow compositor before atmosphere samples it.
+    pub(crate) fn surface(&self) -> &Surface9 {
+        &self.surface
+    }
+
+    fn commit_if_bound(&self, device: &Device9Ref<'_>, target: usize) -> Direct3DResult<()> {
+        let native = device.render_target(0)?;
+        if native.as_raw() as usize == target {
+            let _gpu = crate::graphics_diagnostics::gpu_span(
+                device,
+                crate::graphics_diagnostics::GpuPass::ShadowComposite,
+            );
+            crate::render_state::copy_exact_color_surface(device, &self.surface, &native)?;
+        }
+        Ok(())
+    }
+
     fn capture(&self, device: &Device9Ref<'_>, source: &Surface9) -> Direct3DResult<()> {
         crate::render_state::copy_exact_color_surface(device, source, &self.surface)
     }

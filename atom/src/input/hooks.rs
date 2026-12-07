@@ -45,7 +45,8 @@ const BOUND_ACTION_ADDRESS: usize = 0x00A2_4660;
 
 type SamplerFn = unsafe extern "thiscall" fn(*mut c_void);
 type MouseGetterFn = unsafe extern "thiscall" fn(*mut c_void, u32) -> i32;
-type HeadingConsumerFn = unsafe extern "thiscall" fn(*mut c_void, f32);
+/// Native consumer of one transformed look axis.
+pub(crate) type HeadingConsumerFn = unsafe extern "thiscall" fn(*mut c_void, f32);
 type AbsFn = unsafe extern "C" fn(i32) -> i32;
 type IntSettingFn = unsafe extern "thiscall" fn(*mut c_void) -> *const i32;
 type FloatSettingFn = unsafe extern "thiscall" fn(*mut c_void) -> *const f32;
@@ -104,8 +105,23 @@ pub(super) struct HookPredecessors {
     pub(super) bound_action: usize,
 }
 
+/// Route a transformed look sample at the admitted native consumer callsite.
+pub(crate) trait HeadingRoute {
+    /// Apply horizontal camera ownership policy.
+    ///
+    /// # Safety
+    /// The receiver and predecessor must come from the admitted native X call.
+    unsafe fn horizontal(player: *mut c_void, heading: f32, predecessor: HeadingConsumerFn);
+
+    /// Apply vertical camera ownership policy.
+    ///
+    /// # Safety
+    /// The receiver and predecessor must come from the admitted native Y call.
+    unsafe fn vertical(player: *mut c_void, heading: f32, predecessor: HeadingConsumerFn);
+}
+
 /// Install the post-sample and player-camera hooks at DeferredInit.
-pub(super) fn install() -> Result<HookPredecessors, HookInstallError> {
+pub(super) fn install<R: HeadingRoute>() -> Result<HookPredecessors, HookInstallError> {
     unsafe {
         buffered::prepare(native::input_owner())?;
         SAMPLE_HOOK.init(
@@ -126,12 +142,12 @@ pub(super) fn install() -> Result<HookPredecessors, HookInstallError> {
         HEADING_X_HOOK.init(
             "Atom player heading X",
             HEADING_X_CALLSITE as *mut c_void,
-            heading_x_detour,
+            heading_x_detour::<R>,
         )?;
         HEADING_Y_HOOK.init(
             "Atom player heading Y",
             HEADING_Y_CALLSITE as *mut c_void,
-            heading_y_detour,
+            heading_y_detour::<R>,
         )?;
         let abs_detours: [AbsFn; 4] = [
             controller_abs_0_detour,
@@ -246,7 +262,10 @@ unsafe extern "thiscall" fn mouse_y_detour(input_owner: *mut c_void, native_axis
     delta
 }
 
-unsafe extern "thiscall" fn heading_x_detour(player: *mut c_void, native_heading: f32) {
+unsafe extern "thiscall" fn heading_x_detour<R: HeadingRoute>(
+    player: *mut c_void,
+    native_heading: f32,
+) {
     let predecessor = HEADING_X_HOOK
         .original()
         .unwrap_or_else(|_| native_heading_x_consumer());
@@ -258,18 +277,13 @@ unsafe extern "thiscall" fn heading_x_detour(player: *mut c_void, native_heading
             native_heading,
         )
     };
-    // Explore free orbit diverts yaw only after the camera epoch machine
-    // admits stable third person. AIM/Combat retains native Actor yaw, then
-    // copies its absolute result into the logical view and compensates the
-    // camera-only offset before any later engine consumer can observe drift.
-    if !crate::camera::consume_horizontal_heading(player, heading) {
-        crate::camera::prepare_native_horizontal_heading(player);
-        unsafe { predecessor(player, heading) };
-        crate::camera::observe_native_horizontal_heading(player);
-    }
+    unsafe { R::horizontal(player, heading, predecessor) };
 }
 
-unsafe extern "thiscall" fn heading_y_detour(player: *mut c_void, native_heading: f32) {
+unsafe extern "thiscall" fn heading_y_detour<R: HeadingRoute>(
+    player: *mut c_void,
+    native_heading: f32,
+) {
     let predecessor = HEADING_Y_HOOK
         .original()
         .unwrap_or_else(|_| native_heading_y_consumer());
@@ -281,15 +295,7 @@ unsafe extern "thiscall" fn heading_y_detour(player: *mut c_void, native_heading
             native_heading,
         )
     };
-    // Explore free orbit owns pitch without writing Actor rotX. Combat keeps
-    // native Actor pitch so aim presentation and gameplay direction remain
-    // coupled, then copies the native-clamped result into logical view state.
-    // First-person, native-owned, and contended paths remain unchanged.
-    if !crate::camera::consume_vertical_heading(player, heading) {
-        crate::camera::prepare_native_vertical_heading(player);
-        unsafe { predecessor(player, heading) };
-        crate::camera::observe_native_vertical_heading(player);
-    }
+    unsafe { R::vertical(player, heading, predecessor) };
 }
 
 // Safety: player is the live this pointer from either admitted heading call.

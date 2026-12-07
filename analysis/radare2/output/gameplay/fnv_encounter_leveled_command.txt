@@ -1,0 +1,174 @@
+Fallout: New Vegas 1.4.0.525 PE32, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Read-only radare2 MCP excerpts from the repository's supported executable.
+Vanilla command table entry 0x11D1, linked to the xNVSE form-return declaration.
+No installed game or mod files were accessed.
+
+COMMAND hexdump 0x011951b8 40
+- offset -  B8B9 BABB BCBD BEBF C0C1 C2C3 C4C5 C6C7  89ABCDEF01234567
+0x011951b8  c8ec 0301 8415 0101 d111 0000 8415 0101  ................
+0x011951c8  0000 0300 a4d4 1801 1098 5d00 a01b 5b00  ..........]...[.
+0x011951d8  0000 0000 0000 0000                      ........
+
+COMMAND hexdump 0x0103ecc8 25
+- offset -  C8C9 CACB CCCD CECF D0D1 D2D3 D4D5 D6D7  89ABCDEF01234567
+0x0103ecc8  506c 6163 654c 6576 656c 6564 4163 746f  PlaceLeveledActo
+0x0103ecd8  7241 744d 6500 0000 49                   rAtMe...I
+
+COMMAND hexdump 0x0118d4a4 36
+- offset -  A4A5 A6A7 A8A9 AAAB ACAD AEAF B0B1 B2B3  456789ABCDEF0123
+0x0118d4a4  984b 0401 1500 0000 0000 0000 344b 0401  .K..........4K..
+0x0118d4b4  0100 0000 0100 0000 284b 0401 2f00 0000  ........(K../...
+0x0118d4c4  0100 0000                                ....
+
+COMMAND PlaceLeveledActorAtMe argument extraction and form checks
+0x005d9835      mov eax, dword [arg_20h]
+0x005d9838      fldz
+0x005d983a      fstp qword [eax]
+0x005d983c      mov dword [var_14h], 0
+0x005d9843      mov dword [var_18h], 4
+0x005d984a      mov dword [var_10h], 0
+0x005d9851      lea ecx, [var_10h]
+0x005d9854      push ecx
+0x005d9855      lea edx, [var_18h]
+0x005d9858      push edx
+0x005d9859      lea eax, [var_14h]
+0x005d985c      push eax
+0x005d985d      mov ecx, dword [arg_1ch]
+0x005d9860      push ecx
+0x005d9861      mov edx, dword [arg_18h]
+0x005d9864      push edx
+0x005d9865      mov eax, dword [arg_14h]
+0x005d9868      push eax
+0x005d9869      mov ecx, dword [arg_10h]
+0x005d986c      push ecx
+0x005d986d      mov edx, dword [arg_24h]
+0x005d9870      push edx
+0x005d9871      mov eax, dword [arg_ch]
+0x005d9874      push eax
+0x005d9875      mov ecx, dword [arg_8h]
+0x005d9878      push ecx
+   ; fcn.005accb0
+   ; fcn.005accb0(-1, 0x0, -1, -1, 0x0, 0x0, 0x0, 0x0)
+0x005d9879      call fcn.005accb0
+0x005d987e      add esp, 0x28
+0x005d9881      movzx edx, al
+0x005d9884      test edx, edx
+   ; likely
+0x005d9886      jne 0x5d988f
+0x005d9888      xor al, al
+0x005d988a      jmp 0x5d9a8f
+0x005d988f      cmp dword [var_14h], 0
+   ; unlikely
+0x005d9893      je 0x5d9a8d
+0x005d9899      mov eax, dword [var_14h]
+0x005d989c      mov edx, dword [eax]
+0x005d989e      mov ecx, dword [var_14h]
+0x005d98a1      mov eax, dword [edx + 0xf8]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x005d98a7      call eax
+0x005d98a9      movzx ecx, al
+0x005d98ac      test ecx, ecx
+   ; unlikely
+0x005d98ae      je 0x5d9a8d
+0x005d98b4      cmp dword [arg_10h], 0
+   ; unlikely
+0x005d98b8      je 0x5d9a8d
+0x005d98be      mov edx, dword [var_14h]
+0x005d98c1      mov dword [var_1ch], edx
+0x005d98c4      mov dword [var_20h], 0
+0x005d98cb      mov ecx, dword [var_1ch]
+   ; fcn.00401170
+0x005d98ce      call fcn.00401170
+0x005d98d3      mov dword [var_40h], eax
+; '*'
+0x005d98d6      cmp dword [var_40h], 0x2a
+   ; unlikely
+0x005d98da      je 0x5d98e7
+; '+'
+0x005d98dc      cmp dword [var_40h], 0x2b
+   ; unlikely
+0x005d98e0      je 0x5d992d
+0x005d98e2      jmp 0x5d9971
+; 456
+
+COMMAND Optional zone and level modifier on the newly allocated actor
+0x005d9971      cmp dword [var_20h], 0
+   ; unlikely
+0x005d9975      je 0x5d9a8d
+0x005d997b      cmp dword [var_10h], 0
+   ; unlikely
+0x005d997f      je 0x5d998d
+0x005d9981      mov ecx, dword [var_10h]
+0x005d9984      push ecx
+0x005d9985      mov ecx, dword [var_20h]
+   ; fcn.00567dd0
+   ; fcn.00567dd0(0x0)
+0x005d9988      call fcn.00567dd0
+0x005d998d      mov edx, dword [var_18h]
+0x005d9990      push edx
+0x005d9991      mov ecx, dword [var_20h]
+   ; fcn.005d43c0
+0x005d9994      call fcn.005d43c0
+0x005d9999      mov ecx, eax
+   ; fcn.00421540
+   ; fcn.00421540(0x0)
+0x005d999b      call fcn.00421540
+
+COMMAND Placement inputs from the calling reference, attachment call and script result
+0x005d9a1f      mov ecx, dword [arg_10h]
+   ; fcn.00575d70
+0x005d9a22      call fcn.00575d70
+0x005d9a27      mov dword [var_24h], eax
+0x005d9a2a      push 0
+0x005d9a2c      push 0
+0x005d9a2e      mov edx, dword [var_20h]
+0x005d9a31      push edx
+0x005d9a32      mov eax, dword [var_24h]
+0x005d9a35      push eax
+0x005d9a36      mov ecx, dword [var_28h]
+0x005d9a39      push ecx
+0x005d9a3a      mov ecx, dword [arg_10h]
+   ; fcn.00430830
+0x005d9a3d      call fcn.00430830
+0x005d9a42      push eax
+0x005d9a43      mov edx, dword [arg_10h]
+0x005d9a46      mov eax, dword [edx]
+0x005d9a48      mov ecx, dword [arg_10h]
+0x005d9a4b      mov edx, dword [eax + 0x1f4]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x005d9a51      call edx
+0x005d9a53      push eax
+0x005d9a54      mov ecx, dword [var_20h]
+   ; fcn.007af430
+0x005d9a57      call fcn.007af430
+0x005d9a5c      push eax
+; [0x11c3f2c:4]=0
+0x005d9a5d      mov ecx, dword [0x11c3f2c]
+   ; fcn.004698a0
+   ; fcn.004698a0(-1, 0x0, 0x0, -1, 0x0, 0x0, 0x0, 0x0)
+0x005d9a63      call fcn.004698a0
+0x005d9a68      push 0
+0x005d9a6a      mov ecx, dword [var_20h]
+   ; fcn.0046a010
+   ; fcn.0046a010(-1)
+0x005d9a6d      call fcn.0046a010
+0x005d9a72      mov ecx, dword [var_20h]
+   ; fcn.0084e3a0
+0x005d9a75      call fcn.0084e3a0
+0x005d9a7a      mov dword [var_2ch], eax
+0x005d9a7d      mov eax, dword [arg_20h]
+0x005d9a80      push eax
+0x005d9a81      lea ecx, [var_2ch]
+0x005d9a84      push ecx
+   ; fcn.005acc70
+0x005d9a85      call fcn.005acc70
+0x005d9a8a      add esp, 8
+0x005d9a8d      mov al, 1
+; CODE XREF from fcn.005d9810 @ 0x5d988a(x)
+0x005d9a8f      mov ecx, dword [var_ch]
+0x005d9a92      mov dword fs:[0], ecx
+0x005d9a99      pop ecx
+0x005d9a9a      mov esp, ebp
+0x005d9a9c      pop ebp
+0x005d9a9d      ret

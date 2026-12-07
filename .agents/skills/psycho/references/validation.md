@@ -1,5 +1,10 @@
 # Validation
 
+Follow the user-only runtime policy in [`AGENTS.md`](../../../../AGENTS.md).
+The commands below run offline checks. The user runs any deployed game or mod
+stack test and confirms whether a bugfix or feature works. Give them the
+setup, steps, and expected outcome for acceptance.
+
 ## Preflight
 
 ```bash
@@ -30,8 +35,9 @@ cargo test --target i686-pc-windows-gnu -p omv effects::shadows:: -- --nocapture
 cargo test --target i686-pc-windows-gnu -p <crate> -- --list
 ```
 
-For an executable defect, run the unchanged path first and preserve the
-failure. Then change code. Then run the same command again.
+For a defect that can be tested offline, run the unchanged path first and
+preserve the failure. Rerun the same command after the change. For a defect
+that requires the deployed runtime, follow the root evidence and handoff rules.
 
 ## Affected crate suite
 

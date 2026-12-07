@@ -27,7 +27,7 @@ dynamic-shadow producer runs and never changes rendering. It does not require
 | `transactions` | Producer transactions in the interval (one per rendered frame that reached map production). |
 | `dirty_lights` | Selected lights with at least one face scheduled this interval. |
 | `moving_lights` | Subset whose point source moved (exact-coherence full rebuild). |
-| `rebuilt_faces` | `RebuildPublished` faces: clear + current static roots + current actors in one pass. |
+| `rebuilt_faces` | `RebuildPublished` faces that required a new clear or caster submission. |
 | `refresh_faces` | `RefreshStatic` faces: the retained static backing changed. |
 | `publish_faces` | `PublishStatic` face copies from the retained static backing. |
 | `merge_faces` | `MergeAnimated` actor merges over retained static depth. |
@@ -251,6 +251,29 @@ projection and the complete static root signature still match. With no exact
 match, the deferred path leaves the static signature unknown and validates it
 when the light is visible again. This keeps coverage deferral from forcing a
 six-face redraw of an unchanged cube.
+
+The Workbench frame-time chart plots consecutive presents. The GPU chart
+samples every eighth render epoch and displays its own span. Compare shadow
+work with the producer's face counts over the same capture when attributing
+a pacing event. Stationary camera capture removes camera motion as an input;
+point projections, actor poses and static geometry can still change.
+
+### Neutral faces of moving point lights
+
+The producer reduces the actual admitted static and animated caster records to
+face masks once for a moving cube. A face with no records needs all-far radial
+depth. An unknown or previously occupied face receives one color-only R32F
+clear. If the physical face already holds a proven far clear, the producer
+reuses that value across projection changes and avoids the target/depth bind,
+GPU clear, and empty geometry submissions. A 512-square face avoids a
+262,144-texel color clear and a same-size depth/stencil clear on each such
+reuse. Occupied faces use current projections and all admitted casters.
+
+The neutral bit is owned by the physical cube texture slot and is set only
+after a successful color clear. A direct raster bind, sampled static refresh,
+or backing copy invalidates it before writing. New cube slots start unknown.
+The D3D9 regression checks a repeated empty face, an occupied-to-empty
+transition, and both paths that publish scenery data to the same face.
 
 ### Frame-ordering constraint (decisive)
 

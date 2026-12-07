@@ -25,6 +25,7 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
     let first_person = defaults.first_person();
     let third_person = defaults.third_person();
     let fov = defaults.fov();
+    let encounters = defaults.encounters();
     let mouse = input.mouse();
     let controller = input.controller();
     let expected = BTreeMap::from([
@@ -180,6 +181,9 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
             "Diagnostics:bWriteSummary",
             f64::from(input.summary_requested()),
         ),
+        ("Encounters:bEnabled", f64::from(encounters.enabled())),
+        ("Encounters:iPace", f64::from(encounters.pace())),
+        ("Encounters:iThreat", f64::from(encounters.threat())),
         ("FirstPerson:bEnabled", f64::from(first_person.enabled())),
         (
             "FirstPerson:fCameraMotion",
@@ -303,6 +307,7 @@ fn shipped_mcm_uses_feature_categories_without_filler_rows() {
             &["Runtime", "Ballistics"][..],
             &["Diagnostics:"][..],
         ),
+        ("5", "Encounters", &[][..], &["Encounters:"][..]),
     ];
     assert_eq!(submenus.len(), expected.len());
 
@@ -348,7 +353,7 @@ fn shipped_mcm_uses_feature_categories_without_filler_rows() {
     }
 
     assert_eq!(submenus["1"]["active"], 1);
-    for submenu_id in ["2", "3", "4"] {
+    for submenu_id in ["2", "3", "4", "5"] {
         assert!(submenus[submenu_id].get("active").is_none());
     }
 

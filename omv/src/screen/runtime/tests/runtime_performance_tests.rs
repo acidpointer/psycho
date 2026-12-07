@@ -6,7 +6,7 @@ use super::*;
 use libpsycho::os::windows::{directx9::*, winapi::get_desktop_window};
 
 // These executions share production phase-work counters/publication.
-static RUNTIME_EXECUTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static RUNTIME_EXECUTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Execute the shipped SMAA -> Bloom/grade -> CA/deband graph while changing
 /// scene color and toggling SMAA. The native binary supports a zero RT0 color
@@ -675,7 +675,7 @@ fn smaa_letterboxed_phase_matches_a_fresh_reference_every_frame() {
         .create_system_memory_surface(32, 20, desc.Format)
         .unwrap();
 
-    let mut draw_frame = |runtime: &mut ScreenShaderRuntime, frame_color: u32| {
+    let draw_frame = |runtime: &mut ScreenShaderRuntime, frame_color: u32| {
         // Letterboxed production draw on the full target: the native engine
         // clears the whole surface black and renders scene content only
         // inside the image rectangle.
@@ -926,7 +926,7 @@ fn disabling_bloom_keeps_the_final_color_output_current() {
         MaxZ: 1.0,
     };
 
-    let mut draw_frame = |runtime: &mut ScreenShaderRuntime, epoch: u32, step: u32| {
+    let draw_frame = |runtime: &mut ScreenShaderRuntime, epoch: u32, step: u32| {
         runtime.begin_render_epoch(epoch);
         let angle = 0.01 * step as f32;
         let frame = backend::FrameInputs {

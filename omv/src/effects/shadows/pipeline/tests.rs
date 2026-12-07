@@ -134,7 +134,7 @@ fn read_r32f(device: &Device9Ref<'_>, surface: &Surface9) -> Vec<f32> {
 #[test]
 fn shared_actor_conversion_preserves_actual_multisample_generation() {
     use super::super::shaders::{
-        ACTOR_REPROJECT_SOURCE, DIRECTIONAL_PIXEL_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
+        ACTOR_DEPTH_PIXEL_SOURCE, ACTOR_REPROJECT_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
     };
     use libpsycho::os::windows::directx9::{D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_4_SAMPLES};
     let owner = raster_test_device();
@@ -147,7 +147,7 @@ fn shared_actor_conversion_preserves_actual_multisample_generation() {
     .unwrap();
     let pixel_code = crate::shaders::compile_hlsl_source_target(
         "actor-reference.ps",
-        DIRECTIONAL_PIXEL_SOURCE,
+        ACTOR_DEPTH_PIXEL_SOURCE,
         "ps_3_0",
     )
     .unwrap();
@@ -213,9 +213,7 @@ fn shared_actor_conversion_preserves_actual_multisample_generation() {
             device.set_vertex_shader_constant_f(0, &identity).unwrap();
             device.set_vertex_shader_constant_f(4, &projection).unwrap();
             device.set_vertex_shader_constant_f(8, &[[0.0; 4]]).unwrap();
-            device
-                .set_pixel_shader_constant_f(0, &[[0.0, 0.0, 0.0, 2.0]])
-                .unwrap();
+            device.set_pixel_shader_constant_f(0, &[[0.0; 4]]).unwrap();
             let triangle = [
                 PositionVertex {
                     position: [-0.73, -0.71, depth],
@@ -288,7 +286,7 @@ fn shared_actor_conversion_preserves_actual_multisample_generation() {
 #[ignore = "explicit shared actor generation GPU benchmark"]
 fn benchmark_shared_actor_generation_graph() {
     use super::super::shaders::{
-        ACTOR_REPROJECT_SOURCE, DIRECTIONAL_PIXEL_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
+        ACTOR_DEPTH_PIXEL_SOURCE, ACTOR_REPROJECT_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
     };
     use libpsycho::os::windows::directx9::{
         D3DFMT_D24S8, D3DFMT_G16R16F, D3DMULTISAMPLE_4_SAMPLES, GpuTimer9,
@@ -314,7 +312,7 @@ fn benchmark_shared_actor_generation_graph() {
         .create_pixel_shader(
             &crate::shaders::compile_hlsl_source_target(
                 "actor-graph.ps",
-                DIRECTIONAL_PIXEL_SOURCE,
+                ACTOR_DEPTH_PIXEL_SOURCE,
                 "ps_3_0",
             )
             .unwrap(),
@@ -394,9 +392,7 @@ fn benchmark_shared_actor_generation_graph() {
             device.set_vertex_shader_constant_f(0, &identity).unwrap();
             device.set_vertex_shader_constant_f(4, &identity).unwrap();
             device.set_vertex_shader_constant_f(8, &[[0.0; 4]]).unwrap();
-            device
-                .set_pixel_shader_constant_f(0, &[[0.0, 0.0, 0.0, 2.0]])
-                .unwrap();
+            device.set_pixel_shader_constant_f(0, &[[0.0; 4]]).unwrap();
             for _ in 0..submissions {
                 unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &triangle) }.unwrap();
             }
@@ -532,6 +528,95 @@ fn animated_region_restore_preserves_untouched_point_texels() {
             );
         }
     }
+}
+
+#[test]
+fn moving_cube_reuses_neutral_faces_and_clears_old_depth() {
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    let size = 16;
+    let resources = PointResources::create(&device, 1, size).unwrap();
+    let target = resources.point_surface(0, 2).unwrap();
+    let sentinel = device
+        .create_render_target_texture(size, size, D3DFMT_R32F)
+        .unwrap()
+        .surface_level(0)
+        .unwrap();
+    let mut wrote = false;
+
+    resources
+        .prepare_moving_face(&device, 0, 2, false, &mut wrote)
+        .unwrap();
+    assert!(wrote);
+    assert!(read_r32f(&device, target).iter().all(|&depth| depth == 1.0));
+
+    device.set_depth_stencil_surface(None).unwrap();
+    device.set_render_target(0, &sentinel).unwrap();
+    wrote = false;
+    resources
+        .prepare_moving_face(&device, 0, 2, false, &mut wrote)
+        .unwrap();
+    assert!(!wrote, "a second empty moving face issued another clear");
+    assert_eq!(device.render_target(0).unwrap().as_raw(), sentinel.as_raw());
+    assert!(read_r32f(&device, target).iter().all(|&depth| depth == 1.0));
+
+    resources
+        .prepare_moving_face(&device, 0, 2, true, &mut wrote)
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0xFF40_0000, 1.0, 0)
+        .unwrap();
+    assert!(read_r32f(&device, target).iter().all(|&depth| depth < 0.5));
+
+    wrote = false;
+    resources
+        .prepare_moving_face(&device, 0, 2, false, &mut wrote)
+        .unwrap();
+    assert!(wrote, "a formerly occupied face needs a new neutral clear");
+    assert!(read_r32f(&device, target).iter().all(|&depth| depth == 1.0));
+
+    resources
+        .begin_static_refresh(&device, 0, 2, super::PointActorRegion::Full, true)
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0xFF40_0000, 1.0, 0)
+        .unwrap();
+    wrote = false;
+    assert!(
+        resources
+            .prepare_moving_face(&device, 0, 2, false, &mut wrote)
+            .unwrap()
+    );
+    assert!(wrote);
+    assert!(read_r32f(&device, target).iter().all(|&depth| depth == 1.0));
+
+    resources
+        .begin_static_refresh(&device, 0, 2, super::PointActorRegion::Full, false)
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0xFF40_0000, 1.0, 0)
+        .unwrap();
+    resources
+        .publish_static_region(
+            &device,
+            0,
+            2,
+            RECT {
+                left: 0,
+                top: 0,
+                right: size as i32,
+                bottom: size as i32,
+            },
+        )
+        .unwrap();
+    wrote = false;
+    assert!(
+        resources
+            .prepare_moving_face(&device, 0, 2, false, &mut wrote)
+            .unwrap()
+    );
+    assert!(wrote);
+    assert!(read_r32f(&device, target).iter().all(|&depth| depth == 1.0));
 }
 
 #[test]
@@ -1739,4 +1824,126 @@ fn taa_lens_jitter_cannot_move_a_directional_cascade_boundary() {
         cascade_sphere_selection(receiver, selected_jittered).map(|selection| selection.cascade),
         "TAA lens jitter moved the live cascade/blend boundary across a static receiver"
     );
+}
+
+#[test]
+fn directional_shadow_composition_preserves_gpu_pixels() {
+    use super::super::shaders::directional_composite_source;
+    use libpsycho::os::windows::directx9::D3DFMT_A16B16G16R16F;
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    let size = 63;
+    let target = device
+        .create_render_target_texture(size, size, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let target = target.surface_level(0).unwrap();
+    let readback = device
+        .create_system_memory_surface(size, size, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let source = device.create_dynamic_rgba32f_texture(size, size).unwrap();
+    source
+        .write_discard(&vec![[0.8, 0.7, 0.6, 0.5]; (size * size) as usize])
+        .unwrap();
+    let depth = device.create_dynamic_rgba32f_texture(size, size).unwrap();
+    let pixels: Vec<_> = (0..size * size)
+        .map(|i| {
+            let x = i % size;
+            let y = i / size;
+            let distance = 30.0 + (x / 8) as f32 * 24.0 + y as f32 * 0.5;
+            let depth = if (x + y) % 39 == 0 {
+                0.0
+            } else {
+                (5000.0 / distance - 5.0) / 995.0
+            };
+            [depth; 4]
+        })
+        .collect();
+    depth.write_discard(&pixels).unwrap();
+    let atlas = device.create_dynamic_rgba32f_texture(size, size).unwrap();
+    let moments: Vec<_> = (0..size * size)
+        .map(|i| {
+            let depth = 0.08 + 0.7 * (i % size) as f32 / size as f32;
+            super::evsm4_moments(depth, true).unwrap()
+        })
+        .collect();
+    atlas.write_discard(&moments).unwrap();
+    let code = crate::shaders::compile_hlsl_source_target(
+        "directional-compose:readback",
+        &directional_composite_source(),
+        "ps_3_0",
+    )
+    .unwrap();
+    let shader = device.create_pixel_shader(&code).unwrap();
+    device.begin_scene().unwrap();
+    device.set_render_target(0, &target).unwrap();
+    bind_fullscreen_state(&device).unwrap();
+    set_viewport(&device, 0, 0, size, size).unwrap();
+    for (stage, texture) in [source.texture(), depth.texture(), atlas.texture()]
+        .into_iter()
+        .enumerate()
+    {
+        device.set_texture(stage as u32, texture).unwrap();
+        set_point_clamp_sampler(&device, stage as u32).unwrap();
+    }
+    super::set_linear_clamp_sampler(&device, 2).unwrap();
+    let inv = 1.0 / size as f32;
+    device
+        .set_pixel_shader_constant_f(
+            0,
+            &[
+                [size as f32, size as f32, inv, inv],
+                [5000.0, 995.0, 5.0, 1000.0],
+                [-1.0, 1.0, -1.0, 1.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        )
+        .unwrap();
+    for i in 0..4 {
+        device
+            .set_pixel_shader_constant_f(
+                6 + i * 4,
+                &[
+                    [0.004, 0.0, 0.0, 0.0],
+                    [0.0, 0.004, 0.0, 0.0],
+                    [0.0, 0.0, 0.004, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            )
+            .unwrap();
+    }
+    device
+        .set_pixel_shader_constant_f(
+            22,
+            &[
+                [64.0, 128.0, 192.0, 256.0],
+                [1.0, 1.0, 0.75, 0.0],
+                [3.2, 6.4, 9.6, 12.8],
+                [inv, 1.0 - inv, inv, 0.0],
+                [0.00001, 0.0, 0.0, 0.0],
+                [0.8, 0.0, 0.6, 0.0],
+                [0.0; 4],
+            ],
+        )
+        .unwrap();
+    device.set_pixel_shader_constant_f(33, &[[0.0; 4]]).unwrap();
+    device.set_pixel_shader(&shader).unwrap();
+    super::draw_quad(&device, 0, 0, size, size).unwrap();
+    device.end_scene().unwrap();
+    device.copy_render_target_data(&target, &readback).unwrap();
+    let pixels = readback.read_rgba16f().unwrap();
+    assert!(
+        pixels
+            .iter()
+            .all(|p| p[3] == 0.5 && p.iter().all(|v| v.is_finite()))
+    );
+    // Lit, penumbra, and fully blocked receivers from the previous compositor.
+    for ((x, y), reference) in [((24, 1), 0.7998), ((10, 11), 0.4875), ((62, 62), 0.4258)] {
+        let value = pixels[y * size as usize + x][0];
+        assert!(
+            (value - reference).abs() <= 0.002,
+            "{x},{y}: {value} vs {reference}"
+        );
+    }
 }

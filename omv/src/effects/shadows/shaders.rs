@@ -24,6 +24,12 @@ pub(super) const DIRECTIONAL_VERTEX_SOURCE: &[u8] =
 /// FP16 EVSM4 directional caster pixel shader.
 pub(super) const DIRECTIONAL_PIXEL_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_directional.hlsl");
+/// Coverage-weighted linear depth for the independent actor overlay.
+pub(super) const ACTOR_DEPTH_PIXEL_SOURCE: &[u8] = concat!(
+    "#define OMV_ACTOR_DEPTH_COVERAGE 1\n",
+    include_str!("../../../shaders/embedded/shadow_directional.hlsl"),
+)
+.as_bytes();
 /// Radial-depth point-cube vertex shader.
 pub(super) const CUBE_VERTEX_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_cube.vs.hlsl");
@@ -169,6 +175,8 @@ pub(super) struct ShadowBytecode {
     pub(super) directional_vertex: [Vec<u32>; 3],
     /// Directional EVSM4 caster pixel program.
     pub(super) directional_pixel: Vec<u32>,
+    /// Directional actor depth and coverage caster program.
+    pub(super) actor_depth_pixel: Vec<u32>,
     /// Point-cube caster vertex program.
     pub(super) cube_vertex: [Vec<u32>; 3],
     /// Point-cube radial-depth pixel program.
@@ -218,6 +226,11 @@ impl ShadowBytecode {
             directional_pixel: compile(
                 "shadow_directional.hlsl",
                 DIRECTIONAL_PIXEL_SOURCE,
+                "ps_3_0",
+            )?,
+            actor_depth_pixel: compile(
+                "shadow_directional_actor.hlsl",
+                ACTOR_DEPTH_PIXEL_SOURCE,
                 "ps_3_0",
             )?,
             cube_vertex: [
@@ -286,6 +299,7 @@ impl ShadowBytecode {
     fn program_metrics(&self) -> (usize, usize) {
         let fixed = [
             &self.directional_pixel,
+            &self.actor_depth_pixel,
             &self.cube_pixel,
             &self.far_clear_pixel,
             &self.point_accumulation_one,

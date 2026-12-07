@@ -138,12 +138,10 @@ pub(crate) struct NativeSkyStatus {
     pub(crate) failed: bool,
 }
 
-/// Engine-slot ownership evidence kept separate from user enablement and GPU
-/// resource preparation.
+/// Sky hook readiness for the DeferredInit log.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeSkyInteropStatus {
     pub(crate) constants_ready: bool,
-    pub(crate) constants_predecessor: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -487,7 +485,6 @@ pub(crate) fn runtime_status() -> NativeSkyStatus {
 pub(crate) fn interoperability_status() -> NativeSkyInteropStatus {
     NativeSkyInteropStatus {
         constants_ready: UPDATE_HOOK.is_enabled(),
-        constants_predecessor: UPDATE_HOOK.predecessor_address().ok(),
     }
 }
 

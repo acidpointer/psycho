@@ -213,7 +213,7 @@ fn initialize_inner(
     let input_controls = player_controls
         .ok()
         .and_then(|controls| controls.reader().ok());
-    let hooks = input::install_native_bridge(input_controls)?;
+    let hooks = input::install_native_bridge::<camera::HeadingRouter>(input_controls)?;
     match player_controls {
         Ok(controls) => match controls.reader() {
             Ok(reader) => {
@@ -543,6 +543,7 @@ fn load_config(path: &Path) -> Result<AtomConfig, RuntimeError> {
 }
 
 fn apply_config(config: AtomConfig, process_summary_request: bool, report_unchanged: bool) {
+    crate::encounters::publish_config(config.encounters());
     let input_config = config.input();
     let previous = input::current_config();
     if input_config.telemetry_enabled() && !previous.telemetry_enabled() {

@@ -447,3 +447,113 @@ fn sun_work_paired_integration_matches_released_gpu_layers() {
         );
     }
 }
+
+/// Time the same complete screen-space effect with sequential and paired writes.
+#[test]
+#[ignore = "explicit screen-space atmosphere D3D9 GPU benchmark"]
+fn benchmark_screen_space_atmosphere_layer_pair() {
+    use libpsycho::os::windows::directx9::{D3DCLEAR_TARGET, D3DFMT_R32F, GpuTimer9, RECT};
+    use std::time::{Duration, Instant};
+
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let (width, height) = (1920, 1080);
+    let bytecode = AtmosphereBytecode::compile().unwrap();
+    let mut effect = AtmosphereEffect::create_from_bytecode(&device, &bytecode).unwrap();
+    let mrt_count = effect.render_target_count;
+    assert!(mrt_count >= 2);
+    let color = device
+        .create_render_target_texture(width, height, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    device
+        .set_render_target(0, &color.surface_level(0).unwrap())
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0x80406080, 1.0, 0)
+        .unwrap();
+    let depth = device
+        .create_render_target_texture(width, height, D3DFMT_R32F)
+        .unwrap();
+    device
+        .set_render_target(0, &depth.surface_level(0).unwrap())
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0xFF01_0000, 1.0, 0)
+        .unwrap();
+    device
+        .clear_attachment_rect(
+            &RECT {
+                left: 640,
+                top: 160,
+                right: 1281,
+                bottom: 1080,
+            },
+            D3DCLEAR_TARGET as u32,
+            0xFF10_0000,
+            1.0,
+            0,
+        )
+        .unwrap();
+    let output = device
+        .create_render_target_texture(width, height, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let output = output.surface_level(0).unwrap();
+    let desc = output.desc().unwrap();
+    let mut frame = frame(&depth, [1.0, 0.0, 0.0]);
+    frame.sky.as_mut().unwrap().sun_light = [1.0, 0.9, 0.8];
+    let mut config = settings(true);
+    config.directional_occlusion = DirectionalOcclusionSource::ScreenSpace;
+    config.fog_enabled = true;
+    config.height_density = 0.000_003;
+    config.noise_amount = 0.18;
+    config.quality = AtmosphereQuality::High;
+
+    let mut timings = [Vec::new(), Vec::new()];
+    for round in 0..8 {
+        for mode in [round % 2, 1 - round % 2] {
+            effect.render_target_count = if mode == 0 { 1 } else { mrt_count };
+            let mut timer = GpuTimer9::new(&device).unwrap();
+            device.begin_scene().unwrap();
+            timer.begin().unwrap();
+            for _ in 0..12 {
+                let outcome = effect
+                    .draw(
+                        &device,
+                        &output,
+                        &desc,
+                        frame,
+                        Some(&color),
+                        config,
+                        false,
+                        false,
+                        None,
+                    )
+                    .unwrap();
+                assert!(outcome.drew());
+            }
+            timer.end().unwrap();
+            device.end_scene().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let seconds = loop {
+                if let Some(seconds) = timer.poll_seconds(true).unwrap() {
+                    break seconds;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "atmosphere timer did not complete"
+                );
+                std::thread::yield_now();
+            };
+            if round != 0 {
+                timings[mode].push(seconds * 1000.0 / 12.0);
+            }
+        }
+    }
+    for (mode, times) in ["sequential", "paired"].into_iter().zip(&mut timings) {
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{mode}: 1920x1080 High screen-space atmosphere, median {:.4} ms (range {:.4} to {:.4} ms per draw)",
+            times[3], times[0], times[6],
+        );
+    }
+}

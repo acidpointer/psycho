@@ -2,6 +2,24 @@
 
 ## Status and purpose
 
+### Directional generation and receiver shader work
+
+The existing post-DeferredInit shadow catalog prepares separate directional
+pixel programs for static EVSM4 and the actor depth/coverage overlay. Full
+cascade and clipmap-strip generation bind the EVSM4 program. Actor generation
+binds the depth/coverage program once per overlay. Both apply the same alpha
+cutoff and retain four-sample raster coverage. The new device object has the
+same lifetime as the static caster program. Cube rendering and map scheduling
+keep their existing paths.
+
+The directional receiver selects the closest-depth neighbor on each axis
+before unprojecting its normal tangents. EVSM evaluates the positive and
+negative moments together and reuses the receiver warp for the transition
+filter. Fully lit directional-only pixels return source color and alpha
+before gamma attenuation. The mixed-light compositor retains its ownership
+and filtering rules. The same atlas, taps, cascade blending, and contact
+composition remain in use.
+
 ### Directional publication consumed by atmosphere
 
 The existing post-Deferred world requirements word can request directional

@@ -16,6 +16,7 @@ pub mod telemetry;
 mod config;
 mod hooks;
 mod native;
+mod pipeline;
 
 pub use actions::{
     ACTION_COUNT, ActionBindings, ActionContext, ActionFrame, ActionId, ActionResolver,
@@ -30,11 +31,13 @@ pub use controller::{
     ControllerFrame, ControllerProcessor, ControllerSettings, NativeControllerState, StickVector,
     TriggerFrame,
 };
-pub use frame::{InputFrame, InputPipeline, MouseFrame, NativeInputState, NativeMouseState};
+pub use frame::{InputFrame, MouseFrame, NativeInputState, NativeMouseState};
+pub(crate) use hooks::{HeadingConsumerFn, HeadingRoute};
 pub use mouse::{
     FALLOUT4_RADIANS_PER_COUNT, MouseAxis, MouseContext, MouseHeadingInput, MouseProfile,
     MouseProfileError, MouseSettings, MouseTransform,
 };
+pub use pipeline::InputPipeline;
 pub use telemetry::{MouseHeadingSummary, TelemetrySnapshot};
 
 use config::ConfigStore;
@@ -175,12 +178,12 @@ fn reconcile_controller_output(requested: bool, controller: ControllerFrame) {
 ///
 /// Missing control-query capability preserves native mouse heading. Other
 /// errors are returned before the caller admits dependent camera systems.
-pub(crate) fn install_native_bridge(
+pub(crate) fn install_native_bridge<R: HeadingRoute>(
     controls: Option<PlayerControlsReader>,
 ) -> Result<InputHookStatus, InputInstallError> {
     native::validate_data_contract()?;
     native::publish_player_controls(controls);
-    let predecessors = hooks::install()?;
+    let predecessors = hooks::install::<R>()?;
     Ok(InputHookStatus {
         sampler_predecessor: predecessors.sampler,
         mouse_x_predecessor: predecessors.mouse_x,

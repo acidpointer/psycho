@@ -311,7 +311,7 @@ downstream convergence owner observe one world target.
 | `atom/src/ballistics/hooks.rs` | Live typed predecessors and one rollback-capable callsite/vtable transaction. |
 | `atom/src/ballistics/context.rs` | Immutable pointer-free launch and projectile-profile values. |
 | `atom/src/ballistics/flight.rs` | Constant-acceleration shadow math and bounded chord subdivision. |
-| `atom/src/ballistics/pool.rs` | Fixed open-addressed correlation table and generation handling. |
+| `atom/src/ballistics/pool.rs` | Fixed correlation table owns probing and lifecycle admission. Each slot owns its generation, payload, and atomic publication. |
 | `atom/src/ballistics/telemetry.rs` | Saturating launch/contact/update counters, histograms, and thread identities. |
 | `atom/src/camera/config.rs` | First-person MCM deserialization, bounds, and coherent live snapshot. |
 | `atom/src/camera/fov.rs` | Camera FOV targets, native-base mapping, and coherent live snapshot. |
@@ -321,19 +321,25 @@ downstream convergence owner observe one world target.
 | `atom/src/camera/state.rs` | Nonblocking update writer, ownership epochs, and coherent render publication. |
 | `atom/src/camera/native.rs` | First-person owner gates, audited helpers/offsets, finite-sky transaction, origin rebase, and exact restoration. |
 | `atom/src/camera/hooks.rs` | Shared complete UpdateCamera entry plus a post-Deferred rollback-capable first-person render group. |
-| `atom/src/camera/third_person/mod.rs` | Third-person public API, fixed temporal state, lifecycle, and output admission. |
-| `atom/src/camera/third_person/config.rs` | Camera/movement INI sections, bounds, and coherent atomic publication. |
-| `atom/src/camera/third_person/ownership.rs` | Deterministic native/acquire/explore/combat/release epochs. |
+| `atom/src/camera/third_person/mod.rs` | Third-person public API, lifecycle, and shared temporal state. |
+| `atom/src/camera/third_person_config.rs` | Validated camera and movement settings shared by the follow solver and the third-person runtime. |
+| `atom/src/camera/third_person/ownership.rs` | Deterministic ownership epochs, handoff timing, and world and cell continuity. |
+| `atom/src/camera/third_person/look.rs` | Pointer-free look routing, angle continuity, native angle compensation, and recentering policy. |
+| `atom/src/camera/third_person/presentation.rs` | Follow projection, world-space motion composition, and collision-limited presentation translation. |
+| `atom/src/camera/third_person/scope.rs` | Generation-scoped camera and mover publications, retained pitch, and native-facing call ownership. |
+| `atom/src/camera/third_person/framing.rs` | Native framing admission, baseline capture, configuration updates, and ownership-aware restoration. |
+| `atom/src/camera/third_person/targeting.rs` | Native reach limits, reticle routing, and same-epoch reticle and projectile ray sampling. |
 | `atom/src/camera/follow.rs` | Dead/soft zones, horizontal lookahead, and analytic follow springs. |
 | `atom/src/camera/movement.rs` | Immutable camera-relative intent, post-setter compensation, vector/flag policy, and bounded facing math. |
 | `atom/src/camera/aim.rs` | Render-camera selection ray, logical direction, and spread-preserving convergence math. |
 | `atom/src/camera/third_person/native.rs` | Hard owner gates, audited view/pitch helpers, virtual facing, camera origin, and real-muzzle reads. |
 | `atom/src/camera/third_person/hooks.rs` | Independent follow/movement transactions, hip-fire group adapter, reticle alignment, and optional launch convergence. |
 | `atom/src/input/config.rs` | Serde/serini section model, validation, bounds, and atomic live config. |
-| `atom/src/input/frame.rs` | Native value types, derived edges, controller processing, and coherent frame publication. |
+| `atom/src/input/frame.rs` | Native value types, derived device edges, and coherent frame storage. |
+| `atom/src/input/pipeline.rs` | Assigns one sample identity, processes controller state, publishes the device frame, and resolves actions from the same sample and event batch. |
 | `atom/src/input/actions.rs` | 28-action binding resolution, mixed devices, focus epochs, contexts, and coherent publication. |
 | `atom/src/input/buffered.rs` | Ordered DirectInput keyboard capture, native mirror, peek/overflow behavior, and health counters. |
-| `atom/src/input/hooks.rs` | Fingerprints and transactional callsite, entry, and pointer-slot chaining. |
+| `atom/src/input/hooks.rs` | Transactional native input hooks and statically selected routing from transformed look to the camera owner. |
 | `atom/src/input/native.rs` | Audited FNV offsets, globals, layouts, and native reads. |
 | `atom/src/input/mouse.rs` | Stateless player-camera mouse transform. |
 | `atom/src/input/controller.rs` | Radial stick shaping and trigger hysteresis. |

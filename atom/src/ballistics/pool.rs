@@ -6,6 +6,8 @@
 //! ordering; readers acquire that state before reading the immutable payload.
 //! Mutable callback flags carry the payload generation so address reuse cannot
 //! transfer an observation to a different projectile.
+//! Slots own payload snapshots and atomic transitions. The table owns probing,
+//! lifecycle admission, and the transaction that transfers a parent to a child.
 
 #[cfg(test)]
 use core::sync::atomic::AtomicUsize;
@@ -267,6 +269,321 @@ impl Slot {
         );
         self.bounce_depth.store(0, Ordering::Relaxed);
     }
+
+    // The table selects a probe; the slot alone claims or supersedes its payload.
+    fn reserve_for_insert(
+        &self,
+        token: u32,
+        launch_tick: u32,
+        max_age_ticks: u32,
+    ) -> Option<InsertOutcome> {
+        let state = self.state.load(Ordering::Acquire);
+        if state == EMPTY && self.try_reserve(EMPTY) {
+            return Some(InsertOutcome::Added);
+        }
+        if state != LIVE {
+            return None;
+        }
+
+        let same_token = self.token.load(Ordering::Relaxed) == token;
+        let old_tick = self.launch_tick.load(Ordering::Relaxed);
+        let expired = max_age_ticks != 0
+            && launch_tick != 0
+            && old_tick != 0
+            && launch_tick.wrapping_sub(old_tick) > max_age_ticks;
+        if !(same_token || expired) || !self.try_reserve(LIVE) {
+            return None;
+        }
+
+        let pending = ricochet_is_pending(decode_ricochet_state(
+            self.ricochet_state.load(Ordering::Acquire),
+        ));
+        Some(match (same_token, pending) {
+            (true, true) => InsertOutcome::ReplacedGenerationPendingRicochet,
+            (true, false) => InsertOutcome::ReplacedGeneration,
+            (false, true) => InsertOutcome::ReplacedExpiredPendingRicochet,
+            (false, false) => InsertOutcome::ReplacedExpired,
+        })
+    }
+
+    fn reserve_for_child(&self, token: u32) -> bool {
+        let state = self.state.load(Ordering::Acquire);
+        let replace_stale_child = state == LIVE && self.token.load(Ordering::Relaxed) == token;
+        (state == EMPTY || replace_stale_child) && self.try_reserve(state)
+    }
+
+    fn try_reserve(&self, state: u8) -> bool {
+        self.state
+            .compare_exchange(state, RESERVED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn publish(&self) {
+        self.state.store(LIVE, Ordering::Release);
+    }
+
+    fn release(&self) {
+        self.state.store(EMPTY, Ordering::Release);
+    }
+
+    fn discard_if_live(&self) -> bool {
+        self.state
+            .compare_exchange(LIVE, EMPTY, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn is_live_token(&self, token: u32) -> bool {
+        self.state.load(Ordering::Acquire) == LIVE && self.token.load(Ordering::Relaxed) == token
+    }
+
+    fn matches_live_generation(&self, token: u32, generation: u32) -> bool {
+        self.is_live_token(token) && self.generation.load(Ordering::Acquire) == generation
+    }
+
+    fn impact_observation(&self, token: u32, lifecycle: u32) -> Option<ImpactObservation> {
+        let generation = self.generation.load(Ordering::Acquire);
+        let launch_flags = self.launch_flags.load(Ordering::Relaxed);
+        let observation_flags = self.observation_flags.load(Ordering::Acquire);
+        if observation_flags & RICOCHET_GENERATION_MASK != generation {
+            return None;
+        }
+        let ricochet_word = self.ricochet_state.load(Ordering::Acquire);
+        if ricochet_word & RICOCHET_GENERATION_MASK != generation {
+            return None;
+        }
+        let observation = ImpactObservation {
+            lifecycle,
+            generation,
+            source_kind: decode_source_kind(self.source_kind.load(Ordering::Relaxed)),
+            capability: decode_capability(self.capability.load(Ordering::Relaxed)),
+            selected_path: decode_flight_path(self.selected_path.load(Ordering::Relaxed)),
+            actor_hit: observation_flags & FLAG_ACTOR_HIT != 0,
+            projectile_flags: self.projectile_flags.load(Ordering::Relaxed) as u16,
+            always_hit: launch_flags & (1 << 0) != 0,
+            ignore_gravity: launch_flags & (1 << 1) != 0,
+            has_live_target: launch_flags & (1 << 2) != 0,
+            has_explosion: launch_flags & (1 << 3) != 0,
+            ricochet_state: decode_ricochet_state(ricochet_word),
+            bounce_depth: self.bounce_depth.load(Ordering::Relaxed),
+        };
+        if self.matches_live_generation(token, generation) {
+            Some(observation)
+        } else {
+            None
+        }
+    }
+
+    fn reserve_ricochet(&self, generation: u32, lifecycle: u32) -> Option<RicochetReservation> {
+        let current = self.ricochet_state.load(Ordering::Acquire);
+        if current & RICOCHET_GENERATION_MASK != generation {
+            return None;
+        }
+        let prior_state = decode_ricochet_state(current);
+        if !matches!(
+            prior_state,
+            RicochetState::Available
+                | RicochetState::Published
+                | RicochetState::Probing
+                | RicochetState::Confirmed
+        ) {
+            return None;
+        }
+        if self
+            .ricochet_state
+            .compare_exchange(
+                current,
+                ricochet_word(generation, RICOCHET_RESERVED),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return None;
+        }
+        Some(RicochetReservation {
+            lifecycle,
+            generation,
+            prior_state,
+            bounce_depth: self.bounce_depth.load(Ordering::Relaxed),
+        })
+    }
+
+    fn cancel_ricochet(&self, reservation: RicochetReservation) {
+        let _ = self.ricochet_state.compare_exchange(
+            ricochet_word(reservation.generation, RICOCHET_RESERVED),
+            ricochet_word(
+                reservation.generation,
+                encode_ricochet_state(reservation.prior_state),
+            ),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn publish_reserved_child(
+        &self,
+        token: u32,
+        context: ShotContext,
+        launch_tick: u32,
+        contact: ContactSignature,
+        expected_direction: [f32; 3],
+        parent_depth: u32,
+    ) -> bool {
+        self.write_payload(token, context, RuntimeFlightPath::Physical, launch_tick);
+        let child_generation = self.generation.load(Ordering::Relaxed);
+        self.contact_target
+            .store(contact.target_token, Ordering::Relaxed);
+        self.contact_material
+            .store(contact.raw_material, Ordering::Relaxed);
+        self.contact_distance
+            .store(contact.distance_travelled.to_bits(), Ordering::Relaxed);
+        for (target, value) in self.contact_point.iter().zip(contact.point) {
+            target.store(value.to_bits(), Ordering::Relaxed);
+        }
+        for (target, value) in self.contact_normal.iter().zip(contact.oriented_normal) {
+            target.store(value.to_bits(), Ordering::Relaxed);
+        }
+        for (target, value) in self.expected_direction.iter().zip(expected_direction) {
+            target.store(value.to_bits(), Ordering::Relaxed);
+        }
+        self.ricochet_state.store(
+            ricochet_word(child_generation, RICOCHET_PUBLISHED),
+            Ordering::Relaxed,
+        );
+        let Some(child_depth) = parent_depth.checked_add(1) else {
+            return false;
+        };
+        self.bounce_depth.store(child_depth, Ordering::Relaxed);
+        self.publish();
+        true
+    }
+
+    fn transition_ricochet(&self, generation: u32, previous: u32, next: u32) -> bool {
+        self.ricochet_state
+            .compare_exchange(
+                ricochet_word(generation, previous),
+                ricochet_word(generation, next),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn first_step_probe(
+        &self,
+        token: u32,
+        generation: u32,
+        lifecycle: u32,
+    ) -> Option<FirstStepProbe> {
+        if self.ricochet_state.load(Ordering::Acquire)
+            != ricochet_word(generation, RICOCHET_PROBING)
+        {
+            return None;
+        }
+        let probe = FirstStepProbe {
+            lifecycle,
+            generation,
+            source_kind: decode_source_kind(self.source_kind.load(Ordering::Relaxed)),
+            bounce_depth: self.bounce_depth.load(Ordering::Relaxed),
+            raw_material: self.contact_material.load(Ordering::Relaxed),
+            expected_direction: load_f32_array(&self.expected_direction),
+            oriented_normal: load_f32_array(&self.contact_normal),
+        };
+        if self.matches_live_generation(token, generation)
+            && self.ricochet_state.load(Ordering::Acquire)
+                == ricochet_word(generation, RICOCHET_PROBING)
+        {
+            Some(probe)
+        } else {
+            None
+        }
+    }
+
+    fn holds_consumed_probe(&self, token: u32, generation: u32) -> bool {
+        self.state.load(Ordering::Acquire) == EMPTY
+            && self.token.load(Ordering::Relaxed) == token
+            && self.generation.load(Ordering::Acquire) == generation
+            && self.ricochet_state.load(Ordering::Acquire)
+                == ricochet_word(generation, RICOCHET_RESERVED)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.state.load(Ordering::Acquire) == EMPTY
+    }
+
+    fn followup_contact(
+        &self,
+        token: u32,
+        generation: u32,
+        sample: FollowupSample,
+    ) -> Option<FollowupContact> {
+        let current = self.ricochet_state.load(Ordering::Acquire);
+        if current & RICOCHET_GENERATION_MASK != generation
+            || !ricochet_is_after_publication(decode_ricochet_state(current))
+        {
+            return None;
+        }
+        let contact = ContactSignature {
+            target_token: self.contact_target.load(Ordering::Relaxed),
+            point: load_f32_array(&self.contact_point),
+            oriented_normal: load_f32_array(&self.contact_normal),
+            raw_material: self.contact_material.load(Ordering::Relaxed),
+            distance_travelled: f32::from_bits(self.contact_distance.load(Ordering::Relaxed)),
+        };
+        let followup = contact.followup_contact(sample);
+        if self.matches_live_generation(token, generation) {
+            Some(followup)
+        } else {
+            None
+        }
+    }
+
+    fn clear_observation(&self) -> Option<ClearSummary> {
+        if !self.discard_if_live() {
+            return None;
+        }
+        Some(ClearSummary {
+            live: 1,
+            misses: u32::from(self.observation_flags.load(Ordering::Relaxed) & FLAG_CONTACT == 0),
+            pending_ricochets: u32::from(ricochet_is_pending(decode_ricochet_state(
+                self.ricochet_state.load(Ordering::Acquire),
+            ))),
+        })
+    }
+
+    // Make the callback's flag update conditional on the same payload generation.
+    fn mutate_observation<T>(
+        &self,
+        token: u32,
+        generation: u32,
+        flag: u32,
+        snapshot: impl FnOnce(&Slot) -> T,
+    ) -> Option<(u32, T)> {
+        let mut current = self.observation_flags.load(Ordering::Acquire);
+        let previous = loop {
+            if current & RICOCHET_GENERATION_MASK != generation {
+                return None;
+            }
+            match self.observation_flags.compare_exchange_weak(
+                current,
+                current | flag,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(previous) => break previous,
+                Err(observed) => current = observed,
+            }
+        };
+        let payload = snapshot(self);
+        if self.matches_live_generation(token, generation)
+            && self.observation_flags.load(Ordering::Acquire) & RICOCHET_GENERATION_MASK
+                == generation
+        {
+            Some((previous, payload))
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) struct ObservationPool<const N: usize> {
@@ -301,51 +618,7 @@ impl<const N: usize> ObservationPool<N> {
         let start = hash(token) & (N - 1);
         for probe in 0..PROBE_LIMIT.min(N) {
             let slot = &self.slots[(start + probe) & (N - 1)];
-            let state = slot.state.load(Ordering::Acquire);
-            if state == EMPTY
-                && slot
-                    .state
-                    .compare_exchange(EMPTY, RESERVED, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                return if self.publish_insert(
-                    slot,
-                    token,
-                    context,
-                    selected_path,
-                    launch_tick,
-                    lifecycle,
-                ) {
-                    InsertOutcome::Added
-                } else {
-                    InsertOutcome::LifecycleRace
-                };
-            }
-            if state != LIVE {
-                continue;
-            }
-
-            let same_token = slot.token.load(Ordering::Relaxed) == token;
-            let old_tick = slot.launch_tick.load(Ordering::Relaxed);
-            let expired = max_age_ticks != 0
-                && launch_tick != 0
-                && old_tick != 0
-                && launch_tick.wrapping_sub(old_tick) > max_age_ticks;
-            if (same_token || expired)
-                && slot
-                    .state
-                    .compare_exchange(LIVE, RESERVED, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                let pending_ricochet = ricochet_is_pending(decode_ricochet_state(
-                    slot.ricochet_state.load(Ordering::Acquire),
-                ));
-                let outcome = match (same_token, pending_ricochet) {
-                    (true, true) => InsertOutcome::ReplacedGenerationPendingRicochet,
-                    (true, false) => InsertOutcome::ReplacedGeneration,
-                    (false, true) => InsertOutcome::ReplacedExpiredPendingRicochet,
-                    (false, false) => InsertOutcome::ReplacedExpired,
-                };
+            if let Some(outcome) = slot.reserve_for_insert(token, launch_tick, max_age_ticks) {
                 return if self.publish_insert(
                     slot,
                     token,
@@ -421,40 +694,8 @@ impl<const N: usize> ObservationPool<N> {
             return None;
         }
         let slot = self.find(token)?;
-        let generation = slot.generation.load(Ordering::Acquire);
-        let launch_flags = slot.launch_flags.load(Ordering::Relaxed);
-        let observation_flags = slot.observation_flags.load(Ordering::Acquire);
-        if observation_flags & RICOCHET_GENERATION_MASK != generation {
-            return None;
-        }
-        let ricochet_word = slot.ricochet_state.load(Ordering::Acquire);
-        if ricochet_word & RICOCHET_GENERATION_MASK != generation {
-            return None;
-        }
-        let observation = ImpactObservation {
-            lifecycle,
-            generation,
-            source_kind: decode_source_kind(slot.source_kind.load(Ordering::Relaxed)),
-            capability: decode_capability(slot.capability.load(Ordering::Relaxed)),
-            selected_path: decode_flight_path(slot.selected_path.load(Ordering::Relaxed)),
-            actor_hit: observation_flags & FLAG_ACTOR_HIT != 0,
-            projectile_flags: slot.projectile_flags.load(Ordering::Relaxed) as u16,
-            always_hit: launch_flags & (1 << 0) != 0,
-            ignore_gravity: launch_flags & (1 << 1) != 0,
-            has_live_target: launch_flags & (1 << 2) != 0,
-            has_explosion: launch_flags & (1 << 3) != 0,
-            ricochet_state: decode_ricochet_state(ricochet_word),
-            bounce_depth: slot.bounce_depth.load(Ordering::Relaxed),
-        };
-        if slot.state.load(Ordering::Acquire) == LIVE
-            && slot.token.load(Ordering::Relaxed) == token
-            && slot.generation.load(Ordering::Acquire) == generation
-            && self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle
-        {
-            Some(observation)
-        } else {
-            None
-        }
+        slot.impact_observation(token, lifecycle)
+            .filter(|_| self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle)
     }
 
     pub(crate) fn reserve_ricochet(
@@ -467,38 +708,7 @@ impl<const N: usize> ObservationPool<N> {
             return None;
         }
         let slot = self.find_generation(token, generation)?;
-        let current = slot.ricochet_state.load(Ordering::Acquire);
-        if current & RICOCHET_GENERATION_MASK != generation {
-            return None;
-        }
-        let prior_state = decode_ricochet_state(current);
-        if !matches!(
-            prior_state,
-            RicochetState::Available
-                | RicochetState::Published
-                | RicochetState::Probing
-                | RicochetState::Confirmed
-        ) {
-            return None;
-        }
-        if slot
-            .ricochet_state
-            .compare_exchange(
-                current,
-                ricochet_word(generation, RICOCHET_RESERVED),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
-            return None;
-        }
-        let reservation = RicochetReservation {
-            lifecycle,
-            generation,
-            prior_state,
-            bounce_depth: slot.bounce_depth.load(Ordering::Relaxed),
-        };
+        let reservation = slot.reserve_ricochet(generation, lifecycle)?;
         if self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle {
             Some(reservation)
         } else {
@@ -511,15 +721,7 @@ impl<const N: usize> ObservationPool<N> {
         let Some(slot) = self.find_generation(token, reservation.generation) else {
             return;
         };
-        let _ = slot.ricochet_state.compare_exchange(
-            ricochet_word(reservation.generation, RICOCHET_RESERVED),
-            ricochet_word(
-                reservation.generation,
-                encode_ricochet_state(reservation.prior_state),
-            ),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        slot.cancel_ricochet(reservation);
     }
 
     /// Replace one terminal parent observation with its freshly spawned child.
@@ -546,11 +748,7 @@ impl<const N: usize> ObservationPool<N> {
         let Some(parent_slot) = self.find_generation(parent_token, parent_generation) else {
             return false;
         };
-        if parent_slot
-            .state
-            .compare_exchange(LIVE, RESERVED, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        if !parent_slot.try_reserve(LIVE) {
             return false;
         }
         if parent_slot.token.load(Ordering::Relaxed) != parent_token
@@ -567,15 +765,7 @@ impl<const N: usize> ObservationPool<N> {
         let mut child_slot = None;
         for probe in 0..PROBE_LIMIT.min(N) {
             let candidate = &self.slots[(child_start + probe) & (N - 1)];
-            let state = candidate.state.load(Ordering::Acquire);
-            let replace_stale_child =
-                state == LIVE && candidate.token.load(Ordering::Relaxed) == child_token;
-            if (state == EMPTY || replace_stale_child)
-                && candidate
-                    .state
-                    .compare_exchange(state, RESERVED, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
+            if candidate.reserve_for_child(child_token) {
                 child_slot = Some(candidate);
                 break;
             }
@@ -585,59 +775,26 @@ impl<const N: usize> ObservationPool<N> {
             return false;
         };
         if self.lifecycle_sequence.load(Ordering::Acquire) != lifecycle {
-            child_slot.state.store(EMPTY, Ordering::Release);
-            parent_slot.state.store(EMPTY, Ordering::Release);
+            child_slot.release();
+            parent_slot.release();
             return false;
         }
 
-        child_slot.write_payload(
+        if !child_slot.publish_reserved_child(
             child_token,
             child_context,
-            RuntimeFlightPath::Physical,
             launch_tick,
-        );
-        let child_generation = child_slot.generation.load(Ordering::Relaxed);
-        child_slot
-            .contact_target
-            .store(contact.target_token, Ordering::Relaxed);
-        child_slot
-            .contact_material
-            .store(contact.raw_material, Ordering::Relaxed);
-        child_slot
-            .contact_distance
-            .store(contact.distance_travelled.to_bits(), Ordering::Relaxed);
-        for (target, value) in child_slot.contact_point.iter().zip(contact.point) {
-            target.store(value.to_bits(), Ordering::Relaxed);
-        }
-        for (target, value) in child_slot
-            .contact_normal
-            .iter()
-            .zip(contact.oriented_normal)
-        {
-            target.store(value.to_bits(), Ordering::Relaxed);
-        }
-        for (target, value) in child_slot.expected_direction.iter().zip(expected_direction) {
-            target.store(value.to_bits(), Ordering::Relaxed);
-        }
-        child_slot.ricochet_state.store(
-            ricochet_word(child_generation, RICOCHET_PUBLISHED),
-            Ordering::Relaxed,
-        );
-        let Some(child_depth) = reservation.bounce_depth.checked_add(1) else {
-            child_slot.state.store(EMPTY, Ordering::Release);
+            contact,
+            expected_direction,
+            reservation.bounce_depth,
+        ) {
+            child_slot.release();
             self.release_transaction_slot(parent_slot, lifecycle);
             return false;
-        };
-        child_slot
-            .bounce_depth
-            .store(child_depth, Ordering::Relaxed);
-        child_slot.state.store(LIVE, Ordering::Release);
-        parent_slot.state.store(EMPTY, Ordering::Release);
+        }
+        parent_slot.release();
         if self.lifecycle_sequence.load(Ordering::Acquire) != lifecycle {
-            let _ =
-                child_slot
-                    .state
-                    .compare_exchange(LIVE, EMPTY, Ordering::AcqRel, Ordering::Acquire);
+            child_slot.discard_if_live();
             return false;
         }
         true
@@ -651,28 +808,17 @@ impl<const N: usize> ObservationPool<N> {
         }
         let slot = self.find(token)?;
         let generation = slot.generation.load(Ordering::Acquire);
-        if slot.state.load(Ordering::Acquire) != LIVE
-            || slot.token.load(Ordering::Relaxed) != token
+        if !slot.is_live_token(token)
             || self.lifecycle_sequence.load(Ordering::Acquire) != lifecycle
         {
             return None;
         }
-        slot.ricochet_state
-            .compare_exchange(
-                ricochet_word(generation, RICOCHET_PUBLISHED),
-                ricochet_word(generation, RICOCHET_PROBING),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .ok()?;
+        if !slot.transition_ricochet(generation, RICOCHET_PUBLISHED, RICOCHET_PROBING) {
+            return None;
+        }
         let probe = self.probing_first_step(token, lifecycle, generation);
         if probe.is_none() {
-            let _ = slot.ricochet_state.compare_exchange(
-                ricochet_word(generation, RICOCHET_PROBING),
-                ricochet_word(generation, RICOCHET_PUBLISHED),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            slot.transition_ricochet(generation, RICOCHET_PROBING, RICOCHET_PUBLISHED);
         }
         probe
     }
@@ -695,31 +841,8 @@ impl<const N: usize> ObservationPool<N> {
         generation: u32,
     ) -> Option<FirstStepProbe> {
         let slot = self.find_generation(token, generation)?;
-        if slot.ricochet_state.load(Ordering::Acquire)
-            != ricochet_word(generation, RICOCHET_PROBING)
-        {
-            return None;
-        }
-        let probe = FirstStepProbe {
-            lifecycle,
-            generation,
-            source_kind: decode_source_kind(slot.source_kind.load(Ordering::Relaxed)),
-            bounce_depth: slot.bounce_depth.load(Ordering::Relaxed),
-            raw_material: slot.contact_material.load(Ordering::Relaxed),
-            expected_direction: load_f32_array(&slot.expected_direction),
-            oriented_normal: load_f32_array(&slot.contact_normal),
-        };
-        if slot.state.load(Ordering::Acquire) == LIVE
-            && slot.token.load(Ordering::Relaxed) == token
-            && slot.generation.load(Ordering::Acquire) == generation
-            && slot.ricochet_state.load(Ordering::Acquire)
-                == ricochet_word(generation, RICOCHET_PROBING)
-            && self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle
-        {
-            Some(probe)
-        } else {
-            None
-        }
+        slot.first_step_probe(token, generation, lifecycle)
+            .filter(|_| self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle)
     }
 
     /// Complete the single claimed post-bounce update observation.
@@ -746,26 +869,14 @@ impl<const N: usize> ObservationPool<N> {
         } else {
             RICOCHET_FAILED
         };
-        slot.ricochet_state
-            .compare_exchange(
-                ricochet_word(probe.generation, RICOCHET_PROBING),
-                ricochet_word(probe.generation, target),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
+        slot.transition_ricochet(probe.generation, RICOCHET_PROBING, target)
     }
 
     fn first_step_was_consumed(&self, token: u32, probe: FirstStepProbe) -> bool {
         let start = hash(token) & (N - 1);
         for offset in 0..PROBE_LIMIT.min(N) {
             let slot = &self.slots[(start + offset) & (N - 1)];
-            if slot.state.load(Ordering::Acquire) != EMPTY
-                || slot.token.load(Ordering::Relaxed) != token
-                || slot.generation.load(Ordering::Acquire) != probe.generation
-                || slot.ricochet_state.load(Ordering::Acquire)
-                    != ricochet_word(probe.generation, RICOCHET_RESERVED)
-            {
+            if !slot.holds_consumed_probe(token, probe.generation) {
                 continue;
             }
 
@@ -773,7 +884,7 @@ impl<const N: usize> ObservationPool<N> {
             // with its generation-owned reservation intact. Recheck state and
             // lifecycle after the payload reads so slot reuse or teardown
             // cannot be mistaken for that transfer.
-            return slot.state.load(Ordering::Acquire) == EMPTY
+            return slot.is_empty()
                 && self.lifecycle_sequence.load(Ordering::Acquire) == probe.lifecycle;
         }
         false
@@ -791,29 +902,8 @@ impl<const N: usize> ObservationPool<N> {
             return None;
         }
         let slot = self.find_generation(token, generation)?;
-        let current = slot.ricochet_state.load(Ordering::Acquire);
-        if current & RICOCHET_GENERATION_MASK != generation
-            || !ricochet_is_after_publication(decode_ricochet_state(current))
-        {
-            return None;
-        }
-        let contact = ContactSignature {
-            target_token: slot.contact_target.load(Ordering::Relaxed),
-            point: load_f32_array(&slot.contact_point),
-            oriented_normal: load_f32_array(&slot.contact_normal),
-            raw_material: slot.contact_material.load(Ordering::Relaxed),
-            distance_travelled: f32::from_bits(slot.contact_distance.load(Ordering::Relaxed)),
-        };
-        let followup = contact.followup_contact(sample);
-        if slot.state.load(Ordering::Acquire) == LIVE
-            && slot.token.load(Ordering::Relaxed) == token
-            && slot.generation.load(Ordering::Acquire) == generation
-            && self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle
-        {
-            Some(followup)
-        } else {
-            None
-        }
+        slot.followup_contact(token, generation, sample)
+            .filter(|_| self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle)
     }
 
     pub(crate) fn clear(&self) -> ClearSummary {
@@ -836,21 +926,12 @@ impl<const N: usize> ObservationPool<N> {
         }
         let mut summary = ClearSummary::default();
         for slot in &self.slots {
-            if slot
-                .state
-                .compare_exchange(LIVE, EMPTY, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                continue;
-            }
-            summary.live = summary.live.saturating_add(1);
-            if slot.observation_flags.load(Ordering::Relaxed) & FLAG_CONTACT == 0 {
-                summary.misses = summary.misses.saturating_add(1);
-            }
-            if ricochet_is_pending(decode_ricochet_state(
-                slot.ricochet_state.load(Ordering::Acquire),
-            )) {
-                summary.pending_ricochets = summary.pending_ricochets.saturating_add(1);
+            if let Some(cleared) = slot.clear_observation() {
+                summary.live = summary.live.saturating_add(cleared.live);
+                summary.misses = summary.misses.saturating_add(cleared.misses);
+                summary.pending_ricochets = summary
+                    .pending_ricochets
+                    .saturating_add(cleared.pending_ricochets);
             }
         }
         self.lifecycle_sequence
@@ -871,41 +952,14 @@ impl<const N: usize> ObservationPool<N> {
         let slot = self.find(token)?;
         let generation = slot.generation.load(Ordering::Acquire);
         pause_record_for_test(self as *const Self as usize);
-        if slot.state.load(Ordering::Acquire) != LIVE
-            || slot.token.load(Ordering::Relaxed) != token
-            || slot.generation.load(Ordering::Acquire) != generation
+        if !slot.matches_live_generation(token, generation)
             || self.lifecycle_sequence.load(Ordering::Acquire) != lifecycle
         {
             return None;
         }
 
-        let mut current = slot.observation_flags.load(Ordering::Acquire);
-        let previous = loop {
-            if current & RICOCHET_GENERATION_MASK != generation {
-                return None;
-            }
-            match slot.observation_flags.compare_exchange_weak(
-                current,
-                current | flag,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(previous) => break previous,
-                Err(observed) => current = observed,
-            }
-        };
-        let payload = snapshot(slot);
-        if slot.state.load(Ordering::Acquire) == LIVE
-            && slot.token.load(Ordering::Relaxed) == token
-            && slot.generation.load(Ordering::Acquire) == generation
-            && slot.observation_flags.load(Ordering::Acquire) & RICOCHET_GENERATION_MASK
-                == generation
-            && self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle
-        {
-            Some((previous, payload))
-        } else {
-            None
-        }
+        slot.mutate_observation(token, generation, flag, snapshot)
+            .filter(|_| self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle)
     }
 
     fn publish_insert(
@@ -918,11 +972,9 @@ impl<const N: usize> ObservationPool<N> {
         lifecycle: u32,
     ) -> bool {
         slot.write_payload(token, context, selected_path, launch_tick);
-        slot.state.store(LIVE, Ordering::Release);
+        slot.publish();
         if self.lifecycle_sequence.load(Ordering::Acquire) != lifecycle {
-            let _ = slot
-                .state
-                .compare_exchange(LIVE, EMPTY, Ordering::AcqRel, Ordering::Acquire);
+            slot.discard_if_live();
             return false;
         }
         true
@@ -935,9 +987,7 @@ impl<const N: usize> ObservationPool<N> {
         let start = hash(token) & (N - 1);
         for probe in 0..PROBE_LIMIT.min(N) {
             let slot = &self.slots[(start + probe) & (N - 1)];
-            if slot.state.load(Ordering::Acquire) == LIVE
-                && slot.token.load(Ordering::Relaxed) == token
-            {
+            if slot.is_live_token(token) {
                 return Some(slot);
             }
         }
@@ -951,9 +1001,9 @@ impl<const N: usize> ObservationPool<N> {
 
     fn release_transaction_slot(&self, slot: &Slot, lifecycle: u32) {
         if self.lifecycle_sequence.load(Ordering::Acquire) == lifecycle {
-            slot.state.store(LIVE, Ordering::Release);
+            slot.publish();
         } else {
-            slot.state.store(EMPTY, Ordering::Release);
+            slot.release();
         }
     }
 }
@@ -1086,7 +1136,7 @@ mod tests {
         RECORD_INTERLEAVE_STAGE, RicochetState,
     };
     use crate::ballistics::native::RuntimeFlightPath;
-    use crate::ballistics::ricochet::ContactSignature;
+    use crate::ballistics::ricochet::{ContactSignature, FollowupContact, FollowupSample};
     use crate::ballistics::{ProjectileCapability, ProjectileProfile, ShotContext, SourceKind};
 
     fn context(sequence: u32) -> ShotContext {
@@ -1180,6 +1230,7 @@ mod tests {
     fn child_transfer_rekeys_a_reused_address_and_owns_one_native_step() {
         let pool = ObservationPool::<8>::new();
         pool.insert(0x2000, context(99), RuntimeFlightPath::Physical, 1, 100);
+        let old_child = pool.impact_observation(0x2000).unwrap();
         pool.insert(0x1000, context(1), RuntimeFlightPath::Physical, 10, 100);
         let launch = pool.impact_observation(0x1000).unwrap();
         let reservation = pool
@@ -1201,13 +1252,33 @@ mod tests {
             [1.0, 0.1, 0.0],
         ));
         assert!(pool.impact_observation(0x1000).is_none());
+        let child = pool.impact_observation(0x2000).unwrap();
+        assert_eq!(child.ricochet_state, RicochetState::Published);
+        let sample = FollowupSample {
+            target_token: 7,
+            point: [1.0, 4.0, 3.0],
+            raw_material: 5,
+            distance_travelled: 12.0,
+            direction: [0.0, 1.0, 0.0],
+        };
         assert_eq!(
-            pool.impact_observation(0x2000).unwrap().ricochet_state,
-            RicochetState::Published
+            pool.followup_contact(0x2000, child.generation, child.lifecycle, sample),
+            Some(FollowupContact {
+                same_target: true,
+                same_material: true,
+                distance_progress: Some(2.0),
+                point_separation: Some(2.0),
+                outward_dot: Some(1.0),
+            })
+        );
+        assert!(
+            pool.followup_contact(0x2000, old_child.generation, old_child.lifecycle, sample)
+                .is_none()
         );
 
         let probe = pool.reserve_first_step(0x2000).unwrap();
         assert_eq!(probe.expected_direction, [1.0, 0.1, 0.0]);
+        assert_eq!(probe.oriented_normal, [0.0, 1.0, 0.0]);
         assert_eq!(pool.active_first_step(0x2000), Some(probe));
         assert!(pool.reserve_first_step(0x2000).is_none());
         assert!(pool.complete_first_step(0x2000, probe, true));

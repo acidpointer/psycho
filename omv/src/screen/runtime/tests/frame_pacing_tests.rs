@@ -459,7 +459,7 @@ fn consecutive_presentation_callbacks_reconstruct_exact_interval_metrics() {
 
     let snapshot = pacing.snapshot();
     assert_eq!(snapshot.sample_count, 3);
-    assert_eq!(snapshot.rejected_intervals, 0);
+    assert_eq!(snapshot._rejected_intervals, 0);
     assert_close(snapshot.average_ms, 35.0 / 3.0);
     assert_close(snapshot.p50_ms, 10.0);
     assert_close(snapshot.p95_ms, 20.0);

@@ -7,17 +7,16 @@
 //! relaxed atomic gate load and perform no collection or logging. Applying
 //! OMV Default ends an active profiling session.
 //!
-//! Callback writers touch fixed atomic storage only. They never allocate,
-//! format text, take a lock, submit a GPU query, or write a log. The xNVSE
+//! CPU counter and span writers touch fixed atomic storage only. The xNVSE
 //! `OnFramePresent` callback seals the sampled frame. Instead of one raw line
 //! per sampled frame, sealed samples accumulate into a window and the boundary
 //! emits one aggregated `[GRAPHICS PERF SUMMARY]` line per window with
 //! per-frame means, so evidence stays readable without per-frame spam.
 //!
-//! Timings are CPU wall-clock intervals. A long interval around D3D work can
-//! indicate a driver wait, but is not proof that the GPU spent the same
-//! duration executing that work; D3D9 exposes no reliable per-pass GPU
-//! timestamp query.
+//! CPU spans use wall-clock intervals and can include driver waits. While
+//! armed, a query ring times baseline GPU work on devices with valid D3D9
+//! timestamps. The open workbench also measures live GPU work. Polling never
+//! flushes.
 //!
 //! The explicitly armed performance profile compares per-effect frame cost
 //! by skipping one embedded effect family at a time in fixed windows and
@@ -28,6 +27,14 @@
 //! windows attributes frame time to the skipped family. A skipped family must
 //! behave exactly like an effect with no work, so pass-graph invariants stay
 //! intact; profile builds visibly omit one effect at a time by design.
+
+#[path = "gpu_timing.rs"]
+mod gpu_timing;
+
+#[cfg(test)]
+pub(crate) use gpu_timing::GpuChartSample;
+pub(crate) use gpu_timing::{GPU_CHART_SAMPLES, GpuChart, GpuPass};
+use libpsycho::os::windows::directx9::Device9Ref;
 
 /// Cross-subsystem events that can multiply work within one presentation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -341,9 +348,8 @@ pub(crate) fn add(counter: Counter, value: u32) {
 
 /// Publish whether the frame being sealed is gameplay-representative.
 ///
-/// The performance profile excludes menu and loading-screen frames from its
-/// frame-time windows. Both flags are plain atomic stores; render callbacks
-/// pay two relaxed stores per frame even in attribution builds.
+/// The CPU profile excludes menu and loading-screen frames. GPU probes use
+/// menu frames for the workbench chart and gameplay baseline frames for logs.
 #[inline]
 pub(crate) fn note_frame_context(menu_open: bool, loading_screen: bool) {
     implementation::note_frame_context(menu_open, loading_screen);
@@ -362,7 +368,45 @@ pub(crate) fn profiler_active() -> bool {
 /// state is never persisted to configuration.
 #[inline]
 pub(crate) fn set_profiler_active(active: bool) {
+    gpu_timing::release();
     implementation::set_profiler_active(active);
+}
+
+/// Time a submitted render transaction on sampled chart or baseline frames.
+/// Query setup and polling are owned by the presentation boundary.
+pub(crate) fn gpu_span(
+    device: &Device9Ref<'_>,
+    pass: GpuPass,
+) -> Option<gpu_timing::GpuSpan<'static>> {
+    let capture = implementation::gpu_capture();
+    if capture == gpu_timing::Capture::Off {
+        return None;
+    }
+    let epoch = crate::lifecycle::render_epoch();
+    if !gpu_timing::sample_due(epoch) {
+        return None;
+    }
+    gpu_timing::begin(device, pass, epoch, capture)
+}
+
+/// Retire GPU intervals before the CPU profiler advances the A/B schedule.
+pub(crate) fn finish_gpu_frame<'a>(device: impl FnOnce() -> Option<Device9Ref<'a>>, epoch: u32) {
+    let capture = implementation::gpu_capture();
+    if capture != gpu_timing::Capture::Off || implementation::profiler_active() {
+        gpu_timing::finish_frame(device(), epoch, capture);
+    } else {
+        gpu_timing::release_if_owned();
+    }
+}
+
+/// Borrow completed GPU samples while drawing the chart.
+pub(crate) fn with_live_gpu_chart<R>(display: impl FnOnce(GpuChart<'_>) -> R) -> R {
+    gpu_timing::with_live_chart(crate::lifecycle::render_epoch(), display)
+}
+
+/// Release D3D queries before either native device reset path proceeds.
+pub(crate) fn release_gpu_queries() -> bool {
+    gpu_timing::release()
 }
 
 /// Track the native image-space rectangle for one composed frame.
@@ -419,6 +463,7 @@ pub(crate) fn latest_sample() -> Option<FrameSample> {
 }
 
 mod implementation {
+    use super::gpu_timing::Capture;
     use super::{Counter, Family, FrameSample, Interval, Span};
     use libpsycho::os::windows::winapi::{query_performance_counter, query_performance_frequency};
     use std::fmt::Write as _;
@@ -445,7 +490,9 @@ mod implementation {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static SAMPLE_THIS_FRAME: AtomicBool = AtomicBool::new(false);
     static FRAME_NUMBER: AtomicU32 = AtomicU32::new(0);
-    static CONTEXT_CLEAN: AtomicBool = AtomicBool::new(false);
+    const CONTEXT_CLEAN: u8 = 1;
+    const CONTEXT_LIVE: u8 = 2;
+    static FRAME_CONTEXT: AtomicU8 = AtomicU8::new(0);
     /// Family currently skipped by the performance profile. `Family::COUNT`
     /// means none; render callbacks compare this value without allocating.
     pub(super) static SKIPPED_FAMILY: AtomicU8 = AtomicU8::new(Family::COUNT as u8);
@@ -787,6 +834,20 @@ mod implementation {
         ACTIVE.load(Ordering::Relaxed)
     }
 
+    #[inline]
+    pub(super) fn gpu_capture() -> Capture {
+        match FRAME_CONTEXT.load(Ordering::Relaxed) {
+            CONTEXT_LIVE => Capture::Live,
+            CONTEXT_CLEAN
+                if profiler_active()
+                    && SKIPPED_FAMILY.load(Ordering::Relaxed) == Family::COUNT as u8 =>
+            {
+                Capture::Log
+            }
+            _ => Capture::Off,
+        }
+    }
+
     pub(super) fn set_profiler_active(active: bool) {
         ACTIVE.store(active, Ordering::Release);
         SAMPLE_THIS_FRAME.store(false, Ordering::Release);
@@ -809,10 +870,14 @@ mod implementation {
 
     #[inline]
     pub(super) fn note_frame_context(menu_open: bool, loading_screen: bool) {
-        if !ACTIVE.load(Ordering::Relaxed) {
-            return;
-        }
-        CONTEXT_CLEAN.store(!menu_open && !loading_screen, Ordering::Relaxed);
+        let context = if loading_screen {
+            0
+        } else if menu_open {
+            CONTEXT_LIVE
+        } else {
+            CONTEXT_CLEAN
+        };
+        FRAME_CONTEXT.store(context, Ordering::Relaxed);
     }
 
     /// Last seen image rectangle, packed as two u64s; zero means unset.
@@ -850,7 +915,9 @@ mod implementation {
 
     #[inline]
     pub(super) fn family_skipped(family: Family) -> bool {
-        ACTIVE.load(Ordering::Relaxed) && SKIPPED_FAMILY.load(Ordering::Relaxed) == family as u8
+        ACTIVE.load(Ordering::Relaxed)
+            && SKIPPED_FAMILY.load(Ordering::Relaxed) == family as u8
+            && FRAME_CONTEXT.load(Ordering::Relaxed) != CONTEXT_LIVE
     }
 
     #[inline]
@@ -921,7 +988,7 @@ mod implementation {
         if now.is_some() {
             state.last_seal_ticks = now;
         }
-        let clean = CONTEXT_CLEAN.load(Ordering::Relaxed);
+        let clean = FRAME_CONTEXT.load(Ordering::Relaxed) == CONTEXT_CLEAN;
         let draws: [u32; Family::COUNT] =
             std::array::from_fn(|index| FAMILY_DRAWS[index].swap(0, Ordering::Relaxed));
         if let Some(interval_us) = interval_us {

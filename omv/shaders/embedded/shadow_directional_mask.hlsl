@@ -85,38 +85,29 @@ float3 ReconstructWorldNormal(float2 uv, float centerDepth) {
     float upDepth = HasGeometryDepth(rawUp) ? LinearDepth(rawUp) : centerDepth;
     float downDepth = HasGeometryDepth(rawDown) ? LinearDepth(rawDown) : centerDepth;
     float3 center = ViewPosition(uv, centerDepth);
-    float3 left = ViewPosition(leftUv, leftDepth);
-    float3 right = ViewPosition(rightUv, rightDepth);
-    float3 up = ViewPosition(upUv, upDepth);
-    float3 down = ViewPosition(downUv, downDepth);
-    float3 dx = abs(leftDepth - centerDepth) < abs(rightDepth - centerDepth)
-        ? center - left : right - center;
-    float3 dy = abs(upDepth - centerDepth) < abs(downDepth - centerDepth)
-        ? center - up : down - center;
+    // Pick the closer depth on each axis before reconstructing positions.
+    // Positive tangents still point right and down, including at the border.
+    bool useLeft = abs(leftDepth - centerDepth) < abs(rightDepth - centerDepth);
+    bool useUp = abs(upDepth - centerDepth) < abs(downDepth - centerDepth);
+    float3 xNeighbor = ViewPosition(useLeft ? leftUv : rightUv, useLeft ? leftDepth : rightDepth);
+    float3 yNeighbor = ViewPosition(useUp ? upUv : downUv, useUp ? upDepth : downDepth);
+    float3 dx = useLeft ? center - xNeighbor : xNeighbor - center;
+    float3 dy = useUp ? center - yNeighbor : yNeighbor - center;
     float3 viewNormal = cross(dx, dy);
     viewNormal *= rsqrt(max(dot(viewNormal, viewNormal), 0.0000001f));
     float4 normal = float4(viewNormal, 0.0f);
     return float3(dot(ViewToWorld0, normal), dot(ViewToWorld1, normal), dot(ViewToWorld2, normal));
 }
 
-float ReduceLightBleeding(float probability, float amount) {
-    return saturate((probability - amount) / max(1.0f - amount, 0.001f));
-}
-
-float Chebyshev(float2 moments, float receiver, float minimumVariance, float bleedReduction) {
-    if (receiver <= moments.x) return 1.0f;
-    float variance = max(moments.y - moments.x * moments.x, minimumVariance);
-    float difference = receiver - moments.x;
-    return ReduceLightBleeding(variance / (variance + difference * difference), bleedReduction);
-}
-
-float Evsm4(float4 moments, float depth, float bleedReduction) {
-    float normalized = depth * 2.0f - 1.0f;
-    float2 warped = float2(exp(5.54f * normalized), -exp(-5.0f * normalized));
-    float2 scale = 0.01f * float2(5.54f, 5.0f) * warped;
-    return min(
-        Chebyshev(moments.xz, warped.x, scale.x * scale.x, bleedReduction),
-        Chebyshev(moments.yw, warped.y, scale.y * scale.y, bleedReduction));
+float EvsmVisibility(float4 moments, float2 warped, float2 minimumVariance, float bleed) {
+    bool2 lit = warped <= moments.xy;
+    if (all(lit)) return 1.0f;
+    float2 variance = max(moments.zw - moments.xy * moments.xy, minimumVariance);
+    float2 difference = warped - moments.xy;
+    float2 probability = variance / (variance + difference * difference);
+    float2 visibility = saturate((probability - bleed) / max(1.0f - bleed, 0.001f));
+    visibility = lit ? 1.0f : visibility;
+    return min(visibility.x, visibility.y);
 }
 
 float2 AtlasUv(float2 localUv, int cascadeIndex) {
@@ -163,13 +154,17 @@ float CascadeVisibility(row_major float4x4 transform, int cascadeIndex, float3 w
                 saturate(ndc.z));
         }
     }
-    float visibility = min(Evsm4(staticCenter, saturate(ndc.z), bleed), actorVisibility);
+    float normalized = saturate(ndc.z) * 2.0f - 1.0f;
+    float2 warped = float2(exp(5.54f * normalized), -exp(-5.0f * normalized));
+    float2 scale = 0.01f * float2(5.54f, 5.0f) * warped;
+    float2 minimumVariance = scale * scale;
+    float visibility = min(EvsmVisibility(staticCenter, warped, minimumVariance, bleed), actorVisibility);
     if (visibility > 0.02f && visibility < 0.98f) {
         float2 radius = CascadeTexel.zz;
         float4 filtered = staticCenter
             + tex2Dlod(ShadowAtlas, float4(AtlasUv(localUv + float2(-radius.x, -radius.y), cascadeIndex), 0.0f, 0.0f))
             + tex2Dlod(ShadowAtlas, float4(AtlasUv(localUv + float2( radius.x,  radius.y), cascadeIndex), 0.0f, 0.0f));
-        visibility = min(Evsm4(filtered / 3.0f, saturate(ndc.z), bleed), actorVisibility);
+        visibility = min(EvsmVisibility(filtered / 3.0f, warped, minimumVariance, bleed), actorVisibility);
     }
     return visibility;
 }

@@ -752,6 +752,45 @@ pub(super) fn player() -> *mut c_void {
     unsafe { core::ptr::read_volatile(PLAYER_PTR as *const *mut c_void) }
 }
 
+/// Validate the existing camera collision route for encounter preflight.
+pub(crate) fn encounter_collision_available() -> bool {
+    validate_data_contract().is_ok() && validate_combat_ray_contract().is_ok()
+}
+
+/// Check cover at several heights from the committed gameplay camera.
+///
+/// The caller admits the collision route at DeferredInit and calls this only
+/// on the FNV game thread while the player and destination cells are attached.
+pub(crate) fn encounter_has_cover(point: Vec3) -> bool {
+    let Some((player, camera)) = encounter_view() else {
+        return false;
+    };
+    [48.0, 112.0, 192.0].into_iter().all(|height| {
+        let offset = point + Vec3::new(0.0, 0.0, height) - camera;
+        // Stop before the destination so the anchor itself cannot count as cover.
+        let distance = offset.length() - 192.0;
+        distance > 0.0
+            && unsafe { combat_ray_distance(player, camera, offset.normalized(), distance) }
+                .is_some_and(|hit| hit < distance)
+    })
+}
+
+/// Read an ordinary gameplay camera after the native data contract is admitted.
+pub(super) fn encounter_view() -> Option<(*mut c_void, Vec3)> {
+    let player = player();
+    let os = unsafe { read_global_ptr(OS_GLOBALS_PTR) };
+    if !is_engine_pointer(player)
+        || !is_engine_pointer(os)
+        || unsafe { read_u8(os.cast(), OS_GLOBALS_FLY_CAMERA) } != 0
+        || unsafe { read_u8(SPECIAL_CAMERA_STATE as *const u8, 0) } != 0
+        || unsafe { read_u32(VATS_CAMERA_DATA as *const u8, VATS_MODE) } != 0
+        || unsafe { menu_mode_active() }
+    {
+        return None;
+    }
+    Some((player, unsafe { render_camera_origin()? }))
+}
+
 /// Recheck cheap third-person ownership predicates before a render-scoped pose.
 ///
 /// The update callback already performs the full process/action classification.
@@ -1084,10 +1123,11 @@ pub(super) unsafe fn player_aim_input_requested(player: *mut c_void) -> bool {
         return false;
     }
     let (actions, block) = latest_action(ActionId::Block);
-    if actions.frame_id() != 0 && actions.context() == ActionContext::Gameplay {
-        if block.down() || block.pressed() {
-            return true;
-        }
+    if actions.frame_id() != 0
+        && actions.context() == ActionContext::Gameplay
+        && (block.down() || block.pressed())
+    {
+        return true;
     }
     false
 }
@@ -1926,89 +1966,5 @@ fn is_engine_pointer(pointer: *mut c_void) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use core::ffi::c_void;
-
-    use super::{
-        NativeRejection, ProcessState, classify_rejection, framing_restoration_value,
-        menu_mode_from_fields,
-    };
-
-    #[test]
-    fn framing_release_restores_only_values_still_owned_by_atom() {
-        assert_eq!(framing_restoration_value(240.0, 120.0, 240.0), Some(120.0));
-        assert_eq!(
-            framing_restoration_value(300.0, 120.0, 240.0),
-            None,
-            "a newer native or mod owner must not be overwritten",
-        );
-        assert_eq!(
-            framing_restoration_value(-0.0, 10.0, 0.0),
-            None,
-            "ownership comparison is bit-exact",
-        );
-    }
-
-    #[test]
-    fn menu_ownership_matches_the_native_interface_manager_policy() {
-        assert!(!menu_mode_from_fields(0, 0));
-        assert!(!menu_mode_from_fields(1, 1));
-        assert!(menu_mode_from_fields(1, 0));
-        assert!(menu_mode_from_fields(1, 2));
-    }
-
-    #[test]
-    fn normal_body_state_is_not_mistaken_for_an_active_ragdoll() {
-        let pointer = 0x1_0000_usize as *mut c_void;
-        let process = ProcessState {
-            knocked: 0,
-            furniture: 0,
-            scripted: false,
-            weapon_out: false,
-        };
-        assert_eq!(
-            classify_rejection(
-                true,
-                pointer,
-                pointer,
-                pointer,
-                pointer,
-                pointer,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                Some(process),
-                false,
-                true,
-            ),
-            NativeRejection::Accepted,
-        );
-
-        assert_eq!(
-            classify_rejection(
-                true,
-                pointer,
-                pointer,
-                pointer,
-                pointer,
-                pointer,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                Some(ProcessState {
-                    knocked: 1,
-                    ..process
-                }),
-                false,
-                true,
-            ),
-            NativeRejection::Knocked,
-        );
-    }
-}
+#[path = "native/tests.rs"]
+mod tests;

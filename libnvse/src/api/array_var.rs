@@ -371,6 +371,11 @@ impl ArrayVars {
         if found { Ok(Some(out)) } else { Ok(None) }
     }
 
+    /// Read a packed array element by its zero-based numeric index.
+    pub fn get_index(&self, arr: ArrayHandle, index: u32) -> ArrayVarResult<Option<ElementFFI>> {
+        self.get(arr, &Element::Number(f64::from(index)).to_raw())
+    }
+
     /// Set an element by key.
     pub fn set(
         &self,

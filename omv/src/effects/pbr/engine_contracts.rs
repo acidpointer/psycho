@@ -194,13 +194,6 @@ pub(super) fn shader_package_lifetime_ready() -> bool {
         && SHADER_PACKAGE_TRANSITION_READY.load(Ordering::Acquire)
 }
 
-pub(super) fn shader_package_predecessors() -> [Option<usize>; 2] {
-    [
-        SET_SHADER_PACKAGE_STARTUP_HOOK.predecessor_address().ok(),
-        SET_SHADER_PACKAGE_RELOAD_HOOK.predecessor_address().ok(),
-    ]
-}
-
 /// Return whether the complete supported SLS range publishes eye position.
 pub(super) fn eye_position_ready() -> bool {
     EYE_POSITION_CONTRACT_READY.load(Ordering::Acquire)

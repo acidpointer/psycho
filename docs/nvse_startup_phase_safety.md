@@ -429,7 +429,8 @@ When a previously accepted build begins failing with this signature:
    feature and all previously accepted preparation/order.
 7. Do not tune code that never executed and do not intervene in the external
    faulting mod.
-8. Build once after focused checks, then require a new Proton playtest.
+8. Build once after focused offline checks, then hand off the Proton playtest
+   to the user.
 
 Broadly moving established workers, parsers, shader preparation, dashboard
 ownership, or APIs later is not a surgical correction. It creates another
@@ -455,10 +456,12 @@ guard, which is preserving the accepted startup footprint.
 
 ### 6. Require runtime closure
 
-No pre-Deferred footprint change is startup-safe until the user completes a
-normal Proton load-to-gameplay playtest with the representative large modlist,
-including BaseObjectSwapper as an environmental stressor rather than a Psycho
-dependency.
+Follow the user-only runtime policy in [`AGENTS.md`](../AGENTS.md). For a
+pre-Deferred footprint change, the user runs a normal Proton load-to-gameplay
+playtest with the representative large modlist, including BaseObjectSwapper as
+an environmental stressor, and confirms the result. The behavior-preserving
+exception in the root policy applies when evidence proves the change preserves
+startup behavior.
 
 Acceptance requires:
 

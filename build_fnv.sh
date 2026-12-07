@@ -84,8 +84,6 @@ ATOM_PATH="$ATOM_PLUGIN_DIR/$ATOM_DLL"
 ATOM_MCM_PATH="$ATOM_MCM_DIR/$ATOM_MCM_NAME"
 
 function build_rust() {
-    cd "$DIR"
-
     local profile_args=()
     if [[ "$BUILD_TYPE" = "release" ]]; then
         profile_args+=(--release)
@@ -94,69 +92,69 @@ function build_rust() {
     cargo build \
         --target "$TARGET" \
         "${profile_args[@]}" \
-        -p syringe \
-        -p psycho-engine-fixes \
-        -p psycho-engine-fixes-helper \
-        -p omv \
-        -p atom
-
-    if [[ "$BUILD_TYPE" = "release" ]]; then
-        echo "!!!RELEASE MODE BUILD!!!"
-    fi
+        "$@"
 }
 
-function require_file() {
-    local path="$1"
-    if [[ ! -f "$path" ]]; then
-        echo "Missing build artifact: $path" >&2
-        exit 1
-    fi
+function require_files() {
+    local path
+    for path in "$@"; do
+        if [[ ! -f "$path" ]]; then
+            echo "Missing install input: $path" >&2
+            return 1
+        fi
+    done
 }
 
 function remove_if_exists() {
     local path="$1"
     if [[ -f "$path" ]]; then
-        rm -f "$path"
+        rm -f "$path" || return
         echo "Removed stale file: $path"
     fi
 }
 
-function install_files() {
-    require_file "$LOADER_BIN"
-    require_file "$CORE_BIN"
-    require_file "$HELPER_BIN"
-    require_file "$OMV_BIN"
-    require_file "$ATOM_BIN"
-    require_file "$ENGINE_CFG"
-    require_file "$OMV_CFG"
-    require_file "$OMV_NOTICE"
-    require_file "$ATOM_MCM_SRC"
+function install_engine_fixes() {
+    require_files "$LOADER_BIN" "$CORE_BIN" "$ENGINE_CFG" || return
+    mkdir -p "$GAME_SYRINGE_DIR" || return
+    cp "$LOADER_BIN" "$LOADER_PATH" || return
+    cp "$CORE_BIN" "$CORE_PATH" || return
+    cp "$ENGINE_CFG" "$ENGINE_CFG_PATH" || return
 
-    mkdir -p "$GAME_SYRINGE_DIR"
-    mkdir -p "$NVSE_PLUGIN_DIR"
-    mkdir -p "$OMV_PLUGIN_DIR"
-    mkdir -p "$OMV_SHADER_DIR"
-    mkdir -p "$OMV_LUT_DIR"
-    mkdir -p "$ATOM_PLUGIN_DIR"
-    mkdir -p "$ATOM_MCM_DIR"
-
-    cp "$LOADER_BIN" "$LOADER_PATH"
-    cp "$CORE_BIN" "$CORE_PATH"
-    cp "$HELPER_BIN" "$HELPER_PATH"
-    cp "$OMV_BIN" "$OMV_PATH"
-    cp "$ATOM_BIN" "$ATOM_PATH"
-    cp "$ATOM_MCM_SRC" "$ATOM_MCM_PATH"
-    cp "$ENGINE_CFG" "$ENGINE_CFG_PATH"
-    cp "$OMV_CFG" "$OMV_DEFAULT_CFG_PATH"
     # The per-cell TOML override was removed; clean up any deployed copy.
-    remove_if_exists "$GAME_SYRINGE_DIR/psycho_occlusion_planes.toml"
-    if [[ ! -f "$OMV_CFG_PATH" ]]; then
-        cp "$OMV_CFG" "$OMV_CFG_PATH"
-    fi
-    cp "$OMV_NOTICE" "$OMV_NOTICE_PATH"
+    remove_if_exists "$GAME_SYRINGE_DIR/psycho_occlusion_planes.toml" || return
+    remove_if_exists "$LEGACY_GAME_MODS_DIR/psycho.toml" || return
+    remove_if_exists "$LEGACY_GAME_MODS_DIR/psycho.dll" || return
+    remove_if_exists "$LEGACY_GAME_MODS_DIR/$ENGINE_CFGNAME" || return
+    remove_if_exists "$LEGACY_GAME_MODS_DIR/$CORE_DLL"
+}
 
+function install_helper() {
+    require_files "$HELPER_BIN" || return
+    mkdir -p "$NVSE_PLUGIN_DIR" || return
+    cp "$HELPER_BIN" "$HELPER_PATH" || return
+
+    remove_if_exists "$NVSE_PLUGIN_DIR/psycho-nvse.toml" || return
+    remove_if_exists "$NVSE_PLUGIN_DIR/psycho.toml" || return
+    remove_if_exists "$NVSE_PLUGIN_DIR/psycho_nvse.dll" || return
+    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho-nvse.toml" || return
+    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho.toml" || return
+    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho_nvse_helper.dll" || return
+    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho_engine_fixes_helper.dll"
+}
+
+function install_omv() {
+    require_files "$OMV_BIN" "$OMV_CFG" "$OMV_NOTICE" || return
+    mkdir -p "$OMV_SHADER_DIR" "$OMV_LUT_DIR" || return
+    cp "$OMV_BIN" "$OMV_PATH" || return
+    cp "$OMV_CFG" "$OMV_DEFAULT_CFG_PATH" || return
+    if [[ ! -f "$OMV_CFG_PATH" ]]; then
+        cp "$OMV_CFG" "$OMV_CFG_PATH" || return
+    fi
+    cp "$OMV_NOTICE" "$OMV_NOTICE_PATH" || return
+
+    local stale_shader
     for stale_shader in "${STALE_OMV_SHADER_FILES[@]}"; do
-        remove_if_exists "$OMV_SHADER_DIR/$stale_shader"
+        remove_if_exists "$OMV_SHADER_DIR/$stale_shader" || return
     done
 
     if [[ -d "$OMV_SHADER_SRC_DIR" ]]; then
@@ -164,7 +162,7 @@ function install_files() {
             -maxdepth 1 \
             -type f \
             \( -iname '*.hlsl' -o -iname '*.pso' -o -iname '*.cso' -o -iname '*.toml' \) \
-            -exec cp '{}' "$OMV_SHADER_DIR/" \;
+            -exec cp -t "$OMV_SHADER_DIR/" '{}' + || return
     fi
 
     if [[ -d "$OMV_LUT_SRC_DIR" ]]; then
@@ -172,59 +170,63 @@ function install_files() {
             -maxdepth 1 \
             -type f \
             -iname '*.cube' \
-            -exec cp '{}' "$OMV_LUT_DIR/" \;
+            -exec cp -t "$OMV_LUT_DIR/" '{}' + || return
     fi
-}
 
-function remove_legacy_files() {
-    remove_if_exists "$NVSE_PLUGIN_DIR/psycho-nvse.toml"
-    remove_if_exists "$NVSE_PLUGIN_DIR/psycho.toml"
-    remove_if_exists "$NVSE_PLUGIN_DIR/psycho_nvse.dll"
-
-    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho-nvse.toml"
-    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho.toml"
-    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho_nvse_helper.dll"
-    remove_if_exists "$GAME_ROOT/Data/NVSE/Plugins/psycho_engine_fixes_helper.dll"
-
-    remove_if_exists "$LEGACY_GAME_MODS_DIR/psycho.toml"
-    remove_if_exists "$LEGACY_GAME_MODS_DIR/psycho.dll"
-    remove_if_exists "$LEGACY_GAME_MODS_DIR/$ENGINE_CFGNAME"
-    remove_if_exists "$LEGACY_GAME_MODS_DIR/$CORE_DLL"
-
-    remove_if_exists "$OMV_LEGACY_PLUGIN_DIR/$OMV_DLL"
-    remove_if_exists "$OMV_LEGACY_DATA_DIR/$OMV_CFGNAME"
+    remove_if_exists "$OMV_LEGACY_PLUGIN_DIR/$OMV_DLL" || return
+    remove_if_exists "$OMV_LEGACY_DATA_DIR/$OMV_CFGNAME" || return
 
     for stale_shader in "${STALE_OMV_SHADER_FILES[@]}"; do
-        remove_if_exists "$OMV_LEGACY_SHADER_DIR/$stale_shader"
+        remove_if_exists "$OMV_LEGACY_SHADER_DIR/$stale_shader" || return
     done
 
     if [[ -d "$OMV_SHADER_SRC_DIR" && -d "$OMV_LEGACY_SHADER_DIR" ]]; then
-        while IFS= read -r shader_path; do
-            remove_if_exists "$OMV_LEGACY_SHADER_DIR/$(basename "$shader_path")"
+        local shader_path
+        while IFS= read -r -d '' shader_path; do
+            remove_if_exists "$OMV_LEGACY_SHADER_DIR/${shader_path##*/}" || return
         done < <(
             find "$OMV_SHADER_SRC_DIR" \
                 -maxdepth 1 \
                 -type f \
-                \( -iname '*.hlsl' -o -iname '*.pso' -o -iname '*.cso' -o -iname '*.toml' \)
+                \( -iname '*.hlsl' -o -iname '*.pso' -o -iname '*.cso' -o -iname '*.toml' \) \
+                -print0
         )
     fi
 }
 
-build_rust
-install_files
-remove_legacy_files
+function install_atom() {
+    require_files "$ATOM_BIN" "$ATOM_MCM_SRC" || return
+    mkdir -p "$ATOM_PLUGIN_DIR" "$ATOM_MCM_DIR" || return
+    cp "$ATOM_BIN" "$ATOM_PATH" || return
+    cp "$ATOM_MCM_SRC" "$ATOM_MCM_PATH"
+}
 
-echo "'$LOADER_DLL' copied to '$LOADER_PATH'"
-echo "'$CORE_DLL' copied to '$CORE_PATH'"
-echo "'$HELPER_DLL' copied to '$HELPER_PATH'"
-echo "'$OMV_DLL' copied to '$OMV_PATH'"
-echo "'$ATOM_DLL' copied to '$ATOM_PATH'"
-echo "Atom MCM Extender menu copied to '$ATOM_MCM_PATH'"
-echo "Engine config copied to '$ENGINE_CFG_PATH'"
-echo "OMV default config copied to '$OMV_DEFAULT_CFG_PATH'"
-echo "OMV working config preserved at '$OMV_CFG_PATH'"
-echo "OMV third-party notices copied to '$OMV_NOTICE_PATH'"
-echo "OMV shader directory ready at '$OMV_SHADER_DIR'"
-echo "OMV LUT directory ready at '$OMV_LUT_DIR'"
+function build_and_install() {
+    local name="$1"
+    local installer="$2"
+    shift 2
+
+    echo "Building $name..."
+    if ! build_rust "$@"; then
+        echo "$name build failed; installation skipped." >&2
+        return 1
+    fi
+    # Bash disables errexit in this condition, so installers check each step.
+    if ! "$installer"; then
+        echo "$name installation failed." >&2
+        return 1
+    fi
+    echo "$name installed."
+}
+
+cd "$DIR"
 echo "Build type: $BUILD_TYPE"
 echo "Target:     $TARGET"
+
+status=0
+# Engine Fixes ships with the Syringe loader. Each other mod ships on its own.
+build_and_install "Engine Fixes" install_engine_fixes -p syringe -p psycho-engine-fixes || status=1
+build_and_install "Engine Fixes Helper" install_helper -p psycho-engine-fixes-helper || status=1
+build_and_install "OMV" install_omv -p omv || status=1
+build_and_install "Atom" install_atom -p atom || status=1
+exit "$status"

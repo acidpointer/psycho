@@ -1,0 +1,53 @@
+ATOM local population research, read-only TTW profile audit
+
+Input: installed TTW conversion plus the enabled MO2 Default profile, 218 selected files.
+Resolve file winners from the base Data folder, enabled mod priority, and overwrite.
+This reconstructed enabled-file snapshot is independent of a launched MO2 VFS.
+Walk 24-byte FNV records and nested WRLD/CELL groups, MAST selectors, compressed
+records, and XXXX extended subrecord lengths. Retain first and winning versions.
+For sample witness counts, accept authored exterior ACRE/ACHR child group 8 or
+9, authored DATA position, matching world/base on the winning reference, and
+the intersection of the original and winning graph branches. Exclude guarded,
+deleted, disabled, dead, or zero-health creature leaves as available. Require
+the same authoring file for placement and terminal witness and use TPLT/ACBS
+and LVLO for branch inspection. Several branches may share a terminal model,
+face, or trait donor. Counts are research outputs, not admission counts.
+Recompute persistent placement coordinates from the authored reference XYZ.
+Some unused/out-of-table inputs were skipped. These measurements neither
+qualify effective per-field actor inheritance, faction hostility, or safety,
+nor show any native runtime spawn.
+Static MO2 profile reconstruction. Numeric IDs below the file name are local record IDs.
+files 218 identities 151897 versions 195756 record kinds {'NPC_': 8235, 'CREA': 3300, 'LVLC': 583, 'LVLN': 609, 'CELL': 100588, 'ACHR': 10198, 'NAVM': 16124, 'ACRE': 12157, 'WRLD': 103}
+unresolved source fields {'out-of-table selector': 24}
+WORLD WastelandNV [FalloutNV.esm:0DA726] direct 82 plus template-only 152 winners 385 other-source paths withheld 5473 original ref changed 112 base sources [('FalloutNV.esm', 206), ('MoreMojave.esm', 8), ('Trooper Uncut.esm', 7), ('A World of Pain Revised.esm', 5), ('TLD_Travelers.esm', 3)]
+WORLD Wasteland [Fallout3.esm:07EA1F] direct 44 plus template-only 61 winners 174 other-source paths withheld 2965 original ref changed 109 base sources [('Fallout3.esm', 87), ('AWorldOfPainFO3.esm', 6), ('ThePitt.esm', 4), ('D.C NPCs.esm', 3), ('Wasteland Starting Gear DC.esp', 3)]
+WORLD DLC4Pointlookout [PointLookout.esm:000802] direct 2 plus template-only 6 winners 55 other-source paths withheld 536 original ref changed 13 base sources [('PointLookout.esm', 4), ('Point Lookout Reborn.esm', 4)]
+FOREIGN WINNER Wasteland [Fallout3.esm:07EA1F] actor CrCentaurEvolved [FalloutNV.esm:0E5853] homes WastelandNV [FalloutNV.esm:0DA726] ref - [Fallout3.esm:0279E3] ref winner TaleOfTwoWastelands.esm chain TTWCrCentaurLevelled [TaleOfTwoWastelands.esm:07908D] > TTWEncCentaur [TaleOfTwoWastelands.esm:07908E] > CrCentaurEvolved [FalloutNV.esm:0E5853] overrides CrCentaurEvolved [FalloutNV.esm:0E5853] by PerformanceOfTheTitans - TTW Patch.esp
+FOREIGN WINNER DLC4Pointlookout [PointLookout.esm:000802] actor CrRadscorpion1Small [FalloutNV.esm:01CF9D] homes WastelandNV [FalloutNV.esm:0DA726] ref - [PointLookout.esm:00DEC2] ref winner PointLookout.esm chain DLC04LvlNuisance [PointLookout.esm:00C1E2] > DLC04EncNuisance [PointLookout.esm:0102F2] > LvlRadscorpion [FalloutNV.esm:03A6FC] > EncRadScorpion [FalloutNV.esm:02359D] > CrRadscorpion2Large [FalloutNV.esm:01CF9E] > CrRadscorpion1Small [FalloutNV.esm:01CF9D] overrides DLC04LvlNuisance [PointLookout.esm:00C1E2] by Point Lookout Reborn.esm, DLC04EncNuisance [PointLookout.esm:0102F2] by LLPL - Low Level Point Lookout.esm, CrRadscorpion2Large [FalloutNV.esm:01CF9E] by PerformanceOfTheTitans.esm, CrRadscorpion1Small [FalloutNV.esm:01CF9D] by PerformanceOfTheTitans.esm
+FOREIGN WINNER DLC4Pointlookout [PointLookout.esm:000802] actor CrProtectronDC [Fallout3.esm:01CF8F] homes Wasteland [Fallout3.esm:07EA1F] ref - [PointLookout.esm:00DEC2] ref winner PointLookout.esm chain DLC04LvlNuisance [PointLookout.esm:00C1E2] > DLC04EncNuisance [PointLookout.esm:0102F2] > LvlRobotArmy [FalloutNV.esm:0A5C70] > EncRobotArmy [FalloutNV.esm:0A5C75] > CrProtectronArmyDC [Fallout3.esm:0A592B] > CrProtectronDC [Fallout3.esm:01CF8F] overrides DLC04LvlNuisance [PointLookout.esm:00C1E2] by Point Lookout Reborn.esm, DLC04EncNuisance [PointLookout.esm:0102F2] by LLPL - Low Level Point Lookout.esm, EncRobotArmy [FalloutNV.esm:0A5C75] by TaleOfTwoWastelands.esm, CrProtectronArmyDC [Fallout3.esm:0A592B] by TaleOfTwoWastelands.esm, CrProtectronDC [Fallout3.esm:01CF8F] by TaleOfTwoWastelands.esm
+late-introduced off-world actors among sampled main/DLC worlds 11
+ADDED WORLD ArroyoCanyonVistaWorld [DMT _Dead Money Tweaks_.esm:000A94] 2 actor sources [('DMT _Dead Money Tweaks_.esm', 2)]
+ADDED WITNESS DryCanyonScout3 [DMT _Dead Money Tweaks_.esm:032E55] - [DMT _Dead Money Tweaks_.esm:032E56] cell - [DMT _Dead Money Tweaks_.esm:009ADF] via DryCanyonScout3 [DMT _Dead Money Tweaks_.esm:032E55]
+Caveat: membership candidates only. No hostility, safe spawning, gameplay, or deployed VFS verified.
+VARIANT CrRadscorpion1Small [FalloutNV.esm:01CF9D] ref - [FalloutNV.esm:14CF44] via LvlRadscorpion [FalloutNV.esm:03A6FC](mask=0x3FF) > EncRadScorpion [FalloutNV.esm:02359D](mask=0x000) > CrRadscorpion1Small [FalloutNV.esm:01CF9D](mask=0x000)
+VARIANT CrRadscorpion1SmallDC [Fallout3.esm:01CF9D] ref - [Fallout3.esm:01912B] via LvlWastelandAllDC [Fallout3.esm:03A6FF](mask=0x3FF) > EncWastelandDC [Fallout3.esm:02359E](mask=0x000) > CrRadscorpion1SmallDC [Fallout3.esm:01CF9D](mask=0x000)
+VARIANT CrRadscorpion2LargeDC [Fallout3.esm:01CF9E] ref - [Fallout3.esm:01912B] via LvlWastelandAllDC [Fallout3.esm:03A6FF](mask=0x3FF) > EncWastelandDC [Fallout3.esm:02359E](mask=0x000) > CrRadscorpion2LargeDC [Fallout3.esm:01CF9E](mask=0x000)
+CORPSE VERIvanpahAntTrail02ScorpionREF [FalloutNV.esm:164A5D] raw flags 0x400 XHLP None base CrRadscorpion2LargeDEADIvanpah [FalloutNV.esm:164A5C] base health 0 used as witness False
+BASE DETAIL CrRadscorpion1Small [FalloutNV.esm:01CF9D] base flags 0x3400248 template flags 0x0 base health 70 factions 0007E276, 0002147A, 00000013 script indicator False
+BASE DETAIL CrCentaurEvolved [FalloutNV.esm:0E5853] base flags 0x248 template flags 0x0 base health 350 factions 00000013, 00021473 script indicator False
+BASE DETAIL CrRadscorpion1SmallDC [Fallout3.esm:01CF9D] base flags 0x3400248 template flags 0x0 base health 150 factions 00000013, 0002147A, 0007E276 script indicator False
+BASE DETAIL BioCatalyticBody [DMT _Dead Money Tweaks_.esm:00BEFB] base flags 0x201 template flags 0x0 base health None factions  script indicator False
+BASE DETAIL DryCanyonScout3 [DMT _Dead Money Tweaks_.esm:032E55] base flags 0x0 template flags 0x0 base health None factions  script indicator False
+INTERIOR TepidSewer01 [Fallout3.esm:01BC9A] ordinary template-leaf candidates 9 examples CrMoleRat [FalloutNV.esm:01CF9F]; CrTurretCeiling01 [FalloutNV.esm:0A84B8]; Raider1GunAAFTEMPLATEDC [Fallout3.esm:02F6D2]; Raider2GunAAFTEMPLATEDC [Fallout3.esm:029604]; Raider2SpecialAAFTEMPLATEDC [Fallout3.esm:029616]; Raider3GunAAFTEMPLATEDC [Fallout3.esm:02F6DA]; Raider3SpecialAAFTEMPLATEDC [Fallout3.esm:02A7F9]; Raider4GunAAFTEMPLATEDC [TaleOfTwoWastelands.esm:009270]; Raider4SpecialAAFTEMPLATEDC [TaleOfTwoWastelands.esm:00926E] deathclaw name matches in inspected branches 0
+INTERIOR zWastelandSewer01 [Fallout3.esm:0526C7] ordinary template-leaf candidates 6 examples CrFeralGhoul1ADC [Fallout3.esm:09FAFA]; CrFeralGhoul2ADC [Fallout3.esm:09FAFB]; CrFeralGhoulGlowingOneDC [Fallout3.esm:01CF7B]; DLC03CrFeralGhoul4A [FalloutNV.esm:0E2C18]; Loot1ChemsFemale [Fallout3.esm:078439]; Loot1ChemsMale [Fallout3.esm:07843A] deathclaw name matches in inspected branches 0
+INTERIOR IrradiatedSewer01 [Fallout3.esm:017E14] ordinary template-leaf candidates 5 examples CrFeralGhoul1ADC [Fallout3.esm:09FAFA]; CrFeralGhoul2ADC [Fallout3.esm:09FAFB]; CrFeralGhoulGlowingOneDC [Fallout3.esm:01CF7B]; DLC03CrFeralGhoul4A [FalloutNV.esm:0E2C18]; Loot1ChemsMale [Fallout3.esm:07843A] deathclaw name matches in inspected branches 0
+INTERIOR FloodedSewer01 [Fallout3.esm:017E17] ordinary template-leaf candidates 4 examples CrMirelurk1 [FalloutNV.esm:01CF83]; CrMirelurk2 [FalloutNV.esm:01CF84]; CrMirelurk3King [FalloutNV.esm:07C6EF]; WastelanderAAFTEMPLATEDC [Fallout3.esm:02E29B] deathclaw name matches in inspected branches 0
+INTERIOR zGenericSewer [Fallout3.esm:017F5D] ordinary template-leaf candidates 4 examples Raider1GunAAFTEMPLATEDC [Fallout3.esm:02F6D2]; Raider2GunAAFTEMPLATEDC [Fallout3.esm:029604]; Raider3GunAAFTEMPLATEDC [Fallout3.esm:02F6DA]; Raider4GunAAFTEMPLATEDC [TaleOfTwoWastelands.esm:009270] deathclaw name matches in inspected branches 0
+
+Installed winning NAVM records for the physical cells of two witnesses:
+GROUND WastelandNV [FalloutNV.esm:0DA726] witness - [FalloutNV.esm:14CF44] physical cell - [FalloutNV.esm:0DDCC4] grid (23, 18) non-deleted winning NAVM records 3
+MESH - [FalloutNV.esm:14829A] winning source NavmeshOverhaul.esm vertices/triangles/external links/misc/doors (10, 8, 2, 0, 0) payload bytes vertices/triangles/external/doors (120, 128, 20, 0) vertex/triangle count match True
+MESH - [FalloutNV.esm:1482DA] winning source NavmeshOverhaul.esm vertices/triangles/external links/misc/doors (316, 381, 13, 10, 1) payload bytes vertices/triangles/external/doors (3792, 6096, 130, 8) vertex/triangle count match True
+MESH - [FalloutNV.esm:1669CF] winning source FalloutNV.esm vertices/triangles/external links/misc/doors (26, 27, 1, 1, 0) payload bytes vertices/triangles/external/doors (312, 432, 10, 0) vertex/triangle count match True
+GROUND Wasteland [Fallout3.esm:07EA1F] witness - [Fallout3.esm:01912B] physical cell FFWastelandEncount06 [Fallout3.esm:000FDB] grid (-14, 5) non-deleted winning NAVM records 1
+MESH - [Fallout3.esm:0C08C9] winning source Fallout3.esm vertices/triangles/external links/misc/doors (158, 207, 41, 13, 0) payload bytes vertices/triangles/external/doors (1896, 3312, 410, 0) vertex/triangle count match True

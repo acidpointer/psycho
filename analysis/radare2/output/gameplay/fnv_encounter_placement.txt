@@ -1,0 +1,296 @@
+Fallout: New Vegas 1.4.0.525 PE32, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Read-only radare2 MCP excerpts. Comments are radare2 annotations.
+Command table layout and opcode 0x1025 are sourced from xNVSE CommandTable.h/.cpp.
+
+COMMAND hexdump 0x01190ed8 40
+- offset -  D8D9 DADB DCDD DEDF E0E1 E2E3 E4E5 E6E7  89ABCDEF01234567
+0x01190ed8  1c15 0401 8415 0101 2510 0000 8415 0101  ........%.......
+0x01190ee8  0100 0400 74d4 1801 704a 5c00 a01b 5b00  ....t...pJ\...[.
+0x01190ef8  0000 0000 0000 0000                      ........
+
+COMMAND hexdump 0x0104151c 16
+- offset -  1C1D 1E1F 2021 2223 2425 2627 2829 2A2B  CDEF0123456789AB
+0x0104151c  506c 6163 6541 744d 6500 0000 4765 7444  PlaceAtMe...GetD
+
+COMMAND disassemble 0x005c4a70, through the command return
+0x005c4a70      push ebp
+0x005c4a71      mov ebp, esp
+0x005c4a73      sub esp, 0x18
+0x005c4a76      mov eax, dword [ebp + 0x20]
+0x005c4a79      fldz
+0x005c4a7b      fstp qword [eax]
+0x005c4a7d      mov dword [ebp - 4], 0
+0x005c4a84      mov dword [ebp - 0x14], 1
+0x005c4a8b      mov dword [ebp - 0xc], 0
+0x005c4a92      mov dword [ebp - 8], 0
+0x005c4a99      lea ecx, [ebp - 8]
+0x005c4a9c      push ecx
+0x005c4a9d      lea edx, [ebp - 0xc]
+0x005c4aa0      push edx
+0x005c4aa1      lea eax, [ebp - 0x14]
+0x005c4aa4      push eax
+0x005c4aa5      lea ecx, [ebp - 4]
+0x005c4aa8      push ecx
+0x005c4aa9      mov edx, dword [ebp + 0x1c]
+0x005c4aac      push edx
+0x005c4aad      mov eax, dword [ebp + 0x18]
+0x005c4ab0      push eax
+0x005c4ab1      mov ecx, dword [ebp + 0x14]
+0x005c4ab4      push ecx
+0x005c4ab5      mov edx, dword [ebp + 0x10]
+0x005c4ab8      push edx
+0x005c4ab9      mov eax, dword [ebp + 0x24]
+0x005c4abc      push eax
+0x005c4abd      mov ecx, dword [ebp + 0xc]
+0x005c4ac0      push ecx
+0x005c4ac1      mov edx, dword [ebp + 8]
+0x005c4ac4      push edx
+   ; 0x5accb0(-1, 0x0, -1, -1)
+0x005c4ac5      call 0x5accb0
+0x005c4aca      add esp, 0x2c
+0x005c4acd      movzx eax, al
+0x005c4ad0      test eax, eax
+   ; likely
+0x005c4ad2      jne 0x5c4ad8
+0x005c4ad4      xor al, al
+0x005c4ad6      jmp 0x5c4b20
+0x005c4ad8      push ecx
+0x005c4ad9      fld1
+0x005c4adb      fstp dword [esp]
+0x005c4ade      mov ecx, dword [ebp - 8]
+0x005c4ae1      push ecx
+0x005c4ae2      mov edx, dword [ebp - 0xc]
+0x005c4ae5      push edx
+0x005c4ae6      mov eax, dword [ebp - 0x14]
+0x005c4ae9      push eax
+0x005c4aea      mov ecx, dword [ebp - 4]
+0x005c4aed      push ecx
+0x005c4aee      mov edx, dword [ebp + 0x10]
+0x005c4af1      push edx
+   ; 0x5c4b30(-1, 0x0, -1, -1)
+0x005c4af2      call 0x5c4b30
+0x005c4af7      add esp, 0x18
+0x005c4afa      mov dword [ebp - 0x10], eax
+0x005c4afd      cmp dword [ebp - 0x10], 0
+   ; unlikely
+0x005c4b01      je 0x5c4b1e
+0x005c4b03      mov ecx, dword [ebp - 0x10]
+   ; 0x84e3a0(-1, 0x0, -1, -1)
+0x005c4b06      call 0x84e3a0
+0x005c4b0b      mov dword [ebp - 0x18], eax
+0x005c4b0e      mov eax, dword [ebp + 0x20]
+0x005c4b11      push eax
+0x005c4b12      lea ecx, [ebp - 0x18]
+0x005c4b15      push ecx
+   ; 0x5acc70(-1, 0x0, 0xffffffe4, -1)
+0x005c4b16      call 0x5acc70
+0x005c4b1b      add esp, 8
+0x005c4b1e      mov al, 1
+0x005c4b20      mov esp, ebp
+0x005c4b22      pop ebp
+0x005c4b23      ret
+
+COMMAND disassemble 0x005c4f28 22
+0x005c4f28      push 0
+0x005c4f2a      push 0
+0x005c4f2c      push 0
+0x005c4f2e      mov ecx, dword [ebx + 8]
+   ; 0x575d70(0x0, 0x0, -1, 0x0)
+0x005c4f31      call 0x575d70
+0x005c4f36      push eax
+0x005c4f37      mov ecx, dword [ebx + 8]
+   ; 0x8d6f30(0x0, 0x0, -1, 0x0)
+0x005c4f3a      call 0x8d6f30
+0x005c4f3f      push eax
+0x005c4f40      lea edx, [ebp - 0x24]
+0x005c4f43      push edx
+0x005c4f44      lea eax, [ebp - 0x30]
+0x005c4f47      push eax
+0x005c4f48      mov ecx, dword [ebp - 0x130]
+0x005c4f4e      mov edx, dword [ecx + 4]
+0x005c4f51      push edx
+; [0x11c3f2c:4]=0
+0x005c4f52      mov ecx, dword [0x11c3f2c]
+   ; 0x4698a0(0xffffffd0, 0x0, 0x0, -1)
+0x005c4f58      call 0x4698a0
+0x005c4f5d      mov dword [ebp - 0x18], eax
+0x005c4f60      cmp dword [ebp - 0x18], 0
+   ; unlikely
+0x005c4f64      je 0x5c4fad
+0x005c4f66      mov eax, dword [ebp - 0x18]
+
+COMMAND disassemble 0x004698a0, through the destination precondition
+0x004698a0      push ebp
+0x004698a1      mov ebp, esp
+0x004698a3      push 0xffffffffffffffff
+0x004698a5      push 0xeee5fe
+0x004698aa      mov eax, dword fs:[0]
+0x004698b0      push eax
+0x004698b1      sub esp, 0xa4
+; [0x11c16bc:4]=0xbb40e64e
+0x004698b7      mov eax, dword [0x11c16bc]
+0x004698bc      xor eax, ebp
+0x004698be      push eax
+0x004698bf      lea eax, [ebp - 0xc]
+0x004698c2      mov dword fs:[0], eax
+0x004698c8      mov dword [ebp - 0x98], ecx
+0x004698ce      mov dword [ebp - 0x14], 0
+0x004698d5      cmp dword [ebp + 0x14], 0
+   ; unlikely
+0x004698d9      je 0x4698f1
+0x004698db      mov ecx, dword [ebp + 0x14]
+   ; 0x425fd0(0xfffffff0, 0x0, -1, 0x0)
+0x004698de      call 0x425fd0
+0x004698e3      movzx eax, al
+0x004698e6      test eax, eax
+   ; likely
+0x004698e8      jne 0x4698f1
+0x004698ea      mov dword [ebp + 0x14], 0
+0x004698f1      cmp dword [ebp + 0x14], 0
+   ; unlikely
+0x004698f5      je 0x4698fe
+0x004698f7      mov dword [ebp + 0x18], 0
+0x004698fe      cmp dword [ebp + 8], 0
+   ; unlikely
+0x00469902      je 0x469f5f
+0x00469908      cmp dword [ebp + 0x14], 0
+   ; likely
+0x0046990c      jne 0x469918
+0x0046990e      cmp dword [ebp + 0x18], 0
+   ; unlikely
+0x00469912      je 0x469f5f
+
+COMMAND disassemble 0x0046998a, through the NPC and creature allocation branches
+0x0046998a      mov ecx, dword [ebp + 8]
+   ; 0x401170(-1, 0x0, -1, -1)
+0x0046998d      call 0x401170
+0x00469992      mov dword [ebp - 0x9c], eax
+0x00469998      mov edx, dword [ebp - 0x9c]
+; 42
+0x0046999e      sub edx, 0x2a
+0x004699a1      mov dword [ebp - 0x9c], edx
+; '\''
+0x004699a7      cmp dword [ebp - 0x9c], 0x27
+   ; likely
+0x004699ae      ja 0x469ab8
+0x004699b4      mov eax, dword [ebp - 0x9c]
+; [0x469fe8:1]=0
+0x004699ba      movzx ecx, byte [eax + 0x469fe8]
+0x004699c1      jmp dword [ecx*4 + 0x469fd4]
+; 456
+0x004699c8      push 0x1c8
+   ; section..text
+   ; section..text(-1, 0x0, 0xff, 0xffffffd5)
+0x004699cd      call section..text
+0x004699d2      add esp, 4
+0x004699d5      mov dword [ebp - 0x50], eax
+0x004699d8      mov dword [ebp - 4], 0
+0x004699df      cmp dword [ebp - 0x50], 0
+   ; unlikely
+0x004699e3      je 0x4699f5
+0x004699e5      mov ecx, dword [ebp - 0x50]
+   ; 0x8d1d30(-1, 0x0, -1, 0xffffffd5)
+0x004699e8      call 0x8d1d30
+0x004699ed      mov dword [ebp - 0xa0], eax
+0x004699f3      jmp 0x4699ff
+0x004699f5      mov dword [ebp - 0xa0], 0
+0x004699ff      mov edx, dword [ebp - 0xa0]
+0x00469a05      mov dword [ebp - 0x4c], edx
+; -1
+0x00469a08      mov dword [ebp - 4], 0xffffffff
+0x00469a0f      mov eax, dword [ebp - 0x4c]
+0x00469a12      mov dword [ebp - 0x14], eax
+0x00469a15      jmp 0x469b02
+; 448
+0x00469a1a      push 0x1c0
+   ; section..text
+   ; section..text(-1, 0x0, -1, -1)
+0x00469a1f      call section..text
+0x00469a24      add esp, 4
+0x00469a27      mov dword [ebp - 0x58], eax
+0x00469a2a      mov dword [ebp - 4], 1
+0x00469a31      cmp dword [ebp - 0x58], 0
+   ; unlikely
+0x00469a35      je 0x469a47
+0x00469a37      mov ecx, dword [ebp - 0x58]
+   ; 0x8d43a0(-1, 0x0, -1, -1)
+0x00469a3a      call 0x8d43a0
+0x00469a3f      mov dword [ebp - 0xa4], eax
+0x00469a45      jmp 0x469a51
+0x00469a47      mov dword [ebp - 0xa4], 0
+0x00469a51      mov ecx, dword [ebp - 0xa4]
+0x00469a57      mov dword [ebp - 0x54], ecx
+; -1
+0x00469a5a      mov dword [ebp - 4], 0xffffffff
+0x00469a61      mov edx, dword [ebp - 0x54]
+0x00469a64      mov dword [ebp - 0x14], edx
+0x00469a67      jmp 0x469b02
+
+COMMAND hexdump 0x00469fd4 68
+- offset -  D4D5 D6D7 D8D9 DADB DCDD DEDF E0E1 E2E3  456789ABCDEF0123
+0x00469fd4  c899 4600 1a9a 4600 929a 4600 6c9a 4600  ..F...F...F.l.F.
+0x00469fe4  b89a 4600 0001 0404 0404 0404 0402 0404  ..F.............
+0x00469ff4  0404 0404 0404 0404 0404 0404 0404 0404  ................
+0x0046a004  0404 0404 0404 0404 0404 0403 558b ec83  ............U...
+0x0046a014  ec08 894d                                ...M
+
+COMMAND disassemble 0x00469c88, through the exterior cell lookup and explicit-cell branch
+0x00469c88      mov edx, dword [ebp + 0xc]
+0x00469c8b      push edx
+0x00469c8c      mov ecx, dword [ebp - 0x14]
+   ; 0x575830(-1, 0x0, -1, -1)
+0x00469c8f      call 0x575830
+0x00469c94      mov eax, dword [ebp + 0x10]
+0x00469c97      sub esp, 0xc
+0x00469c9a      mov ecx, esp
+0x00469c9c      mov edx, dword [eax]
+0x00469c9e      mov dword [ecx], edx
+0x00469ca0      mov edx, dword [eax + 4]
+0x00469ca3      mov dword [ecx + 4], edx
+0x00469ca6      mov eax, dword [eax + 8]
+0x00469ca9      mov dword [ecx + 8], eax
+0x00469cac      mov ecx, dword [ebp - 0x14]
+   ; 0x575700(-1, 0x0, -1, -1)
+0x00469caf      call 0x575700
+0x00469cb4      mov dword [ebp - 0x18], 0
+0x00469cbb      cmp dword [ebp + 0x18], 0
+   ; unlikely
+0x00469cbf      je 0x469d05
+0x00469cc1      mov ecx, dword [ebp + 0xc]
+0x00469cc4      push ecx
+0x00469cc5      fld dword [ecx]
+0x00469cc7      fstp dword [esp]
+   ; 0x406d90(-1, 0x0, -1, -1)
+0x00469cca      call 0x406d90
+0x00469ccf      add esp, 4
+0x00469cd2      sar eax, 0xc
+0x00469cd5      mov dword [ebp - 0x30], eax
+0x00469cd8      mov edx, dword [ebp + 0xc]
+0x00469cdb      push ecx
+0x00469cdc      fld dword [edx + 4]
+0x00469cdf      fstp dword [esp]
+   ; 0x406d90(-1, 0x0, -1, -1)
+0x00469ce2      call 0x406d90
+0x00469ce7      add esp, 4
+0x00469cea      sar eax, 0xc
+0x00469ced      mov dword [ebp - 0x2c], eax
+0x00469cf0      mov eax, dword [ebp - 0x2c]
+0x00469cf3      push eax
+0x00469cf4      mov ecx, dword [ebp - 0x30]
+0x00469cf7      push ecx
+0x00469cf8      mov ecx, dword [ebp + 0x18]
+   ; 0x5875a0(-1, 0x0, -1, -1)
+0x00469cfb      call 0x5875a0
+0x00469d00      mov dword [ebp - 0x18], eax
+0x00469d03      jmp 0x469d0b
+0x00469d05      mov edx, dword [ebp + 0x14]
+0x00469d08      mov dword [ebp - 0x18], edx
+
+COMMAND disassemble 0x00469fc2, through the callee stack cleanup
+0x00469fc2      mov ecx, dword [ebp - 0xc]
+0x00469fc5      mov dword fs:[0], ecx
+0x00469fcc      pop ecx
+0x00469fcd      mov esp, ebp
+0x00469fcf      pop ebp
+0x00469fd0      ret 0x20

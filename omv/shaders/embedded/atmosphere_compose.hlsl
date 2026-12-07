@@ -21,7 +21,7 @@ struct GatheredAtmosphere {
 	float3 scattering;
 	float transmittance;
 	float weight;
-	float mixed;
+	float maxDepthSpan;
 };
 
 bool IsFiniteScalar(float value) {
@@ -57,9 +57,8 @@ float RayDistance(float2 uv, float rawDepth) {
 	return min(length(float3(viewX, viewY, viewDepth)), DepthData.w);
 }
 
-float DecodeDistance(float encoded) {
-	float bound = max(DepthData.w, 1.0f);
-	return exp2(saturate(encoded) * log2(1.0f + bound)) - 1.0f;
+float2 DecodeDistance(float2 encoded, float logBound) {
+	return exp2(saturate(encoded) * logBound) - 1.0f;
 }
 
 float3 DecodeExtendedSrgb(float3 color) {
@@ -79,79 +78,90 @@ void AccumulateTap(
 	float2 reducedPixel,
 	float spatialWeight,
 	float fullDistance,
-	float baseTolerance
+	float inverseTolerance,
+	float logBound
 ) {
-	reducedPixel = clamp(reducedPixel, 0.0f, ReducedTarget.xy - 1.0f);
+	// All three reduced inputs use point sampling with clamp addressing.
 	float2 reducedUv = (reducedPixel + 0.5f) * ReducedTarget.zw;
 	float2 encodedDepth = tex2Dlod(ReducedDepth, float4(reducedUv, 0.0f, 0.0f)).rg;
-	float nearest = DecodeDistance(encodedDepth.x);
-	float farthest = max(DecodeDistance(encodedDepth.y), nearest);
+	float2 distances = DecodeDistance(encodedDepth, logBound);
+	float nearest = distances.x;
+	float farthest = max(distances.y, nearest);
 	float span = farthest - nearest;
-	float mixed = saturate(span / max(baseTolerance * 4.0f, 1.0f));
 	float matchedDistance = clamp(fullDistance, nearest, farthest);
-	float depthWeight = saturate(1.0f - abs(fullDistance - matchedDistance) / max(baseTolerance, 1.0f));
+	float depthWeight = saturate(1.0f - abs(fullDistance - matchedDistance) * inverseTolerance);
 	depthWeight *= depthWeight;
 	float weight = spatialWeight * depthWeight;
 	if (weight <= 0.0f) {
 		return;
 	}
 
-	float layerBlend = span > 0.0001f
-		? saturate((matchedDistance - nearest) / span)
-		: 0.0f;
-	float4 nearAtmosphere = tex2Dlod(NearAtmosphere, float4(reducedUv, 0.0f, 0.0f));
-	float4 farAtmosphere = tex2Dlod(FarAtmosphere, float4(reducedUv, 0.0f, 0.0f));
-	float4 atmosphere = lerp(nearAtmosphere, farAtmosphere, layerBlend);
-	if (!IsFiniteVector(atmosphere.rgb) || !IsFiniteScalar(atmosphere.a)) {
+	float4 atmosphere = tex2Dlod(NearAtmosphere, float4(reducedUv, 0.0f, 0.0f));
+	// Equal encoded endpoints copy the near integration into the far layer.
+	// Local lights also leave the far layer alone for this exact case.
+	[branch]
+	if (encodedDepth.x != encodedDepth.y) {
+		float layerBlend = span > 0.0001f
+			? saturate((matchedDistance - nearest) / span)
+			: 0.0f;
+		float4 farAtmosphere = tex2Dlod(FarAtmosphere, float4(reducedUv, 0.0f, 0.0f));
+		atmosphere = lerp(atmosphere, farAtmosphere, layerBlend);
+	}
+	// The layer textures store FP16. The absolute sum of four finite
+	// channels cannot overflow FP32 and propagates any nonfinite channel.
+	if (!IsFiniteScalar(dot(abs(atmosphere), 1.0f))) {
 		return;
 	}
 	gathered.scattering += max(atmosphere.rgb, 0.0f) * weight;
 	gathered.transmittance += saturate(atmosphere.a) * weight;
 	gathered.weight += weight;
-	gathered.mixed = max(gathered.mixed, mixed);
+	gathered.maxDepthSpan = max(gathered.maxDepthSpan, span);
 }
 
-GatheredAtmosphere GatherAtmosphere(float2 uv, float fullDistance) {
+GatheredAtmosphere GatherAtmosphere(float2 uv, float fullDistance, float baseTolerance) {
 	float2 reducedPosition = uv * ReducedTarget.xy - 0.5f;
 	float2 basePixel = floor(reducedPosition);
-	float2 fraction = saturate(reducedPosition - basePixel);
-	float baseTolerance = max(
-		ComposeData.y * max(ComposeData.x, 1.0f),
-		fullDistance * ComposeData.z
-	);
+	float2 fraction = frac(reducedPosition);
+
+	float inverseTolerance = rcp(max(baseTolerance, 1.0f));
+	float logBound = log2(1.0f + max(DepthData.w, 1.0f));
 
 	GatheredAtmosphere gathered;
 	gathered.scattering = 0.0f;
 	gathered.transmittance = 0.0f;
 	gathered.weight = 0.0f;
-	gathered.mixed = 0.0f;
+	gathered.maxDepthSpan = 0.0f;
 	AccumulateTap(
 		gathered,
 		basePixel,
 		(1.0f - fraction.x) * (1.0f - fraction.y),
 		fullDistance,
-		baseTolerance
+		inverseTolerance,
+		logBound
 	);
 	AccumulateTap(
 		gathered,
 		basePixel + float2(1.0f, 0.0f),
 		fraction.x * (1.0f - fraction.y),
 		fullDistance,
-		baseTolerance
+		inverseTolerance,
+		logBound
 	);
 	AccumulateTap(
 		gathered,
 		basePixel + float2(0.0f, 1.0f),
 		(1.0f - fraction.x) * fraction.y,
 		fullDistance,
-		baseTolerance
+		inverseTolerance,
+		logBound
 	);
 	AccumulateTap(
 		gathered,
 		basePixel + 1.0f,
 		fraction.x * fraction.y,
 		fullDistance,
-		baseTolerance
+		inverseTolerance,
+		logBound
 	);
 	return gathered;
 }
@@ -164,7 +174,11 @@ float4 Main(PixelInput input) : COLOR0 {
 		return source;
 	}
 
-	GatheredAtmosphere gathered = GatherAtmosphere(input.uv, fullDistance);
+	float baseTolerance = max(
+		ComposeData.y * max(ComposeData.x, 1.0f),
+		fullDistance * ComposeData.z
+	);
+	GatheredAtmosphere gathered = GatherAtmosphere(input.uv, fullDistance, baseTolerance);
 	bool accepted = gathered.weight > WeightEpsilon;
 	if (ComposeData.w > 0.5f) {
 		if (!accepted) {
@@ -174,10 +188,11 @@ float4 Main(PixelInput input) : COLOR0 {
 			return float4(0.0f, 0.35f, 1.0f, source.a);
 		}
 		float confidence = saturate(gathered.weight);
+		float mixed = saturate(gathered.maxDepthSpan / max(baseTolerance * 4.0f, 1.0f));
 		float3 acceptedColor = lerp(
 			float3(1.0f, 0.55f, 0.0f),
 			float3(0.0f, 1.0f, 0.15f),
-			confidence * (1.0f - gathered.mixed)
+			confidence * (1.0f - mixed)
 		);
 		return float4(acceptedColor, source.a);
 	}

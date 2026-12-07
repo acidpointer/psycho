@@ -494,6 +494,8 @@ pub(super) fn point_bounds_region(
 pub(super) struct PointResources {
     /// Last successfully written animated footprint per physical cube face.
     actor_regions: [[PointActorRegion; 6]; POINT_LIGHT_CAPACITY],
+    /// Physical faces whose entire published color is the neutral far depth.
+    neutral_published_faces: [Cell<u8>; POINT_LIGHT_CAPACITY],
     /// Published nearest static-or-animated depth sampled by the receiver.
     point_cubes: Vec<CubeTexture9>,
     /// Cached face interfaces for the published cubes in light-major order.
@@ -530,6 +532,46 @@ impl PointResources {
         self.actor_regions[index][face] = region;
     }
 
+    /// Prepare a newly projected face, reusing an exact far clear when no caster touches it.
+    pub(super) fn prepare_moving_face(
+        &self,
+        device: &Device9Ref<'_>,
+        light: usize,
+        face: usize,
+        has_casters: bool,
+        writes_started: &mut bool,
+    ) -> Direct3DResult<bool> {
+        let neutral_faces = &self.neutral_published_faces[light];
+        let face_bit = 1 << face;
+        if !has_casters && neutral_faces.get() & face_bit != 0 {
+            return Ok(false);
+        }
+
+        *writes_started = true;
+        crate::render_state::clear_sampler(device, 1)?;
+        if has_casters {
+            self.bind_published_face(device, light, face)?;
+            device.clear_attachments(
+                (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) as u32,
+                0xFFFF_FFFF,
+                1.0,
+                0,
+            )?;
+        } else {
+            device.set_depth_stencil_surface(None)?;
+            device.set_render_target(0, self.point_surface(light, face)?)?;
+            set_viewport(device, 0, 0, self.resolution, self.resolution)?;
+            device.clear_attachments(D3DCLEAR_TARGET as u32, 0xFFFF_FFFF, 1.0, 0)?;
+            neutral_faces.set(neutral_faces.get() | face_bit);
+        }
+        Ok(true)
+    }
+
+    fn forget_neutral_published_face(&self, light: usize, face: usize) {
+        let neutral_faces = &self.neutral_published_faces[light];
+        neutral_faces.set(neutral_faces.get() & !(1 << face));
+    }
+
     pub(super) fn bind_published_face(
         &self,
         device: &Device9Ref<'_>,
@@ -537,6 +579,7 @@ impl PointResources {
         face: usize,
     ) -> Direct3DResult<()> {
         let published_surface = self.point_surface(index, face)?;
+        self.forget_neutral_published_face(index, face);
         device.set_render_target(0, published_surface)?;
         device.set_depth_stencil_surface(Some(&self.point_depth))?;
         set_viewport(device, 0, 0, self.resolution, self.resolution)
@@ -599,6 +642,7 @@ impl PointResources {
         )?;
         Ok(Self {
             actor_regions: [[PointActorRegion::Full; 6]; POINT_LIGHT_CAPACITY],
+            neutral_published_faces: [const { Cell::new(0) }; POINT_LIGHT_CAPACITY],
             point_cubes,
             point_surfaces,
             static_cubes,
@@ -686,6 +730,7 @@ impl PointResources {
     ) -> Direct3DResult<()> {
         crate::render_state::clear_sampler(device, 1)?;
         let target = if sampled {
+            self.forget_neutral_published_face(light, face);
             self.point_surface(light, face)?
         } else {
             self.static_surface(light, face)?
@@ -702,6 +747,23 @@ impl PointResources {
         } else {
             device.clear_attachments(flags, 0xFFFF_FFFF, 1.0, 0)
         }
+    }
+
+    /// Publish the affected rectangle from the immutable backing.
+    pub(super) fn publish_static_region(
+        &self,
+        device: &Device9Ref<'_>,
+        light: usize,
+        face: usize,
+        rect: RECT,
+    ) -> Direct3DResult<()> {
+        self.forget_neutral_published_face(light, face);
+        restore_static_point_region(
+            device,
+            self.static_surface(light, face)?,
+            self.point_surface(light, face)?,
+            rect,
+        )
     }
 
     /// Snapshot the complete current world depth before the first actor write.

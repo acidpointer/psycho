@@ -12,6 +12,7 @@ use crate::camera::third_person::{ThirdPersonConfig, ThirdPersonConfigError};
 use crate::camera::{
     CameraFovConfig, CameraFovConfigError, FirstPersonConfig, FirstPersonConfigError,
 };
+pub use crate::encounters::{EncounterConfig, EncounterConfigError};
 use crate::input::{ConfigError as InputConfigError, InputConfig};
 
 /// Complete configuration snapshot consumed by Atom's native modules.
@@ -22,6 +23,7 @@ pub struct AtomConfig {
     first_person: FirstPersonConfig,
     third_person: ThirdPersonConfig,
     fov: CameraFovConfig,
+    encounters: EncounterConfig,
 }
 
 impl AtomConfig {
@@ -37,6 +39,7 @@ impl AtomConfig {
             first_person: FirstPersonConfig::from_ini(text)?,
             third_person: ThirdPersonConfig::from_ini(text)?,
             fov: CameraFovConfig::from_ini(text)?,
+            encounters: EncounterConfig::from_ini(text)?,
         })
     }
 
@@ -69,6 +72,11 @@ impl AtomConfig {
     pub const fn fov(self) -> CameraFovConfig {
         self.fov
     }
+
+    /// Return the encounter director settings.
+    pub const fn encounters(self) -> EncounterConfig {
+        self.encounters
+    }
 }
 
 /// Failure to deserialize a recognized Atom setting.
@@ -89,4 +97,7 @@ pub enum AtomConfigError {
     /// The camera FOV configuration was invalid.
     #[error(transparent)]
     Fov(#[from] CameraFovConfigError),
+    /// The encounter settings were invalid.
+    #[error(transparent)]
+    Encounters(#[from] EncounterConfigError),
 }

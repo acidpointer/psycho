@@ -200,27 +200,17 @@ fn read_non_null_pointer(address: *const c_void, label: &'static str) -> Result<
     Ok(value)
 }
 
-/// Read-only ownership evidence for the diagnostics UI and DeferredInit log.
-///
-/// Captured addresses explain which predecessor OMV chains, but no rendering
-/// decision depends on an address or its containing module.
+/// Engine hook readiness for the DeferredInit log.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EngineHookInteropStatus {
     pub(crate) reset_ready: bool,
-    pub(crate) reset_predecessor: Option<usize>,
     pub(crate) geometry_ready: bool,
-    pub(crate) geometry_predecessors: [Option<usize>; 2],
 }
 
 pub(crate) fn interoperability_status() -> EngineHookInteropStatus {
     EngineHookInteropStatus {
         reset_ready: RECREATE_HOOK.is_enabled(),
-        reset_predecessor: RECREATE_HOOK.predecessor_address().ok(),
         geometry_ready: ENGINE_HOOKS_READY.load(Ordering::Acquire),
-        geometry_predecessors: [
-            RENDER_TRI_SHAPE_HOOK.predecessor_address().ok(),
-            RENDER_TRI_STRIPS_HOOK.predecessor_address().ok(),
-        ],
     }
 }
 
@@ -259,7 +249,12 @@ pub(crate) fn on_frame_present(loading_screen: bool) {
     crate::fnv_world_pipeline::finish_present(render_epoch);
     // The profile excludes menu and loading-screen frames from its frame-time
     // windows, so the A/B schedule measures representative gameplay only.
-    crate::graphics_diagnostics::note_frame_context(runtime::menu_open(), loading_screen);
+    let menu_open = runtime::menu_open();
+    crate::graphics_diagnostics::note_frame_context(menu_open, loading_screen);
+    crate::graphics_diagnostics::finish_gpu_frame(
+        || backend::d3d_device_ptr().and_then(|ptr| unsafe { Device9Ref::from_raw_void(ptr) }),
+        render_epoch,
+    );
     crate::graphics_diagnostics::seal_frame(render_epoch);
     crate::lifecycle::finish_render_epoch();
 }
@@ -308,6 +303,7 @@ pub(crate) unsafe fn release_for_native_reset(device_ptr: *mut c_void) -> bool {
         || !pbr::reset_runtime_state()
         || !sky::reset_runtime_state()
         || !grass::reset_device_resources()
+        || !crate::graphics_diagnostics::release_gpu_queries()
     {
         return false;
     }

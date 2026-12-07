@@ -164,6 +164,8 @@ pub(super) struct GenerationPrograms {
     pub(super) directional_vertex: [VertexShader9; 3],
     /// EVSM4 caster pixel program.
     pub(super) directional_pixel: PixelShader9,
+    /// Coverage-weighted actor-depth caster pixel program.
+    pub(super) actor_depth_pixel: PixelShader9,
     /// Point-cube vertex programs for D3DCOLOR, UBYTE4N, and UBYTE4 skins.
     pub(super) cube_vertex: [VertexShader9; 3],
     /// Radial-depth cube pixel program.
@@ -956,9 +958,15 @@ pub(super) fn begin_directional_map(
     device: &Device9Ref<'_>,
     programs: &GenerationPrograms,
     world_to_shadow: [[f32; 4]; 4],
+    actor_overlay: bool,
 ) -> Direct3DResult<()> {
     device.set_vertex_shader(&programs.directional_vertex[0])?;
-    device.set_pixel_shader(&programs.directional_pixel)?;
+    let pixel = if actor_overlay {
+        &programs.actor_depth_pixel
+    } else {
+        &programs.directional_pixel
+    };
+    device.set_pixel_shader(pixel)?;
     device.set_vertex_shader_constant_f(4, &world_to_shadow)
 }
 
@@ -1152,6 +1160,13 @@ pub(super) struct PointCasterRecord {
     face_mask: u8,
 }
 
+/// Return every cube face touched by the admitted records.
+pub(super) fn point_caster_faces(records: &[PointCasterRecord]) -> u8 {
+    records
+        .iter()
+        .fold(0, |faces, record| faces | record.face_mask)
+}
+
 /// Resolve a geometry's classification and world matrix without submitting it.
 ///
 /// # Safety
@@ -1201,9 +1216,6 @@ unsafe fn submit_caster_geometry(
     scratch: &mut TraversalScratch,
 ) -> Direct3DResult<()> {
     let mut geometry_data = [classification.geometry_kind, 0.0, 0.0, 0.0];
-    if context.actor_overlay {
-        geometry_data[3] = 2.0;
-    }
     if let Some(radius) = context.cube_radius {
         geometry_data[2] = radius;
         // A retained-projection actor pass samples the immutable static cube

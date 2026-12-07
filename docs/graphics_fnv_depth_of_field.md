@@ -81,6 +81,15 @@ variants retain the configured softness interpolation but use the fixed
 rotation required by the soft contract. Soft-layer filters are specialized as
 near or far, so compatibility selection is not repeated inside every tap.
 
+Both gather shaders compute the UV radius and rotation length once per
+half-resolution pixel. Each tap keeps its original offset and derives its
+coverage distance and spatial weight from its fixed radius and the shared
+rotation scale. This preserves the shortened rotations produced by the hash
+normalization floor. Round gathers reduce compiled instruction work by 20-26%
+for the near layer and 18-21% for the far layer across the three quality tiers.
+Soft gathers retain their fixed rotation and reduce instruction work by 2-4%.
+Every variant retains the same texture fetch count.
+
 High/ultra near composition retains the exact separable
 `[1 2 1]^2 / 16` reconstruction kernel. The shader derives the fractional
 full-to-half-resolution phase, combines the four resulting discrete weights

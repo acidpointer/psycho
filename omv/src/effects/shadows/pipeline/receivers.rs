@@ -10,25 +10,26 @@ impl ShadowResources {
         mut publication: PublishedFrame,
         now_millis: u64,
         settings: NativeShadowsSettings,
-    ) -> Direct3DResult<bool> {
+        full_color_target: impl FnOnce(&D3DSURFACE_DESC) -> Option<Surface9>,
+    ) -> Direct3DResult<ShadowComposite> {
         // Atmosphere may request maps while surface sun shadows stay disabled.
         // Mask only this copied consumer publication; the atlas remains available.
         publication.directional &= settings.sun_shadows;
         if !consumer_has_shadow_work(publication.directional, publication.point_count) {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         let provider = backend::active_depth_provider();
         let source = device.render_target(0)?;
         let desc = source.desc()?;
         if desc.Width == 0 || desc.Height == 0 {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         if source.as_raw() as usize != context.color_surface {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         let camera = context.depth_camera;
         if !camera.world_transform.available {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         let point_plan =
             point_consumer_plan_for_frame(publication, camera, desc.Width, desc.Height)
@@ -38,7 +39,7 @@ impl ShadowResources {
             // but a point-only publication with no visible receiver pixels is
             // a mathematical color no-op. Stop before depth acquisition,
             // target allocation, and the 243-call consumer state journal.
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         };
         let depth = match unsafe {
             backend::resolve_scene_depth(
@@ -53,16 +54,18 @@ impl ShadowResources {
             )
         } {
             DepthResolveOutcome::Resolved { depth, .. } => depth,
-            DepthResolveOutcome::Busy | DepthResolveOutcome::Rejected => return Ok(false),
+            DepthResolveOutcome::Busy | DepthResolveOutcome::Rejected => {
+                return Ok(ShadowComposite::Skipped);
+            }
         };
         let Some(depth_texture) = depth.texture else {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         };
         if depth.world_projection.reversed_depth.is_none() {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         if depth.world_projection.source_surface != context.depth_surface {
-            return Ok(false);
+            return Ok(ShadowComposite::Skipped);
         }
         let recreate = self
             .consumer
@@ -84,26 +87,44 @@ impl ShadowResources {
         let slots = RenderTargetSlots::from_reported_count(self.render_target_count);
         let attachments = RenderAttachments::capture(&device, slots)?;
         let d3d_state = capture_exact_render_state(|| ShadowConsumerState9::capture(&device))?;
-        let draw_result = self.draw_consumer(
-            &device,
-            &source,
-            &desc,
-            depth,
-            depth_texture.as_ptr(),
-            camera,
-            publication,
-            now_millis,
-            work,
-            targets,
-            settings,
-        );
+        // Only the directional branch writes a complete frame. The alternate
+        // texture has the native color format but cannot carry MSAA samples.
+        let staged = if work.has_directional_work() && desc.MultiSampleType == D3DMULTISAMPLE_NONE {
+            full_color_target(&desc).filter(|target| target.as_raw() != source.as_raw())
+        } else {
+            None
+        };
+        let draw_result = {
+            let _gpu = crate::graphics_diagnostics::gpu_span(
+                &device,
+                crate::graphics_diagnostics::GpuPass::ShadowComposite,
+            );
+            self.draw_consumer(
+                &device,
+                &source,
+                staged.as_ref().unwrap_or(&source),
+                &desc,
+                depth,
+                depth_texture.as_ptr(),
+                camera,
+                publication,
+                now_millis,
+                work,
+                targets,
+                settings,
+            )
+        };
         if draw_result.is_err() {
             targets.invalidate_point_accumulation();
         }
         finish_exact_render_transaction(&device, &attachments, draw_result, || {
             d3d_state.restore(&device)
         })?;
-        Ok(true)
+        Ok(if staged.is_some() {
+            ShadowComposite::Staged
+        } else {
+            ShadowComposite::Native
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -111,6 +132,7 @@ impl ShadowResources {
         &self,
         device: &Device9Ref<'_>,
         source: &Surface9,
+        output: &Surface9,
         desc: &D3DSURFACE_DESC,
         depth: DepthFrame,
         depth_texture: *mut c_void,
@@ -259,7 +281,7 @@ impl ShadowResources {
             .then(|| work.points().coverage())
             .flatten();
         targets.capture_source(device, source, point_only_coverage)?;
-        device.set_render_target(0, source)?;
+        device.set_render_target(0, output)?;
         set_viewport(device, 0, 0, desc.Width, desc.Height)?;
         device.set_pixel_shader(
             match (

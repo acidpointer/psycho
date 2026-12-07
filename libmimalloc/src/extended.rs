@@ -229,10 +229,12 @@ unsafe extern "C" {
     /// resource usage by calling this every once in a while.
     pub fn mi_collect(force: bool);
 
-    /// Checked free: If `p` came from mimalloc's heap (as decided by
-    /// [`mi_is_in_heap_region`]), this is [`mi_free(p)`](crate::mi_free), but
-    /// otherwise it is a no-op.
-    pub fn mi_cfree(p: *mut c_void);
+    /// Checks and frees a mimalloc pointer. Returns true if the pointer was freed.
+    ///
+    /// # Safety
+    ///
+    /// If `p` belongs to mimalloc, it must point to the start of a live allocation.
+    pub fn mi_cfree(p: *mut c_void) -> bool;
 
     /// Returns true if this is a pointer into a memory region that has been
     /// reserved by the mimalloc heap.
@@ -244,50 +246,29 @@ unsafe extern "C" {
     /// more precise, but only concerns a single `mi_heap`.
     pub fn mi_is_in_heap_region(p: *const c_void) -> bool;
 
-    /// Layout-aware deallocation: Like [`mi_free`](crate::mi_free), but accepts
-    /// the size and alignment as well.
+    /// Frees a pointer using its allocation size and alignment.
     ///
-    /// Note: unlike some allocators that require this information for
-    /// performance, mimalloc doesn't need it (as of the current version,
-    /// v2.0.0), and so it currently implements this as a (debug) assertion that
-    /// verifies that `p` is actually aligned to `alignment` and is usable for
-    /// at least `size` bytes, before delegating to `mi_free`.
+    /// # Safety
     ///
-    /// However, currently there's no way to have this crate enable mimalloc's
-    /// debug assertions, so these checks aren't particularly useful.
-    ///
-    /// Note: It's legal to pass null to this function, and you are not required
-    /// to use this to deallocate memory from an aligned allocation function.
+    /// `p` must be null or a live mimalloc allocation with the given requested
+    /// size and alignment. Mimalloc can use these values to find a small page.
     pub fn mi_free_size_aligned(p: *mut c_void, size: usize, alignment: usize);
 
-    /// Size-aware deallocation: Like [`mi_free`](crate::mi_free), but accepts
-    /// the size and alignment as well.
+    /// Frees a pointer using its allocation size.
     ///
-    /// Note: unlike some allocators that require this information for
-    /// performance, mimalloc doesn't need it (as of the current version,
-    /// v2.0.0), and so it currently implements this as a (debug) assertion that
-    /// verifies that `p` is actually aligned to `alignment` and is usable for
-    /// at least `size` bytes, before delegating to `mi_free`.
+    /// # Safety
     ///
-    /// However, currently there's no way to have this crate enable mimalloc's
-    /// debug assertions, so these checks aren't particularly useful.
-    ///
-    /// Note: It's legal to pass null to this function.
+    /// `p` must be null or a live mimalloc allocation made by an ordinary
+    /// allocation function with the given requested size. Use
+    /// [`mi_free_size_aligned`] for specifically aligned allocations.
     pub fn mi_free_size(p: *mut c_void, size: usize);
 
-    /// Alignment-aware deallocation: Like [`mi_free`](crate::mi_free), but
-    /// accepts the size and alignment as well.
+    /// Frees a pointer with an alignment check in debug builds.
     ///
-    /// Note: unlike some allocators that require this information for
-    /// performance, mimalloc doesn't need it (as of the current version,
-    /// v2.0.0), and so it currently implements this as a (debug) assertion that
-    /// verifies that `p` is actually aligned to `alignment` and is usable for
-    /// at least `size` bytes, before delegating to `mi_free`.
+    /// # Safety
     ///
-    /// However, currently there's no way to have this crate enable mimalloc's
-    /// debug assertions, so these checks aren't particularly useful.
-    ///
-    /// Note: It's legal to pass null to this function.
+    /// `p` must be null or a live mimalloc allocation with the given alignment.
+    /// `alignment` must be nonzero.
     pub fn mi_free_aligned(p: *mut c_void, alignment: usize);
 
     /// Print the main statistics.
@@ -512,7 +493,7 @@ pub const mi_option_reserve_huge_os_pages_at: mi_option_t = 8;
 pub const mi_option_reserve_os_memory: mi_option_t = 9;
 
 /// Memory purging is delayed by N milliseconds.
-/// Use 0 for immediate purging or -1 for no purging at all. (=10)
+/// Use 0 for immediate purging or -1 for no purging at all. (=1000)
 pub const mi_option_purge_delay: mi_option_t = 15;
 
 /// 0 = use all available NUMA nodes, otherwise use at most N nodes.
@@ -539,7 +520,7 @@ pub const mi_option_destroy_on_exit: mi_option_t = 22;
 /// (internally in KiB; use `mi_option_get_size`).
 pub const mi_option_arena_reserve: mi_option_t = 23;
 
-/// Multiplier for `purge_delay` for arena purging delay (=10).
+/// Multiplier for `purge_delay` for arena purging delay (=4).
 pub const mi_option_arena_purge_mult: mi_option_t = 24;
 
 /// 1 = do not use arenas for allocation (except with specific arena IDs).
@@ -548,7 +529,7 @@ pub const mi_option_disallow_arena_alloc: mi_option_t = 26;
 /// Retry on out-of-memory for N milliseconds (=400). Windows only. 0 = disable.
 pub const mi_option_retry_on_oom: mi_option_t = 27;
 
-/// Allow visiting heap blocks from abandoned threads (=0).
+/// Legacy slot reserved by mimalloc. Setting this option has no effect.
 pub const mi_option_visit_abandoned: mi_option_t = 28;
 
 /// Collect theaps every N generic allocation calls (=10000).
@@ -591,7 +572,7 @@ pub const mi_option_minimal_purge_size: mi_option_t = 44;
 pub const mi_option_arena_max_object_size: mi_option_t = 45;
 
 /// Last option sentinel.
-pub const _mi_option_last: mi_option_t = 46;
+pub const _mi_option_last: mi_option_t = 55;
 
 unsafe extern "C" {
     // Note: mi_option_{enable,disable} aren't exposed because they're redundant
@@ -702,7 +683,6 @@ pub enum mi_heap_t {}
 
 /// An area of heap space contains blocks of a single size.
 ///
-/// The bytes in freed blocks are `committed - used`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct mi_heap_area_t {
@@ -712,14 +692,14 @@ pub struct mi_heap_area_t {
     pub reserved: usize,
     /// Current committed bytes of this area.
     pub committed: usize,
-    /// Bytes in use by allocated blocks.
+    /// Number of allocated blocks.
     pub used: usize,
     /// Size in bytes of one block.
     pub block_size: usize,
     /// Size in bytes of a full block including padding and metadata.
     pub full_block_size: usize,
-    /// Heap tag associated with this area
-    pub heap_tag: i32,
+    /// Reserved for mimalloc internals.
+    pub reserved1: *mut c_void,
 }
 
 /// Visitor function passed to [`mi_heap_visit_blocks`]
@@ -1075,6 +1055,16 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_free_reports_whether_it_freed_an_allocation() {
+        unsafe {
+            let ptr = crate::mi_malloc(32);
+            assert!(!ptr.is_null());
+            assert!(mi_cfree(ptr));
+            assert!(!mi_cfree(std::ptr::null_mut()));
+        }
+    }
 
     #[test]
     fn it_calculates_usable_size() {

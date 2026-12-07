@@ -93,6 +93,9 @@ pub use nvse_bindings::root::{
     Cmd_Execute, NVSEInterface as NVSEInterfaceFFI, PluginInfo as PluginInfoFFI,
 };
 
+// Native layout views for synchronous, engine-owned form observations.
+pub use nvse_bindings::root::{FormType, TESForm, TESObjectCELL};
+
 // Public only so `nvse_command!` can name the exact bindgen ABI types when the
 // macro expands in another crate. Plugin code should continue using the safe
 // command API instead of these raw engine structures.

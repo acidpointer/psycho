@@ -81,6 +81,62 @@ use libpsycho::os::windows::directx9::D3DFMT_A8R8G8B8;
 use std::sync::atomic::Ordering;
 
 #[test]
+fn prepared_shadow_color_survives_atmosphere_input_selection() {
+    use libpsycho::os::windows::{
+        directx9::{D3DCLEAR_TARGET, D3DDEVTYPE_HAL, D3DFMT_A16B16G16R16F, create_direct3d9},
+        winapi::get_desktop_window,
+    };
+    let owner = create_direct3d9()
+        .unwrap()
+        .create_windowed_device(get_desktop_window().unwrap(), 16, 12, D3DDEVTYPE_HAL)
+        .unwrap();
+    let device = owner.as_ref();
+    let native = device
+        .create_render_target_texture(16, 12, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let native_surface = native.surface_level(0).unwrap();
+    let desc = native_surface.desc().unwrap();
+    let scratch = super::WorldColorCopy::create(&device, &desc).unwrap();
+    let clear = |surface, color| {
+        device.set_render_target(0, surface).unwrap();
+        device
+            .clear_attachments(D3DCLEAR_TARGET as u32, color, 1.0, 0)
+            .unwrap();
+    };
+    clear(&scratch.surface, 0x80_2080ff);
+    clear(&native_surface, 0x40_ffffff);
+    let readback = device
+        .create_system_memory_surface(desc.Width, desc.Height, desc.Format)
+        .unwrap();
+    let read = |surface: &libpsycho::os::windows::directx9::Surface9| {
+        device.copy_render_target_data(surface, &readback).unwrap();
+        readback.read_rgba16f().unwrap()
+    };
+    let shadowed = read(&scratch.surface);
+    let native_before = read(&native_surface);
+    let mut runtime = FnvWorldPipelineRuntime {
+        world_color: Some(scratch.clone()),
+        ..Default::default()
+    };
+    runtime
+        .ensure_atmosphere_color(&device, &native_surface, &desc, Some(&scratch))
+        .unwrap();
+    assert_eq!(read(&scratch.surface), shadowed);
+    assert_eq!(read(&native_surface), native_before);
+    let target = native_surface.as_raw() as usize;
+    scratch
+        .commit_if_bound(&device, scratch.surface.as_raw() as usize)
+        .unwrap();
+    assert_eq!(read(&native_surface), native_before);
+    scratch.commit_if_bound(&device, target).unwrap();
+    assert_eq!(
+        read(&native_surface),
+        shadowed,
+        "skipping atmosphere must preserve opaque shadows and alpha"
+    );
+}
+
+#[test]
 fn a_busy_local_light_owner_retains_the_last_complete_epoch_within_its_grace() {
     use crate::fnv_local_lights::PublishedEpochAccess;
     // A two-increment-old epoch is stale on an ordinary read.

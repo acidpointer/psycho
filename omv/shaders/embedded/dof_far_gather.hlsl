@@ -27,20 +27,23 @@ float2 PixelRotation(float2 pixel) {
 
 void AccumulateFar(
     float2 uv,
-    float2 diskOffset,
+    float2 tap,
+    float2 rotation,
+    float2 radiusUv,
+    float ringRadius,
+    float rotationLengthSquared,
     float centerCoc,
-    float centerRadius,
     inout float3 colorSum,
     inout float weightSum
 ) {
-    float2 sampleUv = saturate(uv + diskOffset * centerRadius * ScreenData.zw);
+    float2 sampleUv = saturate(uv + Rotate(tap, rotation) * radiusUv);
     float sampleCoc = saturate(tex2Dlod(FullCoc, float4(sampleUv, 0.0f, 0.0f)).r);
-    float ringDistance = length(diskOffset) * centerRadius;
+    float ringDistance = length(tap) * ringRadius;
     float sampleRadius = RadiusData.y * sampleCoc;
     float coverage = saturate((sampleRadius - ringDistance + 2.0f) * 0.25f);
     float plane = saturate(1.0f - abs(sampleCoc - centerCoc) * 2.5f);
     plane *= plane;
-    float radiusSquared = dot(diskOffset, diskOffset);
+    float radiusSquared = dot(tap, tap) * rotationLengthSquared;
     float roundSpatial = saturate(1.15f - radiusSquared * 0.35f);
 #if DOF_SOFT_SHAPE
     float softSpatial = exp2(-radiusSquared * 1.8f);
@@ -67,9 +70,16 @@ float4 Main(PixelInput input) : COLOR0 {
     float2 rotation = PixelRotation(pixel);
 #endif
     float centerRadius = RadiusData.y * centerCoc;
+    // The clamped rotation can shorten tiny hash vectors. Share its length
+    // across the taps while retaining that scale in both coverage and weight.
+    float rotationLengthSquared = dot(rotation, rotation);
+    float ringRadius = sqrt(rotationLengthSquared) * centerRadius;
+    float2 radiusUv = centerRadius * ScreenData.zw;
+
     float3 colorSum = center.rgb * 1.5f;
     float weightSum = 1.5f;
-#define FAR_TAP(x, y) AccumulateFar(input.uv, Rotate(float2(x, y), rotation), centerCoc, centerRadius, colorSum, weightSum)
+#define FAR_TAP(x, y) AccumulateFar(input.uv, float2(x, y), rotation, \
+    radiusUv, ringRadius, rotationLengthSquared, centerCoc, colorSum, weightSum)
     FAR_TAP( 0.0000f,  0.3000f);
     FAR_TAP( 0.2598f,  0.1500f);
     FAR_TAP( 0.2598f, -0.1500f);

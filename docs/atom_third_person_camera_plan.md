@@ -829,16 +829,21 @@ changes count even when first execution is deferred.
 | Path | Ownership |
 |---|---|
 | `atom/src/camera/mod.rs` | Shared UpdateCamera admission, independent first-person render admission, lifecycle, and external-owner routing. |
-| `atom/src/camera/third_person/mod.rs` | Third-person API, fixed runtime state, lifecycle, and output admission. |
-| `atom/src/camera/third_person/config.rs` | Serde/serini settings, validation, bounds, and coherent atomic publication. |
-| `atom/src/camera/third_person/ownership.rs` | Pointer-free state classifier, ownership epochs, and release/acquire protocol. |
+| `atom/src/camera/third_person/mod.rs` | Third-person API, lifecycle, and fixed temporal state. |
+| `atom/src/camera/third_person_config.rs` | Shared Serde/serini settings, validation, bounds, and coherent atomic publication. |
+| `atom/src/camera/third_person/ownership.rs` | Pointer-free state classifier, ownership epochs, handoff timing, and world and cell continuity. |
+| `atom/src/camera/third_person/look.rs` | Look routing, angle continuity, native rotation compensation, and recentering policy. |
+| `atom/src/camera/third_person/presentation.rs` | Axial follow projection, translation composition, and collision-limited endpoints. |
+| `atom/src/camera/third_person/scope.rs` | Native camera and mover output admission, generation checks, and scoped publication and cleanup. |
+| `atom/src/camera/third_person/framing.rs` | Pending configuration updates and ownership-aware writes and restoration of native framing. |
+| `atom/src/camera/third_person/targeting.rs` | Native reticle reach and epoch-bound projectile convergence. |
 | `atom/src/camera/follow.rs` | Dead/soft zones, lookahead, analytic spring, recentering, and reset behavior. |
 | `atom/src/camera/movement.rs` | Immutable camera-relative intent, post-setter resolution, vector/flag policy, and bounded authoritative-facing math. |
 | `atom/src/camera/third_person/zoom.rs` | Pure constant-step conversion and fractional wheel-unit retention. |
 | `atom/src/camera/aim.rs` | View direction and spread-preserving muzzle-convergence math. |
 | `atom/src/camera/third_person/native.rs` | Audited addresses, layouts, hard predicates, virtual calls, and muzzle reads. |
 | `atom/src/camera/third_person/hooks.rs` | Live capability checks, typed predecessors, scoped detours, and independent rollback transactions. |
-| `atom/src/input/hooks.rs` | Existing final heading hooks extended with an internal camera dispatch, not hooked again. |
+| `atom/src/input/hooks.rs` | Final heading detours dispatch through the camera policy selected by Atom at installation. |
 | `atom/src/runtime.rs` | Deferred admission order, subsystem fallback, logging, and MCM update routing. |
 | `atom/mcm/Atom.json` | Complete laconic camera, framing, motion, and movement configuration. |
 

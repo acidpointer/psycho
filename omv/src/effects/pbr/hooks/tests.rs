@@ -63,6 +63,7 @@ fn map_lookup_requires_a_validated_live_slot() {
     ));
     // A different live shader at the mapped slot invalidates the entry.
     fake_table[mapped] = 0x0055_5560usize as *mut core::ffi::c_void;
+    let base = fake_table.as_mut_ptr() as usize;
     assert!(matches!(
         table_index_map_lookup(&maps, group, base, count, shader),
         TableIndexHit::Miss

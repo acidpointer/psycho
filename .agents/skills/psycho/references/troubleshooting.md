@@ -85,5 +85,5 @@ Ask for or locate:
 - whether allocator modes `0`, `1`, and `2` change the result;
 - the graphics dependencies and display mode for visual faults.
 
-Never require a game run under the OMV no-game-runtime exception. Report the
-game-only behavior as not run.
+Hand off applicable game-only checks to the user under the root runtime policy.
+Report offline qualification and the status of user runtime acceptance.

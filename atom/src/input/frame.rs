@@ -9,12 +9,9 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::actions::{ActionFrame, ActionFrameHeader, ActionId, ActionResolver, ActionState};
-use super::buffered::KeyboardEventBatch;
-use super::controller::{
-    ControllerFrame, ControllerProcessor, ControllerSettings, NativeControllerState, StickVector,
-    TriggerFrame,
-};
+use super::controller::{ControllerFrame, NativeControllerState, StickVector, TriggerFrame};
+
+pub use super::pipeline::InputPipeline;
 
 const KEYBOARD_BYTES: usize = 256;
 const KEYBOARD_WORDS: usize = KEYBOARD_BYTES / u32::BITS as usize;
@@ -253,6 +250,24 @@ pub struct InputFrame {
 }
 
 impl InputFrame {
+    /// Derive device edges from one native sample and its processed controller.
+    pub(super) fn from_native(
+        frame_id: u32,
+        native: &NativeInputState,
+        controller: ControllerFrame,
+    ) -> Self {
+        let (keyboard_down, keyboard_pressed, keyboard_released) =
+            keyboard_bits(&native.keyboard_current, &native.keyboard_previous);
+        Self {
+            frame_id,
+            keyboard_down,
+            keyboard_pressed,
+            keyboard_released,
+            mouse: mouse_frame(native.mouse_current, native.mouse_previous),
+            controller,
+        }
+    }
+
     /// Return Atom's wrapping sample sequence number.
     pub const fn frame_id(self) -> u32 {
         self.frame_id
@@ -342,112 +357,21 @@ impl InputFrame {
     }
 }
 
-/// Allocation-free processor and coherent publication store.
-pub struct InputPipeline {
-    next_frame_id: AtomicU32,
-    controller: ControllerProcessor,
-    actions: ActionResolver,
-    store: FrameStore,
-}
-
-impl InputPipeline {
-    /// Construct a neutral pipeline.
-    pub const fn new() -> Self {
-        Self {
-            next_frame_id: AtomicU32::new(0),
-            controller: ControllerProcessor::new(),
-            actions: ActionResolver::new(),
-            store: FrameStore::new(),
-        }
-    }
-
-    /// Process and publish one post-xNVSE native sample.
-    pub fn capture(
-        &self,
-        native: NativeInputState,
-        controller_settings: ControllerSettings,
-    ) -> InputFrame {
-        self.capture_with_keyboard_events(native, controller_settings, KeyboardEventBatch::EMPTY)
-    }
-
-    /// Process one native sample plus its ordered keyboard event batch.
-    pub fn capture_with_keyboard_events(
-        &self,
-        native: NativeInputState,
-        controller_settings: ControllerSettings,
-        keyboard_events: KeyboardEventBatch,
-    ) -> InputFrame {
-        let frame_id = self
-            .next_frame_id
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        let (keyboard_down, keyboard_pressed, keyboard_released) =
-            keyboard_bits(&native.keyboard_current, &native.keyboard_previous);
-        let mouse = mouse_frame(native.mouse_current, native.mouse_previous);
-        let controller = self
-            .controller
-            .process(native.controller_current, controller_settings);
-        let frame = InputFrame {
-            frame_id,
-            keyboard_down,
-            keyboard_pressed,
-            keyboard_released,
-            mouse,
-            controller,
-        };
-        self.store.publish(frame);
-        let keyboard_events = keyboard_events.with_frame_id(frame_id);
-        self.actions
-            .resolve_with_keyboard_events(&native, frame, keyboard_events);
-        frame
-    }
-
-    /// Load one coherent copy of the most recently published frame.
-    pub fn latest(&self) -> InputFrame {
-        self.store.load()
-    }
-
-    /// Load the coherent logical actions resolved from the latest frame.
-    pub fn latest_actions(&self) -> ActionFrame {
-        self.actions.latest()
-    }
-
-    /// Load only coherent action-frame identity and context.
-    pub(crate) fn latest_action_header(&self) -> ActionFrameHeader {
-        self.actions.latest_header()
-    }
-
-    /// Load one action and its header from the same publication.
-    pub(crate) fn latest_action(&self, action: ActionId) -> (ActionFrameHeader, ActionState) {
-        self.actions.latest_action(action)
-    }
-
-    /// Clear controller hysteresis for a neutral handoff.
-    pub fn reset_controller_state(&self) {
-        self.controller.reset();
-    }
-}
-
-impl Default for InputPipeline {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-struct FrameStore {
+/// Publishes coherent device frames through fixed atomic storage.
+pub(super) struct FrameStore {
     sequence: AtomicU32,
     words: [AtomicU32; FRAME_WORDS],
 }
 
 impl FrameStore {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             sequence: AtomicU32::new(0),
             words: [const { AtomicU32::new(0) }; FRAME_WORDS],
         }
     }
 
-    fn publish(&self, frame: InputFrame) {
+    pub(super) fn publish(&self, frame: InputFrame) {
         let words = frame.encode();
         self.sequence.fetch_add(1, Ordering::AcqRel);
         for (target, value) in self.words.iter().zip(words) {
@@ -456,7 +380,7 @@ impl FrameStore {
         self.sequence.fetch_add(1, Ordering::Release);
     }
 
-    fn load(&self) -> InputFrame {
+    pub(super) fn load(&self) -> InputFrame {
         loop {
             let before = self.sequence.load(Ordering::Acquire);
             if before & 1 != 0 {

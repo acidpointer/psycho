@@ -296,16 +296,12 @@ pub(crate) struct NativePbrRuntimeStatus {
     pub(crate) block_reason: Option<&'static str>,
 }
 
-/// Stable interoperability evidence separated from shader/resource progress.
-/// Address ownership is diagnostic only; admission uses the readiness flags.
+/// PBR hook readiness for the DeferredInit log.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativePbrInteropStatus {
     pub(crate) selection_ready: bool,
-    pub(crate) selection_predecessor: Option<usize>,
     pub(crate) texture_ready: bool,
-    pub(crate) texture_predecessor: Option<usize>,
     pub(crate) package_ready: bool,
-    pub(crate) package_predecessors: [Option<usize>; 2],
     pub(crate) terrain_ready: bool,
 }
 impl Default for NativePbrSettings {
@@ -692,11 +688,8 @@ pub(crate) fn runtime_status() -> NativePbrRuntimeStatus {
 pub(crate) fn interoperability_status() -> NativePbrInteropStatus {
     NativePbrInteropStatus {
         selection_ready: hooks::selection_hook_ready(),
-        selection_predecessor: hooks::selection_predecessor(),
         texture_ready: hooks::texture_hook_ready(),
-        texture_predecessor: hooks::texture_predecessor(),
         package_ready: engine_contracts::shader_package_lifetime_ready(),
-        package_predecessors: engine_contracts::shader_package_predecessors(),
         terrain_ready: engine_contracts::terrain_contract_available(),
     }
 }

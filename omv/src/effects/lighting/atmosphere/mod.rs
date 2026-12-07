@@ -833,17 +833,13 @@ impl AtmosphereEffect {
                 |field| &field.mask.texture,
             );
             let programs = &self.integrate_shaders[settings.shader_index()];
-            let paired = world_field.is_some()
-                && self.render_target_count >= 2
-                && programs.secondary().is_some();
+            let paired_program = programs
+                .secondary()
+                .filter(|_| self.render_target_count >= 2);
+            let paired = paired_program.is_some();
             draw_integration(
                 device,
-                if paired {
-                    // The paired branch above proved this program exists.
-                    programs.secondary().ok_or_else(direct3d_failure)?
-                } else {
-                    programs
-                },
+                paired_program.unwrap_or(programs),
                 targets,
                 &self.density_noise,
                 shaft_visibility,
@@ -877,8 +873,11 @@ impl AtmosphereEffect {
                     IntegrationPass::Far,
                 )?;
             }
-            self.integration_draws = self.integration_draws.saturating_add(1);
-            if self.integration_draws == 1 {
+            let first_integration = self.integration_draws == 0;
+            self.integration_draws =
+                self.integration_draws
+                    .saturating_add(if paired { 1 } else { 2 });
+            if first_integration {
                 log::debug!(
                     "[ATMOSPHERE] Layered integration active: fog={}, lighting={}, quality={:?}, scale={}, density_samples={}, shaft_samples={}, target={}x{} near/far=A16B16G16R16F",
                     contributions.fog,
@@ -1605,13 +1604,6 @@ impl LocalLightPipeline {
             #[cfg(test)]
             LocalShadowMode::OmvCube => {
                 &self.cube_shadowed_shaders[quality_index][batch_size.saturating_sub(1).min(3)]
-            }
-            #[cfg(not(test))]
-            LocalShadowMode::NativeProjected | LocalShadowMode::OmvCube => {
-                // No production caller selects a shadowed local-light mode.
-                // Keep the dispatch total without allocating or preparing a
-                // legacy device program.
-                &self.shadowless_shaders[quality_index][batch_size.saturating_sub(1).min(3)]
             }
         }
     }

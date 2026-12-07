@@ -28,18 +28,21 @@ float2 PixelRotation(float2 pixel) {
 
 void AccumulateNear(
     float2 uv,
-    float2 diskOffset,
-    float centerRadius,
+    float2 tap,
+    float2 rotation,
+    float2 radiusUv,
+    float ringRadius,
+    float rotationLengthSquared,
     inout float3 colorSum,
     inout float nearWeightSum,
     inout float spatialWeightSum
 ) {
-    float2 sampleUv = saturate(uv + diskOffset * centerRadius * ScreenData.zw);
+    float2 sampleUv = saturate(uv + Rotate(tap, rotation) * radiusUv);
     float nearCoc = saturate(-tex2Dlod(FullCoc, float4(sampleUv, 0.0f, 0.0f)).r);
-    float ringDistance = length(diskOffset) * centerRadius;
+    float ringDistance = length(tap) * ringRadius;
     float sampleRadius = RadiusData.x * nearCoc;
     float coverage = saturate((sampleRadius - ringDistance + 2.0f) * 0.25f);
-    float radiusSquared = dot(diskOffset, diskOffset);
+    float radiusSquared = dot(tap, tap) * rotationLengthSquared;
     float roundSpatial = saturate(1.15f - radiusSquared * 0.35f);
 #if DOF_SOFT_SHAPE
     float softSpatial = exp2(-radiusSquared * 1.8f);
@@ -66,13 +69,20 @@ float4 Main(PixelInput input) : COLOR0 {
     float2 rotation = PixelRotation(pixel);
 #endif
     float centerRadius = RadiusData.x * dilatedCoc;
+    // The clamped rotation can shorten tiny hash vectors. Share its length
+    // across the taps while retaining that scale in both coverage and weight.
+    float rotationLengthSquared = dot(rotation, rotation);
+    float ringRadius = sqrt(rotationLengthSquared) * centerRadius;
+    float2 radiusUv = centerRadius * ScreenData.zw;
+
     float centerNear = saturate(-tex2Dlod(FullCoc, float4(input.uv, 0.0f, 0.0f)).r);
     float centerWeight = centerNear * 1.5f;
     float3 centerColor = tex2Dlod(PrefilterTexture, float4(input.uv, 0.0f, 0.0f)).rgb;
     float3 colorSum = centerColor * centerWeight;
     float nearWeightSum = centerWeight;
     float spatialWeightSum = 1.5f;
-#define NEAR_TAP(x, y) AccumulateNear(input.uv, Rotate(float2(x, y), rotation), centerRadius, colorSum, nearWeightSum, spatialWeightSum)
+#define NEAR_TAP(x, y) AccumulateNear(input.uv, float2(x, y), rotation, \
+    radiusUv, ringRadius, rotationLengthSquared, colorSum, nearWeightSum, spatialWeightSum)
     NEAR_TAP( 0.0000f,  0.3000f);
     NEAR_TAP( 0.2598f,  0.1500f);
     NEAR_TAP( 0.2598f, -0.1500f);

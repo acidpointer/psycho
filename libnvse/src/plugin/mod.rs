@@ -218,11 +218,15 @@ pub mod types;
 use std::ffi::CStr;
 
 use crate::NVSEInterfaceFFI;
+use crate::api::array_var::ArrayVars;
+use crate::api::command_table::CommandTable;
 use crate::api::console::{Console, ConsoleError};
+use crate::api::event_manager::EventManager;
 use crate::api::interface::{NVSEInterface, NVSEInterfaceError};
 use crate::api::message_box::{MessageBox, MessageBoxError};
 use crate::api::messaging::{NVSEMessage, NVSEMessagingInterfaceError};
 use crate::api::player_controls::{ControlFlags, PlayerControls, PlayerControlsError};
+use crate::api::script::Scripts;
 use crate::api::serialization::SerializationError;
 use crate::api::string_var::{StringVarError, StringVars};
 
@@ -493,6 +497,26 @@ impl PluginContext {
         Ok(self.inner.runtime_directory()?.to_string())
     }
 
+    /// Query the event manager for registration and dispatch.
+    pub fn event_manager(&self) -> Result<EventManager, NVSEInterfaceError> {
+        self.inner.query_event_manager()
+    }
+
+    /// Query xNVSE's script command metadata.
+    pub fn command_table(&self) -> Result<CommandTable, NVSEInterfaceError> {
+        self.inner.query_command_table()
+    }
+
+    /// Query xNVSE's script compilation and execution interface.
+    pub fn scripts(&self) -> Result<Scripts, NVSEInterfaceError> {
+        self.inner.query_scripts()
+    }
+
+    /// Query xNVSE's script array interface.
+    pub fn array_vars(&self) -> Result<ArrayVars, NVSEInterfaceError> {
+        self.inner.query_array_vars()
+    }
+
     /// Get the raw plugin handle (for advanced low-level use).
     pub fn plugin_handle(&self) -> u32 {
         self.inner.get_plugin_handle().get_handle()
@@ -611,8 +635,14 @@ impl PluginContext {
 
     /// Get the safe player controls interface.
     pub fn player_controls(&self) -> Result<ControlsApi, PluginError> {
-        let inner = self.inner.query_player_controls(self.plugin_name)?;
-        Ok(ControlsApi::new(inner))
+        Ok(ControlsApi::new(self.player_controls_interface()?))
+    }
+
+    /// Capture the plugin's control interface for a later reader or controller.
+    ///
+    /// This uses the plugin identity stored when the context was built.
+    pub fn player_controls_interface(&self) -> Result<PlayerControls, NVSEInterfaceError> {
+        self.inner.query_player_controls(self.plugin_name)
     }
 
     // -- String variables ---------------------------------------------------

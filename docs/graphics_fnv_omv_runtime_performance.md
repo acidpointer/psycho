@@ -77,15 +77,15 @@ provider switch changed performance only slightly.
 ### Measurement infrastructure
 
 `.reports/omv-latest-perf.log` is the first capture from the log-based
-attribution built into `omv/src/graphics_diagnostics.rs`. The
+attribution built into `omv/src/world/graphics_diagnostics.rs`. The
 instrumentation is compiled into every build and armed from the in-game
 menu's Customize tab through the session-only "Performance profiler"
 checkbox (Configuration, General panel, next to the master switch). It is
-never armed by default, its state is not saved to configuration, and
-disabling is one relaxed atomic load per entry point with no counter, span,
-timer query, lock, or window accounting behind it. The instrumentation is
+never armed by default and its state is not saved to configuration. Disarmed
+CPU counter writers perform one relaxed atomic load per entry point and skip
+collection. The instrumentation is
 temporary evidence collection and must be removed once the investigation
-closes. Its outputs:
+closes. Its outputs include:
 
 - `[GRAPHICS PERF SUMMARY]`: one line per ten sampled frames (one frame in
   120), with per-frame mean CPU wall-clock microseconds and call counts for
@@ -103,8 +103,8 @@ closes. Its outputs:
   settling prefix, and reports the median and p90 present-boundary frame
   interval of the clean samples. Window zero is an unmodified baseline; the
   delta against adjacent baseline windows attributes real frame time to the
-  skipped family. This is the only trustworthy per-effect GPU-cost evidence
-  on D3D9, which exposes no reliable per-pass timestamp query.
+  skipped family. The delta captures whole-frame impact, including overlap
+  with other work.
 
 Skipped families reuse the pass graph's existing "effect has no work this
 frame" state, so graph invariants are preserved; a skipped stage consumes
@@ -114,6 +114,36 @@ also logs a `family=<name> armed` line, making the skip timeline auditable
 against everything else in the log. CPU intervals are wall-clock
 around serialized boundaries; a long interval can contain a driver wait and
 is not proof that the GPU spent that duration executing OMV's commands.
+
+The same checkbox enables `[GRAPHICS PERF GPU]` on devices with working D3D9
+timestamp, frequency, and disjoint queries. OMV times shadow-map generation,
+shadow composition, atmosphere including its world-color copy, AO, DOF, TAA,
+spatial AA, final color, sunshafts, motion blur, and external screen shaders.
+Log sampling runs every eighth render epoch during A/B baseline windows and
+excludes menu and loading frames at Present. Every 120 clean baseline frames,
+the log reports mean GPU milliseconds per timed invocation, sample counts, and
+the number of dropped intervals when there are results to report.
+GPU timestamps measure submitted intervals. Pass times can overlap or include
+queue gaps and cannot be added to predict the frame-time change.
+
+The first armed baseline or open-workbench Present creates a device-owned
+pool of two intervals per timed pass.
+Later Presents poll submitted samples without flushing. A busy ring skips a
+sample, invalid clocks discard it, and unavailable query support leaves the
+CPU and A/B reports available. The Diagnostics GPU-time chart shares the query
+ring and keeps workbench samples separate from gameplay log intervals. Closing
+the workbench with logging off, or resetting the device, retires the query owner.
+
+At the opaque-world boundary, a full-screen single-sample directional shadow
+composite can write into atmosphere's existing scene-color texture when the
+device, format, and dimensions match. Atmosphere samples the shadowed color
+directly and writes its result to the native target before transparency. This
+reduces the successful shadow and atmosphere sequence from two full-resolution
+color copies to one. If atmosphere skips after the handoff, the staged
+shadowed image is copied back to the same native target before transparency.
+Point-only scissors, multisampling, and frames without a compatible existing
+texture use the original route. The copy count is a render-work budget. Game
+timings depend on the workload and driver.
 
 ### Session facts
 

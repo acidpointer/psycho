@@ -538,7 +538,9 @@ pub(super) struct UsableLocalLight {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LocalShadowMode {
     None,
+    #[cfg(test)]
     NativeProjected,
+    #[cfg(test)]
     OmvCube,
 }
 
@@ -896,6 +898,7 @@ pub(super) fn draw_local_light_batch(
     scissor: ScissorRect,
 ) -> Direct3DResult<LocalLightDrawStats> {
     debug_assert!((1..=4).contains(&batch_size));
+    #[cfg(test)]
     debug_assert!(shadow_mode != LocalShadowMode::NativeProjected || batch_size == 1);
     let contributions = resolve_contributions(frame, settings);
     let fog_active = contributions.fog;
@@ -962,12 +965,14 @@ pub(super) fn draw_local_light_batch(
 
     let shadows = lights.map(|usable| usable.and_then(|usable| usable.shadow));
     match (shadow_mode, shadows[0]) {
+        #[cfg(test)]
         (LocalShadowMode::NativeProjected, Some(shadow))
             if shadow.values.format != crate::fnv_local_lights::ShadowTextureFormat::OmvCube =>
         {
             constants[16][0] = shadow.values.format.bias();
-            constants[17..21].copy_from_slice(&shadow.values.shadow_matrix);
+            constants[17..21].copy_from_slice(&shadow.values._shadow_matrix);
         }
+        #[cfg(test)]
         (LocalShadowMode::OmvCube, Some(_)) => {
             for (index, shadow) in shadows.iter().take(batch_size).enumerate() {
                 let Some((cube_radius, receiver_bias, shadow_weight)) =

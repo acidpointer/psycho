@@ -131,6 +131,14 @@ pub enum Condition {
     Appearing = 1 << 3,
 }
 
+/// One named effect on the shared timing axis. NaN marks a frame with no draw.
+pub struct TimelineSeries<'a> {
+    pub label: &'a CStr,
+    /// An empty slice denotes an effect with no measurements in this history.
+    pub samples: &'a [f32],
+    pub color: [f32; 4],
+}
+
 /// Presentation data for the compact diagnostics timeline component.
 pub struct TelemetryChart<'a> {
     pub values: &'a [f32],
@@ -482,6 +490,49 @@ impl Ui<'_> {
         unsafe { ffi::psycho_imgui_progress_bar(fraction, width, height, overlay.as_ptr()) };
     }
 
+    /// Draw interactive effect histories and a legend on a shared millisecond scale.
+    /// Ages are frames before the newest sample, ordered oldest to newest.
+    pub fn timing_timeline<const N: usize>(
+        &mut self,
+        id: &CStr,
+        ages: &[u32],
+        series: &[TimelineSeries<'_>; N],
+        scale: f32,
+    ) {
+        let (Ok(count), Ok(lines)) = (i32::try_from(ages.len()), i32::try_from(N)) else {
+            return;
+        };
+        if !scale.is_finite()
+            || scale <= 0.0
+            || ages.last() != Some(&0)
+            || ages.windows(2).any(|pair| pair[0] <= pair[1])
+            || series
+                .iter()
+                .any(|line| !line.samples.is_empty() && line.samples.len() != ages.len())
+        {
+            return;
+        }
+        let raw: [RawTimelineSeries; N] = std::array::from_fn(|index| RawTimelineSeries {
+            label: series[index].label.as_ptr(),
+            samples: if series[index].samples.is_empty() {
+                std::ptr::null()
+            } else {
+                series[index].samples.as_ptr()
+            },
+            color: series[index].color,
+        });
+        unsafe {
+            ffi::psycho_imgui_timing_timeline(
+                id.as_ptr(),
+                ages.as_ptr(),
+                count,
+                raw.as_ptr(),
+                lines,
+                scale,
+            )
+        };
+    }
+
     pub fn plot_lines(
         &mut self,
         label: &CStr,
@@ -697,6 +748,13 @@ struct RawTelemetryChart {
     value_suffix: *const c_char,
 }
 
+#[repr(C)]
+struct RawTimelineSeries {
+    label: *const c_char,
+    samples: *const f32,
+    color: [f32; 4],
+}
+
 impl From<RawIoState> for IoState {
     fn from(value: RawIoState) -> Self {
         Self {
@@ -870,6 +928,14 @@ mod ffi {
             width: f32,
             height: f32,
             overlay: *const c_char,
+        );
+        pub fn psycho_imgui_timing_timeline(
+            id: *const c_char,
+            ages: *const u32,
+            count: i32,
+            series: *const super::RawTimelineSeries,
+            lines: i32,
+            scale: f32,
         );
         pub fn psycho_imgui_plot_lines(
             label: *const c_char,

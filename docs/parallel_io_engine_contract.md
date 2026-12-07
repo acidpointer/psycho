@@ -501,11 +501,12 @@ changed-form owner 0x00847DF0
   -> blocking ModelLoader drain 0x00C3DFA0
 ```
 
-`0x00C3DFA0` loops until the selected queue count, active count, external
-count, and completion processing all report quiescence. The unchanged count
-of five therefore means accepted native tasks failed to retire; clearing that
-count or forcing the loop to exit would violate native task ownership and can
-publish incomplete save state.
+`0x00C3DFA0` loops until the selected native bucket counts, generic
+completion queue count, and external count sum to zero and completion service
+returns true. The active count at manager `+0x18` controls whether the loop
+sleeps before servicing completions. The unchanged bucket count of five
+therefore means accepted native tasks remained outstanding. Clearing that
+count or forcing the loop to exit can publish incomplete save state.
 
 The old log has no per-task vtables or worker stacks, so it cannot directly
 identify which of the five task bodies stopped. The underlying attribution to
@@ -615,6 +616,193 @@ installation failures remain counted because they are not normal-path work.
   temporarily normal priority while it owns this lock, preventing a
   normal-priority waiter from suffering priority inversion. Routine protected
   operations perform no counters, timers, logging, or file IO.
+
+### December 6, 2026 quicksave load stall
+
+The [reported core log](../.reports/2026-12-06-quicksave-load-hang/psycho-engine-fixes-latest.log)
+records the main thread inside the changed-form owner with a stale heartbeat
+of 61,245 ms. ModelLoader was in mode 5 with an active count of two, a count of
+two in bucket zero, `drain_complete=0`, and `completion_active=1`. The active
+and bucket counts describe manager state and do not identify executing threads
+or task types. The same sample reports 721 MiB of free virtual address space.
+The [crash log](../.reports/2026-12-06-quicksave-load-hang/CrashLogger.log)
+contains only its startup header.
+
+The installed executable matches the identity above. The
+[radare2 capture](../analysis/radare2/output/perf/quicksave_mode5_completion_20261206.txt)
+confirms that `0x00456520` requests mode 5 of the blocking drain
+`0x00C3DFA0`. The drain stores that mode at manager offset `+0x68` and calls
+completion service `0x00C3DBF0` at `0x00C3E110`. The service sets the
+completion-active byte at `0x00C3DC34` and clears it at `0x00C3DE42`. The
+byte covers the service, including its ModelLoader and generic completion
+work. One set-byte sample cannot identify a callback, prove reentrancy, or
+distinguish a long callback from a deadlock. The ordinary frame attachment
+budget requires mode 6 and the ordinary frame return address, so it cannot
+yield this mode 5 drain.
+
+The [OMV log](../.reports/2026-12-06-quicksave-load-hang/omv-latest.log)
+records directional surface shadows disabled. The deployed OMV binary
+contains the GPU chart and scene-color handoff. The shadow receiver masks
+the directional publication before it selects the full-screen path, which
+leaves the logged point-only route on native output. The new handoff requires
+that full-screen directional path. GPU timing is gated by the workbench or
+explicit session profiling. The load notification closes the workbench,
+loading Presents reject new samples, and polling uses no flush. There is no
+profiler-arming event in this log. The reviewed worktree changes do not modify
+the core's changed-form load owner or the native IO scheduler.
+
+The sample localizes the stall to the native load/completion transaction.
+The executing task or lock owner remains unknown. A causal fix requires
+identifying what blocks completion before changing scheduling, retirement,
+or the save-load return condition. The acceptance workload is the same
+quicksave and profile reaching usable gameplay with native completion and
+task ownership intact.
+
+### December 7 recurrence and fix plan
+
+The rolling core log for the December 7 20:13 UTC session showed the same
+signature at 20:15:43.923 UTC: a 64,546 ms stale main heartbeat, the changed-form
+owner still entered, manager mode 5, two entries in bucket zero,
+`drain_complete=0`, and `completion_active=1`. Both December sessions logged
+the bounded two-worker scheduler and the current BSTree materialization guard.
+The archived December 6 log preserves the baseline. The December 7 fields
+above were read before the next session replaced the rolling log.
+
+The [follow-up disassembly](../analysis/radare2/output/perf/quicksave_mode5_progress_20261207.txt)
+reconfirms the call from changed-form finalization at `0x0084935F` into
+`0x00456520`. A drain iteration calls completion service at `0x00C3E110`.
+The outstanding-work check adds the generic completion count, the result of
+the external count provider, and the applicable native bucket counts. The
+watchdog fields `completed_queues`, `external_count`, and `completion_gate`
+are addresses. They provide no queue depth or callback result. The completion
+byte spans the ModelLoader callback at `0x00C3DD2A` and generic IO completion
+at `0x00C3DD8C`. The ModelLoader callback at `0x00446E40` calls the
+attachment drain and the neighboring map drain in that order. Their indirect
+task dispatches are at `0x00448C7A` and `0x00448DA0`. The snapshot cannot
+say which of these intervals consumed the time or whether the main thread
+repeatedly entered completion while waiting for the same two tasks.
+
+There is a concrete mismatch in the supplemental worker quantum. At
+`0x00C41208` and `0x00C41234`, the native worker bypasses both task phases
+when a candidate is no longer queued or its claim loses the compare exchange.
+Both paths still reach `0x00C41302`. The native branch continues the queue
+scan at `0x00C41148`. Psycho's supplemental dispatch sends even these
+iterations to cleanup and then the blocking wait at `0x00C41106`. Returning
+to wait can spend a submission wake before finding runnable work elsewhere
+in the shared queue. This audit establishes the skipped scan. The reports
+contain neither the worker's claim result nor the identity of the outstanding
+tasks, so they cannot attribute this mode-5 stall to that path.
+
+1. Use the archived failure as the baseline. Compare the same save and cosave
+   with a successful load from a fresh game launch. The first user-run
+   isolation changes only `[io].parallel_enabled` and repeats cold loads
+   from the same profile. Confirm the startup log reports the requested worker
+   topology and that LOD remains enabled as in the failing run. That keeps its
+   SpeedTree and vertex-buffer guards requested. The switch also removes the
+   scheduler's bundled guards, so this comparison isolates the parallel IO
+   transaction as a whole.
+2. Identify the first boundary that stops making progress. For a failed load,
+   use a user-supplied all-thread capture or a temporary load-scoped trace.
+   Match the main thread's entry and return at the three task dispatches above
+   with the IO workers' task claim, phase return, and return to wait. Record the
+   task identity and callable while the native holder owns the task. In a trace,
+   publish bounded state for the existing stale-heartbeat report without
+   per-task log IO or locking on the shipping path. A live completion callback
+   and its lock owner point to an ownership or lock-scope correction. Sleeping
+   workers and accepted runnable work require proving the missed wake. A
+   progressing callback or queue points to excessive work or requeueing.
+3. Fix the first proven violation at its owner. If the quantum strands work,
+   count completed native task phases as the supplemental quantum and let
+   unsuccessful acquisitions continue to native exhaustion. Prove that a
+   successful early yield preserves or hands off a wake for remaining runnable
+   work, including publication racing the last scan and a newly reserved
+   wake. Keep the primary's drain, native claim and release, and ordinary
+   supplemental priority policy. If evidence instead closes a callback/lock
+   cycle, change the lock scope or order at the proven owner. Preserve the
+   save barrier, completion return values, and native ownership on all exits.
+4. Fail the unchanged path in a focused behavioral test where the real path
+   can run offline. For a scheduler fix, exercise the failing interleaving
+   through the actual acquisition and wake path. Check that accepted tasks
+   execute and retire exactly once and that the load can drain without a
+   subsequent submission. If that path requires the game, use the user's
+   reproduction and retest. Qualify the correction with the affected core
+   suite, the supported 32-bit release build, and the
+   [startup safety checks](nvse_startup_phase_safety.md). The user confirms
+   repeated cold loads, reload of the same save in-session, and normal
+   streaming with two workers. Expect the save to reach usable gameplay with
+   native task completion intact and no recurring mode-5 stall.
+
+### First world load candidates
+
+The owner reports that subsequent saves load after the first successful load
+in a process. The December 6 failure reached `Game engine ready`, confirmed
+the main thread, calibrated the VAS baseline, and recorded 3,080 phase-10
+entries before the first load stalled. The core installation and main-menu
+startup had completed. This narrows the search to the first world-load burst
+and state that can be reused after it. The
+[cold-load disassembly](../analysis/radare2/output/perf/quicksave_cold_load_20261207.txt)
+records the native paths below.
+
+1. **Native resume wakes can invalidate a producer's supplemental reservation.**
+   The changed-form owner pauses IO at `0x00847FEF`. Finalization resumes
+   it at `0x00849354` before entering mode 5, and the mode transition at
+   `0x00C3E1B0` has another pause/rekey/resume pair. The outermost native
+   resume visits every worker at `0x00C3E838 -> 0x00446FF0` and calls the
+   same wake function `0x00442600` used after successful task submission
+   at `0x00C3FC5F`. This wake function checks a semaphore shadow count and
+   can coalesce signals. There is no one-to-one mapping between wake and
+   task.
+
+   Psycho's selector changes the supplemental state from idle to reserved
+   before native insertion. It admits the producer while the primary is
+   active. An independently resumed supplemental worker can reach a
+   no-claim iteration while that producer is still between selection and
+   insertion. Its quantum dispatch clears whichever reservation is present
+   without checking its owner or generation. A second producer can then
+   reserve the same worker before the first submission finishes. This is a
+   concrete admission race alongside the skipped scan described above.
+   A first world-load burst spans native resume and substantial queue
+   publication, which makes this the first candidate to pursue. The same
+   wake contract also applies to reloads. The failing snapshots cannot
+   establish that either outstanding item was stranded by this race.
+
+   The scheduler owns the correction. Keep native scanning after a failed
+   claim, account for a completed phase before yielding, and pair reservation
+   cleanup with the actual submitting owner. Prove available runnable work
+   retains a wake through native resume, coalesced notifications, and a
+   submission racing an early yield. Preserve the native completion barrier.
+
+2. **First-use BSTree materialization can block a load completion.** Both
+   the worker at `0x0043DA59` and main-thread reference completion at
+   `0x0050F856` use `0x00664F50`. A published-model hit returns through
+   `0x00665083`. A miss enters the serialized clone or reload materializer,
+   with file/reload reaching SpeedTree Compute at `0x0066AFCE`. This is a
+   concrete difference between an available and an unpopulated model entry.
+   It can account for a callback waiting during first use and bypassing that
+   wait when the entry is reused. Neither snapshot traces BSTree transactions,
+   so the relevant model entries, materializer and lock owner are unknown.
+   A permanent hang would require a blocked owner or lock cycle.
+
+3. **Cold gheap pool creation can keep load threads spinning behind work on
+   another thread.** In `gheap/tiers/pool.rs`, initialized pools bypass lazy
+   reservation. A waiter in `lazy_init_pool` spins on `POOL_STATE_INITING`
+   while the winner can wait on the heap's global initialization mutex, scan
+   VAS for overflow eligibility and reserve mappings. The supplemental worker
+   can do this at below-normal priority outside the scheduler's scoped lock
+   guards. The December 6 samples show committed pool space growing from
+   220 MiB just before the load to 283 MiB at the stall. This establishes
+   allocator work during the window. The reservation scan is finite, so pool
+   first-use contention alone does not establish an indefinite wait.
+
+The native IO work semaphore starts empty. The constructor resumes workers
+before publishing the singleton, but that initial resume gives them no work
+token. Native code publishes `0x01202D98` only after the IOManager constructor
+returns, then publishes the ModelLoader at `0x011C3B3C`. Initial worker resume
+alone supplies no evidence of a half-initialized manager being used. The
+direct attachment path through `0x0045206C -> 0x00545CF0` can reenter the
+finalizer `0x008492B0`, but the call passes zero and bypasses the mode-5
+drain. The ordinary frame attachment budget and the successful-load
+reconciliation prepass also cannot account for the observed stall boundary.
 
 ## Diagnostics
 

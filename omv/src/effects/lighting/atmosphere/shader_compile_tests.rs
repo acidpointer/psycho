@@ -102,7 +102,13 @@ fn atmosphere_foundation_shaders_compile() {
             );
         }
     }
-    crate::shaders::assert_hlsl_compiles("atmosphere_compose.hlsl", COMPOSE_SHADER, "ps_3_0");
+    crate::shaders::assert_pixel_shader_budget(
+        "atmosphere_compose.hlsl",
+        COMPOSE_SHADER,
+        325,
+        14,
+        5_600,
+    );
     crate::shaders::assert_hlsl_compiles("atmosphere_debug.hlsl", DEBUG_SHADER, "ps_3_0");
 }
 

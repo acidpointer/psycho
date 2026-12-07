@@ -229,6 +229,10 @@ float4 Main(PixelInput input) : COLOR0 {
     return float4(pow(max(finalLinear, 0.0f), 1.0f / 2.2f), source.a);
 #endif
 #else
+    // The directional-only attenuation is exactly one on fully lit pixels.
+    // Keep the original source and bypass both power operations there.
+    [branch]
+    if (directional == 1.0f) return source;
     float maximumSource = max(source.r, max(source.g, source.b));
     float emitter = smoothstep(1.0f, 1.15f, pow(max(maximumSource, 0.0f), 2.2f));
     float attenuation = lerp(directional, 1.0f, emitter);

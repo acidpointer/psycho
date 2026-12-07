@@ -3,7 +3,7 @@
 ## Purpose and user-visible behavior
 
 OMV's `Diagnostics` tab is a read-only performance dashboard. Its normal
-content is the GPU/environment summary, frame-pacing chart, ten gradient
+content is the GPU/environment summary, frame-pacing and GPU-time charts, ten gradient
 metric cards, and a compact pacing-event summary. An Issues section appears
 only for failures affecting enabled features; it directs users to the affected
 Customize panel and existing recovery controls.
@@ -136,6 +136,25 @@ two columns below 600 pixels and one below 400 pixels; two-card groups stack
 below 400 pixels. All cards disable their own scrollbars and wheel scrolling.
 Only the containing dashboard scrolls.
 
+**GPU Time by Effect** sits directly below the frame-pacing graph. It shows up
+to 120 completed samples on a shared millisecond scale. The horizontal axis
+measures frames before the newest sample. Smooth traces pass through the
+sampled points without adding peaks between them. Hovering a trace emphasizes
+it and shows the effect name, exact measured time, and sample age. The legend
+shows each effect's latest value. Hovering a legend entry highlights its trace.
+Selecting an entry keeps that effect in focus, and selecting it again clears
+the focus. If a previously drawn effect submits no intervals on a new sample,
+its line falls to zero and its readout shows `No draw`.
+Sampling continues across workbench tabs so settings edits in Customize appear
+when returning to Diagnostics. During loading or after device reset, the chart
+waits for fresh intervals.
+
+The chart measures shadow maps and composition, atmosphere, AO, DOF, temporal
+and spatial AA, bloom and color grading, sunshafts, motion blur, and external
+screen shaders. Work that shares a render transaction is shown together.
+Native PBR, grass, sky, and ordinary engine draws have no separately timed pass
+in this chart.
+
 The 1% Low display remains the reciprocal of the 99th-percentile frame time;
 it is not an average of the slowest one percent. Hover help supplies this
 statistical definition and the definitions of jitter and variation. Summaries
@@ -250,6 +269,18 @@ capture is fixed, nonblocking, allocation-free, and runtime-owner independent;
 explicit PBR debug collection is tab-gated; and every history, histogram,
 event, chart, card, and draw-list bound is static.
 
+GPU timings reuse the profiler's device-owned query ring every eighth open
+workbench frame. The render thread polls without flushing. An outstanding
+sample can defer the next one, and the chart expires old results. Workbench
+samples do not enter the gameplay A/B timings or skip effect families. The
+ordinary closed-menu path creates GPU queries only for the explicitly armed
+log profiler. Loading and menu closure clear the live history.
+
+The ImGui timeline builds trace geometry only while its plot is visible.
+It uses straight segments where curvature is subpixel and limits
+curved intervals to eight steps. Line hover reads the original history sample,
+and legend focus lives in ImGui's window state.
+
 The first visible Diagnostics frame may perform libpsycho's bounded CPUID,
 Win32 memory, and Wine-export queries while initializing its process-wide
 `SystemProfile`, plus the existing device-bound GPU query. Results and failures
@@ -264,6 +295,10 @@ periodicity, and continuity rejection. Existing identity-formatting checks
 retain the physical-versus-compatibility distinction and the Proton, Wine, and
 native-Windows summaries. Obsolete source-text checks requiring the removed
 technical panels and explanatory paragraphs are not acceptance gates.
+
+The GPU timeline tests exercise real ImGui pointer input for historical
+tooltips and overlapping traces, and render through the D3D9 backend to
+verify that a stopped effect's trace returns to zero.
 
 UI text and layout cleanup uses the normal affected tests, supported release
 build, formatting, and diff review. Pixel or screenshot comparisons are not a

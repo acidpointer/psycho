@@ -14,6 +14,7 @@
 pub mod ballistics;
 pub mod camera;
 pub mod config;
+mod encounters;
 pub mod input;
 pub(crate) mod integrity;
 
@@ -104,6 +105,7 @@ struct NvseServices {
     runtime_directory: PathBuf,
     event_manager: Result<EventManager, NVSEInterfaceError>,
     player_controls: Result<PlayerControls, NVSEInterfaceError>,
+    encounters: encounters::Runtime,
 }
 
 fn plugin_load(nvse: *const NVSEInterfaceFFI) -> Result<(), PluginLoadError> {
@@ -114,10 +116,9 @@ fn plugin_load(nvse: *const NVSEInterfaceFFI) -> Result<(), PluginLoadError> {
     let mut context = PluginContext::new(nvse, plugininfo::PLUGIN_NAME)?;
     let services = NvseServices {
         runtime_directory: PathBuf::from(context.game_directory()?),
-        event_manager: context.low_level().query_event_manager(),
-        player_controls: context
-            .low_level()
-            .query_player_controls(plugininfo::PLUGIN_NAME),
+        event_manager: context.event_manager(),
+        player_controls: context.player_controls_interface(),
+        encounters: encounters::Runtime::new(&context),
     };
     context.on_message(move |message| handle_message(message, &services))?;
 
@@ -135,6 +136,7 @@ fn handle_message(message: &NVSEMessage, services: &NvseServices) {
                 services.player_controls.as_ref(),
             ) {
                 log::error!("[INIT] Atom is unavailable because DeferredInit failed: {error:#}");
+                return;
             }
         }
         NVSEMessageType::MainGameLoop => runtime::activate_post_deferred_render_hooks(),
@@ -153,6 +155,7 @@ fn handle_message(message: &NVSEMessage, services: &NvseServices) {
         }
         _ => {}
     }
+    services.encounters.handle_message(message);
 }
 
 /// Publish an external native owner for Atom's camera outputs.
