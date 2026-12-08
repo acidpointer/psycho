@@ -10,101 +10,20 @@
 //! which derives permission and invalidates it before native reset mutations.
 //! A complete current epoch is required independently at the completion splice.
 
-use super::{native::Site, state};
+use super::{
+    native::Site,
+    state::{
+        self,
+        publication::{self, FORCED, ORDINARY, snapshot},
+    },
+};
 use libpsycho::{ffi::fnptr::FnPtr, os::windows::hook::transaction::ModificationTransaction};
 use std::{
     ffi::c_void,
-    sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
-const CAPACITY: usize = 4096;
-const PROBES: usize = 32;
-pub(super) const ORDINARY: u32 = 1;
-pub(super) const FORCED: u32 = 2;
-struct Slot {
-    decision: AtomicU64,
-}
-impl Slot {
-    fn new() -> Self {
-        Self {
-            decision: AtomicU64::new(0),
-        }
-    }
-}
-static TABLE: OnceLock<Box<[Slot]>> = OnceLock::new();
-static OVERFLOW: AtomicU64 = AtomicU64::new(0);
 static UNPUBLISHED_COMPLETIONS: AtomicU64 = AtomicU64::new(0);
-
-fn slot(cell: usize, create: bool) -> Option<&'static Slot> {
-    if cell == 0 {
-        return None;
-    }
-    let table = TABLE.get()?;
-    let start = (cell >> 4).wrapping_mul(0x9E3779B1) & (CAPACITY - 1);
-    let mut empty = None;
-    for offset in 0..PROBES {
-        let slot = &table[(start + offset) & (CAPACITY - 1)];
-        let key = slot.decision.load(Ordering::Acquire) as u32 as usize;
-        if key == cell {
-            return Some(slot);
-        }
-        if key == 0 {
-            empty.get_or_insert(slot);
-        }
-    }
-    if create { empty } else { None }
-}
-
-/// Publish under the ledger lock. No engine pointers are retained or followed.
-pub(super) fn publish(cell: usize, mode: u32, allowed: bool) {
-    let Some(slot) = slot(cell, true) else {
-        OVERFLOW.fetch_add(1, Ordering::Relaxed);
-        return;
-    };
-    // All callers use neutral/ordinary/forced (0/1/2); other classifications
-    // retain neutral native behavior rather than being interpreted as a hide.
-    let mode = if mode <= FORCED { mode } else { 0 };
-    let decision = u64::from(cell as u32) | (u64::from(mode) << 32) | (u64::from(allowed) << 34);
-    slot.decision.store(decision, Ordering::Release);
-}
-
-/// Invalidate under the ledger lock before lifetime reuse or reset.
-pub(super) fn invalidate(cell: usize) {
-    if let Some(slot) = slot(cell, false) {
-        slot.decision.store(0, Ordering::Release);
-    }
-}
-
-/// Clear publications at the worldspace boundary under the ledger lock.
-pub(super) fn reset() {
-    if let Some(table) = TABLE.get() {
-        for slot in table {
-            slot.decision.store(0, Ordering::Release);
-        }
-    }
-}
-
-fn snapshot(cell: usize) -> Option<(u32, bool)> {
-    if cell == 0 {
-        return None;
-    }
-    let table = TABLE.get()?;
-    let start = (cell >> 4).wrapping_mul(0x9E3779B1) & (CAPACITY - 1);
-    for offset in 0..PROBES {
-        let decision = table[(start + offset) & (CAPACITY - 1)]
-            .decision
-            .load(Ordering::Acquire);
-        if decision as u32 as usize == cell {
-            // Use the same load for identity and verdict. A second load after
-            // finding the slot could instead observe invalidation/address reuse.
-            return Some((((decision >> 32) as u32) & 3, decision & (1 << 34) != 0));
-        }
-    }
-    None
-}
 
 fn select_hidden(native: u8, publication: Option<(u32, bool)>) -> u8 {
     if native != 0 && publication.is_some_and(|(mode, allowed)| mode == ORDINARY && !allowed) {
@@ -125,6 +44,12 @@ static WHOLE: Site = Site::new(
     0x6F5A39,
     &[0xE8, 0xF2, 0x22, 0xE6, 0xFF],
     true,
+);
+static PRIMARY_CHILDREN: Site = Site::new(
+    "lod_primary_children",
+    0x6FF019,
+    &[0x8B, 0x45, 0xDC, 0x83, 0x78, 0x14, 0],
+    false,
 );
 static COMPLETE: Site = Site::new(
     "lod_ordinary_complete",
@@ -169,7 +94,7 @@ pub(super) fn append_report(out: &mut String) {
     let _ = writeln!(
         out,
         "LOD coverage publication-overflow={} publication-blocked-completions={}",
-        OVERFLOW.load(Ordering::Relaxed),
+        publication::overflow_count(),
         UNPUBLISHED_COMPLETIONS.load(Ordering::Relaxed)
     );
 }
@@ -186,7 +111,7 @@ pub(super) fn install(tx: &mut ModificationTransaction) -> anyhow::Result<()> {
             super::super::patching::verify_bytes(address, bytes)?;
         }
     }
-    TABLE.get_or_init(|| (0..CAPACITY).map(|_| Slot::new()).collect());
+    publication::initialize();
     for (site, entry) in [
         (&SEGMENTED, segmented as *const () as usize),
         (&WHOLE, whole as *const () as usize),
@@ -201,6 +126,35 @@ pub(super) fn install(tx: &mut ModificationTransaction) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Extend the native selector only when all three callers supply the cursor slot.
+pub(super) fn install_primary_children() -> anyhow::Result<()> {
+    for (address, bytes) in [
+        (
+            0x6FE0F0,
+            &[0x6A, 0, 0x8B, 0x4D, 0xD4, 0xE8, 0x96, 0x0D, 0, 0][..],
+        ),
+        (
+            0x6F6967,
+            &[
+                0x6A, 0, 0x8B, 0x45, 0xCC, 0x8B, 0x08, 0xE8, 0x1D, 0x85, 0, 0,
+            ][..],
+        ),
+        (
+            0x6F6C6C,
+            &[
+                0x6A, 0, 0x8B, 0x45, 0xC0, 0x8B, 0x08, 0xE8, 0x18, 0x82, 0, 0,
+            ][..],
+        ),
+    ] {
+        unsafe { super::super::patching::verify_bytes(address, bytes)? };
+    }
+    let mut tx = ModificationTransaction::new();
+    PRIMARY_CHILDREN.install(&mut tx, primary_children as *const () as usize)?;
+    tx.commit();
+    Ok(())
+}
+
 unsafe fn hidden(site: &Site, cell: *mut c_void) -> u8 {
     let provider = unsafe {
         FnPtr::<unsafe extern "thiscall" fn(*mut c_void) -> u8>::from_address_unchecked(
@@ -220,6 +174,72 @@ unsafe extern "thiscall" fn segmented(cell: *mut c_void) -> u8 {
 }
 unsafe extern "thiscall" fn whole(cell: *mut c_void) -> u8 {
     unsafe { hidden(&WHOLE, cell) }
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn primary_children() {
+    // The three native calls pass zero in the unused ret-4 argument. Use that
+    // slot as an invocation-local cursor and keep the native selector's frame.
+    core::arch::naked_asm!(
+        "pushfd", "pushad", "mov ecx, [ebp - 0x24]", "lea edx, [ebp + 8]",
+        "call {}", "test eax, eax", "jz 2f", "mov [esp + 28], eax", "popad", "popfd",
+        "push 0x6FEEE7", "ret",
+        "2:", "popad", "popfd", "mov eax, [ebp - 0x24]", "cmp dword ptr [eax + 0x14], 0",
+        "push 0x6FF020", "ret", sym next_primary_shape,
+    );
+}
+
+unsafe extern "fastcall" fn next_primary_shape(node: *mut c_void, cursor: &mut u32) -> *mut c_void {
+    const OBJECT_BLOCK: usize = 0x14;
+    const PRIMARY_SHAPE: usize = 0x04;
+    const PRIMARY_ROOT: usize = 0x08;
+    const NODE_CHILDREN: usize = 0x9C;
+    const AS_SEGMENTED_SHAPE: usize = 0x28;
+    const SEGMENTS: usize = 0xC4;
+    const SEGMENT_COUNT: usize = 0xC8;
+
+    let Some(block) = super::read_pointer(node, OBJECT_BLOCK) else {
+        return std::ptr::null_mut();
+    };
+    let Some(primary) = super::read_pointer(block, PRIMARY_SHAPE).filter(|shape| !shape.is_null())
+    else {
+        return std::ptr::null_mut();
+    };
+    let Some(root) = super::read_pointer(block, PRIMARY_ROOT).filter(|root| !root.is_null()) else {
+        return std::ptr::null_mut();
+    };
+
+    // Native publication retains the loaded NiNode in block +0x08. The
+    // manager owns the live block throughout selection. The segment methods
+    // do not mutate the child list. Use the same accessor as the loader.
+    type ChildCount = unsafe extern "thiscall" fn(*mut c_void) -> u32;
+    type ChildAt = unsafe extern "thiscall" fn(*mut c_void, u32) -> *mut c_void;
+    type AsSegmentedShape = unsafe extern "thiscall" fn(*mut c_void) -> *mut c_void;
+    let count = unsafe { FnPtr::<ChildCount>::from_address_unchecked(0x658930) }.as_fn();
+    let child_at = unsafe { FnPtr::<ChildAt>::from_address_unchecked(0x45BC00) }.as_fn();
+    let children = unsafe { root.byte_add(NODE_CHILDREN) };
+    let count = unsafe { count(children) };
+    while *cursor < count {
+        let index = *cursor;
+        *cursor += 1;
+        let child = unsafe { child_at(root, index) };
+        if child.is_null() || child == primary {
+            continue;
+        }
+        // This is the same virtual cast the native selector uses. The segment
+        // finalizer addresses the last record, so skip empty shapes.
+        let vtable = unsafe { child.cast::<*mut c_void>().read() };
+        let address = unsafe { vtable.byte_add(AS_SEGMENTED_SHAPE).cast::<usize>().read() };
+        let as_segmented =
+            unsafe { FnPtr::<AsSegmentedShape>::from_address_unchecked(address) }.as_fn();
+        let shape = unsafe { as_segmented(child) };
+        if super::read_u32(shape, SEGMENT_COUNT).is_some_and(|count| count > 0)
+            && super::read_pointer(shape, SEGMENTS).is_some_and(|segments| !segments.is_null())
+        {
+            return shape;
+        }
+    }
+    std::ptr::null_mut()
 }
 
 #[unsafe(naked)]
@@ -284,14 +304,17 @@ unsafe extern "C" fn followup() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        publication::{invalidate, publish},
+        *,
+    };
     #[test]
     fn concurrent_pending_publication_never_hides_ordinary_coverage() {
         // There is one serialized publisher, as under the ledger lock. Readers
         // execute the actual table lookup and selection while it republishes
         // an ordinary cell whose real-model membership remains incomplete.
         let cell = 0x4000;
-        TABLE.get_or_init(|| (0..CAPACITY).map(|_| Slot::new()).collect());
+        publication::initialize();
         publish(cell, ORDINARY, false);
         let barrier = std::sync::Barrier::new(2);
         let mut unexpected = None;
@@ -318,7 +341,7 @@ mod tests {
     #[test]
     fn concurrent_mode_publication_never_combines_different_verdicts() {
         let cell = 0x5000;
-        TABLE.get_or_init(|| (0..CAPACITY).map(|_| Slot::new()).collect());
+        publication::initialize();
         publish(cell, ORDINARY, false);
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {

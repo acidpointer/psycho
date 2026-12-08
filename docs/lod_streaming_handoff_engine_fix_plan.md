@@ -2487,6 +2487,250 @@ address pressure.
 Runtime traversal and the next missing-sampler mask remain playtest evidence,
 not static proof.
 
+## Generated LOD stale-geometry investigation
+
+The report describes stale distant geometry in a modded worldspace. There is
+no capture, winning asset, or reproducible scene for this incident. The
+reported asset format and the cause of the incident remain unconfirmed.
+
+### Native paths and failure conditions
+
+| Priority | Verified behavior | Consequence to test |
+| --- | --- | --- |
+| 1. Refresh of secondary object geometry | `0x006FDFC0` skips its existing-block selection call at `0x006FE0F5` when `0x006FE280(0)` returns null. That accessor reads the object block holder at `+0x04`. The selector `0x006FEE90` independently checks `+0x10` via `0x006F5800(1)`. Provider `0x006F6150` has independent primary and secondary task publication branches. Attachment `0x006F5CA0` accepts either holder, and `0x006F66E0` can reach selection through the secondary holder. The manager also gates refresh on update mask `0x02`. | An already attached secondary-only block misses the existing-block refresh even on a manager update that requests it. A visibility decision made at attachment can outlive a later cell transition. Establish which real assets publish this holder combination and whether the path reaches the display. |
+| 2. Ordinary fade with zero credits | Both ordinary fade-start paths (`0x00549537` and `0x005519B5`) skip `0x005495A0` if the signed ready counter at cell `+0xAA` is `<= 0`. The skipped predicate would accept `+0xA8 <= +0xAA`, including `(0, 0)`. Psycho's `CellState::allows_retirement` also admits a proven empty epoch, but the ordinary start has already been skipped. | A cell with no current enrollment can retain independently loaded object LOD after the cell reaches its stable attached state. Test legitimate distant-only geometry and retained references from a reload before admitting any zero-count handoff. |
+| 3. Whole-leaf selection at cell boundaries | `0x006FEE90` maps segmented geometry to cells using the node origin and segment index, then runs native overlap and eligibility checks. The `0x006F5970` walker instead converts the leaf's bound center at `+0x8C` into one active-worldspace cell and applies that cell's result to the entire leaf via `0x006F58E0`. Psycho's scoped hook receives only the selected cell. | A leaf covering more than one cell is selected as a unit. An unready anchor can retain its portion over an already attached neighbor, and a ready anchor can cull a portion still providing coverage elsewhere. Establish real leaf layouts and what native data identifies the owning cells before changing the selector. |
+
+The native manager opens `.DLODSettings` for the worldspace. Native paths also
+include regular, high and `PostApocalypse` variants of object block NIFs,
+`Stinger` NIFs, separate landscape NIFs and textures, and tree `.DTL` and
+`TreeTypes.lst` files. The worldspace owner and the active-cell lookup can
+differ when the WRLD inherits LOD.
+Neither that inheritance nor the path of an output file identifies the cell
+or form that supplied a triangle. The extra caller of the cell hidden getter
+at `0x006D66EC` uses the result in a distance calculation. Use the two scoped
+object consumers for object policy and require separate ownership evidence
+for any terrain, tree, or other consumer change.
+
+The generators can change coverage independently of the runtime. Object LOD
+can use different source NIFs, atlases, and terrain/water culling. Terrain can
+be built by level and by mesh or texture output. Tree billboards may be a
+separate asset or part of object geometry. Loose files and archives can resolve
+to different winning outputs. Preserve native resolution, geometry variants,
+and absent assets. A winning mesh built for a different set of worldspace
+records can contain geometry with no corresponding live reference. Correct
+that case in the winning content, since native object selection has no
+per-triangle form identity. Include intentional distant-only silhouettes and
+separately placed impostors as controls.
+[xLODGen README](https://github.com/sheson/xLODGen/blob/main/README.md),
+[FNVLODGen file formats](https://www.nexusmods.com/newvegas/mods/58562),
+[Viva New Vegas LOD guide](https://vivanewvegas.moddinglinked.com/lod.html).
+
+### Loader reachability and implementation status
+
+- **Secondary refresh.** The constructor initializes the secondary task
+  holder at block `+0x1C` to null. All four direct callers found for the native
+  task constructor `0x006F6D10` (`0x006F52EC`, `0x006F62FD`, `0x006F6486`,
+  `0x006F6649`) pass a zero final argument and place the result in the primary
+  task holder at `+0x18`. The nonzero argument selects the `Stinger` filename
+  branch. The secondary publication path expects a task in `+0x1C` before it
+  can write geometry to `+0x10`. A secondary-only refresh patch has no proven
+  input from these native paths. Reopen it only with a supported producer that
+  publishes and attaches a real secondary-only block.
+- **Whole-leaf selection.** The only external direct caller of `0x006F5970`
+  follows the secondary holder. The primary selector tests for segments and
+  skips its per-cell loop if that test returns null. The regular task also
+  reports a native diagnostic for a primary block that lacks segments. An
+  unsegmented file loaded through the primary task therefore requires separate
+  verification at that primary boundary. Treat a visible instance and the
+  exact winning mesh as the baseline before designing a fallback.
+- **Zero-count retirement.** The two skipped starts are reachable native
+  branches. The Fallout 3/New Vegas segment format stores grid-indexed
+  triangle ranges and flags. Those fields do not identify the source forms or
+  establish replacement coverage for the triangles. A zero-ready cell plus
+  a segment index cannot distinguish an authored distant-only shape from
+  stale geometry. A winning block and its active placement records can test
+  that distinction and establish a safe retirement rule for the actual path.
+  [NifTools segment schema](https://www.niftools.org/nifxml/index.html),
+  [xLODGen segment construction](https://github.com/TES5Edit/xLODGen/blob/master/LODApp.cs#L1847-L1886).
+
+### Primary object blocks with multiple segmented shapes
+
+The primary loader keeps the NiNode in task `+0x4C` after a successful node
+query at `0x006F72EA`. It also selects child zero at `0x006F731E` into task
+`+0x48`. Publication maps these to block `+0x08` and `+0x04`, respectively.
+The attachment path adds the root to the scene through native `NiNode::AddObject`
+at `0x006F5E2F`. The selector at `0x006FEE90` gets its segmented shape from
+`+0x04` and finishes that shape before entering the secondary path at
+`0x006FF019`. This leaves other direct segmented children of the attached
+primary root outside cell visibility updates. The public generator's Fallout
+writer iterates its output shapes and can put multiple segmented children
+under one root. [xLODGen Fallout writer](https://github.com/TES5Edit/xLODGen/blob/master/LODApp.cs#L1847-L1886).
+
+The scoped splice at `0x006FF019` visits those additional primary children
+through the native child accessor and uses the native type query to select
+nonempty segmented shapes. It resumes at `0x006FEEE7` with the selected shape,
+reusing the active grid overlap, cell eligibility, handoff veto, segment
+visibility writes, and finalization. After the final child,
+the original secondary visibility path executes once. Selection uses the
+already published root while the manager owns the block. The scene and task
+owners still manage attachment, references, and retirement.
+
+The cursor uses the ignored stack argument which all three verified native
+callers initialize to zero. The splice checks their signatures and rolls back
+independently of existing handoff hooks. Selection uses no persistent storage,
+locks or allocations. Traversal is bounded by the native 16-bit child array
+count and skips the primary shape pointer already processed by the provider.
+The native selector still returns with `ret 4`.
+
+Acceptance is visibility of each additional segmented child at the same native
+cell boundary as the first child. Check a shared tile where a second shape is
+visible when far away, hides once matching nearby geometry is ready, and
+reappears on reverse travel. Use a generated tile with multiple shader groups
+and a stock single-shape tile as a control. Check attach and subsequent manager
+updates. The current report has not been validated against this change.
+
+### Handoff ownership
+
+The handoff ledger now owns the bounded atomic publication in
+`lod/state/publication.rs`. Geometry adapters in `lod/coverage.rs` consume
+that publication. This removes the dependency cycle between the visibility
+hooks and `lod/state.rs`, with the same table initialization point, data
+encoding and ledger decisions. The three remaining candidates below depend on
+the corresponding evidence above.
+
+### Implementation order and boundaries
+
+Start with whichever native path the winning asset demonstrates. Verify the
+ownership of selectable geometry before enabling either expanded retirement
+rule. If zero-count retirement needs the same geometry context as the
+whole-leaf fix, land the context and whole-leaf decision first. Keep each
+behavior independently reviewable.
+
+```text
+Today     manager -> primary-holder gate -> native object selection -> one cell verdict
+Proposed  manager -> attached object refresh -> native object selection -> scoped coverage decision
+                                            native geometry ownership ----^        ^
+                                            current cell epoch publications -------+
+```
+
+#### 1. Refresh blocks with secondary geometry
+
+- Use a real asset that reaches the native `+0x10` holder with `+0x04` absent.
+  Verify publication, attachment, normal refresh and retirement of that same
+  block. Confirm the meaning and clear paths of `+0x21/+0x22` before using either
+  flag as an attachment check. A populated holder alone also occurs before
+  scene attachment.
+- At the existing-block branch near `0x006FE0C7`, keep the primary-holder
+  path through `0x006FE0CE` and its existing attachment call. Send a proven
+  attached secondary-only block to `0x006FE0E8`, immediately before the native
+  refresh-mask test. Keep the existing `0x006FE0FA` continuation for empty or
+  unattached blocks. Use the existing selector call at `0x006FE0F5` and native
+  geometry finalization. Verify instruction boundaries, live registers and
+  flags, and preserve the existing provider chain.
+- Prove which native update requests mask `0x02` when ordinary permission
+  changes. If a cell change already schedules refresh, use that route. If a
+  proven restart or reload can miss it, carry the affected identity to the
+  next safe manager update through existing lifecycle state, with bounded work
+  and reset invalidation. Visibility refresh belongs to the manager; workers
+  continue to publish assets using their existing path.
+- Acceptance: with the same block resident, refresh consumes a hide and a
+  later show as cell coverage changes. Mixed and primary-only blocks retain
+  native behavior. A pending or cancelled load creates no scene mutation.
+
+#### 2. Retire eligible object LOD in a proven zero-count epoch
+
+- At both skipped ordinary paths (`0x00549537` and `0x005519B5`), use a shared
+  zero-case observer. Keep the existing positive path, negative handling, and
+  the skip continuations `0x00549568` and `0x005519E6`. Observe only a live,
+  eligible exterior cell with both signed counters at zero. The existing
+  start helper's `0x00557D10` check only establishes a nonzero cell state, so
+  also prove ordinary attachment at the observation point and retain the
+  selector's `0x004511E0(..., 1)` check at consumption.
+- Under `CellRefLock`, reuse the current-epoch membership rules in
+  `membership.rs` and `state.rs`. Establish a complete empty enrollment from
+  the locked list or from exact reload survivor accounting. An absent ledger
+  can be seeded only by a proven observation of that live cell. A retained
+  reference can be exempt from the VWD counters and still require real 3D
+  coverage before its distant representation can retire. Do the full read once
+  per relevant epoch or invalidation, outside geometry selection. Revoke the
+  zero fact before native insertion, reload, reverse, teardown, or forced
+  transition can make it stale.
+- Publish the zero fact alongside the current lifecycle mode and permission
+  through the existing atomic publication in `coverage.rs`. Preserve forced
+  mode precedence. Require independent proof
+  that the selected segment or leaf has replacement coverage or an explicit
+  native retirement identity. Use that proof at the scoped object selectors.
+  Whole-cell counters alone cannot authorize a whole-cell hide. Keep the zero
+  path away from the shared worldspace LODdata write and cell `+0xD0` writes;
+  those have other native consumers. The existing positive fade still starts,
+  completes and reverses through its native paths.
+- Acceptance: exact zero plus a proven replaceable unit retires that unit and
+  makes it eligible to show again on reverse. Uncertain or missing membership,
+  late enrollment, excluded references awaiting 3D, and intentional distant
+  geometry preserve fallback. The positive and forced transitions behave as
+  before, including quickload and grid retirement.
+
+#### 3. Retire non-segmented leaves using their proven coverage
+
+- Examine real non-segmented assets and verify how the native load and attach
+  path publishes replaceable geometry, independent children and their
+  transforms. A center or a bounding sphere can describe spatial overlap but
+  does not identify an owning reference or prove replacement coverage. A
+  segment with native cell ownership continues through native segment
+  selection, including its existing eligibility and finalization.
+- Extend the existing scoped whole-leaf adapter at `0x006F5A39` to consume
+  the leaf argument and the active-worldspace context already in the walker.
+  Reverify `[EBP+8]` and site lifetime and forward the installed getter when
+  native policy applies. Use the native leaf visibility writer. For a proven
+  multi-cell leaf, hide only after all required cells have current ordinary
+  coverage for that leaf. Retain it through partial coverage, including
+  a block crossing the active-grid edge. Independently selectable child leaves
+  can retire separately through the existing traversal. Preserve native
+  selection when the ownership contract is unavailable.
+- Derive any required immutable ownership data at the native block attachment
+  boundary, close to the renderer objects it describes. Use the native cell
+  conversion and effective worldspace identity. Publish it with the block
+  lifetime, discard it before detach or worldspace reset, and read only bounded
+  ownership data and atomic cell verdicts on selection. Verify that the lookup
+  cannot use stale cell or block pointers on reuse. Avoid splitting meshes or
+  introducing a second asset loader, new config, or synchronization in the
+  selector.
+- Acceptance: approach a real leaf from both sides of a cell boundary. It stays
+  visible with mixed coverage, retires after the final required cell is ready,
+  and shows again when coverage is revoked. Single-cell leaves and forced
+  decisions preserve native behavior. Exercise signed grid coordinates and
+  inherited worlds whose effective asset owner differs from the active cell
+  worldspace.
+
+Keep the patch signatures and rollback in `lod/native.rs` and the existing
+handoff installation transaction. `lod/coverage.rs` owns the scoped decision,
+and `lod/membership.rs` and `lod/state.rs` own the locked observation and epoch.
+Use the existing optional LOD trace at publication and manager boundaries to
+distinguish a missed refresh, missing ownership, and an incomplete epoch.
+Review the resulting scope with `deslop-please` for `i686-pc-windows-gnu`.
+
+### Qualification
+
+Use stock and real generated or prebuilt assets that reach each implicated
+native path. Cover segmented, mixed and secondary-only object blocks if the
+loader produces them, and sparse, inherited and boundary-crossing worldspaces.
+Include loose and archived winners, supported object variants, independent
+terrain and tree outputs, a profile-mismatched block, and an intentional distant
+proxy. Check attach, reload, reverse travel and worldspace changes with prefetch
+off and on. The observable is native visibility of the affected segment or
+leaf after real coverage becomes ready, with fallback preserved when coverage
+is pending or outside the active grid. Use the existing LOD trace to correlate
+publication and selection when a user can test, and keep per-leaf work and
+32-bit memory bounded. The owner accepted the implemented multi-shape
+selector after playtesting. The original reporter's asset and the remaining
+candidate paths still require runtime evidence.
+
+The dated [radare2 evidence](../analysis/radare2/output/perf/lod_generated_asset_handoff_20261208.txt)
+records the executable identity, caller references, holder checks, and branch
+instructions. The earlier forward/reverse contract owns unchanged ABI and
+forced lifecycle behavior.
+
 ## Research authority
 
 - `analysis/ghidra/output/perf/lod_streaming_pipeline_contract_audit.txt`

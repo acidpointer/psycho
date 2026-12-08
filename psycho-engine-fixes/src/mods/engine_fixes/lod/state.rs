@@ -26,6 +26,8 @@ use rustc_hash::FxHasher;
 
 use crate::mods::diagnostics::{Stopwatch, should_log_power_of_two, update_max_u64};
 
+pub(super) mod publication;
+
 const TRACE_CAPACITY: usize = 256;
 const TRACE_REPORT_LIMIT: usize = 32;
 
@@ -519,7 +521,7 @@ fn publish_permission(cell: usize, state: &CellState) {
         .unwrap_or(i16::MIN);
     let ready = super::read_cell_counter(cell as *mut libc::c_void, super::CELL_VWD_READY_OFFSET)
         .unwrap_or(i16::MIN);
-    super::coverage::publish(
+    publication::publish(
         cell,
         state.mode,
         ready >= 0 && total >= 0 && total <= ready && state.allows_retirement(total),
@@ -897,7 +899,7 @@ pub(super) fn teardown_cell(cell: *mut libc::c_void, native_total: i16, native_r
     super::metrics::invalidate_cell(cell_address, true);
     let (generation, cells, references) = {
         let mut ledger = LEDGER.lock();
-        super::coverage::invalidate(cell_address);
+        publication::invalidate(cell_address);
         let generation = ledger.teardown(cell_address);
         (generation, ledger.cells.len(), ledger.reference_count)
     };
@@ -923,7 +925,7 @@ pub(super) fn reset_worldspace() {
     let timer = lock_timer();
     let (generation, cells, references) = {
         let mut ledger = LEDGER.lock();
-        super::coverage::reset();
+        publication::reset();
         let generation = ledger.generation();
         ledger.cells.clear();
         ledger.reference_count = 0;

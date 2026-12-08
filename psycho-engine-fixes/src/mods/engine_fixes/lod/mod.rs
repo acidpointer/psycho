@@ -275,7 +275,14 @@ pub(super) fn install(config: &LodConfig, diagnostics: &DiagnosticsConfig, safet
 
     if config.handoff_fix_enabled && reset_ready {
         match install_handoff_hooks() {
-            Ok(()) => HANDOFF_INSTALLED.store(true, Ordering::Release),
+            Ok(()) => {
+                HANDOFF_INSTALLED.store(true, Ordering::Release);
+                if let Err(error) = coverage::install_primary_children() {
+                    log::warn!(
+                        "[LOD] Primary object child selection unavailable; native traversal retained: {error:#}"
+                    );
+                }
+            }
             Err(error) => log::warn!(
                 "[LOD] Identity handoff transaction rolled back; vanilla counters retained: {error:#}"
             ),
