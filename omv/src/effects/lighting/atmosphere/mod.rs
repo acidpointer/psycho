@@ -629,6 +629,7 @@ impl AtmosphereEffect {
                 values: light.values,
                 // The volumetric pass is screen-space only. Surface shadows
                 // keep their own resources; this path never samples them.
+                #[cfg(test)]
                 shadow: None,
             });
             usable_count += 1;
@@ -1451,6 +1452,17 @@ fn bind_target(
     for index in 1..=3 {
         device.clear_render_target(index)?;
     }
+    bind_color_target(device, surface, width, height)
+}
+
+/// Switch between color targets that the current pass has kept out of its
+/// input samplers. The caller owns attachment cleanup before the first draw.
+fn bind_color_target(
+    device: &Device9Ref<'_>,
+    surface: &Surface9,
+    width: u32,
+    height: u32,
+) -> Direct3DResult<()> {
     device.set_render_target(0, surface)?;
     device.set_viewport(&D3DVIEWPORT9 {
         X: 0,

@@ -21,21 +21,8 @@ float Smooth01(float value) {
 	return value * value * (3.0f - 2.0f * value);
 }
 
-float2 Openness(float2 uv) {
-	float2 encoded = tex2Dlod(ReducedDepth, float4(uv, 0.0f, 0.0f)).rg;
-	float nearest = DecodeDistance(encoded.x);
-	float farthest = DecodeDistance(encoded.y);
-	#ifdef OMV_WORLD_FIELD
-    float bound = max(DepthData.w, 1.0f);
-#else
-    float bound = max(DepthData.x, 1.0f);
-#endif
-	float start = bound * 0.965f;
-	float width = max(bound * 0.030f, 1.0f);
-	return float2(
-		Smooth01((nearest - start) / width),
-		Smooth01((farthest - start) / width)
-	);
+float2 DepthInterval(float2 uv) {
+	return tex2Dlod(ReducedDepth, float4(uv, 0.0f, 0.0f)).rg;
 }
 
 #ifdef OMV_WORLD_FIELD
@@ -45,12 +32,27 @@ float4 Main(PixelInput input)
 #endif
 : COLOR0 {
 	float2 offset = ReducedTarget.zw * 0.45f;
-	float2 a = Openness(input.uv + float2(-offset.x, -offset.y));
-	float2 b = Openness(input.uv + float2( offset.x, -offset.y));
-	float2 c = Openness(input.uv + float2(-offset.x,  offset.y));
-	float2 d = Openness(input.uv + float2( offset.x,  offset.y));
-	float conservative = min(min(a.x, b.x), min(c.x, d.x));
-	float confidence = (a.y + b.y + c.y + d.y) * 0.25f;
+	float2 a = DepthInterval(input.uv + float2(-offset.x, -offset.y));
+	float2 b = DepthInterval(input.uv + float2( offset.x, -offset.y));
+	float2 c = DepthInterval(input.uv + float2(-offset.x,  offset.y));
+	float2 d = DepthInterval(input.uv + float2( offset.x,  offset.y));
+	#ifdef OMV_WORLD_FIELD
+	float bound = max(DepthData.w, 1.0f);
+	#else
+	float bound = max(DepthData.x, 1.0f);
+	#endif
+	float start = bound * 0.965f;
+	float width = max(bound * 0.030f, 1.0f);
+	// Decoding and shaping are monotone. Find the conservative near
+	// endpoint in encoded space, and keep all four far values for the mean.
+	float nearest = min(min(a.x, b.x), min(c.x, d.x));
+	float conservative = Smooth01((DecodeDistance(nearest) - start) / width);
+	float confidence = (
+		Smooth01((DecodeDistance(a.y) - start) / width)
+		+ Smooth01((DecodeDistance(b.y) - start) / width)
+		+ Smooth01((DecodeDistance(c.y) - start) / width)
+		+ Smooth01((DecodeDistance(d.y) - start) / width)
+	) * 0.25f;
 	return float4(conservative, confidence, 0.0f, 1.0f);
 }
 

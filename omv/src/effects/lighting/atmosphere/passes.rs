@@ -182,24 +182,6 @@ pub(super) fn draw_shaft_mask(
     bind_target(device, &shafts.mask.surface, shafts.width, shafts.height)?;
     device.set_texture(0, &atmosphere.depth.texture)?;
     set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
-    device.set_pixel_shader_constant_f(
-        0,
-        &[
-            [
-                shafts.width as f32,
-                shafts.height as f32,
-                shafts.inv_width,
-                shafts.inv_height,
-            ],
-            [
-                atmosphere.width as f32,
-                atmosphere.height as f32,
-                atmosphere.inv_width,
-                atmosphere.inv_height,
-            ],
-            [frame.distance_bound, 0.0, 0.0, 0.0],
-        ],
-    )?;
     device.set_pixel_shader_constant_f(42, &[[0.0; 4]])?;
     // The combined mask program shares integration's s0/c0/c1 ABI.
     device.set_pixel_shader_constant_f(
@@ -524,14 +506,15 @@ struct LocalLightBatchPlan {
 }
 
 impl LocalLightBatchPlan {
-    fn batches(self) -> impl Iterator<Item = LocalLightBatch> {
-        self.batches.into_iter().take(self.len)
+    fn batches(&self) -> impl Iterator<Item = LocalLightBatch> + '_ {
+        self.batches[..self.len].iter().copied()
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct UsableLocalLight {
     pub(super) values: crate::fnv_local_lights::LocalLightValues,
+    #[cfg(test)]
     pub(super) shadow: Option<crate::fnv_local_lights::LocalShadowBinding>,
 }
 
@@ -813,7 +796,7 @@ pub(super) fn draw_local_lights(
     // cascades, and made the volume flicker as geometry moved between the
     // camera and the emitter. Surface point shadows remain unchanged.
     let light_count = lights.iter().flatten().count();
-    let mut stats = LocalLightDrawStats::default();
+    let quality = settings.local_shader_index();
     let plan = local_light_batch_plan(
         lights,
         light_count,
@@ -821,42 +804,95 @@ pub(super) fn draw_local_lights(
         targets.width,
         targets.height,
         settings.max_distance,
-        settings.local_shader_index(),
+        quality,
         false,
     );
+    if plan.len == 0 {
+        return Ok(LocalLightDrawStats::default());
+    }
+
+    // Layers are independent FP16 outputs. Keep the original additive
+    // order within each layer, while retaining depth, noise, and blend state
+    // for the whole plan. Neither layer is sampled by these draws.
+    bind_target(
+        device,
+        &targets.near_atmosphere.surface,
+        targets.width,
+        targets.height,
+    )?;
+    bind_local_light_inputs(device, targets, density_noise)?;
+    let mut constants = local_light_common_constants(targets, frame, settings);
+    device.set_pixel_shader_constant_f(0, &constants[..8])?;
+    device.set_pixel_shader_constant_f(21, &constants[21..22])?;
+    device.set_pixel_shader_constant_f(16, &constants[16..17])?;
+    let mut drawn_lights = 0;
     for scheduled in plan.batches() {
-        let batch = std::array::from_fn(|index| {
-            (index < usize::from(scheduled.count))
-                .then(|| lights[scheduled.indices[index] as usize])
-                .flatten()
-        });
-        stats.add(draw_local_light_batch(
+        drawn_lights += u32::from(scheduled.count);
+        draw_planned_local_batch(
             device,
             pipeline,
             targets,
-            density_noise,
-            frame,
-            settings,
-            &batch,
-            usize::from(scheduled.count),
-            LocalShadowMode::None,
-            scheduled.scissor,
-        )?);
+            quality,
+            settings.local_lights_intensity,
+            lights,
+            scheduled,
+            &mut constants,
+        )?;
     }
-    Ok(stats)
+
+    bind_color_target(
+        device,
+        &targets.far_atmosphere.surface,
+        targets.width,
+        targets.height,
+    )?;
+    constants[16][1] = 1.0;
+    device.set_pixel_shader_constant_f(16, &constants[16..17])?;
+    for scheduled in plan.batches() {
+        draw_planned_local_batch(
+            device,
+            pipeline,
+            targets,
+            quality,
+            settings.local_lights_intensity,
+            lights,
+            scheduled,
+            &mut constants,
+        )?;
+    }
+    Ok(LocalLightDrawStats {
+        draws: (plan.len as u32) * 2,
+        lights: drawn_lights,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_planned_local_batch(
+    device: &Device9Ref<'_>,
+    pipeline: &LocalLightPipeline,
+    targets: &AtmosphereTargets,
+    quality: usize,
+    intensity: f32,
+    lights: &[Option<UsableLocalLight>; LOCAL_LIGHT_RENDER_CAPACITY],
+    batch: LocalLightBatch,
+    constants: &mut [[f32; 4]; 22],
+) -> Direct3DResult<()> {
+    let count = usize::from(batch.count);
+    for (index, source) in batch.indices[..count].iter().enumerate() {
+        let light = lights[usize::from(*source)].ok_or_else(direct3d_failure)?;
+        write_batched_light_constants(constants, index, light.values, intensity);
+    }
+    device.set_pixel_shader_constant_f(8, &constants[8..16])?;
+    device.set_pixel_shader(pipeline.shader(quality, LocalShadowMode::None, count))?;
+    let scissor = batch.scissor;
+    device.set_scissor_rect(scissor.left, scissor.top, scissor.right, scissor.bottom)?;
+    draw_quad(device, targets.width, targets.height)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct LocalLightDrawStats {
     pub(super) draws: u32,
     pub(super) lights: u32,
-}
-
-impl LocalLightDrawStats {
-    fn add(&mut self, other: Self) {
-        self.draws = self.draws.saturating_add(other.draws);
-        self.lights = self.lights.saturating_add(other.lights);
-    }
 }
 
 pub(super) fn local_light_draw_count(shadowless_count: usize, shadowed_count: usize) -> u32 {
@@ -884,22 +920,11 @@ pub(super) fn write_batched_light_constants(
     constants[12 + index] = [values.color[0], values.color[1], values.color[2], intensity];
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_local_light_batch(
-    device: &Device9Ref<'_>,
-    pipeline: &LocalLightPipeline,
+fn local_light_common_constants(
     targets: &AtmosphereTargets,
-    density_noise: &Texture9,
     frame: AtmosphereFrame,
     settings: AtmosphereSettings,
-    lights: &[Option<UsableLocalLight>; 4],
-    batch_size: usize,
-    shadow_mode: LocalShadowMode,
-    scissor: ScissorRect,
-) -> Direct3DResult<LocalLightDrawStats> {
-    debug_assert!((1..=4).contains(&batch_size));
-    #[cfg(test)]
-    debug_assert!(shadow_mode != LocalShadowMode::NativeProjected || batch_size == 1);
+) -> [[f32; 4]; 22] {
     let contributions = resolve_contributions(frame, settings);
     let fog_active = contributions.fog;
     let view_to_world = view_to_world_rows(frame.camera);
@@ -953,6 +978,29 @@ pub(super) fn draw_local_light_batch(
         noise_amount,
         settings.noise_scale,
     ];
+    constants[16][2] = settings.anisotropy;
+    constants[16][3] = debug_mode;
+    constants[21] = local_phase_control(settings.anisotropy);
+    constants
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_local_light_batch(
+    device: &Device9Ref<'_>,
+    pipeline: &LocalLightPipeline,
+    targets: &AtmosphereTargets,
+    density_noise: &Texture9,
+    frame: AtmosphereFrame,
+    settings: AtmosphereSettings,
+    lights: &[Option<UsableLocalLight>; 4],
+    batch_size: usize,
+    shadow_mode: LocalShadowMode,
+    scissor: ScissorRect,
+) -> Direct3DResult<LocalLightDrawStats> {
+    debug_assert!((1..=4).contains(&batch_size));
+    debug_assert!(shadow_mode != LocalShadowMode::NativeProjected || batch_size == 1);
+    let mut constants = local_light_common_constants(targets, frame, settings);
 
     for (index, usable) in lights.iter().take(batch_size).flatten().enumerate() {
         write_batched_light_constants(
@@ -996,12 +1044,8 @@ pub(super) fn draw_local_light_batch(
         (LocalShadowMode::None, None) if shadows[..batch_size].iter().all(Option::is_none) => {}
         _ => return Ok(LocalLightDrawStats::default()),
     }
-    constants[16][2] = settings.anisotropy;
-    constants[16][3] = debug_mode;
-    constants[21] = local_phase_control(settings.anisotropy);
-
     let shader = pipeline.shader(settings.local_shader_index(), shadow_mode, batch_size);
-    draw_local_light_layer(
+    bind_local_light_batch(
         device,
         &targets.near_atmosphere.surface,
         targets,
@@ -1011,18 +1055,21 @@ pub(super) fn draw_local_light_batch(
         shader,
         &constants,
     )?;
+    draw_quad(device, targets.width, targets.height)?;
 
-    constants[16][1] = 1.0;
-    draw_local_light_layer(
+    // The inputs are depth, density noise, and (in the legacy test routes)
+    // shadow maps. Neither light output is sampled. Retain the blend,
+    // shader, and input bindings while switching to the far layer.
+    bind_color_target(
         device,
         &targets.far_atmosphere.surface,
-        targets,
-        density_noise,
-        &shadows,
-        scissor,
-        shader,
-        &constants,
+        targets.width,
+        targets.height,
     )?;
+    device.set_scissor_rect(scissor.left, scissor.top, scissor.right, scissor.bottom)?;
+    constants[16][1] = 1.0;
+    device.set_pixel_shader_constant_f(16, &constants[16..17])?;
+    draw_quad(device, targets.width, targets.height)?;
 
     Ok(LocalLightDrawStats {
         draws: 2,
@@ -1030,8 +1077,9 @@ pub(super) fn draw_local_light_batch(
     })
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-fn draw_local_light_layer(
+fn bind_local_light_batch(
     device: &Device9Ref<'_>,
     target: &Surface9,
     targets: &AtmosphereTargets,
@@ -1041,11 +1089,9 @@ fn draw_local_light_layer(
     shader: &PixelShader9,
     constants: &[[f32; 4]; 22],
 ) -> Direct3DResult<()> {
-    // bind_target clears s0..s5 to prevent render-target feedback. Every input
-    // must be rebound after it, for both the near and far layer.
+    // Detach inherited targets and sampler aliases before binding the batch.
     bind_target(device, target, targets.width, targets.height)?;
-    device.set_texture(0, &targets.depth.texture)?;
-    device.set_texture(1, density_noise)?;
+    bind_local_light_inputs(device, targets, density_noise)?;
     if let Some(shadow) = shadows[0] {
         unsafe { device.set_raw_base_texture(2, shadow.texture)? };
         set_sampler_filter(device, 2, D3DTEXF_POINT.0 as u32)?;
@@ -1067,6 +1113,18 @@ fn draw_local_light_layer(
             crate::render_state::clear_sampler(device, stage)?;
         }
     }
+    device.set_scissor_rect(scissor.left, scissor.top, scissor.right, scissor.bottom)?;
+    device.set_pixel_shader_constant_f(0, constants)?;
+    device.set_pixel_shader(shader)
+}
+
+fn bind_local_light_inputs(
+    device: &Device9Ref<'_>,
+    targets: &AtmosphereTargets,
+    density_noise: &Texture9,
+) -> Direct3DResult<()> {
+    device.set_texture(0, &targets.depth.texture)?;
+    device.set_texture(1, density_noise)?;
     set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
     set_sampler_filter(device, 1, D3DTEXF_LINEAR.0 as u32)?;
     device.set_sampler_state(1, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP.0 as u32)?;
@@ -1076,11 +1134,7 @@ fn draw_local_light_layer(
     device.set_render_state(D3DRS_DESTBLEND, D3DBLEND_ONE.0 as u32)?;
     device.set_render_state(D3DRS_BLENDOP, D3DBLENDOP_ADD.0 as u32)?;
     device.set_render_state(D3DRS_COLORWRITEENABLE, 0x07)?;
-    device.set_render_state(D3DRS_SCISSORTESTENABLE, 1)?;
-    device.set_scissor_rect(scissor.left, scissor.top, scissor.right, scissor.bottom)?;
-    device.set_pixel_shader_constant_f(0, constants)?;
-    device.set_pixel_shader(shader)?;
-    draw_quad(device, targets.width, targets.height)
+    device.set_render_state(D3DRS_SCISSORTESTENABLE, 1)
 }
 
 #[allow(clippy::too_many_arguments)]

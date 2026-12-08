@@ -647,13 +647,13 @@ impl LocalVolumetricLight {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 /// Borrowed shadow binding valid for one matching device generation.
 pub(crate) struct LocalShadowBinding {
     /// Borrowed `IDirect3DBaseTexture9*` kept live by the owning epoch.
     pub(crate) texture: *mut c_void,
     /// Copied shadow sampling contract used by the shadowed shader tests.
-    #[cfg(test)]
     pub(crate) values: LocalShadowValues,
 }
 

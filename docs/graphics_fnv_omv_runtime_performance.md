@@ -17,6 +17,268 @@ machine-sensitive render-thread I/O defect and several unnecessary disabled
 hook paths. It does not prove that every reported slow machine has the same
 cause, and static validation cannot establish an FPS improvement.
 
+## Atmosphere optimization plan
+
+Before the optimization, the owner reported that Atmosphere consistently
+exceeded 1.2 ms and led the GPU Time by Effect chart. Preserve the shipped
+fog, shafts and local-light image at the same settings. Aim to reduce median
+Atmosphere GPU time by at least 30% and P95 by at least 25% on the matched
+game workload. At a 1.2 ms comparison point, 30% corresponds to 0.84 ms. The
+scene, dimensions, effective routes, and precise timing distribution have yet
+to be captured together.
+
+### What the chart measures
+
+`FnvWorldPipeline::draw_atmosphere` opens `GpuPass::Atmosphere` before
+`ensure_atmosphere_color` and closes it after state restoration. It covers the
+FP16 world-color snapshot when needed, reduced-depth interval generation,
+projected shaft or cascade field work, optical integration, visible local
+light additions, and the full-resolution composite. The world-depth capture
+sits before the span. Native cascade production and surface shadow composition
+have separate spans. With a compatible shadow handoff, Atmosphere can borrow
+the already-shadowed color and its own snapshot is skipped. The chart shows
+completed sampled epochs, with a nominal sample every eighth epoch and gaps
+when the query owner cannot publish a complete sample. Keep the parent pass
+and frame-time distributions separate when judging a win. [GPU query owner](../omv/src/world/gpu_timing.rs)
+[World boundary](../omv/src/world/fnv_world_pipeline/mod.rs)
+
+The shipped High configuration uses half-resolution fog, 12 noise midpoints
+per evaluated endpoint, quarter-resolution screen-space shafts with 40 radial
+samples, and screen-space local lighting. The paired path already writes both
+FP16 medium layers together and reuses equal endpoints. Point lights already
+use analytic, depth-clipped segments and scissored batches. Cascades are a
+distinct opt-in with different cost and visibility semantics. The owner's
+active settings determine which of these paths matters. [Shipped settings](../omv/config/omv.toml)
+[Directional implementation](graphics_fnv_atmosphere_phase3_directional_lighting_plan.md)
+[Local-light implementation](graphics_fnv_atmosphere_phase6_local_lighting_plan.md)
+
+### Offline baseline and work accounting
+
+The existing 1920x1080 High benchmark ran the production effect on the local
+Wine D3D9 device with screen-space shafts, height fog, noise, and mixed input
+depth. Two runs measured paired MRT medians of 0.807 and 0.836 ms. The same
+workload with sequential layer writes measured 0.923 and 0.937 ms. The effect
+receives a ready color texture and a standalone depth texture. The fixture
+has zero local lights. [Benchmark and image harness](../omv/src/effects/lighting/atmosphere/directional_shader_behavior/sun_work.rs)
+
+For a stage comparison, temporary test-only timing reused the warmed fixture
+and called its shipped pass functions individually. Each median used seven
+timed groups of twelve submissions after warmup. The FP16 copy replay used a
+separate matching surface. Repeated isolated submissions change locality and
+barriers, so the stage values rank work on this fixture. Use integrated timing
+to quantify the whole-graph change.
+
+| Stage | Local median | Production work at High |
+| --- | ---: | --- |
+| Final composite | 0.232 ms | Full-resolution RGB transfer and four point-sampled depth intervals. Two full-resolution samples plus up to twelve reduced samples. With four accepted single-ended taps, ten total reads. |
+| Paired integration | 0.176 ms | Half resolution, up to 12 noise reads per endpoint when noise contributes. Equal encoded endpoints share the near result. |
+| Projected radial shafts | 0.129 ms | Quarter resolution, 40 bilinear mask samples per pixel when admitted. |
+| Depth reduction | 0.127 ms | A complete 2x2 full-resolution depth footprint per half cell, or 4x4 per quarter cell. Each valid geometry sample currently evaluates ray distance. |
+| Projected shaft mask | 0.112 ms | Quarter resolution, four point-sampled reduced intervals. Each tap decodes and shapes near and far openness. |
+| Isolated FP16 copy | 0.030 ms | One full-resolution read and write. Rough payload is 31.6 MiB at 1920x1080, before caching, compression, and backend overhead. |
+
+At 1920x1080, the composite has about 20.7 million sample operations when
+all taps contribute and are single-ended, or up to 29.0 million when all
+are mixed. Projected radial has 5.18 million sample operations at High.
+Noisy integration issues 6.22 million noise samples if every cell shares
+its endpoint and up to 12.44 million if every cell needs both. These are
+submitted shader work estimates, with cache behavior and driver scheduling
+measured separately. The stage comparison puts the composite first and
+shows meaningful opportunities in several reduced passes. The standalone
+copy measurement gives it a lower initial priority than those shader passes.
+
+### 0. Attribute the reported route and freeze the reference
+
+Use the existing timestamps on the affected build with fixed resolution,
+settings, save, render route, and a repeated camera path. Include open
+exterior daylight, a cluttered sun-facing view, and a dense night-light view.
+Record actual render extent, integration tier and dimensions, MRT versus
+sequential writes, source copy versus shadow handoff, shaft route, active
+light count and batch scissor area. Treat native map production and upstream
+depth as adjacent costs and track them during the same run. A settled
+fixed-camera sample gives a work baseline. Pan and strafe to test edge and
+lighting stability, then exercise cell, water and reset transitions.
+
+For subpass attribution, first reuse offline isolated and integrated GPU
+timing. If the affected game route differs or cost distribution remains open,
+use a bounded opt-in capture of copy, depth reduction, shaft mask/radial or
+world field, integration, local additions and compose. The current RAII GPU
+span holds the query owner's mutex. Nested spans cannot acquire it. Use
+non-overlapping spans in place of the parent on diagnostic epochs, or a
+single owner that issues a bounded ordered timestamp sequence. Retain
+parent samples on comparable epochs and record the gaps and dropped samples.
+Collect enough clean aligned samples for medians and tails. Keep query
+allocation outside render callbacks and keep reads nonblocking.
+
+### 1. Reduce full-resolution composite work
+
+Start with `atmosphere_compose.hlsl` and `draw_composition`. Keep the full
+four-tap footprint, depth tolerance, interpolation, source alpha, and signed
+extended-sRGB transfer. Move uniform depth-decode constants out of the tap
+chain and specialize production away from debug acceptance coloring and
+depth-span bookkeeping. Inspect generated bytecode for work the compiler
+already removed before counting a saving.
+
+- Use one decode for equal endpoints. On a mixed interval, fetch only the
+  selected layer when the existing layer fraction is exactly zero or one.
+  Keep both fetches for a fractional blend. Prove producer finiteness and
+  range across base medium and additive lights before bypassing a tap's
+  existing nonfinite rejection. Where the proof fails, take the current
+  path. Measure mixed-edge frames as well as sky and other uniform regions.
+- Compare decoding the existing rounded `G16R16F` endpoints once per reduced
+  pixel into a capability-checked FP32 distance pair. A reduced pass can
+  replace repeated full-resolution exponentials with reads, while increasing
+  packet bandwidth. Decode the stored keys, including their FP16 rounding.
+  Compare complete timings and scratch traffic at 1080p and the affected
+  resolution. Reuse the decoded pair in other consumers only after proving
+  identical absolute-distance semantics and producer lifetime.
+- Evaluate hardware bilinear reconstruction only where all four valid taps
+  share a common positive depth weight and the same layer or layer fraction.
+  This allows the normalized common weight to cancel. Check normalization's
+  rejection threshold, per-tap finite/clamp behavior, spatial filter precision,
+  and edge clamp coordinates. A certificate miss uses the full gather. Report
+  eligible pixels and the added classification cost before retaining this
+  variant. [Mixed-resolution edge analysis](https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-23-high-speed-screen-particles)
+
+The source RGB is decoded before applying `source*T + S` and encoded again
+into the native FP16 target. Any future copy-elimination route needs legal
+distinct source/output attachments plus the same transfer and alpha. A copy
+moved to the end still costs a full transfer. Defer renderer ownership changes
+until a measured benefit remains after shader work and both world routes can
+prove their attachment lifetime. [Direct3D 9 gamma and format capabilities](https://learn.microsoft.com/en-us/windows/win32/direct3d9/gamma)
+
+### 2. Reduce arithmetic around existing noise and shaft samples
+
+1. **Optical integration.** Precompute the affine world-to-noise UV origin and
+   direction, and the height exponent's per-ray intercept and slope. Share
+   those terms across paired endpoints and reduce repeated position/scale
+   math at the existing 8/12/20 midpoints. Preserve the clamp at the physical
+   sample, jitter-free world anchoring, the exact wrapped noise field, and
+   accumulation order. Compare stock and candidate UVs over large world
+   coordinates and across texture wrap. Put the simpler no-noise/zero-height
+   case first only if device timing proves the branch or smaller program pays
+   for itself. Evaluate eliminating the first of two ray normalizations by
+   applying the linear camera transform before the remaining normalization.
+   Check finite domains, rotated and off-center camera lenses, and final FP16
+   equivalence. [Production integration](../omv/shaders/embedded/atmosphere_integrate.hlsl)
+2. **Projected mask.** Take the minimum of the four encoded near depths
+   before decoding and applying the monotone openness curve. Keep the mean
+   of separately shaped far openness, since shaping a mean changes the
+   result. For quarter on quarter, verify that the four `+/-0.45` texel point
+   samples resolve to the same texel, then sample once for that proven grid.
+   Preserve half on quarter, clamped border and odd extents. Isolate this
+   work from the combined cascade program and keep mask outputs compatible
+   with thin occluders and the visibility debug path. [Projected mask](../omv/shaders/embedded/atmosphere_shaft_mask.hlsl)
+3. **Radial visibility.** When both path endpoints are safely inside the
+   viewport, a convex segment permits an in-bounds variant that keeps the
+   same jitter offset, sample positions, bilinear filter, and 24/40/56 weights
+   while skipping per-iteration inside checks. Precompute the tier-only
+   normalizer for the proven in-bounds case with the original recurrence.
+   Preserve the original path at borders and for off-screen suns, guarding
+   accumulated float error around admission. Check if production consumers
+   can omit debug confidence accumulation while a debug variant retains it.
+   Keep the accepted output contrast curve and neutral-strength behavior.
+   [Production radial shader](../omv/shaders/embedded/atmosphere_shaft_radial.hlsl)
+   [Reference radial scattering](https://developer.nvidia.com/gpugems/gpugems3/part-ii-light-and-shadows/chapter-13-volumetric-light-scattering-post-process)
+4. **Depth reduction.** Precompute shared projection and linearization terms
+   per draw, then share the squared horizontal and vertical ray terms across
+   each row and column of a cell. Preserve each raw depth read, sampled texel
+   center, complete near/far interval, clamp, sky endpoint, and final encoded
+   rounding. Equal raw depths can still yield different ray distances at
+   different texel centers. Compare against the existing complete 2x2/4x4
+   path and the secondary encoded interval reduction. [Production depth reduction](../omv/shaders/embedded/atmosphere_depth_reduce.hlsl)
+
+### 3. Cut route-specific work where it dominates
+
+- **Dense local lights.** Compare paired additive MRT with the current two
+  draws per batch. Share reconstruction and ray/sphere terms that are
+  independent of the endpoint, and clip and integrate separately for near
+  and far. Keep both FP16 target formats, additive RGB, bit-exact alpha,
+  current light inventory, source order and conservative scissors. For equal
+  endpoints use zero far contribution, retaining the current composition
+  contract. Pair only after testing per-format post-shader blending, MRT
+  blending and independent write masks on the actual device. Keep the
+  sequential path for unavailable support or when paired execution loses in
+  small or sparse batches. Recalibrate the current compiled cost table for
+  every width and both profiles. This targets one draw per accepted batch
+  instead of two while retaining every contributing light. [Direct3D 9 MRT blending](https://learn.microsoft.com/en-us/windows/win32/direct3d9/multiple-render-targets)
+- **Cascades.** Track map production, field generation and reconstruction
+  separately. Start with existing per-receiver interval bounds and uniform
+  medium specialization. Optimize field reconstruction with shared exact
+  depth decode and arithmetic once attributed. In the full cascade route,
+  caster work stays conservative unless the actual paired retained
+  projections and receiving volume prove it contributes zero. Prior exact
+  sample-packet staging lost GPU time, and actor-free specialization failed
+  the image gate. Keep the accepted EVSM and actor coverage, per-tier world
+  sample placement and retained map generations. [Directional findings](graphics_fnv_atmosphere_phase3_directional_lighting_plan.md#opacity-contract-and-per-frame-work)
+- **Copy and driver submission.** Reuse existing pre-depth admission and the
+  shadow-color handoff. Where the stable late gate can reject production
+  compose before color acquisition, skip that copy with exact staged-shadow
+  commit semantics. Track state changes and only remove redundant calls with
+  proven sampler and attachment ownership. The ready path stays at its
+  existing world boundary, before first person and the HUD, with the existing
+  transparency, TAA alpha, failure and device-reset contracts.
+
+### Qualification and rollout
+
+Implement measurable slices in order of their matched cost, with composite
+first on the current evidence. Compare each candidate with the original
+compiled graph at identical settings and disable a candidate branch when its
+proof or device capability is absent. Keep the existing sample distributions,
+effect resolutions, emitter coverage, transmittance, scattering, and HDR
+response. Use exact alpha and encoded-depth equality wherever they are passed
+through. Require the existing field/layer tolerances and at most one FP16
+storage step for final RGB in the reference comparisons. Check signed and
+overbright input, sky, thin fences, sharp near/far transitions, odd sizes,
+standard and reversed depth, no-sun and off-screen sun, authored solar
+response, overlapping local lights, transparency, TAA, resize and reset.
+Preserve the reference images and stage inputs for the comparisons.
+
+Compile and inspect every affected SM3 variant and both MRT routes. Record
+draws, switches, taps, ALU/registers, scratch bytes and CPU submission work.
+Measure executable GPU work with timestamp queries and warm A/B samples in
+both the isolated stage and the complete shipped pass graph. Use those results
+to decide whether the FP32 decode pass, guarded bilinear path, or local MRT
+pays for its added resources and state. Reuse existing GPU reference tests
+and ignored benchmarks, then run the OMV suite and explicit 32-bit release
+build for an implementation candidate. Keep the established preparation and
+deferred startup owners. [OMV validation](../omv/AGENTS.md)
+
+The owner runs the in-game A/B and confirms the image and frame-time targets.
+Compare the same settings across daylight, nighttime lights and depth edges
+in motion. Report both the Atmosphere interval and total frame-time P50/P95,
+along with which stages drew and the sample counts. A gain obtained by losing
+fog, changing shaft contrast or reducing light coverage fails the quality
+gate.
+
+### First implementation batch
+
+The full-resolution composite shares depth decoding across the original four
+taps when all near keys match. An all-single-ended footprint reuses the near
+distances for the far endpoints. The projected mask decodes the minimum near
+key once and still shapes each far key separately. The existing FP16 target
+formats, spatial footprint, fog and shaft sample counts, and alpha contract
+apply. Local lights draw all near batches, then all far batches, preserving
+scissors and blend order within each layer. For N nonempty batches this takes
+two color target binds instead of 2N, and binds depth, noise, and additive
+blend state once. Each draw uploads eight per-light constant registers. The
+original draw count and contributing light inventory are preserved.
+
+The local D3D9 shader A/B covered odd extents, three quality tiers, on-screen
+and off-screen sun, mixed depth, nine visible lights, and large world
+coordinates with high noise. The RGB results met the one-FP16-step tolerance
+and alpha matched exactly. The 1080p High viewport with an on-screen sun was
+about 0.83 ms in both versions, and the shader A/B used the same local-light
+submission code on both sides. That timed variant also had a height-only
+rewrite, which increased compiled work. Affine noise UVs exceeded the image
+tolerance in the large-coordinate case. The radial and depth-reduction
+rewrites showed no measurable gain on the tested route. The candidate keeps
+the original integration, radial, and depth-reduction shaders.
+
+The owner confirmed the candidate worked in playtesting and reported
+Atmosphere GPU time below 1.0 ms. Matched P50/P95 measurements are still
+needed to evaluate the proposed percentage targets.
+
 ## Proven defect
 
 Before this change, `ScreenShaderRuntime::scan_shaders_if_due` ran from

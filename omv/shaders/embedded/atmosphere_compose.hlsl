@@ -28,10 +28,6 @@ bool IsFiniteScalar(float value) {
 	return value == value && abs(value) < 3.0e38f;
 }
 
-bool IsFiniteVector(float3 value) {
-	return IsFiniteScalar(value.x) && IsFiniteScalar(value.y) && IsFiniteScalar(value.z);
-}
-
 float LinearizeDepth(float rawDepth) {
 	float nearZ = max(DepthData.x, 0.01f);
 	float farZ = max(DepthData.y, nearZ + 1.0f);
@@ -52,12 +48,12 @@ float RayDistance(float2 uv, float rawDepth) {
 		return DepthData.w;
 	}
 	float viewDepth = LinearizeDepth(rawDepth);
-	float viewX = lerp(CameraFrustum.x, CameraFrustum.y, uv.x) * viewDepth;
-	float viewY = lerp(CameraFrustum.w, CameraFrustum.z, uv.y) * viewDepth;
-	return min(length(float3(viewX, viewY, viewDepth)), DepthData.w);
+	float viewX = lerp(CameraFrustum.x, CameraFrustum.y, uv.x);
+	float viewY = lerp(CameraFrustum.w, CameraFrustum.z, uv.y);
+	return min(viewDepth * length(float3(viewX, viewY, 1.0f)), DepthData.w);
 }
 
-float2 DecodeDistance(float2 encoded, float logBound) {
+float4 DecodeDistance(float4 encoded, float logBound) {
 	return exp2(saturate(encoded) * logBound) - 1.0f;
 }
 
@@ -75,23 +71,12 @@ float3 EncodeExtendedSrgb(float3 color) {
 
 void AccumulateTap(
 	inout GatheredAtmosphere gathered,
-	float2 reducedPixel,
-	float spatialWeight,
-	float fullDistance,
-	float inverseTolerance,
-	float logBound
+	float2 reducedUv,
+	float weight,
+	bool mixed,
+	float span,
+	float offset
 ) {
-	// All three reduced inputs use point sampling with clamp addressing.
-	float2 reducedUv = (reducedPixel + 0.5f) * ReducedTarget.zw;
-	float2 encodedDepth = tex2Dlod(ReducedDepth, float4(reducedUv, 0.0f, 0.0f)).rg;
-	float2 distances = DecodeDistance(encodedDepth, logBound);
-	float nearest = distances.x;
-	float farthest = max(distances.y, nearest);
-	float span = farthest - nearest;
-	float matchedDistance = clamp(fullDistance, nearest, farthest);
-	float depthWeight = saturate(1.0f - abs(fullDistance - matchedDistance) * inverseTolerance);
-	depthWeight *= depthWeight;
-	float weight = spatialWeight * depthWeight;
 	if (weight <= 0.0f) {
 		return;
 	}
@@ -100,10 +85,8 @@ void AccumulateTap(
 	// Equal encoded endpoints copy the near integration into the far layer.
 	// Local lights also leave the far layer alone for this exact case.
 	[branch]
-	if (encodedDepth.x != encodedDepth.y) {
-		float layerBlend = span > 0.0001f
-			? saturate((matchedDistance - nearest) / span)
-			: 0.0f;
+	if (mixed) {
+		float layerBlend = span > 0.0001f ? saturate(offset / span) : 0.0f;
 		float4 farAtmosphere = tex2Dlod(FarAtmosphere, float4(reducedUv, 0.0f, 0.0f));
 		atmosphere = lerp(atmosphere, farAtmosphere, layerBlend);
 	}
@@ -125,44 +108,51 @@ GatheredAtmosphere GatherAtmosphere(float2 uv, float fullDistance, float baseTol
 
 	float inverseTolerance = rcp(max(baseTolerance, 1.0f));
 	float logBound = log2(1.0f + max(DepthData.w, 1.0f));
+	float2 uv00 = (basePixel + 0.5f) * ReducedTarget.zw;
+	float2 uv10 = (basePixel + float2(1.5f, 0.5f)) * ReducedTarget.zw;
+	float2 uv01 = (basePixel + float2(0.5f, 1.5f)) * ReducedTarget.zw;
+	float2 uv11 = (basePixel + 1.5f) * ReducedTarget.zw;
+	float2 d00 = tex2Dlod(ReducedDepth, float4(uv00, 0.0f, 0.0f)).rg;
+	float2 d10 = tex2Dlod(ReducedDepth, float4(uv10, 0.0f, 0.0f)).rg;
+	float2 d01 = tex2Dlod(ReducedDepth, float4(uv01, 0.0f, 0.0f)).rg;
+	float2 d11 = tex2Dlod(ReducedDepth, float4(uv11, 0.0f, 0.0f)).rg;
+	float4 nearKeys = float4(d00.x, d10.x, d01.x, d11.x);
+	float4 farKeys = float4(d00.y, d10.y, d01.y, d11.y);
+	bool4 mixed = nearKeys != farKeys;
+	float4 nearest;
+	[branch]
+	if (all(nearKeys == nearKeys.x)) {
+		nearest = exp2(saturate(nearKeys.x) * logBound) - 1.0f;
+	} else {
+		nearest = DecodeDistance(nearKeys, logBound);
+	}
+	float4 farthest = nearest;
+	[branch]
+	if (any(mixed)) {
+		farthest = max(DecodeDistance(farKeys, logBound), nearest);
+	}
+	float4 span = farthest - nearest;
+	float4 matched = clamp(fullDistance, nearest, farthest);
+	float4 depthWeight = saturate(1.0f - abs(fullDistance - matched) * inverseTolerance);
+	depthWeight *= depthWeight;
+	float4 spatialWeight = float4(
+		(1.0f - fraction.x) * (1.0f - fraction.y),
+		fraction.x * (1.0f - fraction.y),
+		(1.0f - fraction.x) * fraction.y,
+		fraction.x * fraction.y
+	);
+	float4 weight = spatialWeight * depthWeight;
+	float4 offset = matched - nearest;
 
 	GatheredAtmosphere gathered;
 	gathered.scattering = 0.0f;
 	gathered.transmittance = 0.0f;
 	gathered.weight = 0.0f;
 	gathered.maxDepthSpan = 0.0f;
-	AccumulateTap(
-		gathered,
-		basePixel,
-		(1.0f - fraction.x) * (1.0f - fraction.y),
-		fullDistance,
-		inverseTolerance,
-		logBound
-	);
-	AccumulateTap(
-		gathered,
-		basePixel + float2(1.0f, 0.0f),
-		fraction.x * (1.0f - fraction.y),
-		fullDistance,
-		inverseTolerance,
-		logBound
-	);
-	AccumulateTap(
-		gathered,
-		basePixel + float2(0.0f, 1.0f),
-		(1.0f - fraction.x) * fraction.y,
-		fullDistance,
-		inverseTolerance,
-		logBound
-	);
-	AccumulateTap(
-		gathered,
-		basePixel + 1.0f,
-		fraction.x * fraction.y,
-		fullDistance,
-		inverseTolerance,
-		logBound
-	);
+	AccumulateTap(gathered, uv00, weight.x, mixed.x, span.x, offset.x);
+	AccumulateTap(gathered, uv10, weight.y, mixed.y, span.y, offset.y);
+	AccumulateTap(gathered, uv01, weight.z, mixed.z, span.z, offset.z);
+	AccumulateTap(gathered, uv11, weight.w, mixed.w, span.w, offset.w);
 	return gathered;
 }
 
@@ -196,7 +186,9 @@ float4 Main(PixelInput input) : COLOR0 {
 		);
 		return float4(acceptedColor, source.a);
 	}
-	if (!accepted || !IsFiniteVector(source.rgb) || !IsFiniteScalar(source.a)) {
+	// All four source channels come from FP16 storage. Their absolute sum
+	// fits in FP32 and propagates any invalid channel.
+	if (!accepted || !IsFiniteScalar(dot(abs(source), 1.0f))) {
 		return source;
 	}
 
@@ -206,8 +198,9 @@ float4 Main(PixelInput input) : COLOR0 {
 	float3 linearSource = DecodeExtendedSrgb(source.rgb);
 	float3 linearOutput = linearSource * transmittance + scattering;
 	float3 encodedOutput = EncodeExtendedSrgb(linearOutput);
-	if (!IsFiniteVector(linearSource) || !IsFiniteVector(linearOutput)
-		|| !IsFiniteVector(encodedOutput) || !IsFiniteScalar(transmittance)) {
+	// Finite FP16 source and layer values, bounded transmittance, and the
+	// accepted weight denominator keep the transfer intermediates in FP32.
+	if (!IsFiniteScalar(dot(abs(encodedOutput), 1.0f))) {
 		return source;
 	}
 	return float4(encodedOutput, source.a);
