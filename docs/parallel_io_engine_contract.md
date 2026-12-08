@@ -876,6 +876,86 @@ native task completion intact. Compare load and traversal cost against the
 previous scheduler, including a long primary task. The remaining BSTree and
 allocator candidates are independent investigations if the hang recurs.
 
+### December 8 cold-load deadlock
+
+The first save load hung with the corrected wake policy active. The watchdog
+recorded mode 5 with two active IO tasks, an active completion callback, and
+no completed drain. The captured Windows stacks place both IO workers inside
+native task execution and the main thread inside the completion callback.
+See the local [startup and hang log](../.reports/save-load-live-65727/psycho-engine-fixes-latest.log),
+[Windows stacks](../.reports/save-load-live-65727/windows-stacks.txt),
+[lock words](../.reports/save-load-live-65727/locks.txt), and
+[thread IDs](../.reports/save-load-live-65727/thread-ids.txt).
+
+| Windows thread | Holds | Waits for |
+| --- | --- | --- |
+| Main, `0x528` | Model cache | Head-part lock `0x011C5CF0` |
+| Head-part IO worker, `0x7F0` | Head-part lock | FaceGen lock `0x011D5A9C` |
+| FaceGen IO worker, `0x244` | FaceGen lock | Model cache |
+
+The sampled critical sections identify the two worker owners directly. The
+third edge follows from the native lock scope and the object in the live
+worker frame. In mode-5 completion, `0x004AAE70` takes the recursive lock
+at `[ModelLoader + 0] + 0x20` through `0x004AAEF0 -> 0x004AFB80`.
+It then calls the head-part lock at `0x004AAE8B` and can release the
+model-cache lock only after the head-part cleanup. The FaceGen worker's
+`ModelLoader::LoadFile` frame identifies the same singleton
+`0xFE90EA00`, model map `0xFF410540`, and lock `0xFF410560`. The
+worker was sleeping in that lock's retry loop at return address
+`0x0040FC5C`.
+
+The head-part builder `0x004AE790` takes the head-part lock at
+`0x004AE7C8` and holds it through `0x00651B50`. Its FaceGen cache
+publication path `0x0064FFD0 -> 0x00652140` waits for the FaceGen
+lock. The queued FaceGen worker takes that lock through `0x00652140`
+at `0x0043ECD8` and holds it across its synchronous model lookup.
+Its release at `0x0043ED65` follows the build. See the
+[native lock scopes and callsites](../analysis/radare2/output/perf/quicksave_facegen_lock_cycle_20261208.txt)
+for the verified executable above.
+
+This lock cycle accounts for the infinite load in the captured run. It
+requires the main-thread cleanup and the two worker operations to overlap
+in this order. The capture establishes that overlap for a first load, while
+the workload difference between first and subsequent loads is still unknown.
+The scheduler correction above addresses a separate wake and scan failure.
+
+### Head-part cleanup lock acquisition
+
+The correction applies at `0x004AAE8B`, after cleanup acquires the
+model-cache lock and before it touches any head-part slot. The existing
+native `__thiscall` takes the critical section in ECX and one stack word.
+The replacement first uses the native try-enter wrapper `0x0044B130`,
+which reports success in AL. If the head-part lock is busy, it releases
+the model cache through `0x004AAF10` before waiting on the head-part lock.
+After that wait it releases the head-part lock, retakes the cache through
+`0x004AAEF0` and tries again. Each blocking acquisition runs before taking
+the other lock. Successful acquisition follows the original order and the
+native epilogue releases both locks.
+
+This preserves the worker's head-part lock span, including FaceGen cache
+publication, and keeps both locks across cleanup and model eviction.
+The native queued worker publishes its returned geometry in
+`task + 0x7C + index * 4` after its builder returns. The correction
+leaves that ownership boundary and the worker schedule intact.
+
+The uncontended path uses one nonblocking try at this cleanup site.
+Contention uses the native waits with no new timer, lock, allocation, or
+worker. The callsite and its acquire and release sequences are verified
+inside the pre-CRT parallel IO transaction. The two-worker count is applied
+last. A mismatch aborts the transaction and retains one native worker.
+The try-enter call uses the game's existing provider.
+
+The offline contention probe ran the native cleanup, model-cache locks and
+FaceGen lock providers with real Win32 critical sections. The original
+callsite stalled with the model cache held. With the compiled replacement,
+the waiting cleanup released the cache, the three threads completed, and
+native cleanup cleared its slots while holding both locks. The uncontended
+case completed without a blocking head-part wait.
+
+Runtime acceptance requires repeated fresh-process loads of the reported
+save with two active IO workers, followed by same-process reloads and
+normal head-part rendering through a cell transition.
+
 ## Diagnostics
 
 Startup must include lines equivalent to:

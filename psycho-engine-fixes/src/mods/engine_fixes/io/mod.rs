@@ -2,6 +2,7 @@
 
 use crate::config::IoConfig;
 
+mod head_parts;
 mod scheduler;
 mod speedtree_lifetime;
 mod vertex_buffers;

@@ -32,6 +32,7 @@ use parking_lot::{Mutex, ReentrantMutex};
 use crate::mods::diagnostics::should_log_power_of_two;
 
 use super::super::{patching::verify_bytes, statics};
+use super::head_parts;
 
 const IO_THREAD_COUNT_OFFSET: usize = 0x4C;
 const IO_THREAD_ARRAY_OFFSET: usize = 0x50;
@@ -245,6 +246,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     transaction.enable_inline(&statics::IO_TASK_PHASE_TWO_HOOK)?;
     transaction.apply_patch(&WAKE_PATCH)?;
     transaction.apply_patch(&QUANTUM_PATCH)?;
+    head_parts::install(&mut transaction).context("guard head-part cleanup lock acquisition")?;
     transaction.apply_patch(&IO_WORKER_PATCH)?;
     ensure_parallel_owners_unconstructed()?;
     transaction.commit();
@@ -253,7 +255,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     CACHE_FALLBACK_INSTALLED.store(true, Ordering::Release);
     CELL_LOADER_SERIALIZATION_INSTALLED.store(true, Ordering::Release);
     log::info!(
-        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; cell-owner, AutoWater, BSTree TLS and BSFile cache fallback guarded"
+        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, cell-owner, AutoWater, BSTree TLS and BSFile cache fallback guarded"
     );
     Ok(())
 }
