@@ -36,6 +36,12 @@ pub(super) const CUBE_VERTEX_SOURCE: &[u8] =
 /// Radial-depth point-cube pixel shader.
 pub(super) const CUBE_PIXEL_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_cube.hlsl");
+/// Radial depth with cutouts and no retained depth sampler.
+pub(super) const CUBE_DIRECT_PIXEL_SOURCE: &[u8] = concat!(
+    "#define OMV_POINT_DIRECT_ONLY 1\n",
+    include_str!("../../../shaders/embedded/shadow_cube.hlsl"),
+)
+.as_bytes();
 /// Exact far-depth EVSM4 clear shader used before caster submission.
 pub(super) const FAR_CLEAR_PIXEL_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_far_clear.hlsl");
@@ -181,6 +187,8 @@ pub(super) struct ShadowBytecode {
     pub(super) cube_vertex: [Vec<u32>; 3],
     /// Point-cube radial-depth pixel program.
     pub(super) cube_pixel: Vec<u32>,
+    /// Optional direct caster program for passes that only use hardware depth.
+    pub(super) cube_direct_pixel: Option<Vec<u32>>,
     /// Exact EVSM4 far-moment clear program.
     pub(super) far_clear_pixel: Vec<u32>,
     /// Affine depth/coverage conversion for compatible shared actor maps.
@@ -251,6 +259,15 @@ impl ShadowBytecode {
                 )?,
             ],
             cube_pixel: compile("shadow_cube.hlsl", CUBE_PIXEL_SOURCE, "ps_3_0")?,
+            cube_direct_pixel: compile(
+                "shadow_cube_direct.hlsl",
+                CUBE_DIRECT_PIXEL_SOURCE,
+                "ps_3_0",
+            )
+            .inspect_err(|error| {
+                log::warn!("[SHADOWS] Direct cube shader compilation failed; using shared cube shader: {error:#}");
+            })
+            .ok(),
             actor_reproject_pixel: compile(
                 "shadow_actor_reproject.hlsl",
                 ACTOR_REPROJECT_SOURCE,
@@ -311,16 +328,14 @@ impl ShadowBytecode {
             &self.exterior_point_only_composite,
             &self.directional_composite,
         ];
-        let vertex_words = self
-            .directional_vertex
-            .iter()
-            .chain(self.cube_vertex.iter())
-            .map(Vec::len)
-            .sum::<usize>();
-        (
-            fixed.len() + self.directional_vertex.len() + self.cube_vertex.len(),
-            fixed.into_iter().map(Vec::len).sum::<usize>() + vertex_words,
-        )
+        fixed
+            .into_iter()
+            .chain(&self.directional_vertex)
+            .chain(&self.cube_vertex)
+            .chain(&self.cube_direct_pixel)
+            .fold((0, 0), |(programs, words), shader| {
+                (programs + 1, words + shader.len())
+            })
     }
 }
 

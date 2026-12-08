@@ -719,7 +719,7 @@ impl PointResources {
     }
 
     /// Clear the changed region in the face that owns current scenery depth.
-    /// The caller submits identical static casters under the resulting scissor.
+    /// The caller submits all static casters that may overlap the scissor.
     pub(super) fn begin_static_refresh(
         &self,
         device: &Device9Ref<'_>,

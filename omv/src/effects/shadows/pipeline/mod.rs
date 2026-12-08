@@ -1715,6 +1715,11 @@ impl ShadowResources {
                     device.create_vertex_shader(&bytecode.cube_vertex[2])?,
                 ],
                 cube_pixel: device.create_pixel_shader(&bytecode.cube_pixel)?,
+                cube_direct_pixel: bytecode.cube_direct_pixel.as_deref().and_then(|code| {
+                    device.create_pixel_shader(code).inspect_err(|error| {
+                        log::warn!("[SHADOWS] Direct cube shader unavailable on this device; using shared cube shader: {error}");
+                    }).ok()
+                }),
             },
             far_clear_pixel: device.create_pixel_shader(&bytecode.far_clear_pixel)?,
             actor_reproject_pixel: device

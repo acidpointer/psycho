@@ -66,17 +66,15 @@ pub(in crate::effects::shadows) struct PointStaticFaceCache {
 
 impl PointStaticFaceCache {
     fn dirty_faces(self, slot: usize, current: [u64; 6]) -> u8 {
-        if self.valid_faces[slot] != ALL_CUBE_FACES {
-            return ALL_CUBE_FACES;
-        }
-        (0..6).fold(0_u8, |mask, face| {
+        (0..6).fold(ALL_CUBE_FACES & !self.valid_faces[slot], |mask, face| {
             mask | (u8::from(self.signatures[slot][face] != current[face]) << face)
         })
     }
 
-    pub(super) fn publish(&mut self, slot: usize, current: [u64; 6]) {
+    fn publish(&mut self, slot: usize, current: [u64; 6], valid: u8, sampled_only: u8) {
         self.signatures[slot] = current;
-        self.valid_faces[slot] = ALL_CUBE_FACES;
+        self.valid_faces[slot] = valid;
+        self.sampled_only[slot] = sampled_only;
     }
 }
 
@@ -115,6 +113,8 @@ pub(in crate::effects::shadows) struct PointMapPlan<const N: usize> {
     save_static_faces: [u8; N],
     /// Previously current faces eligible for a single-frame regional refresh.
     pub(in crate::effects::shadows) scoped_static_faces: [u8; N],
+    /// Previous sampled faces and their backing both match this projection.
+    backed_sampled_faces: [u8; N],
     /// Faces receiving current animated geometry after static restoration.
     pub(in crate::effects::shadows) dynamic_draw_faces: [u8; N],
     /// Map-paired values safe for the consumer to sample.
@@ -161,6 +161,7 @@ impl<const N: usize> PointMapPlan<N> {
             direct_faces: [0; N],
             save_static_faces: [0; N],
             scoped_static_faces: [0; N],
+            backed_sampled_faces: [0; N],
             dynamic_draw_faces: [0; N],
             published: [PointMapSignature::EMPTY; N],
             source_indices: [u8::MAX; N],
@@ -222,6 +223,16 @@ impl<const N: usize> PointMapPlan<N> {
         self.scoped_static_faces[slot] & (1 << face) != 0
     }
 
+    /// Whether pixels outside the old actor footprint and static refresh
+    /// region already contain the backing depth.
+    pub(in crate::effects::shadows) fn face_can_reuse_static_pixels(
+        &self,
+        slot: usize,
+        face: usize,
+    ) -> bool {
+        self.backed_sampled_faces[slot] & (1 << face) != 0
+    }
+
     /// Return the metadata paired with the sampled cube in this slot.
     pub(in crate::effects::shadows) fn published_map(&self, slot: usize) -> PointMapSignature {
         self.published[slot]
@@ -276,6 +287,7 @@ impl<const N: usize> PointMapPlan<N> {
             };
             self.save_static_faces[slot] = 0;
             self.scoped_static_faces[slot] = 0;
+            self.backed_sampled_faces[slot] = 0;
             self.render_faces[slot] = 0;
             self.static_faces[slot] = 0;
             self.direct_faces[slot] = 0;
@@ -489,6 +501,7 @@ impl PointMapCache {
         let mut direct_faces = [0; N];
         let mut save_static_faces = [0; N];
         let mut scoped_static_faces = [0; N];
+        let mut backed_sampled_faces = [0; N];
         let mut dynamic_draw_faces = [0; N];
         let mut published = [PointMapSignature::EMPTY; N];
         let mut source_indices = [u8::MAX; N];
@@ -550,10 +563,17 @@ impl PointMapCache {
                 // Translating a point source changes every ray origin. Reusing
                 // or copying any old backing face would pair current native
                 // light energy with a previous shadow. Rebuild the sampled
-                // cube directly and leave its old immutable backing invalid.
+                // cube directly. Actor-free faces then have current static
+                // depth in the sampled cube alone. The backing stays invalid.
                 render_faces[slot] = ALL_CUBE_FACES;
                 direct_faces[slot] = ALL_CUBE_FACES;
                 next.signatures[slot] = current[source];
+                if let Some((_, faces)) = static_face_signatures
+                    && current[source].caster_signature != u64::MAX
+                {
+                    let actor_free = ALL_CUBE_FACES & !dynamic_faces[source];
+                    next_static_faces.publish(slot, faces[source], actor_free, actor_free);
+                }
             } else if !materially_matches {
                 render_faces[slot] = ALL_CUBE_FACES;
                 static_faces[slot] = ALL_CUBE_FACES;
@@ -584,10 +604,13 @@ impl PointMapCache {
             if direct_faces[slot] == 0
                 && let Some((previous, faces)) = static_face_signatures
             {
-                next_static_faces.publish(slot, faces[source]);
                 let (was_sampled_only, old_actors) = if projection_matches {
+                    let valid_contents = self.valid_faces[slot] & previous.valid_faces[slot];
+                    backed_sampled_faces[slot] = valid_contents & !previous.sampled_only[slot];
                     if static_faces[slot] != ALL_CUBE_FACES {
-                        scoped_static_faces[slot] = static_faces[slot] & self.valid_faces[slot];
+                        // A direct actor draw can leave current sampled pixels
+                        // over an old backing. A partial refresh cannot seed it.
+                        scoped_static_faces[slot] = static_faces[slot] & valid_contents;
                     }
                     (previous.sampled_only[slot], self.dynamic_faces[slot])
                 } else {
@@ -595,8 +618,9 @@ impl PointMapCache {
                 };
                 // An actor departure can leave a silhouette outside the static
                 // dirty region. Restore that face through its existing backup.
-                next_static_faces.sampled_only[slot] =
+                let sampled_only =
                     (was_sampled_only | static_faces[slot]) & !(old_actors | dynamic_faces[source]);
+                next_static_faces.publish(slot, faces[source], ALL_CUBE_FACES, sampled_only);
                 save_static_faces[slot] = was_sampled_only & dynamic_faces[source];
                 // Pose deltas arrive in selection order. Compare coverage in
                 // physical slot order too, so a reorder cannot retain an
@@ -614,6 +638,7 @@ impl PointMapCache {
             direct_faces,
             save_static_faces,
             scoped_static_faces,
+            backed_sampled_faces,
             dynamic_draw_faces,
             published,
             source_indices,

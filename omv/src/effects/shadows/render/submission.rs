@@ -113,18 +113,20 @@ impl TraversalScratch {
     ///
     /// One traversal computes each object's touched-face mask from the same
     /// predicate the per-face path applies, so the union of the collected records at
-    /// each face equals the geometry that face's traversal would submit, in the same
-    /// order. The inherited mask propagates each node's admission to its children,
-    /// matching the per-face subtree pruning.
+    /// each face follows its original traversal order. The inherited mask
+    /// propagates each node's admission to its children. Optional static
+    /// scissors remove disjoint leaf draws after that traversal admission.
     ///
     /// # Safety
     ///
     /// `root` and every node beneath it must belong to the active transaction.
+    /// Each supplied scissor must match the face's later raster state.
     pub(super) unsafe fn collect_point_subtree(
         &mut self,
         context: DrawContext<'_>,
         root: *mut u8,
         out: &mut Vec<PointCasterRecord>,
+        scissors: Option<&[Option<PointFaceScissor>; 6]>,
     ) -> Direct3DResult<()> {
         let all = super::super::contract::ALL_CUBE_FACES;
         self.nodes.clear();
@@ -156,7 +158,8 @@ impl TraversalScratch {
                 if !context.subset.admits(skinned) {
                     continue;
                 }
-                let mask = object_face_mask(context, geometry, inherited);
+                let bound = unsafe { object_bound(geometry, context.camera_translation) };
+                let mut mask = object_face_mask(context, bound, inherited);
                 if mask == 0 {
                     continue;
                 }
@@ -165,6 +168,19 @@ impl TraversalScratch {
                 else {
                     continue;
                 };
+                // Trim only the leaf's submission mask. Changing ancestor
+                // pruning would change which nodes can use the visit budget.
+                if let (Some(scissors), Some(bound)) = (scissors, bound) {
+                    for (face, scissor) in scissors.iter().enumerate() {
+                        let bit = 1 << face;
+                        if mask & bit != 0 && scissor.as_ref().is_some_and(|s| s.excludes(bound)) {
+                            mask &= !bit;
+                        }
+                    }
+                    if mask == 0 {
+                        continue;
+                    }
+                }
                 out.push(PointCasterRecord {
                     geometry: geometry as usize,
                     classification,
@@ -177,7 +193,8 @@ impl TraversalScratch {
             if node.is_null() {
                 continue;
             }
-            let node_mask = object_face_mask(context, node, inherited)
+            let bound = unsafe { object_bound(node, context.camera_translation) };
+            let node_mask = object_face_mask(context, bound, inherited)
                 & multibound_face_mask(
                     node,
                     context.camera_translation,

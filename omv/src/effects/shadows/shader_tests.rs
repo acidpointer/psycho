@@ -1,8 +1,8 @@
 use super::contract::SkinIndexEncoding;
 use super::contract::contact_consumer_work;
 use super::shaders::{
-    ACTOR_DEPTH_PIXEL_SOURCE, COMPOSITE_PIXEL_SOURCE, CONTACT_SOURCE, CUBE_PIXEL_SOURCE,
-    CUBE_VERTEX_SOURCE, DIRECTIONAL_MASK_SOURCE, DIRECTIONAL_PIXEL_SOURCE,
+    ACTOR_DEPTH_PIXEL_SOURCE, COMPOSITE_PIXEL_SOURCE, CONTACT_SOURCE, CUBE_DIRECT_PIXEL_SOURCE,
+    CUBE_PIXEL_SOURCE, CUBE_VERTEX_SOURCE, DIRECTIONAL_MASK_SOURCE, DIRECTIONAL_PIXEL_SOURCE,
     DIRECTIONAL_VERTEX_SOURCE, FAR_CLEAR_PIXEL_SOURCE, POINT_ACCUMULATION_SOURCE,
     directional_composite_source, exterior_composite_source, exterior_point_only_composite_source,
     point_accumulation_source, point_only_composite_source, skin_vertex_source,
@@ -154,6 +154,12 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
         ),
         ("shadow_cube.vs", CUBE_VERTEX_SOURCE, "vs_3_0", 190),
         ("shadow_cube.ps", CUBE_PIXEL_SOURCE, "ps_3_0", 64),
+        (
+            "shadow_cube_direct.ps",
+            CUBE_DIRECT_PIXEL_SOURCE,
+            "ps_3_0",
+            64,
+        ),
         ("shadow_far_clear.ps", FAR_CLEAR_PIXEL_SOURCE, "ps_3_0", 8),
         (
             "shadow_point_accumulate_1.ps",
@@ -252,7 +258,17 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
         );
         compiled_programs.push((name, bytecode));
     }
-    assert_eq!(compiled_programs.len(), 15);
+    let program = |name| {
+        compiled_programs
+            .iter()
+            .find(|(label, _)| *label == name)
+            .unwrap_or_else(|| panic!("Missing shadow bytecode for {name}"))
+            .1
+            .as_slice()
+    };
+    let direct = program("shadow_cube_direct.ps");
+    assert_eq!(texture_instruction_count(direct), 1, "diffuse cutout only");
+    assert!(instruction_count(direct) < instruction_count(program("shadow_cube.ps")));
 }
 
 #[test]

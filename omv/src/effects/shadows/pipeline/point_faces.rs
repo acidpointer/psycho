@@ -1,6 +1,7 @@
 //! Submit the planned face updates while retaining static and animated cube coverage.
 
 use super::*;
+use crate::effects::shadows::math::PointFaceScissor;
 
 impl ShadowResources {
     pub(super) unsafe fn draw_point_maps(
@@ -48,7 +49,36 @@ impl ShadowResources {
                 point.cube_radius,
                 point_resolution,
             );
+            let static_regions: [PointActorRegion; 6] = std::array::from_fn(|face| {
+                if !plan.face_refreshes_static(index, face) {
+                    return PointActorRegion::Empty;
+                }
+                // Deferred faces may have missed earlier changed bounds and
+                // cannot refresh using this transaction's delta alone.
+                if plan.face_can_scope_static_refresh(index, face)
+                    && !self.changed_static_full
+                    && !self.changed_static_bounds.is_empty()
+                    && let PointActorRegion::Rect(rect) = point_bounds_region(
+                        &self.changed_static_bounds,
+                        point.position,
+                        point.cube_radius,
+                        views[face].world_to_shadow,
+                        camera.world_transform.translation,
+                        face,
+                        point_resolution,
+                    )
+                {
+                    return PointActorRegion::Rect(rect);
+                }
+                PointActorRegion::Full
+            });
             if plan.cube_needs_static_casters(index) {
+                let scissors = std::array::from_fn(|face| match static_regions[face] {
+                    PointActorRegion::Rect(rect) => {
+                        PointFaceScissor::new(rect, point_resolution, views[face].world_to_shadow)
+                    }
+                    _ => None,
+                });
                 unsafe {
                     self.collect_point_static_casters(
                         device,
@@ -58,6 +88,7 @@ impl ShadowResources {
                         casters.roots,
                         casters.static_spatial,
                         minimum_radius,
+                        scissors.iter().any(Option::is_some).then_some(&scissors),
                     )?
                 }
             }
@@ -120,31 +151,7 @@ impl ShadowResources {
                     .as_ref()
                     .ok_or_else(direct3d_failure)?
                     .actor_region(index, face);
-                let static_dirty = plan.face_refreshes_static(index, face);
-                // A deferred face may have missed earlier changed bounds.
-                // Only an uninterrupted, current face can use this frame's scissor.
-                let scoped_static = plan.face_can_scope_static_refresh(index, face)
-                    && !self.changed_static_full
-                    && !self.changed_static_bounds.is_empty();
-                let static_region = if !static_dirty {
-                    PointActorRegion::Empty
-                } else if scoped_static {
-                    match point_bounds_region(
-                        &self.changed_static_bounds,
-                        point.position,
-                        point.cube_radius,
-                        views[face].world_to_shadow,
-                        camera.world_transform.translation,
-                        face,
-                        point_resolution,
-                    ) {
-                        PointActorRegion::Empty => PointActorRegion::Full,
-                        region => region,
-                    }
-                } else {
-                    PointActorRegion::Full
-                };
-                let restore_region = static_region.union(previous_region).union(current_region);
+                let static_region = static_regions[face];
                 for operation in plan.face_operations(index, face).into_iter().flatten() {
                     match operation {
                         PointFaceOperation::RebuildPublished => {
@@ -241,21 +248,28 @@ impl ShadowResources {
                                 .save_static_backing(device, index, face)?;
                         }
                         PointFaceOperation::PublishStatic => {
+                            // The prior sampled face already holds backing
+                            // depth outside the old actor and changed static
+                            // regions. The new actor scissor still governs
+                            // the merge below.
+                            let dirty_region = static_region.union(previous_region);
+                            let restore_region = if plan.face_can_reuse_static_pixels(index, face) {
+                                dirty_region
+                            } else {
+                                dirty_region.union(current_region)
+                            };
+                            let Some(rect) = restore_region.rect(point_resolution) else {
+                                continue;
+                            };
                             self.debug_log.publish_faces =
                                 self.debug_log.publish_faces.saturating_add(1);
                             self.production_stage =
                                 ShadowProductionStage::PointPublish(index as u8, face as u8);
                             self.point_texture_writes_started = true;
-                            let point_resources =
-                                self.points.as_ref().ok_or_else(direct3d_failure)?;
-                            // The sampled cube always starts as the complete
-                            // retained world. Replacing this copy with a far
-                            // clear produces an animated-only map: static
-                            // shadows disappear while every producer and
-                            // receiver cost remains.
-                            if let Some(rect) = restore_region.rect(point_resolution) {
-                                point_resources.publish_static_region(device, index, face, rect)?;
-                            }
+                            self.points
+                                .as_ref()
+                                .ok_or_else(direct3d_failure)?
+                                .publish_static_region(device, index, face, rect)?;
                         }
                         PointFaceOperation::MergeAnimated => {
                             self.debug_log.merge_faces =
@@ -331,6 +345,7 @@ impl ShadowResources {
         roots: &[DirectionalRoot],
         static_spatial: Option<&native::PointStaticSpatialIndex>,
         minimum_radius: f32,
+        scissors: Option<&[Option<PointFaceScissor>; 6]>,
     ) -> Direct3DResult<()> {
         self.static_caster_records.clear();
         let programs = &self.programs;
@@ -357,6 +372,7 @@ impl ShadowResources {
                     CasterSubset::Static,
                     scratch,
                     records,
+                    scissors,
                 )
             }
         };
@@ -429,6 +445,7 @@ impl ShadowResources {
                     CasterSubset::DynamicDirect,
                     scratch,
                     records,
+                    None,
                 )?
             };
         }
@@ -462,6 +479,7 @@ impl ShadowResources {
                 point.relative_position[2],
                 point.cube_radius,
             ],
+            CasterSubset::Static,
         )?;
         unsafe {
             render::submit_point_casters(
@@ -497,6 +515,11 @@ impl ShadowResources {
         face: usize,
         merge_static: bool,
     ) -> Direct3DResult<()> {
+        let subset = if merge_static {
+            CasterSubset::DynamicMerge
+        } else {
+            CasterSubset::DynamicDirect
+        };
         render::configure_generation_state(device)?;
         render::begin_point_face(
             device,
@@ -508,12 +531,8 @@ impl ShadowResources {
                 point.relative_position[2],
                 point.cube_radius,
             ],
+            subset,
         )?;
-        let subset = if merge_static {
-            CasterSubset::DynamicMerge
-        } else {
-            CasterSubset::DynamicDirect
-        };
         unsafe {
             render::submit_point_casters(
                 device,

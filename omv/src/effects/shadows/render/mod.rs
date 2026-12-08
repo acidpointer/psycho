@@ -49,7 +49,7 @@ use super::{
         sphere_intersects_cube_face, sphere_intersects_point_light,
     },
     engine::{GeometryKind, NativeBound, NativeLayout, ShadowGenerationAbi, read_world_bound},
-    math::{CascadeProjection, Sphere, camera_relative_world_matrix},
+    math::{CascadeProjection, PointFaceScissor, Sphere, camera_relative_world_matrix},
 };
 
 const MAX_NODE_VISITS: usize = 32_768;
@@ -170,6 +170,8 @@ pub(super) struct GenerationPrograms {
     pub(super) cube_vertex: [VertexShader9; 3],
     /// Radial-depth cube pixel program.
     pub(super) cube_pixel: PixelShader9,
+    /// Direct radial-depth specialization where available on this device.
+    pub(super) cube_direct_pixel: Option<PixelShader9>,
 }
 
 /// Geometry ownership selected for one shadow-map submission.
@@ -976,9 +978,18 @@ pub(super) fn begin_point_face(
     programs: &GenerationPrograms,
     world_to_shadow: [[f32; 4]; 4],
     light_position_radius: [f32; 4],
+    subset: CasterSubset,
 ) -> Direct3DResult<()> {
     device.set_vertex_shader(&programs.cube_vertex[0])?;
-    device.set_pixel_shader(&programs.cube_pixel)?;
+    let pixel = if subset.merges_static_depth() {
+        &programs.cube_pixel
+    } else {
+        programs
+            .cube_direct_pixel
+            .as_ref()
+            .unwrap_or(&programs.cube_pixel)
+    };
+    device.set_pixel_shader(pixel)?;
     device.set_vertex_shader_constant_f(4, &world_to_shadow)?;
     device.set_vertex_shader_constant_f(63, &[light_position_radius])
 }
@@ -1305,25 +1316,21 @@ unsafe fn draw_geometry(
 /// missing bound is admitted (the per-face predicate returns true for cubes), a
 /// sub-minimum radius is rejected, and otherwise the light-volume test gates the
 /// per-face test.
-fn object_face_mask(context: DrawContext<'_>, object: *mut u8, inherited: u8) -> u8 {
-    let Some(bound) = (unsafe { object_bound(object, context.camera_translation) }) else {
+fn object_face_mask(context: DrawContext<'_>, bound: Option<Sphere>, inherited: u8) -> u8 {
+    let Some(bound) = bound else {
         return inherited;
     };
-    object_sphere_face_mask(context, bound) & inherited
-}
-
-fn object_sphere_face_mask(context: DrawContext<'_>, bound: Sphere) -> u8 {
     if !context.is_land && bound.radius < context.minimum_radius {
         return 0;
     }
     let (Some(center), Some(radius)) = (context.cube_center, context.cube_radius) else {
-        return super::contract::ALL_CUBE_FACES;
+        return inherited;
     };
     if !sphere_intersects_point_light(bound.center, bound.radius, center, radius) {
         return 0;
     }
     let center_from_light = std::array::from_fn(|axis| bound.center[axis] - center[axis]);
-    cube_face_mask(center_from_light, bound.radius)
+    cube_face_mask(center_from_light, bound.radius) & inherited
 }
 
 /// Disjunction of the six `sphere_intersects_cube_face` tests for one sphere
@@ -1393,11 +1400,14 @@ fn multibound_face_mask(
     })
 }
 
-/// Collect every admitted point caster under one root for cross-face reuse.
+/// Collect point casters under one root for cross-face reuse.
+/// Scissors narrow the leaf masks on faces with a scoped static refresh.
 ///
 /// # Safety
 ///
 /// `root` and its hierarchy must belong to the active transaction.
+/// Each supplied scissor must match the rectangle and projection that will be
+/// used when submitting that face.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn collect_point_casters(
     device: &Device9Ref<'_>,
@@ -1414,6 +1424,7 @@ pub(super) unsafe fn collect_point_casters(
     subset: CasterSubset,
     scratch: &mut TraversalScratch,
     out: &mut Vec<PointCasterRecord>,
+    scissors: Option<&[Option<PointFaceScissor>; 6]>,
 ) -> Direct3DResult<()> {
     let context = DrawContext {
         device,
@@ -1431,7 +1442,7 @@ pub(super) unsafe fn collect_point_casters(
         subset,
         actor_overlay: false,
     };
-    unsafe { scratch.collect_point_subtree(context, root, out) }
+    unsafe { scratch.collect_point_subtree(context, root, out, scissors) }
 }
 
 /// Submit the collected records whose mask covers `face`.

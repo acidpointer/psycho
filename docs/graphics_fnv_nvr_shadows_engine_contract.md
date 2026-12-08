@@ -7253,6 +7253,14 @@ changed-root add/remove, a missing bound, overflow, a full static mask, or an
 empty region falls back to a full-face rebuild, so the scissor can never expose
 an unbuilt region or cut a shadow the full render would have produced.
 
+Scoped point refresh collection uses the same dirty rectangle as the D3D9
+scissor. The four padded clip planes can remove a face from a rigid geometry
+record's submission mask when its admitted world sphere is provably outside
+the dirty region. Node pruning and visit accounting keep the full-face rules.
+Overlapping casters, unknown bounds and spheres crossing the eye keep their
+face membership. Direct rebuilds and actor submissions keep full-face caster
+admission.
+
 `graphics.native_shadows.debug_logging` (ImGui "Lightweight shadow log") gates
 one rate-limited `info!` producer summary per second: transactions,
 dirty/moving lights, rebuilt/refresh/publish/merge face counts, root-set change
@@ -7617,12 +7625,15 @@ actor workload timing, compatibility frequency or an in-game FPS saving.
 
 Point resources retain the last successfully written actor rectangle per face.
 Current rectangles project enclosing copied actor bounds through the exact
-cube generation matrix, with outward raster guards. The old/current union is
-restored from immutable color depth; only the current rectangle clears reusable
-depth/stencil and admits the original actor/static minimum merge. Departed
-silhouettes therefore restore to world depth. Unknown bounds, eye-plane
-crossings and changed source projections keep complete face work. Metadata commits with the existing successful D3D transaction;
-interrupted writes invalidate publication and force complete regeneration.
+cube generation matrix, with outward raster guards. When both the sampled
+face and its backing are valid at the same projection, the restore copies the
+old actor rectangle and changed static region. Sampled pixels outside that
+union already equal the backing. Other restore paths include the current actor
+rectangle. The current rectangle clears reusable depth/stencil and scopes
+the actor/static minimum merge. A full previous actor rectangle retains a
+full-face copy. Changed projections rebuild directly. Metadata commits with
+the successful D3D transaction. Interrupted writes invalidate publication
+and force complete regeneration.
 
 An actor-free face can hold its only current static depth directly in the
 sampled cube. Static refreshes clear and submit the same geometry in the same
@@ -7636,6 +7647,21 @@ silhouette outside the static scissor. A deferred static change refreshes the
 whole affected face when it becomes visible. Per-face ownership commits
 with the successful transaction and is discarded on write failure or resource
 replacement. A restore or actor-only merge requires no static hierarchy walk.
+
+An actor-free face of a direct moved-source rebuild also holds current
+static depth in the sampled cube alone. The transaction can retain its static
+signature for the next exact projection match. Static validity is per face.
+The first refresh of a face without valid static pixels covers the entire
+face, even if the sampled cube holds valid combined depth there. An actor
+arriving on a sampled-only face requires the same complete backing save.
+
+Static cube draws and actors in a direct rebuild use a single-sampler
+radial-depth pixel variant. It preserves the shared program's cutout
+threshold and radial encoding. The submission subset selects the program
+once per pass. Only the retained actor merge needs the static-depth cube
+lookup. The established post-Deferred worker compiles the optional variant,
+and device-owned shadow resources release it with the shared shader. A
+compile or creation failure uses the shared program with the same constants.
 
 At 512 square R32F, a complete face copy writes 1 MiB; a bounded 64 square
 rectangle writes 16 KiB. This is a work budget, not a measured frame-time gain.

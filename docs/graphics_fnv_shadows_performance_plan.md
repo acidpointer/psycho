@@ -1,185 +1,147 @@
-# OMV dynamic-shadow performance change plan
+# OMV interior shadow-map performance plan
 
-Status: C1 shipped and offline-qualified; C2/C3 planned. Date: 2026-10-16.
-Owner: repository owner.
+2026-12-08. Scoped draw rejection, sampled-face reuse, narrower actor
+restore copies, and the direct cube shader are implemented. The owner reported
+improved in-game performance with the combined changes. Work estimates count
+eliminated draw submissions, face updates or commands. The original rise from
+under 1 ms to over 5 ms has no matching peak-by-operation breakdown in the
+available evidence.
 
-Evidence and measurements live in `docs/graphics_fnv_shadows_diagnostics.md`;
-engine invariants live in `docs/graphics_fnv_nvr_shadows_engine_contract.md`.
-This file owns the ordered change set and its acceptance gates.
+Preserve the current light budget, face resolution, caster coverage, alpha
+cutout, and same-frame response to light and actor motion. The implementation
+order below is based on work the current code demonstrably repeats.
 
-## Objective and constraints
+## Evidence
 
-Reduce the per-frame cost of dynamic point-light shadow production without any
-visual-quality regression, and **keep every moving light**. Constraints:
+`Shadow maps` covers map generation inside `draw_maps`. Shadow compositing
+has its own timer. Ordinary interiors generate local point-light cubes. OMV
+already retains stationary static and actor faces, collects each caster tree
+once per light, scissors localized refreshes, and retains proven far clears
+on empty faces of moving lights. A change in the light origin still requires
+rasterization of occupied faces at the new projection. [Timing bracket][timing],
+[Scene admission][scene], [Shadow diagnostics][diagnostics].
 
-- Preserve or improve visual quality; never worsen it.
-- Do not drop casters, thin the selected light set, or honor vanilla
-  `CastShadows` merely to save work.
-- No position or radius reuse tolerance (a moved light must not publish a
-  displaced or mis-scaled shadow).
-- No debug-only build; every change is a production change validated offline.
+In the existing October 16c log, the median static refresh rate was 4.26 faces
+per transaction and the p90 moving-light rebuild rate was 30 faces per
+transaction across one-second windows. All 48,743 recorded projection changes
+were position-only. These counts predate newer reuse changes. They establish
+that both paths have mattered in gameplay. [Session evidence][diagnostics].
 
-## Measured baseline (2026-10-16 sessions)
+## 1. Skip disjoint caster draws during scoped static refreshes
 
-- Moving selected lights: `rebuilt_faces` p90 ~30/transaction (up to six moving
-  lights x six faces); 100% position changes, radius never changes.
-- Stationary movable statics: `refresh_faces` median ~4.3/transaction after the
-  object-LOD exclusion.
-- `shadow_pre` producer CPU span ~0.9-1.6 ms.
-- Shipped: Workstream A directional decoupling; the actor pose delta (PC1); the
-  admission-consistent point signature (PC3); object-LOD exclusion; the
-  region-scoped static refresh (PC4).
+A scoped `RefreshStatic` or `RefreshSampledStatic` clears and scissors a
+rectangle. Every overlapping caster still needs to draw. `point_faces.rs`
+computes each dirty rectangle once for face setup and caster collection.
+`collect_point_subtree` reuses the geometry bound from admission to clear
+disjoint bits from each prepared caster's submission mask.
+Derive the four inward clip planes of the dirty rectangle once per face,
+using the generation matrix and a conservative raster margin. Test the bound
+against those planes and skip only a draw proven disjoint. This avoids
+projecting eight corners for every caster.
+Retain every unchanged caster that overlaps the cleared region. A missing or
+uncertain bound, eye-plane crossing or full-face update uses the existing
+submission path. [Face refresh][faces], [Caster collection][collection],
+[Submission][submission], [Rectangle projection][regions],
+[Existing frustum math][frustum], [D3D9 scissor rules][scissor].
 
-## Decisive frame-ordering constraint
+**Work removed.** One native submission and its vertex work for each eligible
+record outside the rectangle. Filtering after leaf admission keeps surviving
+draws in order and preserves the node visit budget. Pruning ancestors could
+let the walk reach nodes that the original budget excluded.
 
-The producer runs inside the world render, before the pre-alpha depth resolve
-and before the world geometry samples the cube (`fnv_render.rs:621,718`;
-`fnv_world_pipeline.rs:281`). The depth provider is acquired only in the consumer
-(`pipeline.rs:4387,4411`). The producer therefore cannot know the current
-frame's visible receivers, so receiver-driven face/tile culling and
-fully-occluded-light culling cannot be done same-frame without an engine depth
-prepass or a one-frame-lag mask. Both are out of scope here.
+## 2. Keep static-only faces when a moving light stops
 
-## Change C1 - cross-face caster traversal amortization (CPU)
+A moved source rebuilds the sampled cube directly. The planner commits the
+new sampled projection but leaves the static cache invalid. When the light
+holds the same projection on the next transaction, `dirty_faces` turns any
+partially invalid static cube into a six-face refresh. A face rebuilt with
+zero actor coverage already holds current static depth in the sampled cube.
+Keep its per-face static signature and mark that face sampled-only, using the
+existing ownership state. Treat invalid bits as dirty individually, alongside
+changed signatures. A face that receives its first actor must still seed the
+full static backing before the actor merge. [Static-cache validity][validity],
+[Moving-light plan][point-plan], [Face operation order][operations],
+[Moving-face writes][faces], [Backing ownership][regions].
 
-Status: **shipped**. `render::collect_point_casters` walks each root once and
-records every admitted caster with its touched-face mask (the disjunction of the
-six `sphere_intersects_point_face` tests, intersected with the inherited
-ancestor mask so per-face subtree pruning is preserved); `render::submit_point_casters`
-submits the records whose mask covers the bound face. `ShadowResources` owns the
-static and dynamic record vectors and reuses them. `draw_point_static_roots`,
-`draw_point_draw_roots`, and `draw_point_root` were removed. Offline tests: a
-`cube_face_mask` disjunction test; the full OMV suite; 32-bit release build.
+**Work removed.** Up to six static face refreshes per light on the first
+unchanged-projection transaction. The bound applies when the prior direct
+rebuild produced six actor-free faces and the static signatures still match.
+The existing zero-D3D republish route can then handle the whole transaction
+when no other map needs work. Continuous light motion still incurs current
+projection work. [Republish gate][republish].
 
-### Problem
+**Ownership constraint.** Use the existing complete actor face masks to
+identify actor-free faces. Commit validity through the existing successful
+D3D transaction boundary. Preserve full repair on unknown actor coverage,
+projection changes, deferred or incomplete inputs, failed writes, and cell
+or device reset. In particular, a sampled-only bit denotes current sampled
+pixels and no current backing on that face. It must never authorize reading
+old backing depth. Gate scoped repair on prior static validity for the
+surface being written. After a direct actor draw the sampled face can be
+valid while the backing belongs to an older projection, and the first
+backing refresh must cover the entire face. [Input preparation][producer],
+[Current scoping rule][scoping], [Transaction commit][timing].
 
-A moved light runs `RebuildPublished` per face. For each of up to six faces,
-`draw_point_static_roots` / `draw_point_dynamic_roots` re-walk the same
-hierarchy and re-test every object's bound against that one face. The walk,
-virtual casts, bound tests, fade/multibound checks, and child pushes repeat six
-times per light.
+## 3. Reuse static pixels before stationary actor merges
 
-### Design
+When the previous sampled face and its static backing are both valid at the
+same light projection, restore only the union of the previous actor
+footprint and the changed static region. Outside this union the sampled
+texels already equal the backing. The current actor footprint still defines
+the depth clear and merge scissor. A pending repair uses the complete
+previous/current union, and the first actor on a sampled-only face still
+requires the full backing save. [Face validity][scoping], [Copy and merge operations][faces].
 
-Separate traversal from submission and build the touched-face set once.
+**Work removed.** Copy area drops by the difference between the two bounding
+rectangles. If the previous actor and changed static regions are both empty,
+the copy is omitted. Skipping a full 512-square R32F face avoids 1 MiB of
+copy payload.
 
-- New `render::collect_point_faces(context, root, scratch, out)`:
-  - one DFS over the root, reusing the existing `scratch.nodes` stack, budget,
-    switch-node handling, visibility, fade, and multibound logic;
-  - computes a per-object face mask instead of a single-face boolean:
-    `mask = sphere_intersects_point_light(bound) ? fold(face -> sphere_intersects_cube_face(center_from_light, radius, face)) : 0`.
-    This is exactly the disjunction of the six current
-    `object_bound_within` face results, so the submitted set is identical;
-  - prunes a subtree whose node mask is zero; appends each admitted geometry to
-    every face list in its mask as
-    `CasterRecord { geometry, classification, world_matrix, skin_key }`.
-- New `render::submit_caster(context, record, face)` is the current
-  `draw_geometry` submission body, parameterized by the already-computed
-  classification and world matrix; the skinned path reuses the per-transaction
-  skin journal key in `record.skin_key` so bone rows are computed once and only
-  re-uploaded/drawn per face.
-- `pipeline.rs`:
-  - `ShadowResources` owns six fixed-capacity `Vec<CasterRecord>` lists (one per
-    cube face), reused across transactions; capacity bounded like
-    `MAX_NODE_VISITS`; overflow of a face list falls back to that face's current
-    per-face traversal (correct, just not amortized);
-  - `draw_point_static_roots` / `draw_point_dynamic_roots` become
-    "collect once, then for each dirty face: bind target, clear (PC4 scissor
-    where applicable), `begin_point_face`, iterate that face's list, submit";
-  - `RebuildPublished`, `RefreshStatic`, and `MergeAnimated` all use the shared
-    collection so a moved light, a scoped static refresh, and an actor merge
-    each walk once.
+## 4. Specialize the shader for direct depth generation
 
-### Quality and risk
+Static rasterization and direct actor draws select the single-sampler cube
+shader once per submission pass. The shader preserves the radial-depth
+equation and 0.2 cutout threshold. The retained actor merge and the fallback
+use the shared shader. The specialization compiles on the existing deferred
+worker and is created with the device's shadow resources. Compilation or
+creation failure keeps the shared shader available for every submission.
+In the static `ps_3_0` compiler comparison, the direct program uses 26
+instructions including declarations, down from 41 in the shared program.
+The shared program's instruction stream matches the original. The direct
+program has only the diffuse sample site and still uses the cutout kill.
+[Cube pixel shader][cube-shader], [Shader inputs][caster-constants], [Face setup][faces].
 
-- No pixel change: the per-face fragment stream and state writes are identical;
-  only the ordering of the hierarchy walk changes, and each record carries the
-  same classification/world matrix the current code computes.
-- Risk: correctness of the face-mask generalization (must equal the six
-  per-face tests), and the RT/state ordering per face. Mitigated by an
-  equality test against the current path.
-- Memory: six lists bounded by the node/child caps; no per-frame allocation
-  after first growth.
+An opaque-only variant could remove `clip` and the diffuse fetch at the cost
+of material-dependent shader selection. Its benefit depends on driver
+behavior and the mix of opaque and cutout draws.
 
-### Tests
+CPU SIMD ranks below draw elimination and cache reuse. The six-face bound
+predicate repeats scalar setup that can be shared first while preserving
+finite checks, arithmetic order and face masks. [Face predicate][face-bounds].
 
-- Synthesized D3D test: a caster touching several faces is submitted to exactly
-  the faces the current six-pass code selects, and the final cube pixels equal
-  the current path (byte-equal on a fixed fixture).
-- Work-budget test: the hierarchy is walked once per light, not once per dirty
-  face, with a multi-face dirty light.
+## Static review gates
 
-## Change C2 - per-face projected-size caster minimum (CPU + GPU)
+- Trace each candidate from planner to face operations, D3D state and native
+  submission. Account for retained texels, old actor silhouettes, changes of
+  light projection, light re-entry, unknown bounds and failed transactions.
+- Report eliminated draws or face operations for the eligible path. The
+  available evidence supports neither a millisecond forecast nor an FPS claim.
 
-Status: **shipped**. `contract::point_caster_minimum_radius(cube_radius,
-resolution)` raises the fixed world minimum (0.5) to `0.5 * cube_radius /
-resolution` when that is larger, mirroring the directional
-`cascade_minimum_caster_radius` scale. It is applied identically to
-`DirectionalRoot::is_point_static_caster` (signature and masks, threaded through
-`point_scene_static_signatures`, `collect_point_static_face_masks_for_light`, the
-spatial index, and `include_point_static_root`) and to the render via the new
-`minimum_radius` argument of `render::collect_point_casters`. Sub-texel casters
-of a large-radius light therefore neither draw nor invalidate a retained face,
-and the signature and render set stay identical. Offline test:
-`point_caster_minimum_radius_scales_with_light_radius_and_keeps_the_floor`.
-
-### Problem
-
-Cube generation admits casters at a fixed `minimum_radius` (0.5 world,
-`CasterPolicy::quality_default`). Casters far below one cube texel are still
-walked, classified, submitted, and can invalidate a retained face.
-
-### Design
-
-- Derive a per-light projected minimum at the cube face:
-  `max(world_minimum, projected_pixels * cube_radius / resolution)`, with
-  `projected_pixels` at or below one texel (mirroring the directional
-  `NVR_CASCADE_MIN_RADIUS_PIXELS` rule and its `cube_radius / resolution` scale).
-- Apply it identically to `DirectionalRoot::admits_point_static_size` (signature
-  and masks) and the render bound test, so the retained signature and the draw
-  agree: a sub-texel caster neither draws nor invalidates a face.
-
-### Quality and risk
-
-- Quality-neutral: geometry below one cube texel cannot change the sampled
-  point-filtered depth by more than the bias margin; the directional path
-  already removes one-pixel casters.
-- Risk: the boundary must be consistent between signature and render, or a
-  threshold-crossing caster would flicker. Mitigated by an agreement test.
-
-### Tests
-
-- Signature/render agreement at the threshold (a caster exactly at the
-  projected minimum is either admitted by both or removed by both).
-- Pixel test proving a removed caster projected to less than one texel.
-
-## Change C3 - fixed per-face cost trim (minor, opportunistic)
-
-Hoist state that is provably invariant across one light's faces
-(`configure_generation_state` baseline; the `D3DCULL_NONE` cube baseline is
-already de-duplicated). Only if C1/C2 leave it visible in the counters. No new
-behavior.
-
-## Non-goals
-
-- Receiver-driven face/tile culling, occluded-light culling (frame-ordering
-  blocked).
-- Dropping moving lights, `CastShadows` thinning, position/radius tolerance,
-  reduced cube resolution (owner rejected / quality loss).
-
-## Order and acceptance gates
-
-1. C1, then C2, then C3 only if needed.
-2. Each change: fail-first offline behavioral test on the unchanged path; the
-   matching equality/agreement/pixel tests above; `cargo test --target
-   i686-pc-windows-gnu -p omv`; one 32-bit release build; `cargo fmt --check`;
-   `git diff --check`; final diff review.
-3. Report the measured offline work reduction (walks per light, admitted
-   caster count) and state that game FPS and image continuity were not run.
-
-## Open decisions
-
-- C2 threshold: one texel, or a stricter sub-texel fraction (for example 0.5
-  texel) to be conservative at first.
-- Whether C1's per-face lists should also serve the directional cascade path
-  (same amortization) in a later change.
+[timing]: ../omv/src/effects/shadows/pipeline/mod.rs#L958
+[scene]: ../omv/src/effects/shadows/contract/mod.rs#L520
+[diagnostics]: graphics_fnv_shadows_diagnostics.md
+[faces]: ../omv/src/effects/shadows/pipeline/point_faces.rs
+[collection]: ../omv/src/effects/shadows/render/submission.rs#L123
+[submission]: ../omv/src/effects/shadows/render/mod.rs#L1444
+[regions]: ../omv/src/effects/shadows/pipeline/map_resources.rs
+[frustum]: ../omv/src/effects/shadows/math.rs
+[validity]: ../omv/src/effects/shadows/contract/point_maps.rs#L58
+[point-plan]: ../omv/src/effects/shadows/contract/point_maps.rs#L549
+[operations]: ../omv/src/effects/shadows/contract/point_maps.rs#L306
+[scoping]: ../omv/src/effects/shadows/contract/point_maps.rs#L584
+[republish]: ../omv/src/effects/shadows/pipeline/mod.rs#L891
+[producer]: ../omv/src/effects/shadows/pipeline/producer.rs#L228
+[cube-shader]: ../omv/shaders/embedded/shadow_cube.hlsl
+[caster-constants]: ../omv/src/effects/shadows/render/mod.rs#L1211
+[face-bounds]: ../omv/src/effects/shadows/contract/mod.rs#L1294
+[scissor]: https://learn.microsoft.com/en-us/windows/win32/direct3d9/scissor-test

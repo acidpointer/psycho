@@ -145,6 +145,78 @@ pub(super) struct Sphere {
     pub(super) radius: f32,
 }
 
+/// Conservative camera-relative planes for a cube face's scissored refresh.
+pub(super) struct PointFaceScissor {
+    planes: [([f32; 4], f32); 4],
+    eye: ([f32; 4], f32),
+    roundoff_scale: f32,
+}
+
+impl PointFaceScissor {
+    /// Widen the scissor by two texels for D3D9 raster-center and rounding
+    /// coverage, matching the guard used to project changed caster bounds.
+    pub(super) fn new(
+        rect: ClipmapRect,
+        resolution: u32,
+        world_to_shadow: [[f32; 4]; 4],
+    ) -> Option<Self> {
+        if rect.left >= rect.right
+            || rect.top >= rect.bottom
+            || rect.right > resolution
+            || rect.bottom > resolution
+            || (rect.left == 0
+                && rect.top == 0
+                && rect.right == resolution
+                && rect.bottom == resolution)
+        {
+            return None;
+        }
+        let scale = 2.0 / resolution as f32;
+        let left = ((rect.left as f32 - 2.0) * scale - 1.0).max(-1.0);
+        let right = ((rect.right as f32 + 2.0) * scale - 1.0).min(1.0);
+        let bottom = (1.0 - (rect.bottom as f32 + 2.0) * scale).max(-1.0);
+        let top = (1.0 - (rect.top as f32 - 2.0) * scale).min(1.0);
+        let column = |index: usize| world_to_shadow.map(|row| row[index]);
+        let (x, y, w) = (column(0), column(1), column(3));
+        let x_lower = sub4(x, w.map(|value| value * left));
+        let x_upper = sub4(w.map(|value| value * right), x);
+        let y_lower = sub4(y, w.map(|value| value * bottom));
+        let y_upper = sub4(w.map(|value| value * top), y);
+        let with_length = |plane: [f32; 4]| (plane, length3([plane[0], plane[1], plane[2]]));
+        // Bound the magnitude of the clip products before cancellation. The
+        // extra precision guard covers the four-term shader dot products and
+        // the CPU's plane construction and sphere-support evaluation.
+        let roundoff_scale =
+            x.into_iter().chain(y).chain(w).map(f32::abs).sum::<f32>() * (16.0 * f32::EPSILON);
+        roundoff_scale.is_finite().then_some(Self {
+            planes: [x_lower, x_upper, y_lower, y_upper].map(with_length),
+            eye: with_length(w),
+            roundoff_scale,
+        })
+    }
+
+    /// Reject only spheres wholly in front of the eye and outside one side.
+    pub(super) fn excludes(&self, sphere: Sphere) -> bool {
+        let magnitude = sphere.center.map(f32::abs).into_iter().fold(1.0, f32::max);
+        let guard = self.roundoff_scale * (magnitude + sphere.radius);
+        let support = |(plane, length): ([f32; 4], f32)| {
+            (
+                dot3([plane[0], plane[1], plane[2]], sphere.center) + plane[3],
+                length * sphere.radius,
+            )
+        };
+        let (eye_distance, eye_extent) = support(self.eye);
+        let nearest_w = eye_distance - eye_extent;
+        nearest_w.is_finite()
+            && nearest_w > guard
+            && self.planes.iter().copied().any(|plane| {
+                let (distance, extent) = support(plane);
+                let furthest_distance = distance + extent;
+                furthest_distance.is_finite() && furthest_distance < -guard
+            })
+    }
+}
+
 /// Camera-relative axis-aligned bounds for a set of animated casters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ActorBounds {
