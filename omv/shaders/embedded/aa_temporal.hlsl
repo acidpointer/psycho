@@ -21,29 +21,6 @@ bool Inside(float2 uv) {
     return all(uv >= 0.0) && all(uv <= 1.0);
 }
 
-bool ReversedDepth() {
-    return CameraData.z > 0.5;
-}
-
-bool ValidDepth(float depth) {
-    return ReversedDepth() ? depth > 0.000001 && depth <= 1.0 : depth > 0.000001 && depth < 0.999999;
-}
-
-bool SkyDepth(float depth) {
-    return ReversedDepth()
-        ? depth >= 0.0 && depth <= 0.000001
-        : depth >= 0.999999 && depth <= 1.0;
-}
-
-float LinearDepth(float depth) {
-    float nearZ = max(CameraData.x, 0.01);
-    float farZ = max(CameraData.y, nearZ + 1.0);
-    if (ReversedDepth()) {
-        return nearZ * farZ / max(depth * (farZ - nearZ) + nearZ, 0.001);
-    }
-    return nearZ * farZ / max(farZ - depth * (farZ - nearZ), 0.001);
-}
-
 float3 ReconstructCurrent(float2 uv, float depth) {
     float x = lerp(CurrentFrustum.x, CurrentFrustum.y, uv.x) * depth;
     float y = lerp(CurrentFrustum.w, CurrentFrustum.z, uv.y) * depth;
@@ -70,16 +47,17 @@ float DepthKey(float depth) {
     return saturate(log2(depth + 1.0) / max(log2(PreviousDepth.y + 1.0), 0.001));
 }
 
-float CurrentDepthKey(float rawDepth, bool geometry, bool sky) {
+#if OMV_TAA_MRT
+float CurrentDepthKey(float linearDepth, bool geometry, bool sky) {
     if (sky) {
         return -1.0;
     }
     if (!geometry) {
         return 2.0;
     }
-    float linearDepth = LinearDepth(rawDepth);
     return saturate(log2(linearDepth + 1.0) / max(log2(CameraData.y + 1.0), 0.001));
 }
+#endif
 
 float HistoryDepthAgreement(float2 uv, float expectedKey) {
     // The color history is bilinear, so its whole contributing footprint must
@@ -94,12 +72,8 @@ float HistoryDepthAgreement(float2 uv, float expectedKey) {
         tex2Dlod(HistoryDepthKey, float4(base + float2(0.0, ScreenData.w), 0.0, 0.0)).r,
         tex2Dlod(HistoryDepthKey, float4(base + ScreenData.zw, 0.0, 0.0)).r);
     float2 contributes = float2(fraction.x > 0.0, fraction.y > 0.0);
-    // Per-corner key distance. Depth-value agreement uses the closest corner,
-    // the point sample a bilinear history read is registered to, rather than
-    // requiring the single reprojected key to equal every corner: a sloped or
-    // curved surface legitimately spans several keys within one pixel, and
-    // demanding all of them match rejects history and keeps showing the aliased
-    // per-frame sample on every gradient.
+    // Use the best depth match to retain history on slopes. The separate
+    // layer check below follows the bilinear weights.
     float4 cornerError = abs(keys - expectedKey);
     float error = min(min(cornerError.x, cornerError.y), min(cornerError.z, cornerError.w));
     float weight = saturate(1.0 - error * PreviousDepth.z);
@@ -158,11 +132,15 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     float alpha = tex2Dlod(CurrentColor, float4(uv, 0.0, 0.0)).a;
     float2 rasterUv = uv - RasterJitter.xy;
     float4 current = float4(tex2Dlod(CurrentColor, float4(rasterUv, 0.0, 0.0)).rgb, alpha);
-    float2 depthUv = (clamp(floor(rasterUv * ScreenData.xy), 0.0, ScreenData.xy - 1.0) + 0.5) * ScreenData.zw;
-    float rawDepth = tex2Dlod(SceneDepth, float4(depthUv, 0.0, 0.0)).r;
-    bool geometry = ValidDepth(rawDepth);
-    bool sky = SkyDepth(rawDepth);
-    float currentDepthKey = CurrentDepthKey(rawDepth, geometry, sky);
+    float2 depthUv;
+    bool geometry;
+    bool reversed = CameraData.z > 0.5;
+    float rawDepth = SampleTemporalDepth(SceneDepth, uv, RasterJitter.xy, ScreenData, reversed, depthUv, geometry);
+    bool sky = SkyDepth(rawDepth, reversed);
+    float linearDepth = geometry ? LinearDepth(rawDepth, CameraData) : 1.0;
+#if OMV_TAA_MRT
+    float currentDepthKey = CurrentDepthKey(linearDepth, geometry, sky);
+#endif
     if (CameraData.w < 0.5 || (!geometry && !sky)) {
 #if OMV_TAA_MRT
         return MakeOutput(current, currentDepthKey);
@@ -172,7 +150,6 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     }
 
     float skyMask = sky ? 1.0 : 0.0;
-    float linearDepth = geometry ? LinearDepth(rawDepth) : 1.0;
     float3 position = ReconstructCurrent(depthUv, linearDepth);
     float3 previousPosition = float3(
         dot(TemporalRow0.xyz, position) + TemporalRow0.w * (1.0 - skyMask),

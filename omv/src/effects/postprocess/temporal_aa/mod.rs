@@ -41,9 +41,18 @@ const COLOR_WRITE_ALL: u32 = 0x0F;
 const OPTION_REGISTER: u32 = 3;
 const REPROJECTION_REGISTER: u32 = 5;
 const TARGET_RETRY_FRAMES: u16 = 120;
-const TAA_SHADER: &[u8] = include_bytes!("../../../../shaders/embedded/aa_temporal.hlsl");
-const DEPTH_KEY_SHADER: &[u8] =
-    include_bytes!("../../../../shaders/embedded/aa_temporal_depth_key.hlsl");
+const TAA_SHADER: &[u8] = concat!(
+    include_str!("../../../../shaders/embedded/aa_temporal_depth_sampling.hlsl"),
+    "\n",
+    include_str!("../../../../shaders/embedded/aa_temporal.hlsl"),
+)
+.as_bytes();
+const DEPTH_KEY_SHADER: &[u8] = concat!(
+    include_str!("../../../../shaders/embedded/aa_temporal_depth_sampling.hlsl"),
+    "\n",
+    include_str!("../../../../shaders/embedded/aa_temporal_depth_key.hlsl"),
+)
+.as_bytes();
 
 static COMPILE_STARTED: AtomicBool = AtomicBool::new(false);
 static COMPILE_FAILED: AtomicBool = AtomicBool::new(false);
@@ -336,21 +345,22 @@ mod shader_compile_tests {
         const TEXLD: u16 = 66;
         const TEXLDD: u16 = 93;
         const TEXLDL: u16 = 95;
-        // Four extra reads are necessary for fixed-grid RGB with untouched
-        // alpha and full bilinear history-key validation. Five-tap color
-        // statistics, full resolution and all resource/pass counts stay fixed.
-        for (name, source, instruction_budget, texture_budget) in [
-            ("aa_temporal.hlsl", TAA_SHADER.to_vec(), 350, 12),
+        // Completing the current depth footprint adds three point loads to
+        // each variant. Keep the sampler count independent of the tap count.
+        for (name, source, instruction_budget, texture_budget, sampler_budget) in [
+            ("aa_temporal.hlsl", TAA_SHADER.to_vec(), 410, 15, 4),
             (
                 "aa_temporal.hlsl:mrt",
                 temporal_shader_source(true),
-                390,
-                12,
+                455,
+                15,
+                4,
             ),
             (
                 "aa_temporal_depth_key.hlsl",
                 DEPTH_KEY_SHADER.to_vec(),
-                110,
+                160,
+                4,
                 1,
             ),
         ] {
@@ -400,10 +410,7 @@ mod shader_compile_tests {
                     match register_type {
                         0 => assert!(register < 32, "{name}: temporary r{register}"),
                         2 => assert!(register < 32, "{name}: constant c{register}"),
-                        10 => assert!(
-                            register < if texture_budget == 1 { 1 } else { 4 },
-                            "{name}: sampler s{register}"
-                        ),
+                        10 => assert!(register < sampler_budget, "{name}: sampler s{register}"),
                         1 => assert_eq!(register, 0, "{name}: extra interpolator"),
                         _ => {}
                     }

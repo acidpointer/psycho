@@ -449,6 +449,121 @@ fn shipped_world_settings_reduce_thin_geometry_sampling_error() {
     }
 }
 
+#[test]
+fn opaque_depth_break_keeps_a_still_silhouette_stable_through_projection_jitter() {
+    for slope in [0.0, -0.5, 0.5] {
+        for mrt in [false, true] {
+            for reversed in [false, true] {
+                check_opaque_silhouette(slope, 0.0, mrt, reversed);
+            }
+        }
+    }
+}
+
+#[test]
+fn opaque_silhouette_tracks_slow_camera_strafe() {
+    for pixels_per_frame in [-0.125, 0.125] {
+        for mrt in [false, true] {
+            for reversed in [false, true] {
+                check_opaque_silhouette(0.0, pixels_per_frame, mrt, reversed);
+            }
+        }
+    }
+}
+
+fn check_opaque_silhouette(slope: f32, pixels_per_frame: f32, mrt: bool, reversed: bool) {
+    let mut output = camera();
+    let edge = 31.5;
+    let foreground_z = 12.0;
+    let depths = [foreground_z, 240.0]
+        .map(|z| output.far_z * (z - output.near_z) / (z * (output.far_z - output.near_z)));
+    let color = [0.125, 0.875];
+    let contrast = f64::from(color[1] - color[0]);
+    let mut h = Harness::new(mrt);
+    let mut minimum_error = f64::INFINITY;
+    let mut maximum_error = f64::NEG_INFINITY;
+    let mut mean_error = 0.0;
+    let mut raw_minimum_error = f64::INFINITY;
+    let mut raw_maximum_error = f64::NEG_INFINITY;
+    for phase in 1..=128 {
+        let edge_displacement = pixels_per_frame * phase as f32;
+        let expected_edge = edge + edge_displacement;
+        output.world_transform.translation[2] =
+            -edge_displacement * foreground_z * (output.frustum_right - output.frustum_left)
+                / WIDTH as f32;
+        let rendered = output
+            .with_pixel_jitter(temporal_jitter_pixels(phase, 1.0), WIDTH, HEIGHT)
+            .unwrap();
+        let (pixels, depth): (Vec<_>, Vec<_>) = (0..WIDTH * HEIGHT)
+            .map(|i| {
+                let u = (i % WIDTH) as f32 / WIDTH as f32 + 0.5 / WIDTH as f32;
+                let ray =
+                    rendered.frustum_left + (rendered.frustum_right - rendered.frustum_left) * u;
+                let x = (ray - output.frustum_left) / (output.frustum_right - output.frustum_left)
+                    * WIDTH as f32;
+                let v = (i / WIDTH) as f32 / HEIGHT as f32 + 0.5 / HEIGHT as f32;
+                let ray_y =
+                    rendered.frustum_top + (rendered.frustum_bottom - rendered.frustum_top) * v;
+                let y = (output.frustum_top - ray_y) / (output.frustum_top - output.frustum_bottom)
+                    * HEIGHT as f32;
+                let material = usize::from(x >= expected_edge + slope * (y - 16.5));
+                let value = color[material];
+                let depth = if reversed {
+                    1.0 - depths[material]
+                } else {
+                    depths[material]
+                };
+                let d24 = ((f64::from(depth) * 16_777_215.0).round() / 16_777_215.0) as f32;
+                ([value, value, value, 0.5], d24)
+            })
+            .unzip();
+        let image = h.frame(
+            &pixels,
+            &depth,
+            rendered,
+            output,
+            reversed,
+            Default::default(),
+        );
+        if phase <= 64 {
+            continue;
+        }
+        // Integrate foreground coverage across a row. The projection
+        // fixes its true width independently of the reconstruction.
+        let row_start = (WIDTH * HEIGHT / 2) as usize;
+        let row_end = row_start + WIDTH as usize;
+        let row = &image[row_start..row_end];
+        let coverage_error = |row: &[[f32; 4]]| {
+            row.iter()
+                .map(|pixel| (f64::from(color[1]) - f64::from(pixel[0])) / contrast)
+                .sum::<f64>()
+                - f64::from(expected_edge)
+        };
+        let error = coverage_error(row);
+        let raw_error = coverage_error(&pixels[row_start..row_end]);
+        minimum_error = minimum_error.min(error);
+        maximum_error = maximum_error.max(error);
+        mean_error += error / 64.0;
+        raw_minimum_error = raw_minimum_error.min(raw_error);
+        raw_maximum_error = raw_maximum_error.max(raw_error);
+        assert!(row.iter().all(|pixel| pixel[3] == 0.5));
+        // Pixels outside the transition keep their full contrast.
+        assert!((row[expected_edge.floor() as usize - 2][0] - color[0]).abs() <= 1.0 / 1024.0);
+        assert!((row[expected_edge.ceil() as usize + 1][0] - color[1]).abs() <= 1.0 / 1024.0);
+    }
+    let (max_wobble, max_mean_error) = if pixels_per_frame == 0.0 {
+        (0.2, 0.05)
+    } else {
+        // During a strafe, halve the variation of the raw raster and keep
+        // the mean edge position within a fifth of a pixel of coverage.
+        ((raw_maximum_error - raw_minimum_error) * 0.5, 0.2)
+    };
+    assert!(
+        maximum_error - minimum_error <= max_wobble && mean_error.abs() <= max_mean_error,
+        "opaque silhouette lost coverage or wobbled across jitter phases: slope={slope}, speed={pixels_per_frame}, MRT={mrt}, reversed={reversed}, min={minimum_error}, max={maximum_error}, mean={mean_error}, wobble limit={max_wobble}"
+    );
+}
+
 /// A still camera on a constant-depth far plane carrying above-Nyquist radiance
 /// must converge to the box-filtered image. The shipped jitter sequence is the
 /// only new information each frame, so per-frame aliased samples must be
