@@ -3,9 +3,9 @@
 //! The effect derives a signed full-resolution circle of confusion (CoC),
 //! downsamples color, builds a conservative near-field mask, gathers near/far
 //! blur at half resolution, optionally softens those layers, and composites
-//! them over the engine target. Focus history is a two-element 1x1 ping-pong
-//! pair; all other targets are size-dependent and are released with the
-//! screen-space runtime.
+//! them over the engine target. The two 1x1 focus targets carry the lens
+//! position, locked and pending subjects, and transition time. History belongs
+//! to consecutive successful auto-focus frames in the same camera context.
 //!
 //! One all-state transaction outside this module restores Fallout New Vegas
 //! state. Inside the transaction this module binds only samplers s0-s4, uploads
@@ -36,7 +36,7 @@ use libpsycho::os::windows::directx9::{
 use parking_lot::Mutex;
 
 use crate::{
-    backend::{DepthTexture, FrameInputs},
+    backend::{CameraFrame, DepthProvider, DepthTexture, FrameInputs},
     config::{DepthOfFieldConfig, DofBlurStyle, DofFocusMode, DofQuality},
     shaders,
 };
@@ -206,10 +206,65 @@ pub(crate) struct DepthOfFieldEffect {
     compose_shaders: ComposeShaders,
     scalar_format: D3DFORMAT,
     targets: Option<DofTargets>,
-    failed_target_size: Option<(u32, u32)>,
+    target_status: DofTargetStatus,
     focus_a_is_current: bool,
     focus_history_valid: bool,
     resume_mix: f32,
+}
+
+// Reuse the existing allocation-status slot. Successful resource creation
+// allocates the camera history out of line to preserve the screen runtime layout.
+enum DofTargetStatus {
+    Unallocated,
+    Failed((u32, u32)),
+    Allocated(Box<FocusHistory>),
+}
+
+#[derive(Clone, Copy)]
+struct FocusHistory {
+    render_epoch: u32,
+    provider: DepthProvider,
+    view: Option<bool>,
+    reversed_depth: Option<bool>,
+    camera: CameraFrame,
+}
+
+impl FocusHistory {
+    fn new(render_epoch: u32, inputs: &FrameInputs) -> Self {
+        Self {
+            render_epoch,
+            provider: inputs.depth.provider,
+            view: inputs.third_person_view,
+            reversed_depth: inputs.depth.world_projection.reversed_depth,
+            camera: inputs.depth.world_projection.camera,
+        }
+    }
+
+    fn follows(self, previous: Self) -> bool {
+        if self.render_epoch != previous.render_epoch.wrapping_add(1)
+            || self.provider != previous.provider
+            || self.view != previous.view
+            || self.reversed_depth != previous.reversed_depth
+        {
+            return false;
+        }
+        let current = self.camera.world_transform;
+        let prior = previous.camera.world_transform;
+        if !current.available || !prior.available {
+            return current.available == prior.available;
+        }
+
+        // Match the large rotation/translation cut limits in scene motion blur.
+        let alignment = (0..3)
+            .map(|axis| current.rotation[axis][0] * prior.rotation[axis][0])
+            .sum::<f32>();
+        let displacement_squared = (0..3)
+            .map(|axis| (current.translation[axis] - prior.translation[axis]).powi(2))
+            .sum::<f32>();
+        let max_displacement =
+            (self.camera.far_z.min(previous.camera.far_z) * 0.25).min(4096.0) * prior.scale;
+        alignment >= 0.5 && displacement_squared <= max_displacement * max_displacement
+    }
 }
 
 /// Return whether current inputs and settings admit a DOF transaction.
@@ -265,7 +320,7 @@ impl DepthOfFieldEffect {
             compose_shaders: ComposeShaders::create(device, &bytecode.compose)?,
             scalar_format,
             targets: None,
-            failed_target_size: None,
+            target_status: DofTargetStatus::Unallocated,
             focus_a_is_current: true,
             focus_history_valid: false,
             resume_mix: 1.0,
@@ -273,7 +328,7 @@ impl DepthOfFieldEffect {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// Execute the admitted DOF pass graph and preserve engine alpha.
+    /// Execute the DOF pass graph. True means composition wrote the output.
     pub(crate) fn draw(
         &mut self,
         device: &Device9Ref<'_>,
@@ -282,20 +337,22 @@ impl DepthOfFieldEffect {
         frame_inputs: &FrameInputs,
         config: DepthOfFieldConfig,
         scene_color: &Texture9,
-        frame_index: u32,
+        render_epoch: u32,
         frame_seconds: f32,
+        timing_continuous: bool,
         native_dof_active: bool,
-    ) -> Direct3DResult<()> {
+    ) -> Direct3DResult<bool> {
         let settings = DofSettings::from_config(config);
         if settings.respect_vanilla_dof && native_dof_active {
-            self.resume_mix = 0.0;
-            return Ok(());
+            self.note_skipped(config, native_dof_active);
+            return Ok(false);
         }
         if frame_inputs.depth.texture.is_none()
             || !frame_inputs.depth.world_projection.camera.available
             || frame_inputs.depth.world_projection.reversed_depth.is_none()
         {
-            return Ok(());
+            self.focus_history_valid = false;
+            return Ok(false);
         }
 
         let frame_seconds = finite(frame_seconds, 1.0 / 60.0).clamp(1.0 / 240.0, 0.1);
@@ -309,44 +366,45 @@ impl DepthOfFieldEffect {
         let near_enabled = settings.near_enabled();
         let far_enabled = settings.far_enabled();
         if !near_enabled && !far_enabled {
-            return Ok(());
+            self.focus_history_valid = false;
+            return Ok(false);
         }
         let soft_filter = settings.blur_style == DofBlurStyle::Soft && settings.softness > 0.001;
-        self.ensure_targets(device, desc)?;
+        let current_focus = FocusHistory::new(render_epoch, frame_inputs);
+        self.ensure_targets(device, desc, current_focus)?;
+        let Some(targets) = self.targets.as_ref() else {
+            return Ok(false);
+        };
+        let DofTargetStatus::Allocated(previous_camera) = &mut self.target_status else {
+            return Ok(false);
+        };
+
+        let auto_focus = settings.focus_mode == DofFocusMode::Auto;
+        let history_valid = std::mem::take(&mut self.focus_history_valid)
+            && auto_focus
+            && timing_continuous
+            && current_focus.follows(**previous_camera);
         bind_pipeline_state(device)?;
         bind_frame_constants(
             device,
             desc,
             frame_inputs,
             settings,
-            frame_index,
             frame_seconds,
             self.resume_mix,
-            self.focus_history_valid,
+            history_valid,
         )?;
 
         let previous_focus_is_a = self.focus_a_is_current;
-        {
-            let Some(targets) = self.targets.as_ref() else {
-                return Ok(());
-            };
-            let (previous_focus, next_focus) = targets.focus_pair(previous_focus_is_a);
-            draw_focus(
-                device,
-                &self.focus_shader,
-                &next_focus.surface,
-                previous_focus,
-                frame_inputs,
-            )?;
-        }
-        self.focus_a_is_current = !previous_focus_is_a;
-        self.focus_history_valid = true;
-
-        let Some(targets) = self.targets.as_ref() else {
-            return Ok(());
-        };
-        let focus_texture = targets.current_focus(self.focus_a_is_current);
-        targets.draw_coc(device, &self.coc_shader, frame_inputs, focus_texture)?;
+        let (previous_focus, next_focus) = targets.focus_pair(previous_focus_is_a);
+        draw_focus(
+            device,
+            &self.focus_shader,
+            &next_focus.surface,
+            previous_focus,
+            frame_inputs,
+        )?;
+        targets.draw_coc(device, &self.coc_shader, frame_inputs, &next_focus.texture)?;
         targets.draw_prefilter(device, &self.prefilter_shader, scene_color)?;
         if near_enabled {
             targets.draw_near_mask(
@@ -388,13 +446,19 @@ impl DepthOfFieldEffect {
             backbuffer,
             desc,
             scene_color,
-        )
+        )?;
+        self.focus_a_is_current = !previous_focus_is_a;
+        if auto_focus {
+            **previous_camera = current_focus;
+            self.focus_history_valid = true;
+        }
+        Ok(true)
     }
 
-    /// Update resume state when vanilla DOF temporarily owns the frame.
+    /// Invalidate focus on a skipped frame and start the native handoff fade.
     pub(crate) fn note_skipped(&mut self, config: DepthOfFieldConfig, native_dof_active: bool) {
-        let settings = DofSettings::from_config(config);
-        if settings.respect_vanilla_dof && native_dof_active {
+        self.focus_history_valid = false;
+        if config.respect_vanilla_dof && native_dof_active {
             self.resume_mix = 0.0;
         }
     }
@@ -403,6 +467,7 @@ impl DepthOfFieldEffect {
         &mut self,
         device: &Device9Ref<'_>,
         desc: &D3DSURFACE_DESC,
+        current_focus: FocusHistory,
     ) -> Direct3DResult<()> {
         let size = (desc.Width, desc.Height);
         let needs_targets = self
@@ -411,14 +476,14 @@ impl DepthOfFieldEffect {
             .is_none_or(|targets| !targets.matches(desc.Width, desc.Height, self.scalar_format));
 
         if needs_targets {
-            if self.failed_target_size == Some(size) {
+            self.focus_history_valid = false;
+            if matches!(self.target_status, DofTargetStatus::Failed(failed) if failed == size) {
                 return Ok(());
             }
             match DofTargets::create(device, desc.Width, desc.Height, self.scalar_format) {
                 Ok(targets) => {
                     self.targets = Some(targets);
-                    self.failed_target_size = None;
-                    self.focus_history_valid = false;
+                    self.target_status = DofTargetStatus::Allocated(Box::new(current_focus));
                     log::debug!(
                         "[DOF] Intermediate targets: full={}x{}, half={}x{}",
                         desc.Width,
@@ -429,7 +494,7 @@ impl DepthOfFieldEffect {
                 }
                 Err(err) => {
                     self.targets = None;
-                    self.failed_target_size = Some(size);
+                    self.target_status = DofTargetStatus::Failed(size);
                     return Err(err);
                 }
             }
@@ -1003,7 +1068,7 @@ mod shader_compile_tests {
             config.quality = quality;
             config.blur_style = style;
             device.begin_scene().unwrap();
-            effect
+            let drew = effect
                 .draw(
                     &device,
                     &output.surface,
@@ -1014,8 +1079,10 @@ mod shader_compile_tests {
                     1,
                     1.0 / 60.0,
                     false,
+                    false,
                 )
                 .unwrap();
+            assert!(drew);
             device.end_scene().unwrap();
             device
                 .copy_render_target_data(&output.surface, &staging)
@@ -1041,23 +1108,27 @@ mod shader_compile_tests {
 
     #[test]
     fn optimized_dof_variants_stay_within_production_work_budgets() {
-        for (name, source, texture_budget) in [
+        for (name, source, instruction_budget, texture_budget) in [
+            ("dof_focus.hlsl", FOCUS_SHADER.to_vec(), 420, 10),
+            ("dof_coc.hlsl", COC_SHADER.to_vec(), 180, 3),
             (
                 "dof_soft_filter:ultra:far",
                 soft_filter_shader_source(13, false),
+                2048,
                 14,
             ),
             (
                 "dof_soft_filter:ultra:near",
                 soft_filter_shader_source(13, true),
+                2048,
                 14,
             ),
-            ("dof_compose:high", compose_shader_source(true), 20),
+            ("dof_compose:high", compose_shader_source(true), 2048, 20),
         ] {
             let (instructions, textures) = shader_metrics(name, &source);
             assert!(
-                instructions <= 2048,
-                "{name} grew to {instructions} instructions"
+                instructions <= instruction_budget,
+                "{name} grew to {instructions} instructions, limit {instruction_budget}"
             );
             assert!(
                 textures <= texture_budget,
@@ -1138,7 +1209,6 @@ fn bind_frame_constants(
     desc: &D3DSURFACE_DESC,
     frame_inputs: &FrameInputs,
     settings: DofSettings,
-    frame_index: u32,
     frame_seconds: f32,
     resume_mix: f32,
     focus_history_valid: bool,
@@ -1159,7 +1229,7 @@ fn bind_frame_constants(
                 1.0 / desc.Height.max(1) as f32,
             ],
             [
-                frame_index as f32,
+                0.0,
                 frame_seconds,
                 resume_mix,
                 focus_history_valid as u8 as f32,
@@ -1219,9 +1289,10 @@ fn bind_frame_constants(
             ],
             [
                 first_person_camera.near_z,
-                world_camera.far_z,
+                first_person_camera.far_z,
                 first_person_camera.aspect_ratio,
-                frame_inputs.depth.first_person_texture.is_some() as u8 as f32,
+                (frame_inputs.depth.first_person_texture.is_some()
+                    && first_person.reversed_depth.is_some()) as u8 as f32,
             ],
             [
                 first_person_camera.frustum_left,
@@ -1314,8 +1385,8 @@ impl DofTargets {
                 scalar_format,
             )?,
             near_coc: EffectTarget::create(device, half_width, half_height, scalar_format)?,
-            focus_a: EffectTarget::create(device, 1, 1, scalar_format)?,
-            focus_b: EffectTarget::create(device, 1, 1, scalar_format)?,
+            focus_a: EffectTarget::create(device, 1, 1, D3DFMT_A16B16G16R16F)?,
+            focus_b: EffectTarget::create(device, 1, 1, D3DFMT_A16B16G16R16F)?,
         })
     }
 
@@ -1661,14 +1732,6 @@ impl DofTargets {
             (&self.focus_a.texture, &self.focus_b)
         } else {
             (&self.focus_b.texture, &self.focus_a)
-        }
-    }
-
-    fn current_focus(&self, current_is_a: bool) -> &Texture9 {
-        if current_is_a {
-            &self.focus_a.texture
-        } else {
-            &self.focus_b.texture
         }
     }
 }

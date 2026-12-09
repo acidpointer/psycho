@@ -938,8 +938,8 @@ impl ScreenShaderRuntime {
             }
         }
 
-        let frame_seconds = self.present_timing.frame_seconds();
-        let frame_index = self.frame_index;
+        let timing = self.present_timing.sample();
+        let render_epoch = self.render_epoch;
         let Some(effect) = self.depth_of_field.as_mut() else {
             return Ok(false);
         };
@@ -954,11 +954,11 @@ impl ScreenShaderRuntime {
             frame_inputs,
             config,
             scene_color,
-            frame_index,
-            frame_seconds,
+            render_epoch,
+            timing.seconds,
+            timing.continuous,
             native_dof_active,
-        )?;
-        Ok(true)
+        )
     }
 
     pub(super) fn draw_motion_blur_pipeline(

@@ -11,6 +11,8 @@ float4 DepthData : register(c11);
 float4 FirstPersonCamera : register(c13);
 
 static const float DepthEpsilon = 0.000001f;
+// The automatic focus pass stores this scale times reciprocal distance.
+static const float FocusPowerScale = 512.0f;
 
 struct PixelInput {
     float2 uv : TEXCOORD0;
@@ -31,6 +33,10 @@ bool LoadFirstPersonDepth(float2 uv, out float linearDepth) {
         return false;
     }
     float rawDepth = tex2Dlod(FirstPersonDepth, float4(uv, 0.0f, 0.0f)).r;
+    if (!(rawDepth >= 0.0f && rawDepth <= 1.0f)) {
+        linearDepth = 0.0f;
+        return false;
+    }
     bool reversedDepth = DepthData.y > 0.5f;
     bool empty = reversedDepth
         ? rawDepth <= DepthEpsilon
@@ -42,7 +48,7 @@ bool LoadFirstPersonDepth(float2 uv, out float linearDepth) {
     linearDepth = LinearizeDepth(
         rawDepth,
         FirstPersonCamera.x,
-        CameraData.y,
+        FirstPersonCamera.y,
         reversedDepth
     );
     return linearDepth > 0.0f;
@@ -115,7 +121,10 @@ float SignedCoc(float linearDepth, float focusDistance, bool firstPerson, bool s
 }
 
 float4 Main(PixelInput input) : COLOR0 {
-    float focusDistance = DecodeFocus(tex2Dlod(FocusTexture, float4(0.5f, 0.5f, 0.0f, 0.0f)).r);
+    float focus = tex2Dlod(FocusTexture, float4(0.5f, 0.5f, 0.0f, 0.0f)).r;
+    float focusDistance = FocusTiming.w > 0.5f
+        ? DecodeFocus(focus)
+        : FocusPowerScale / max(focus, FocusPowerScale / max(CameraData.y, 1.0f));
     float linearDepth;
     bool firstPerson;
     bool sky;

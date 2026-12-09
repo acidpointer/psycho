@@ -26,10 +26,10 @@ predict the delivered FPS improvement.
 
 ## Architecture and ownership
 
-`omv/src/effects/depth_of_field.rs` owns shader preparation, device shader
-objects, focus history, intermediate targets, pass ordering, D3D state, and
-runtime sanitization. HLSL sources under `omv/shaders/embedded/dof_*.hlsl` own
-the per-pass equations. `omv/src/runtime.rs` owns applicability preflight, the
+`omv/src/effects/postprocess/depth_of_field.rs` owns shader preparation, device
+shader objects, focus history, intermediate targets, pass ordering, D3D state,
+and runtime sanitization. HLSL sources under `omv/shaders/embedded/dof_*.hlsl`
+own the per-pass equations. `omv/src/screen/runtime/` owns applicability preflight, the
 outer all-state/attachment transaction, scene-color copy, device reset, and
 master-off resource teardown.
 
@@ -52,16 +52,39 @@ The complete pass graph is:
 7. for soft style, filter each requested layer twice;
 8. bilateral-upsample far, upsample near, and composite over scene color.
 
-Focus history uses two scalar 1x1 render targets. Full CoC uses the supported
-R16F scalar format, falling back to G16R16F. Prefilter, far, and near layers use
-A16B16G16R16F at half resolution. Near mask intermediates use the scalar
-format. Targets are recreated only when size or scalar format changes and are
-released on device loss, individual DOF disable, or master disable.
+Focus history uses two RGBA16F 1x1 render targets. Automatic focus stores scaled
+reciprocal lens distance in red, the locked and pending subject log distances
+in green and blue, and elapsed confirmation or dropout time in alpha. Manual
+focus retains its normalized logarithmic encoding in red. Full CoC uses R16F
+with a G16R16F fallback. Prefilter, far, and near layers use A16B16G16R16F at
+half resolution. Near mask intermediates use the scalar format. Targets are
+recreated only when size or scalar format changes and are released on device
+loss, individual DOF disable, or master disable.
+
+### Gameplay autofocus
+
+The focus shader point-samples world depth at the center of the image and eight
+surrounding positions. The footprint is measured in image-height units. Valid
+center depth selects the candidate. If the center has no geometry, weighted
+support among neighboring taps selects a single sampled surface. The radius and
+cluster controls set the footprint and depth agreement. The focus deadband
+filters small distance changes within the locked cluster.
+
+A replacement must survive consecutive observations. While the old surface
+retains sufficient support, the replacement must also survive the near-response
+interval. An empty footprint holds the locked subject for the far-response
+interval, then the lens eases toward the world far plane. Lens transitions use
+the existing near and far response settings in reciprocal distance.
+
+Automatic history is published only after successful composition. It is
+invalidated by Manual mode, skipped or discontinuous frames, target recreation,
+provider or depth-convention changes, camera-view changes, and large camera
+cuts. Native DOF handoff invalidates history and preserves the blend-in interval.
 
 ## GPU and D3D9 performance contract
 
-The optimization preserves the pass graph, resolution, formats, gather tap
-counts, blur radii, focus/CoC equations, and alpha composition.
+The gather optimizations preserve the pass graph, layer resolutions, gather
+tap counts, blur radii, and alpha composition.
 
 The CPU-side command path now uploads common frame and projection constants
 once. Each pass changes only c8 when its target dimensions change, plus its
@@ -106,10 +129,10 @@ blocking lock occurs in the admitted steady-state draw.
 ## Failure and compatibility boundaries
 
 World camera availability, depth convention, and at least one near/far
-consumer are mandatory. First-person depth is optional; its strength applies
-only when that texture and camera snapshot are both valid. Vanilla DOF
-arbitration resets the OMV resume mix and then eases back over the documented
-resume interval when native ownership ends.
+consumer are mandatory. The optional first-person layer requires its own depth
+texture and valid camera and convention. It uses the first-person projection's
+near and far planes. A failed intermediate allocation leaves the phase color
+graph on its last completed output, including on later frames at the same size.
 
 All temporary resources are OMV-owned COM references. OMV never patches the
 game's DOF shader, changes engine target formats, evicts device-global managed
