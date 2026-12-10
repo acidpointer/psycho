@@ -1,0 +1,102 @@
+Fallout: New Vegas 1.4.0.525 PE32, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Native PlaceAtMe collision setup, hit body, and exterior collision-world owner
+0x005c50d3      8d8d00feffff   lea ecx, [ebp - 0x200]
+0x005c50d9      e842ebedff     call 0x4a3c20
+0x005c50de      6a00           push 0
+0x005c50e0      8d8dfcfdffff   lea ecx, [ebp - 0x204]
+0x005c50e6      e8c5203000     call 0x8c71b0
+0x005c50eb      6a26           push 0x26                               ; '&' ; 38
+0x005c50ed      8d8dfcfdffff   lea ecx, [ebp - 0x204]
+0x005c50f3      e8f8e8edff     call 0x4a39f0
+0x005c50f8      6a03           push 3                                  ; 3
+0x005c50fa      8d8dfcfdffff   lea ecx, [ebp - 0x204]
+0x005c5100      e87b7dfdff     call 0x59ce80
+0x005c5105      8b95fcfdffff   mov edx, dword [ebp - 0x204]
+0x005c510b      52             push edx
+0x005c510c      8d             invalid
+0x005c510d      8d             invalid
+0x004a39f0      55             push ebp
+0x004a39f1      8bec           mov ebp, esp
+0x004a39f3      51             push ecx
+0x004a39f4      894dfc         mov dword [ebp - 4], ecx
+0x004a39f7      8b45fc         mov eax, dword [ebp - 4]
+0x004a39fa      8b08           mov ecx, dword [eax]
+0x004a39fc      83e180         and ecx, 0xffffff80                     ; 4294967168
+0x004a39ff      8b55fc         mov edx, dword [ebp - 4]
+0x004a3a02      890a           mov dword [edx], ecx
+0x004a3a04      8b4508         mov eax, dword [ebp + 8]
+0x004a3a07      83e07f         and eax, 0x7f                           ; 127
+0x004a3a0a      8b4dfc         mov ecx, dword [ebp - 4]
+0x004a3a0d      0b01           or eax, dword [ecx]
+0x004a3a0f      8b55fc         mov edx, dword [ebp - 4]
+0x004a3a12      8902           mov dword [edx], eax
+0x004a3a14      8be5           mov esp, ebp
+0x004a3a16      5d             pop ebp
+0x004a3a17      c2             invalid
+0x0059ce80      55             push ebp
+0x0059ce81      8bec           mov ebp, esp
+0x0059ce83      51             push ecx
+0x0059ce84      894dfc         mov dword [ebp - 4], ecx
+0x0059ce87      8b45fc         mov eax, dword [ebp - 4]
+0x0059ce8a      8b08           mov ecx, dword [eax]
+0x0059ce8c      81e1ffff0000   and ecx, 0xffff
+0x0059ce92      8b55fc         mov edx, dword [ebp - 4]
+0x0059ce95      890a           mov dword [edx], ecx
+0x0059ce97      8b4508         mov eax, dword [ebp + 8]
+0x0059ce9a      c1e010         shl eax, 0x10
+0x0059ce9d      8b4dfc         mov ecx, dword [ebp - 4]
+0x0059cea0      0b01           or eax, dword [ecx]
+0x0059cea2      8b55fc         mov edx, dword [ebp - 4]
+0x0059cea5      8902           mov dword [edx], eax
+0x0059cea7      8be5           mov esp, ebp
+0x0059cea9      5d             pop ebp
+0x0059ceaa      c2             invalid
+0x004a3f70      55             push ebp
+0x004a3f71      8bec           mov ebp, esp
+0x004a3f73      51             push ecx
+0x004a3f74      894dfc         mov dword [ebp - 4], ecx
+0x004a3f77      8d4d08         lea ecx, [ebp + 8]
+0x004a3f7a      e8d1540b00     call 0x559450
+0x004a3f7f      8b4dfc         mov ecx, dword [ebp - 4]
+0x004a3f82      894124         mov dword [ecx + 0x24], eax
+0x004a3f85      8be5           mov esp, ebp
+0x004a3f87      5d             pop ebp
+0x004a3f88      c20400         ret 4
+0x004a3f8b      cc             int3
+0x005c53f0      55             push ebp
+0x005c53f1      8bec           mov ebp, esp
+0x005c53f3      51             push ecx
+0x005c53f4      894dfc         mov dword [ebp - 4], ecx
+0x005c53f7      8b45fc         mov eax, dword [ebp - 4]
+0x005c53fa      83785000       cmp dword [eax + 0x50], 0
+0x005c53fe      0f95c1         setne cl
+0x005c5401      0fb6d1         movzx edx, cl
+0x005c5404      52             push edx
+0x005c5405      8b4d08         mov ecx, dword [ebp + 8]
+0x005c5408      e863d10500     call 0x622570
+0x005c540d      8b4508         mov eax, dword [ebp + 8]
+0x005c5410      8be5           mov esp, ebp
+0x005c5412      5d             pop ebp
+0x005c5413      c2             invalid
+0x004543c0      55             push ebp
+0x004543c1      8bec           mov ebp, esp
+0x004543c3      83ec08         sub esp, 8
+0x004543c6      894dfc         mov dword [ebp - 4], ecx
+0x004543c9      8b4dfc         mov ecx, dword [ebp - 4]
+0x004543cc      e8ff1bfdff     call 0x425fd0
+0x004543d1      0fb6c0         movzx eax, al
+0x004543d4      85c0           test eax, eax
+0x004543d6      7410           je 0x4543e8
+0x004543d8      8b4dfc         mov ecx, dword [ebp - 4]
+0x004543db      83c128         add ecx, 0x28                           ; 40
+0x004543de      e8bd75fcff     call 0x41b9a0
+0x004543e3      8945f8         mov dword [ebp - 8], eax
+0x004543e6      eb08           jmp 0x4543f0
+0x004543e8      e823ccffff     call 0x451010
+0x00451010      55             push ebp
+0x00451011      8bec           mov ebp, esp
+0x00451013      b9d8a01c01     mov ecx, 0x11ca0d8
+0x00451018      e833841000     call 0x559450
+0x0045101d      5d             pop ebp
+0x0045101e      c3             ret

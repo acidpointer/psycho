@@ -91,6 +91,16 @@ pub fn latest_action_frame() -> ActionFrame {
     PIPELINE.latest_actions()
 }
 
+/// Query the live interface from a post-DeferredInit gameplay callback.
+pub(crate) fn gameplay_context() -> ActionContext {
+    native::gameplay_context()
+}
+
+/// Check the live read-only control mask independently of sampled input.
+pub(crate) fn encounter_controls_locked() -> bool {
+    native::encounter_controls_locked()
+}
+
 /// Read coherent frame identity and context without loading action payloads.
 pub(crate) fn latest_action_header() -> actions::ActionFrameHeader {
     PIPELINE.latest_action_header()

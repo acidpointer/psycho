@@ -1,0 +1,7 @@
+# Protect the player's gear recovery container at Raven Rock.
+
+[[forms]]
+plugin = "Fallout3.esm"
+protected_references = [
+    0x0918B0, # MQ09PlayerContainerRef1
+]

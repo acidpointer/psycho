@@ -89,10 +89,10 @@ pub unsafe extern "C" fn hook_malloc(size: usize) -> *mut c_void {
 }
 
 pub unsafe extern "C" fn hook_calloc(count: usize, size: usize) -> *mut c_void {
-    let total = match count.checked_mul(size) {
-        Some(t) if t != 0 => t,
-        _ => return null_mut(),
+    let Some(total) = count.checked_mul(size) else {
+        return null_mut();
     };
+    // The game CRT attempts an allocation even when the product is zero.
     let ptr = unsafe { allocator::alloc(total) };
     if !ptr.is_null() {
         unsafe { std::ptr::write_bytes(ptr as *mut u8, 0, total) };
@@ -257,4 +257,31 @@ pub unsafe extern "C" fn hook_free(ptr: *mut c_void) {
     }
 
     log::error!("free({:p}): no heap owns this pointer", ptr);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::gheap::vanilla_large_heap;
+    use super::*;
+
+    #[test]
+    fn zero_size_calloc_returns_owned_memory() {
+        vanilla_large_heap::disable_default_tail_for_tests();
+        assert!(pool::init());
+        for (count, size) in [(0, 16), (16, 0), (0, 0)] {
+            let ptr = unsafe { hook_calloc(count, size) };
+            assert!(!ptr.is_null(), "calloc({count}, {size}) returned null");
+            assert!(unsafe { hook_msize(ptr) } >= 1);
+            unsafe { hook_free(ptr) };
+        }
+
+        let ptr = unsafe { hook_calloc(4, 4) };
+        assert!(!ptr.is_null());
+        assert_eq!(
+            unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), 16) },
+            &[0u8; 16]
+        );
+        unsafe { hook_free(ptr) };
+        assert!(unsafe { hook_calloc(usize::MAX, 2) }.is_null());
+    }
 }

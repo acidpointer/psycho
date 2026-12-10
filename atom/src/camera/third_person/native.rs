@@ -22,7 +22,8 @@ use super::presentation::CameraMotionClearance;
 use super::{AimAngles, Vec3};
 
 const PLAYER_PTR: usize = 0x011D_EA3C;
-const TES_PTR: usize = 0x011D_EA10;
+const WORLD_SCENE_GRAPH_PTR: usize = 0x011D_EB7C;
+const SCENE_GRAPH_CAMERA_OFFSET: usize = 0xAC;
 const OS_GLOBALS_PTR: usize = 0x011D_EA0C;
 const INTERFACE_MANAGER_PTR: usize = 0x011D_8A80;
 const SPECIAL_CAMERA_STATE: usize = 0x011E_07B8;
@@ -87,11 +88,6 @@ const GET_SUPPORT_RELATIVE_VELOCITY: usize = 0x0081_2B00;
 const COLLISION_WORLD_ACCESSOR: usize = 0x0055_9450;
 const CAMERA_COLLISION_QUERY: usize = 0x0062_0BC0;
 const CAMERA_HIT_CONSTRUCTOR: usize = 0x0062_1C40;
-const PICK_DATA_CONSTRUCTOR: usize = 0x004A_3C20;
-const PICK_DATA_SET_FROM: usize = 0x004A_3DA0;
-const PICK_DATA_SET_TO: usize = 0x004A_3EB0;
-const TES_PICK_OBJECT: usize = 0x0045_8420;
-const PLAYER_COLLISION_FILTER: usize = 0x0093_1ED0;
 
 const WEAPON_TYPE: usize = 0x0F4;
 const WEAPON_FLAGS_2: usize = 0x12C;
@@ -109,12 +105,7 @@ const MISSILE_PROJECTILE: u32 = 0x0001_0000;
 const NIAVOBJECT_WORLD_ROTATION: usize = 0x068;
 const NIAVOBJECT_LOCAL_TRANSLATION: usize = 0x058;
 const NIAVOBJECT_WORLD_POSITION: usize = 0x08C;
-const PICK_DATA_FILTER: usize = 0x024;
-const PICK_DATA_HIT_FRACTION: usize = 0x040;
-const PICK_DATA_FAILED: usize = 0x0AC;
-const PICK_DATA_SIZE: usize = 0x0B0;
 const CAMERA_HIT_SIZE: usize = 0x070;
-const PROJECTILE_COLLISION_LAYER: u32 = 6;
 const MIN_ENGINE_POINTER: usize = 0x1_0000;
 // HighProcess::AnimAction values which keep a native attack authored after
 // the input edge. The range covers firearm/melee follow-through and both
@@ -144,11 +135,6 @@ type CameraHitConstructorFn =
     unsafe extern "thiscall" fn(*mut NativeCameraHit) -> *mut NativeCameraHit;
 type CameraCollisionQueryFn =
     unsafe extern "thiscall" fn(*mut c_void, *const Vec3, *mut Vec3, *mut NativeCameraHit) -> u8;
-type PickDataConstructorFn =
-    unsafe extern "thiscall" fn(*mut NativePickData) -> *mut NativePickData;
-type PickDataPointFn = unsafe extern "thiscall" fn(*mut NativePickData, *const Vec3);
-type PlayerCollisionFilterFn = unsafe extern "thiscall" fn(*mut c_void, *mut u32) -> *mut u32;
-type TesPickObjectFn = unsafe extern "thiscall" fn(*mut c_void, *mut NativePickData) -> *mut c_void;
 type ProjectileNodeFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void) -> *mut c_void;
 type MatrixAnglesFn =
     unsafe extern "thiscall" fn(*const [[f32; 3]; 3], *mut f32, *mut f32, *mut f32) -> u8;
@@ -160,16 +146,6 @@ struct NativePoint3 {
     x: f32,
     y: f32,
     z: f32,
-}
-
-/// Stack-owned FNV `bhkPickData` used by one synchronous world ray.
-///
-/// The engine constructor initializes its input/output bases and collector
-/// pointers. The type is opaque here because Atom needs only the researched
-/// collision filter, hit fraction, and failure fields.
-#[repr(C, align(16))]
-struct NativePickData {
-    bytes: [u8; PICK_DATA_SIZE],
 }
 
 /// Stack-owned FNV camera collision result for one synchronous short cast.
@@ -473,25 +449,6 @@ pub(super) fn validate_hip_fire_pose_contract() -> Result<(), NativeContractErro
     Ok(())
 }
 
-/// Validate the synchronous projectile-layer ray used only by convergence.
-///
-/// This contract is independent of the interaction ViewCaster. A failure may
-/// disable projectile convergence without taking camera-correct object
-/// selection away from the user.
-pub(super) fn validate_combat_ray_contract() -> Result<(), NativeContractError> {
-    validate_memory_range(TES_PTR as *const c_void, size_of::<*mut c_void>())?;
-    for address in [
-        PICK_DATA_CONSTRUCTOR,
-        PICK_DATA_SET_FROM,
-        PICK_DATA_SET_TO,
-        TES_PICK_OBJECT,
-        PLAYER_COLLISION_FILTER,
-    ] {
-        validate_memory_access(address as *mut c_void)?;
-    }
-    Ok(())
-}
-
 /// Copy the currently active native framing profile.
 ///
 /// # Safety
@@ -752,31 +709,8 @@ pub(super) fn player() -> *mut c_void {
     unsafe { core::ptr::read_volatile(PLAYER_PTR as *const *mut c_void) }
 }
 
-/// Validate the existing camera collision route for encounter preflight.
-pub(crate) fn encounter_collision_available() -> bool {
-    validate_data_contract().is_ok() && validate_combat_ray_contract().is_ok()
-}
-
-/// Check cover at several heights from the committed gameplay camera.
-///
-/// The caller admits the collision route at DeferredInit and calls this only
-/// on the FNV game thread while the player and destination cells are attached.
-pub(crate) fn encounter_has_cover(point: Vec3) -> bool {
-    let Some((player, camera)) = encounter_view() else {
-        return false;
-    };
-    [48.0, 112.0, 192.0].into_iter().all(|height| {
-        let offset = point + Vec3::new(0.0, 0.0, height) - camera;
-        // Stop before the destination so the anchor itself cannot count as cover.
-        let distance = offset.length() - 192.0;
-        distance > 0.0
-            && unsafe { combat_ray_distance(player, camera, offset.normalized(), distance) }
-                .is_some_and(|hit| hit < distance)
-    })
-}
-
-/// Read an ordinary gameplay camera after the native data contract is admitted.
-pub(super) fn encounter_view() -> Option<(*mut c_void, Vec3)> {
+/// Read the world render camera, including its forward axis, on a gameplay tick.
+pub(super) fn encounter_view() -> Option<(*mut c_void, Vec3, Vec3)> {
     let player = player();
     let os = unsafe { read_global_ptr(OS_GLOBALS_PTR) };
     if !is_engine_pointer(player)
@@ -788,7 +722,37 @@ pub(super) fn encounter_view() -> Option<(*mut c_void, Vec3)> {
     {
         return None;
     }
-    Some((player, unsafe { render_camera_origin()? }))
+    validate_memory_range(
+        WORLD_SCENE_GRAPH_PTR as *const c_void,
+        size_of::<*mut c_void>(),
+    )
+    .ok()?;
+    let scene = unsafe { read_global_ptr(WORLD_SCENE_GRAPH_PTR) }.cast::<u8>();
+    if !is_engine_pointer(scene.cast()) {
+        return None;
+    }
+    let camera_slot = scene.wrapping_add(SCENE_GRAPH_CAMERA_OFFSET);
+    validate_memory_range(camera_slot.cast(), size_of::<*mut c_void>()).ok()?;
+    let camera = unsafe { camera_slot.cast::<*const u8>().read_unaligned() };
+    if !is_engine_pointer(camera.cast_mut().cast()) {
+        return None;
+    }
+    let transform = camera.wrapping_add(NIAVOBJECT_WORLD_ROTATION);
+    validate_memory_range(
+        transform.cast(),
+        size_of::<[[f32; 3]; 3]>() + size_of::<Vec3>(),
+    )
+    .ok()?;
+    let rotation = unsafe { transform.cast::<[[f32; 3]; 3]>().read_unaligned() };
+    let origin = unsafe {
+        camera
+            .add(NIAVOBJECT_WORLD_POSITION)
+            .cast::<Vec3>()
+            .read_unaligned()
+    };
+    let forward = Vec3::new(rotation[0][0], rotation[1][0], rotation[2][0]);
+    (origin.is_finite() && (0.96..=1.04).contains(&forward.length_squared()))
+        .then(|| (player, origin, forward.normalized()))
 }
 
 /// Recheck cheap third-person ownership predicates before a render-scoped pose.
@@ -1687,85 +1651,6 @@ pub(super) unsafe fn render_camera_origin() -> Option<Vec3> {
     origin.is_finite().then_some(origin)
 }
 
-/// Return the first projectile-layer collision distance along a camera ray.
-///
-/// The ray uses the live player's collision group with the layer replaced by
-/// FNV's projectile layer. This matches native group exclusion, so the camera
-/// ray cannot select the firing player's own controller or biped. A clear ray
-/// returns `maximum_distance`; any malformed native output fails closed.
-///
-/// # Safety
-///
-/// [`validate_combat_ray_contract`] must have succeeded. `player` must be the
-/// current live player supplied by the admitted projectile spawn callback,
-/// and the call must run synchronously on the game thread.
-pub(super) unsafe fn combat_ray_distance(
-    player: *mut c_void,
-    origin: Vec3,
-    direction: Vec3,
-    maximum_distance: f32,
-) -> Option<f32> {
-    if player != self::player()
-        || !is_engine_pointer(player)
-        || !origin.is_finite()
-        || !direction.is_finite()
-        || !maximum_distance.is_finite()
-        || maximum_distance <= 0.0
-    {
-        return None;
-    }
-    let endpoint = origin + direction * maximum_distance;
-    if !endpoint.is_finite() {
-        return None;
-    }
-
-    let tes = unsafe { read_global_ptr(TES_PTR) };
-    if !is_engine_pointer(tes) {
-        return None;
-    }
-    let mut player_filter = 0_u32;
-    let returned_filter = unsafe { player_collision_filter()(player, &mut player_filter) };
-    if returned_filter != &mut player_filter {
-        return None;
-    }
-
-    let mut pick = NativePickData {
-        bytes: [0; PICK_DATA_SIZE],
-    };
-    if unsafe { pick_data_constructor()(&mut pick) } != &mut pick {
-        return None;
-    }
-    unsafe {
-        pick_data_set_from()(&mut pick, &origin);
-        pick_data_set_to()(&mut pick, &endpoint);
-    }
-    // Native CFilter stores its collision layer in the low seven bits and
-    // its actor collision group in the high word. Projectile queries keep the
-    // player's group, discard unrelated flags, and substitute layer six.
-    let projectile_filter = (player_filter & 0xFFFF_0000) | PROJECTILE_COLLISION_LAYER;
-    unsafe {
-        pick.bytes
-            .as_mut_ptr()
-            .add(PICK_DATA_FILTER)
-            .cast::<u32>()
-            .write_unaligned(projectile_filter);
-    }
-
-    let _ = unsafe { tes_pick_object()(tes, &mut pick) };
-    let failed = unsafe { pick.bytes.as_ptr().add(PICK_DATA_FAILED).read() } != 0;
-    let fraction = unsafe {
-        pick.bytes
-            .as_ptr()
-            .add(PICK_DATA_HIT_FRACTION)
-            .cast::<f32>()
-            .read_unaligned()
-    };
-    if failed || !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
-        return None;
-    }
-    Some(maximum_distance * fraction)
-}
-
 /// Return the range of an admitted standard ranged projectile.
 ///
 /// # Safety
@@ -1873,26 +1758,6 @@ fn camera_collision_query() -> CameraCollisionQueryFn {
     unsafe { core::mem::transmute(CAMERA_COLLISION_QUERY) }
 }
 
-fn pick_data_constructor() -> PickDataConstructorFn {
-    unsafe { core::mem::transmute(PICK_DATA_CONSTRUCTOR) }
-}
-
-fn pick_data_set_from() -> PickDataPointFn {
-    unsafe { core::mem::transmute(PICK_DATA_SET_FROM) }
-}
-
-fn pick_data_set_to() -> PickDataPointFn {
-    unsafe { core::mem::transmute(PICK_DATA_SET_TO) }
-}
-
-fn player_collision_filter() -> PlayerCollisionFilterFn {
-    unsafe { core::mem::transmute(PLAYER_COLLISION_FILTER) }
-}
-
-fn tes_pick_object() -> TesPickObjectFn {
-    unsafe { core::mem::transmute(TES_PICK_OBJECT) }
-}
-
 unsafe fn read_global_ptr(address: usize) -> *mut c_void {
     unsafe { core::ptr::read_volatile(address as *const *mut c_void) }
 }
@@ -1961,7 +1826,7 @@ unsafe fn read_virtual<T: Copy>(owner: *mut c_void, offset: usize) -> Option<T> 
     Some(unsafe { core::mem::transmute_copy(&function) })
 }
 
-fn is_engine_pointer(pointer: *mut c_void) -> bool {
+pub(super) fn is_engine_pointer(pointer: *mut c_void) -> bool {
     pointer as usize >= MIN_ENGINE_POINTER
 }
 

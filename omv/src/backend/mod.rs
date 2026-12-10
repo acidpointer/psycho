@@ -1111,6 +1111,25 @@ pub(crate) struct DepthImageFrame {
     pub(crate) viewport: [u16; 4],
 }
 
+impl DepthImageFrame {
+    /// Scale and bias from visible image UVs to the sampled depth viewport.
+    pub(crate) fn viewport_uv(self) -> Option<[f32; 4]> {
+        let [x, y, width, height] = self.viewport.map(u32::from);
+        let [texture_width, texture_height] = self.sampled_extent;
+        if width == 0 || height == 0 || x + width > texture_width || y + height > texture_height {
+            return None;
+        }
+        let w = texture_width as f32;
+        let h = texture_height as f32;
+        Some([
+            width as f32 / w,
+            height as f32 / h,
+            x as f32 / w,
+            y as f32 / h,
+        ])
+    }
+}
+
 impl DepthProjectionFrame {
     pub(crate) fn reversed_depth_f32(self) -> f32 {
         match self.reversed_depth {

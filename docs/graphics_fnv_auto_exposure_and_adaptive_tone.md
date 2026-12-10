@@ -98,6 +98,12 @@ weighted log sum, weight, and maximum scene/Bloom channel. This is bounded
 spatial integration, not an exact average of every full-resolution pixel;
 sub-grid highlights can still escape the global meter.
 
+When Bloom contributes, the headroom estimate uses the same tint and blend
+functions as composition, in the domain selected by the active Bloom mode.
+It samples the completed glow field before local first-person attenuation.
+Automatic exposure still measures the original scene independently of glow,
+creative grading, and final display mapping.
+
 Exposure retains center weighting from 1.0 toward 0.40, smooth black exclusion
 between 1/255 and 4/255, and per-sample winsorization within +/-2.5 display-log
 units of the previous adapted anchor. Invalid scene/Bloom samples are rejected

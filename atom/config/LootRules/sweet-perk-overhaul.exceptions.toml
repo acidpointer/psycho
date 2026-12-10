@@ -1,0 +1,72 @@
+# Protect creature ingredients used by Sweet Perk Overhaul.
+
+[[forms]]
+plugin = "FalloutNV.esm"
+requires = "S6S Base Game Perks Redux.esp"
+protected_items = [
+    0x02210B, # DeathclawHand
+    0x02210F, # RadscorpionPoisonGland
+    0x031020, # AntNectar
+    0x033068, # AntQueenPheromones
+    0x03404B, # YaoGuaiMeat
+    0x03404C, # MoleRatMeat
+    0x03404E, # MirelurkMeat
+    0x034050, # DogMeat
+    0x03C345, # AntMeat
+    0x0552CE, # MirelurkMeatSoftshell
+    0x07C10D, # BloatflyMeat
+    0x085ABB, # MS04FireAntNectar
+    0x09C957, # RadroachMeat
+    0x0E6627, # DeathclawEggNV
+    0x0EE6CC, # MantisLeg
+    0x11B9AE, # NVGeckoMeat
+    0x12939E, # RatMeat
+    0x13215B, # NVCCBunkerRadroachMeat
+    0x13B2AF, # BarkScorpionPoisonGland
+    0x13B2B0, # CazadorPoisonGland
+    0x13B2B5, # GeckoHide
+    0x13B2B6, # GeckoGoldenHide
+    0x13B2B7, # GeckoFireHide
+    0x13B2B8, # NightStalkerBlood
+    0x151F7D, # GiantRatMeat
+    0x157FFB, # CoyoteMeat
+    0x15D225, # NightstalkerTail
+    0x15D9AF, # NVCentaurBlood
+    0x15D9B0, # NVCoyoteHide
+    0x15D9B1, # NVDogHide
+    0x15D9B2, # FireAntMeat
+    0x15E5BD, # GeckoEgg
+    0x15E5BE, # FireGeckoEgg
+    0x15E5BF, # GoldenGeckoEgg
+    0x15E5C0, # MantisEgg
+    0x15E5C1, # NightstalkerEgg
+    0x15E5C2, # RadscorpionEgg
+    0x15E5CB, # FireAntEgg
+    0x15E5CC, # AntEgg
+    0x15E5CD, # CazadorEgg
+    0x1613BF, # BrahminMeat
+    0x16D5BA, # BigHornerMeat
+]
+
+[[forms]]
+plugin = "HonestHearts.esm"
+requires = "S6S Base Game Perks Redux.esp"
+protected_items = [
+    0x00F848, # NVDLC02GreenGeckoEgg
+    0x00F84B, # NVDLC02GeckoGreenHide
+]
+
+[[forms]]
+plugin = "LonesomeRoad.esm"
+requires = "S6S Base Game Perks Redux.esp"
+protected_items = [
+    0x00930F, # NVDLC04TunnelerHide
+]
+
+[[forms]]
+plugin = "OldWorldBlues.esm"
+requires = "S6S Base Game Perks Redux.esp"
+protected_items = [
+    0x0098C4, # NVDLC03ThinRedPaste
+    0x0098C5, # NVDLC03BloodSausage
+]

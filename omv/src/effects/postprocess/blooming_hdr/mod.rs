@@ -22,6 +22,10 @@ mod pass_state;
 use pass_state::bind_depth_inputs;
 use pass_state::bind_pipeline_state;
 use pass_state::bind_target;
+mod pyramid;
+use pyramid::{BloomPyramid, PyramidBytecode};
+mod highlight_blur;
+use highlight_blur::{BloomTargets, BlurResources};
 
 mod display_textures;
 #[cfg(test)]
@@ -125,12 +129,27 @@ fn schedule_adaptive_update(
     (clock, Some(elapsed_seconds))
 }
 
-const EXTRACT_SHADER: &[u8] = include_bytes!("../../../../shaders/embedded/bloom_hdr_extract.hlsl");
+/// Production legacy extraction source, also used by the material/glow fixture.
+pub(crate) const EXTRACT_SHADER: &[u8] = concat!(
+    include_str!("../../../../shaders/embedded/bloom_viewmodel.hlsl"),
+    include_str!("../../../../shaders/embedded/bloom_hdr_extract.hlsl"),
+)
+.as_bytes();
 const BLUR_SHADER: &[u8] = include_bytes!("../../../../shaders/embedded/bloom_hdr_blur.hlsl");
+const PYRAMID_EXTRACT_SHADER: &[u8] = concat!(
+    include_str!("../../../../shaders/embedded/bloom_viewmodel.hlsl"),
+    include_str!("../../../../shaders/embedded/bloom_response.hlsl"),
+    include_str!("../../../../shaders/embedded/bloom_hdr_pyramid_extract.hlsl"),
+)
+.as_bytes();
+const PYRAMID_FILTER_SHADER: &[u8] =
+    include_bytes!("../../../../shaders/embedded/bloom_hdr_pyramid_filter.hlsl");
 const COMPOSE_SHADER: &[u8] = concat!(
     include_str!("../../../../shaders/embedded/display_input.hlsl"),
     include_str!("../../../../shaders/embedded/display_noise.hlsl"),
     include_str!("../../../../shaders/embedded/fxaa_resolve.hlsl"),
+    include_str!("../../../../shaders/embedded/bloom_viewmodel.hlsl"),
+    include_str!("../../../../shaders/embedded/bloom_response.hlsl"),
     include_str!("../../../../shaders/embedded/bloom_hdr_compose.hlsl"),
 )
 .as_bytes();
@@ -142,8 +161,11 @@ const CHROMATIC_SHADER: &[u8] = concat!(
 .as_bytes();
 const ADAPTIVE_TONE_SHADER: &[u8] =
     include_bytes!("../../../../shaders/embedded/adaptive_tone.hlsl");
-const ADAPTIVE_METER_SHADER: &[u8] =
-    include_bytes!("../../../../shaders/embedded/adaptive_meter.hlsl");
+const ADAPTIVE_METER_SHADER: &[u8] = concat!(
+    include_str!("../../../../shaders/embedded/bloom_response.hlsl"),
+    include_str!("../../../../shaders/embedded/adaptive_meter.hlsl"),
+)
+.as_bytes();
 const DISPLAY_TONE_SHADER: &[u8] = include_bytes!("../../../../shaders/embedded/display_tone.hlsl");
 
 #[cfg(test)]
@@ -208,7 +230,10 @@ fn adaptive_tone_source_active(source: &ScreenShaderSource) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FinalColorWorkPlan {
     bloom: bool,
-    bloom_intermediate: bool,
+    bloom_debug: bool,
+    bloom_dither: bool,
+    multiscale: bool,
+    halation: bool,
     color_grade: bool,
     chromatic_aberration: bool,
     adaptive_history: bool,
@@ -228,7 +253,12 @@ impl FinalColorWorkPlan {
         color_grade_source: Option<&ScreenShaderSource>,
         lut_available: bool,
     ) -> Self {
-        let bloom = bloom_source.is_some_and(|source| source.enabled);
+        let bloom_source = bloom_source.filter(|source| source.enabled);
+        let bloom_debug = bloom_source.is_some_and(|s| source_option_bool(s, "debug_bloom", false));
+        let bloom = bloom_debug
+            || bloom_source.is_some_and(|s| source_option_float(s, "bloom_intensity", 0.0) > 0.0);
+        let bloom_dither =
+            bloom_source.is_some_and(|s| source_option_float(s, "dither", 0.0) > 0.0);
         let halation = color_grade_source.is_some_and(|source| {
             source.enabled
                 && source_option_float(source, "strength", 0.0) > 1.0e-5
@@ -237,35 +267,59 @@ impl FinalColorWorkPlan {
         });
         Self {
             bloom,
-            bloom_intermediate: bloom || halation,
+            bloom_debug,
+            bloom_dither,
+            multiscale: bloom
+                && bloom_source.is_some_and(|s| source_option_bool(s, "multiscale", false)),
+            halation,
             color_grade: color_grade_source
                 .is_some_and(|source| color_grade_source_active_with_lut(source, lut_available)),
             chromatic_aberration: color_grade_source.is_some_and(chromatic_aberration_active),
-            adaptive_history: color_grade_source.is_some_and(|source| {
-                AdaptiveToneSettings::from_source(Some(source)).requires_history()
-            }),
+            adaptive_history: !bloom_debug
+                && color_grade_source.is_some_and(|source| {
+                    AdaptiveToneSettings::from_source(Some(source)).requires_history()
+                }),
         }
     }
 
+    fn with_highlights(
+        mut self,
+        bloom_ready: bool,
+        multiscale_ready: bool,
+        halation_ready: bool,
+    ) -> Self {
+        self.bloom &= bloom_ready;
+        self.bloom_debug &= self.bloom;
+        self.multiscale &= self.bloom && multiscale_ready;
+        self.halation &= !self.bloom_debug && halation_ready;
+        self
+    }
+
     pub(crate) const fn has_work(self) -> bool {
-        self.bloom || self.color_grade || self.chromatic_aberration
+        self.bloom || self.bloom_dither || self.color_grade || self.chromatic_aberration
     }
 
     #[cfg(test)]
     const fn effect_draw_count(self) -> u32 {
-        let base = if self.bloom_intermediate {
-            4
-        } else if self.color_grade {
-            1
+        let bloom_passes = if self.multiscale {
+            5
         } else {
-            0
+            3 * self.bloom as u32
         };
-        base + self.chromatic_aberration as u32 + 3 * self.adaptive_history as u32
+        (self.bloom || self.bloom_dither || self.color_grade) as u32
+            + bloom_passes
+            + 3 * (self.halation && !self.bloom_debug) as u32
+            + (self.chromatic_aberration && !self.bloom_debug) as u32
+            + 3 * self.adaptive_history as u32
     }
 
     #[cfg(test)]
     const fn quarter_resolution_draw_count(self) -> u32 {
-        if self.bloom_intermediate { 3 } else { 0 }
+        if self.multiscale {
+            2
+        } else {
+            3 * self.bloom as u32
+        }
     }
 
     #[cfg(test)]
@@ -290,6 +344,7 @@ pub(crate) struct FinalColorShaderBytecode {
     adaptive_meter: Vec<u32>,
     adaptive_reduce: Vec<u32>,
     chromatic: Vec<u32>,
+    pyramid: Option<PyramidBytecode>,
 }
 
 impl FinalColorShaderBytecode {
@@ -310,6 +365,15 @@ impl FinalColorShaderBytecode {
             adaptive_meter: prepare_shader("adaptive_meter.hlsl", ADAPTIVE_METER_SHADER)?,
             adaptive_reduce: prepare_shader("adaptive_reduce.hlsl", &adaptive_reduce_source())?,
             chromatic: prepare_shader("chromatic_aberration.hlsl", CHROMATIC_SHADER)?,
+            pyramid: match PyramidBytecode::prepare() {
+                Ok(bytecode) => Some(bytecode),
+                Err(err) => {
+                    log::warn!(
+                        "[FINAL_COLOR] Multiscale preparation failed; using legacy Bloom: {err:#}"
+                    );
+                    None
+                }
+            },
         })
     }
 }
@@ -393,7 +457,9 @@ pub(crate) struct BloomingHdrEffect {
     compose_static_shader: PixelShader9,
     adaptive_pipeline: Option<AdaptiveTonePipeline>,
     chromatic_shader: PixelShader9,
-    neutral_bloom: Texture9,
+    // Replaces the existing neutral texture handle with a pointer-sized owner.
+    // Keep additional device resources out of the loader-visible runtime.
+    blur_resources: Box<BlurResources>,
     lut_texture: Texture9,
     film_grain_texture: Texture9,
     lut_revision: Option<(u32, u64)>,
@@ -417,9 +483,22 @@ impl BloomingHdrEffect {
         shaders: &FinalColorShaderBytecode,
         render_target_slots: RenderTargetSlots,
     ) -> Direct3DResult<Self> {
-        let adaptive_pipeline = match device
-            .supports_linearly_filtered_render_target_texture(D3DFMT_A16B16G16R16F)
-        {
+        let fp16_support =
+            device.supports_linearly_filtered_render_target_texture(D3DFMT_A16B16G16R16F);
+        let pyramid = if let (Ok(true), Some(bytecode)) = (&fp16_support, &shaders.pyramid) {
+            match BloomPyramid::create(device, bytecode) {
+                Ok(pyramid) => Some(pyramid),
+                Err(err) => {
+                    log::warn!(
+                        "[FINAL_COLOR] Multiscale shaders unavailable; using legacy Bloom: {err}"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let adaptive_pipeline = match fp16_support {
             Ok(true) => {
                 let pipeline: Direct3DResult<AdaptiveTonePipeline> = (|| {
                     Ok(AdaptiveTonePipeline {
@@ -464,7 +543,7 @@ impl BloomingHdrEffect {
             compose_static_shader: device.create_pixel_shader(&shaders.compose_static)?,
             adaptive_pipeline,
             chromatic_shader: device.create_pixel_shader(&shaders.chromatic)?,
-            neutral_bloom: create_argb_texture(device, 1, 1, &[0xFF00_0000])?,
+            blur_resources: Box::new(BlurResources::create(device, pyramid)?),
             lut_texture: create_argb_texture(device, 4, 2, &identity_lut_pixels(2))?,
             film_grain_texture: create_argb_texture(
                 device,
@@ -517,65 +596,46 @@ impl BloomingHdrEffect {
             selected_lut,
         );
         let requested_adaptive = AdaptiveToneSettings::from_source(color_grade_source);
-        let debug_bloom = work.bloom
-            && bloom_source.is_some_and(|source| source_option_bool(source, "debug_bloom", false));
         let first_person_aa = first_person_aa
-            && !debug_bloom
             && grade.enabled
             && grade.strength > 1.0e-5
-            && frame_inputs.first_person_rendered
-            && frame_inputs.depth.first_person_texture.is_some();
+            && first_person_depth_available(frame_inputs);
         if !work.has_work() && !first_person_aa {
             self.invalidate_adaptive_history();
             return Ok(false);
         }
 
-        if grade.lut_enabled {
-            self.ensure_lut(device, selected_lut)?;
-        }
         bind_pipeline_state(device)?;
         bind_depth_inputs(device, &frame_inputs.depth.first_person_texture)?;
 
-        if work.bloom_intermediate {
-            self.ensure_targets(device, desc)?;
-            let Some(targets) = self.targets.as_ref() else {
-                return Ok(false);
-            };
-            self.draw_extract(
-                device,
-                targets,
-                desc,
-                frame_inputs,
-                bloom_source,
-                scene_color,
-                frame_index,
-            )?;
-            self.draw_blur(
-                device,
-                targets,
-                frame_inputs,
-                bloom_source,
-                frame_index,
-                [targets.inv_width, 0.0],
-            )?;
-            self.draw_blur(
-                device,
-                targets,
-                frame_inputs,
-                bloom_source,
-                frame_index,
-                [0.0, targets.inv_height],
-            )?;
+        let work = self.draw_highlight_fields(
+            device,
+            desc,
+            frame_inputs,
+            bloom_source,
+            scene_color,
+            frame_index,
+            work,
+        )?;
+        let first_person_aa = first_person_aa && !work.bloom_debug;
+        let grade = grade.with_halation(work.halation);
+        if grade.lut_enabled && !work.bloom_debug {
+            self.ensure_lut(device, selected_lut)?;
         }
 
-        let adaptive = if requested_adaptive.requires_history() {
+        let adaptive = if work.bloom_debug {
+            // The diagnostic outputs only the highlight field. Age history
+            // normally on the next real frame after leaving the diagnostic.
+            self.invalidate_adaptive_history();
+            AdaptiveToneSettings::disabled()
+        } else if requested_adaptive.requires_history() {
             if self.draw_adaptation(
                 device,
                 desc,
                 scene_color,
                 bloom_source,
                 requested_adaptive,
-                work.bloom,
+                work,
                 frame_seconds,
                 timing_continuous,
             )? {
@@ -588,8 +648,13 @@ impl BloomingHdrEffect {
             requested_adaptive
         };
 
-        let composed = work.bloom || grade.is_active() || adaptive.is_active() || first_person_aa;
-        if composed && work.chromatic_aberration {
+        let composed = work.bloom
+            || work.bloom_dither
+            || grade.is_active()
+            || adaptive.is_active()
+            || first_person_aa;
+        let refract = work.chromatic_aberration && !work.bloom_debug;
+        if composed && refract {
             self.ensure_composed_target(device, desc)?;
             let Some(composed_target) = self.composed_target.as_ref() else {
                 return Ok(false);
@@ -618,15 +683,14 @@ impl BloomingHdrEffect {
                     bloom_source,
                     &grade,
                     adaptive,
-                    work.bloom_intermediate,
-                    work.bloom,
+                    work,
                     scene_color,
                     frame_index,
                     false,
                     first_person_aa,
                 )?;
             }
-            if work.chromatic_aberration {
+            if refract {
                 self.draw_chromatic_aberration(
                     device,
                     backbuffer,
@@ -641,7 +705,7 @@ impl BloomingHdrEffect {
                 )?;
             }
         }
-        Ok(composed || work.chromatic_aberration)
+        Ok(composed || refract)
     }
 
     fn invalidate_adaptive_history(&mut self) {
@@ -677,7 +741,7 @@ impl BloomingHdrEffect {
         scene_color: &Texture9,
         bloom_source: Option<&ScreenShaderSource>,
         settings: AdaptiveToneSettings,
-        bloom_enabled: bool,
+        work: FinalColorWorkPlan,
         frame_seconds: f32,
         timing_continuous: bool,
     ) -> Direct3DResult<bool> {
@@ -725,14 +789,7 @@ impl BloomingHdrEffect {
         let Some(history) = self.adaptive_history.as_mut() else {
             return Ok(false);
         };
-        let bloom_texture = if bloom_enabled {
-            self.targets
-                .as_ref()
-                .map(BloomTargets::blurred_texture)
-                .unwrap_or(&self.neutral_bloom)
-        } else {
-            &self.neutral_bloom
-        };
+        let bloom_texture = self.blur_resources.bloom_texture(&self.targets, work);
         let history_valid = history.begin_frame(desc, timing_continuous);
         let (next_clock, update_seconds) =
             schedule_adaptive_update(self.adaptive_update_clock, history_valid, frame_seconds);
@@ -761,15 +818,10 @@ impl BloomingHdrEffect {
         device.set_texture(0, scene_color)?;
         device.set_texture(1, &previous.texture)?;
         device.set_texture(4, bloom_texture)?;
-        device.set_pixel_shader_constant_f(
-            0,
-            &settings.response_constants(
-                update_seconds,
-                history_valid,
-                bloom_source,
-                bloom_enabled,
-            ),
-        )?;
+        let mut constants =
+            settings.response_constants(update_seconds, history_valid, bloom_source, work.bloom);
+        constants[2][0] = work.multiscale as u8 as f32;
+        device.set_pixel_shader_constant_f(0, &constants)?;
         device.set_pixel_shader(&pipeline.resources.meter_shader)?;
         draw_quad(device, 16, 16)?;
         // bind_target clears sampled aliases before every target change.
@@ -844,62 +896,6 @@ impl BloomingHdrEffect {
         Ok(())
     }
 
-    fn ensure_targets(
-        &mut self,
-        device: &Device9Ref<'_>,
-        desc: &D3DSURFACE_DESC,
-    ) -> Direct3DResult<()> {
-        let (width, height) = bloom_target_dimensions(desc.Width, desc.Height);
-        let format = desc.Format;
-
-        let needs_targets = self
-            .targets
-            .as_ref()
-            .is_none_or(|targets| !targets.matches(width, height, format));
-        if needs_targets {
-            self.targets = Some(BloomTargets::create(device, width, height, format)?);
-            log::debug!("[BLOOM_HDR] Intermediate targets: {}x{}", width, height);
-        }
-
-        Ok(())
-    }
-
-    fn draw_extract(
-        &self,
-        device: &Device9Ref<'_>,
-        targets: &BloomTargets,
-        desc: &D3DSURFACE_DESC,
-        frame_inputs: &FrameInputs,
-        source: Option<&ScreenShaderSource>,
-        scene_color: &Texture9,
-        frame_index: u32,
-    ) -> Direct3DResult<()> {
-        targets.bind_extract_output(device, self.render_target_slots)?;
-        device.set_texture(0, scene_color)?;
-        bind_common_constants(device, desc, frame_inputs, source, frame_index, 0.0)?;
-        device.set_pixel_shader(&self.extract_shader)?;
-        draw_quad(device, targets.width, targets.height)
-    }
-
-    fn draw_blur(
-        &self,
-        device: &Device9Ref<'_>,
-        targets: &BloomTargets,
-        frame_inputs: &FrameInputs,
-        source: Option<&ScreenShaderSource>,
-        frame_index: u32,
-        direction: [f32; 2],
-    ) -> Direct3DResult<()> {
-        targets.bind_blur_pass(device, self.render_target_slots, direction[0] != 0.0)?;
-        bind_lowres_constants(device, targets, frame_inputs, source, frame_index, 1.0)?;
-        device.set_pixel_shader_constant_f(
-            EFFECT_CONSTANT_REGISTER,
-            &[[direction[0], direction[1], 0.0, 0.0]],
-        )?;
-        device.set_pixel_shader(&self.blur_shader)?;
-        draw_quad(device, targets.width, targets.height)
-    }
-
     fn draw_compose(
         &self,
         device: &Device9Ref<'_>,
@@ -909,8 +905,7 @@ impl BloomingHdrEffect {
         bloom_source: Option<&ScreenShaderSource>,
         grade: &ColorGradeSettings,
         adaptive: AdaptiveToneSettings,
-        bloom_texture_ready: bool,
-        bloom_enabled: bool,
+        work: FinalColorWorkPlan,
         scene_color: &Texture9,
         frame_index: u32,
         defer_noise: bool,
@@ -925,15 +920,12 @@ impl BloomingHdrEffect {
         )?;
         device.set_texture(0, scene_color)?;
         bind_depth_inputs(device, &frame_inputs.depth.first_person_texture)?;
-        let bloom_texture = if bloom_texture_ready {
-            self.targets
-                .as_ref()
-                .map(BloomTargets::blurred_texture)
-                .unwrap_or(&self.neutral_bloom)
-        } else {
-            &self.neutral_bloom
-        };
+        let bloom_texture = self.blur_resources.bloom_texture(&self.targets, work);
         device.set_texture(4, bloom_texture)?;
+        if let Some(halation) = self.blur_resources.halation_texture(work.halation) {
+            configure_adaptive_sampler(device, 8, false)?;
+            device.set_texture(8, halation)?;
+        }
         device.set_texture(5, &self.lut_texture)?;
         device.set_texture(6, &self.film_grain_texture)?;
         if adaptive.compose_variant() == ComposeVariant::Adaptive {
@@ -958,9 +950,10 @@ impl BloomingHdrEffect {
             bloom_source,
             grade,
             adaptive,
-            bloom_enabled,
+            work.bloom,
             frame_index,
         )?;
+        bind_bloom_depth_viewport(device, frame_inputs)?;
         // Uniform pass policy keeps the existing shader/resource owners and
         // preparation order. Missing coverage never admits a world-wide AA fallback.
         device.set_pixel_shader_constant_f(
@@ -971,8 +964,8 @@ impl BloomingHdrEffect {
                     && frame_inputs.first_person_rendered
                     && frame_inputs.depth.first_person_texture.is_some()) as u8
                     as f32,
-                0.0,
-                0.0,
+                work.halation as u8 as f32,
+                work.multiscale as u8 as f32,
             ]],
         )?;
         // Compose does not consume the extraction/blur dimensions in c9. Reuse
@@ -1058,72 +1051,28 @@ impl BloomingHdrEffect {
     }
 }
 
-fn bind_common_constants(
-    device: &Device9Ref<'_>,
-    desc: &D3DSURFACE_DESC,
-    frame_inputs: &FrameInputs,
-    source: Option<&ScreenShaderSource>,
-    frame_index: u32,
-    pass_index: f32,
-) -> Direct3DResult<()> {
-    device.set_pixel_shader_constant_f(
-        0,
-        &[
-            [
-                desc.Width as f32,
-                desc.Height as f32,
-                1.0 / desc.Width as f32,
-                1.0 / desc.Height as f32,
-            ],
-            [
-                frame_index as f32,
-                pass_index,
-                4.0,
-                frame_inputs.depth.first_person_texture.is_some() as u8 as f32,
-            ],
-            [
-                frame_inputs.camera.near_z,
-                frame_inputs.camera.far_z,
-                frame_inputs.camera.aspect_ratio,
-                frame_inputs.depth.provider_id(),
-            ],
-        ],
-    )?;
-    bind_bloom_effect_constants(device, frame_inputs, source)
+fn first_person_depth_uv(inputs: &FrameInputs) -> Option<[f32; 4]> {
+    if !inputs.first_person_rendered || inputs.depth.first_person_texture.is_none() {
+        return None;
+    }
+    let image = inputs.depth.first_person_projection.image;
+    // An older coverage producer with no resource-domain record supplies
+    // normalized full-image UVs, the existing first-person AA contract.
+    if image.sampled_extent == [0; 2] {
+        return Some([1.0, 1.0, 0.0, 0.0]);
+    }
+    image.viewport_uv()
 }
 
-fn bind_lowres_constants(
-    device: &Device9Ref<'_>,
-    targets: &BloomTargets,
-    frame_inputs: &FrameInputs,
-    source: Option<&ScreenShaderSource>,
-    frame_index: u32,
-    pass_index: f32,
-) -> Direct3DResult<()> {
-    device.set_pixel_shader_constant_f(
-        0,
-        &[
-            [
-                targets.width as f32,
-                targets.height as f32,
-                targets.inv_width,
-                targets.inv_height,
-            ],
-            [
-                frame_index as f32,
-                pass_index,
-                4.0,
-                frame_inputs.depth.first_person_texture.is_some() as u8 as f32,
-            ],
-            [
-                frame_inputs.camera.near_z,
-                frame_inputs.camera.far_z,
-                frame_inputs.camera.aspect_ratio,
-                frame_inputs.depth.provider_id(),
-            ],
-        ],
-    )?;
-    bind_bloom_effect_constants(device, frame_inputs, source)
+fn first_person_depth_available(inputs: &FrameInputs) -> bool {
+    first_person_depth_uv(inputs).is_some()
+}
+
+fn bind_bloom_depth_viewport(device: &Device9Ref<'_>, inputs: &FrameInputs) -> Direct3DResult<()> {
+    if let Some(uv) = first_person_depth_uv(inputs) {
+        device.set_pixel_shader_constant_f(7, &[uv])?;
+    }
+    Ok(())
 }
 
 fn bind_compose_constants(
@@ -1149,7 +1098,7 @@ fn bind_compose_constants(
                 frame_index as f32,
                 3.0,
                 4.0,
-                frame_inputs.depth.first_person_texture.is_some() as u8 as f32,
+                first_person_depth_available(frame_inputs) as u8 as f32,
             ],
             [
                 frame_inputs.camera.near_z,
@@ -1200,7 +1149,7 @@ fn bind_bloom_effect_constants(
     device.set_pixel_shader_constant_f(
         3,
         &[
-            [0.0, 0.58, 3.2, 0.25],
+            [0.0, 0.58, 1.6, 0.25],
             [0.0, 0.0, 0.82, 0.12],
             [0.0, 0.0, 0.0, 0.0],
         ],
@@ -1552,6 +1501,11 @@ impl ColorGradeSettings {
         }
     }
 
+    fn with_halation(mut self, ready: bool) -> Self {
+        self.halation_enabled &= ready;
+        self
+    }
+
     fn is_active(self) -> bool {
         self.enabled
             && self.strength > 1.0e-5
@@ -1680,73 +1634,6 @@ fn fullscreen_quad(width: u32, height: u32) -> [ScreenVertex; 4] {
         ScreenVertex::new(-0.5, height - 0.5, 0.0, 1.0),
         ScreenVertex::new(width - 0.5, height - 0.5, 1.0, 1.0),
     ]
-}
-
-struct BloomTargets {
-    width: u32,
-    height: u32,
-    inv_width: f32,
-    inv_height: f32,
-    format: D3DFORMAT,
-    extract: EffectTarget,
-    blur: EffectTarget,
-}
-
-impl BloomTargets {
-    fn blurred_texture(&self) -> &Texture9 {
-        // The second blur pass writes back into the original extract target.
-        &self.extract.texture
-    }
-
-    fn bind_extract_output(
-        &self,
-        device: &Device9Ref<'_>,
-        slots: RenderTargetSlots,
-    ) -> Direct3DResult<()> {
-        bind_target(
-            device,
-            &self.extract.surface,
-            self.width,
-            self.height,
-            slots,
-        )
-    }
-
-    fn bind_blur_pass(
-        &self,
-        device: &Device9Ref<'_>,
-        slots: RenderTargetSlots,
-        horizontal: bool,
-    ) -> Direct3DResult<()> {
-        let (input, output) = if horizontal {
-            (&self.extract, &self.blur)
-        } else {
-            (&self.blur, &self.extract)
-        };
-        bind_target(device, &output.surface, self.width, self.height, slots)?;
-        device.set_texture(0, &input.texture)
-    }
-
-    fn create(
-        device: &Device9Ref<'_>,
-        width: u32,
-        height: u32,
-        format: D3DFORMAT,
-    ) -> Direct3DResult<Self> {
-        Ok(Self {
-            width,
-            height,
-            inv_width: 1.0 / width as f32,
-            inv_height: 1.0 / height as f32,
-            format,
-            extract: EffectTarget::create(device, width, height, format)?,
-            blur: EffectTarget::create(device, width, height, format)?,
-        })
-    }
-
-    fn matches(&self, width: u32, height: u32, format: D3DFORMAT) -> bool {
-        self.width == width && self.height == height && self.format == format
-    }
 }
 
 struct EffectTarget {
@@ -1881,8 +1768,7 @@ impl FullResolutionTarget {
             bloom_source,
             grade,
             adaptive,
-            work.bloom_intermediate,
-            work.bloom,
+            work,
             scene_color,
             frame_index,
             true,

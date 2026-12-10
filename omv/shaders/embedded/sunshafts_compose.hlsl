@@ -15,6 +15,8 @@ float4 SunData : register(c8);
 float4 EffectData : register(c9);
 float4 NativeSunData : register(c10);
 float4 DepthData : register(c11);
+float4 WorldDepthUv : register(c12);
+float4 FirstPersonDepthUv : register(c13);
 float4 AtmosphereData : register(c15);
 
 static const float DepthEndpointEpsilon = 0.000001f;
@@ -41,11 +43,11 @@ bool IsInsideScreen(float2 uv) {
 }
 
 float HardwareDepth(float2 uv) {
-    return tex2Dlod(SceneDepth, float4(uv, 0.0f, 0.0f)).r;
+    return tex2Dlod(SceneDepth, float4(uv * WorldDepthUv.xy + WorldDepthUv.zw, 0.0f, 0.0f)).r;
 }
 
 float FirstPersonHardwareDepth(float2 uv) {
-    return tex2Dlod(FirstPersonDepth, float4(uv, 0.0f, 0.0f)).r;
+    return tex2Dlod(FirstPersonDepth, float4(uv * FirstPersonDepthUv.xy + FirstPersonDepthUv.zw, 0.0f, 0.0f)).r;
 }
 
 float ScreenDistance(float2 a, float2 b) {

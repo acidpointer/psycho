@@ -210,6 +210,20 @@ fn initialize_inner(
 
     let config = load_config(&config_path)?;
     apply_config(config, false, true);
+    // Container publication and its settings callback need no input hooks.
+    // A competing input owner must not prevent the loot adapter from loading.
+    crate::loot::initialize(&config_path.with_file_name("LootRules"));
+    match event_manager {
+        Ok(events) => match register_mcm_update_handler(events) {
+            Ok(()) => log::info!("[CONFIG] Live MCM reload registered for menu-close updates"),
+            Err(error) => log::warn!(
+                "[CONFIG] Live MCM reload is unavailable: {error:#}. Settings will apply after restart"
+            ),
+        },
+        Err(error) => log::warn!(
+            "[CONFIG] xNVSE's event manager was unavailable during plugin load: {error:#}. Settings will apply after restart"
+        ),
+    }
     let input_controls = player_controls
         .ok()
         .and_then(|controls| controls.reader().ok());
@@ -403,22 +417,8 @@ fn initialize_inner(
     // when the takeover happened without identifying the writer.
     integrity::audit_and_log();
 
-    // MCM Extender is optional at native runtime. Failure to subscribe leaves
-    // settings restart-applied while preserving the already validated input
-    // bridge and the menu's normal persistence behavior.
-    match event_manager {
-        Ok(events) => {
-            if let Err(error) = register_mcm_update_handler(events) {
-                log::warn!(
-                    "[CONFIG] Live MCM reload is unavailable: {error:#}. Settings will apply after restart"
-                );
-            } else {
-                log::info!("[CONFIG] Live MCM reload registered for menu-close updates");
-            }
-        }
-        Err(error) => log::warn!(
-            "[CONFIG] xNVSE's event manager was unavailable during plugin load: {error:#}. Settings will apply after restart"
-        ),
+    if let Ok(events) = event_manager {
+        crate::encounters::register_command(events);
     }
 
     log::info!(
@@ -544,6 +544,7 @@ fn load_config(path: &Path) -> Result<AtomConfig, RuntimeError> {
 
 fn apply_config(config: AtomConfig, process_summary_request: bool, report_unchanged: bool) {
     crate::encounters::publish_config(config.encounters());
+    crate::loot::publish_config(config.loot(), report_unchanged);
     let input_config = config.input();
     let previous = input::current_config();
     if input_config.telemetry_enabled() && !previous.telemetry_enabled() {

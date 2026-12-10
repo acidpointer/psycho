@@ -1,8 +1,0 @@
-begin Function { int ownedMod, int ownedLocal, int anchorMod, int anchorLocal, float dx, float dy, float dz }
-    let ref ownedRef := BuildRef ownedMod ownedLocal
-    let ref anchorRef := BuildRef anchorMod anchorLocal
-    if eval (IsFormValid ownedRef) && (IsFormValid anchorRef)
-        ownedRef.MoveTo anchorRef dx dy dz
-    endif
-    SetFunctionValue 1
-end

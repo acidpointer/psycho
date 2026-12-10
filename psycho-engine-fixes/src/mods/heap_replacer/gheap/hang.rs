@@ -37,8 +37,8 @@ static PHASE10_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 static AI_START_CALLS: AtomicU64 = AtomicU64::new(0);
 static AI_JOIN_CALLS: AtomicU64 = AtomicU64::new(0);
-static HAVOK_LOCK_CALLS: AtomicU64 = AtomicU64::new(0);
-static HAVOK_UNLOCK_CALLS: AtomicU64 = AtomicU64::new(0);
+static IO_PAUSE_CALLS: AtomicU64 = AtomicU64::new(0);
+static IO_RESUME_CALLS: AtomicU64 = AtomicU64::new(0);
 static LAST_STALE_REPORT_MS: AtomicU32 = AtomicU32::new(0);
 
 const IO_MANAGER_PTR_ADDR: usize = 0x01202D98;
@@ -95,13 +95,13 @@ pub fn ai_join_enter() {
 }
 
 #[inline]
-pub fn havok_lock_enter() {
-    HAVOK_LOCK_CALLS.fetch_add(1, Ordering::Relaxed);
+pub fn io_pause_enter() {
+    IO_PAUSE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 #[inline]
-pub fn havok_unlock_enter() {
-    HAVOK_UNLOCK_CALLS.fetch_add(1, Ordering::Relaxed);
+pub fn io_resume_enter() {
+    IO_RESUME_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Formats the engine diagnostics once the watchdog detects a stale heartbeat.
@@ -133,7 +133,7 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
     let load = diagnostics::load_snapshot();
 
     log::warn!(
-        "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} hk_lock={} hk_unlock={} ai_active={} havok_active={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} {}",
+        "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} io_pause={} io_resume={} ai_active={} io_pause_requested={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} {}",
         main_age,
         site_name(LAST_MAIN_SITE.load(Ordering::Acquire)),
         MAIN_HEARTBEATS.load(Ordering::Relaxed),
@@ -146,10 +146,10 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
         load.thread_id,
         AI_START_CALLS.load(Ordering::Relaxed),
         AI_JOIN_CALLS.load(Ordering::Relaxed),
-        HAVOK_LOCK_CALLS.load(Ordering::Relaxed),
-        HAVOK_UNLOCK_CALLS.load(Ordering::Relaxed),
+        IO_PAUSE_CALLS.load(Ordering::Relaxed),
+        IO_RESUME_CALLS.load(Ordering::Relaxed),
         game_guard::is_ai_active(),
-        game_guard::is_havok_active(),
+        game_guard::io_pause_requested(),
         globals::is_loading(),
         globals::heap_compact_trigger_value(),
         globals::pdd_queue_count(PddQueue::NiNode),

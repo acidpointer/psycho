@@ -1,0 +1,21 @@
+begin Function { int atomRefMod, int atomRefLocal }
+    let ref atomActor := BuildRef atomRefMod atomRefLocal
+    if eval (IsFormValid atomActor)
+        if eval !(atomActor.GetDisabled) && !(atomActor.GetDead) && !(atomActor.GetPlayerTeammate)
+            let int atomRelation := atomActor.GetFactionRelation player
+            let int atomAggression := atomActor.GetAV Aggression
+            let int atomAttack := atomActor.GetShouldAttack player
+            let ref atomTarget := atomActor.GetCombatTarget
+            let int atomPartyTarget := 0
+            if eval atomTarget && (atomActor.IsInCombat)
+                if eval atomTarget == player || (atomTarget.GetPlayerTeammate)
+                    let atomPartyTarget := 1
+                endif
+            endif
+            let array_var atomReaction := Ar_List atomPartyTarget, atomRelation, atomAggression, atomAttack
+            SetFunctionValue atomReaction
+            Return
+        endif
+    endif
+    SetFunctionValue 0
+end

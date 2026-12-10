@@ -46,10 +46,23 @@ or completed projectile objects, or replace collision and impact ownership.
 Implementation state, gates, data model, tests, and playtest matrix are in
 `docs/atom_ballistics_core_plan.md`.
 
+The Loot Manager applies scarcity to eligible generated container and authored
+corpse inventories, shuffles compatible aid within eligible winning lists,
+scales worn authored gear, and can break eligible authored mines after disarm.
+Combat deaths can reduce distinct carried stock. Full inventory resets can
+also reduce fixed stock, including the original Caesar's Favour refills.
+Loot has Hard, Hardcore, and Custom profiles in MCM. The optional Director
+uses confirmed loose ammo pickups to adjust later generated container ammo.
+With the Director enabled, ordinary container and corpse menus also report
+verified ammo offers and takes at save time. Menu observations await
+gameplay qualification before they are used to adjust loot.
+Native boundaries, compatibility rules, and acceptance cases are in
+[`atom_loot_manager_plan.md`](atom_loot_manager_plan.md).
+
 ## User-visible behavior
 
-Atom appears in MCM Extender through four feature categories: Input, Camera,
-Ballistics, and Diagnostics. Input contains General, Mouse, Controller,
+Atom appears in MCM Extender through five feature categories: Input, Camera,
+Ballistics, Loot, and Diagnostics. Input contains General, Mouse, Controller,
 Triggers, and Mouse Aiming sections. Camera contains First Person, Third
 Person, Third Orbit, Third Movement, and Field of View sections. Every row is
 either a section header or a real persisted setting; there are no overview,

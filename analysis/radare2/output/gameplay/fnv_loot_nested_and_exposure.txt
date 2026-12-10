@@ -1,0 +1,137 @@
+            0x00487c02      mov eax, dword [ebp - 0x18]
+            0x00487c05      sub eax, 0x2c                              ; 44
+            0x00487c08      mov dword [ebp - 0x18], eax
+            0x00487c0b      cmp dword [ebp - 0x18], 0x20
+        ┌─< 0x00487c0f      ja 0x487cbc
+        │   0x00487c15      mov ecx, dword [ebp - 0x18]
+        │   0x00487c18      invalid
+        │   0x00487c19      mov dh, 0x91                               ; 145
+        │   0x00487c1b      invalid
+       ┌──< 0x00487c1c      jl 0x487c66
+0x00487cc4  0x00487c4c 0x00487c72 0x00487c26 0x00487c98  L|H.r|H.&|H..|H.
+0x00487cd4  0x00487cbc                                   .|H.
+000104040404040402040404040404040404040404040404040404040404040403
+            0x004880bf      call 0x487d00
+            0x004880c4      cmp dword [ebp - 0x38], 0
+        ┌─< 0x004880c8      je 0x48813b
+        │   0x004880ca      movzx eax, word [ebp - 0x34]
+        │   0x004880ce      test eax, eax
+       ┌──< 0x004880d0      je 0x48813b
+       ││   0x004880d2      mov ecx, dword [ebp - 0x38]
+       ││   0x004880d5      push ecx
+       ││   0x004880d6      call 0x487be0
+       ││   0x004880db      add esp, 4
+       ││   0x004880de      mov dword [ebp - 0x3c], eax
+       ││   0x004880e1      cmp dword [ebp - 0x3c], 0
+      ┌───< 0x004880e5      je 0x488103
+      │││   0x004880e7      mov edx, dword [ebp + 0x14]
+      │││   0x004880ea      push edx
+      │││   0x004880eb      lea eax, [ebp - 0x1c]
+      │││   0x004880ee      push eax
+      │││   0x004880ef      movzx ecx, word [ebp - 0x34]
+      │││   0x004880f3      push ecx
+      │││   0x004880f4      movzx edx, word [ebp + 8]
+      │││   0x004880f8      push edx
+      │││   0x004880f9      mov ecx, dword [ebp - 0x3c]
+      │││   0x004880fc      call 0x487f70
+     ┌────< 0x00488101      jmp 0x48813b
+     │└───> 0x00488103      mov eax, dword [ebp - 0x38]
+     │ ││   0x00488106      mov edx, dword [eax]
+     │ ││   0x00488108      mov ecx, dword [ebp - 0x38]
+     │ ││   0x0048810b      mov eax, dword [edx + 0xe4]
+     │ ││   0x00488111      call eax
+     │ ││   0x00488113      movzx ecx, al
+     │ ││   0x00488116      test ecx, ecx
+     │┌───< 0x00488118      je 0x48813b
+     ││││   0x0048811a      mov edx, dword [ebp - 0x38]
+     ││││   0x0048811d      invalid
+     ││││   0x0048811e      push ebp
+            0x00488208      mov eax, dword [ebp - 0x4c]
+            0x0048820b      push eax
+            0x0048820c      call 0x487be0
+            0x00488211      add esp, 4
+            0x00488214      mov dword [ebp - 0x64], eax
+            0x00488217      cmp dword [ebp - 0x64], 0
+        ┌─< 0x0048821b      je 0x488239
+        │   0x0048821d      mov ecx, dword [ebp + 0x14]
+        │   0x00488220      push ecx
+        │   0x00488221      lea edx, [ebp - 0x1c]
+        │   0x00488224      push edx
+        │   0x00488225      movzx eax, word [ebp - 0x48]
+        │   0x00488229      push eax
+        │   0x0048822a      movzx ecx, word [ebp + 8]
+        │   0x0048822e      push ecx
+        │   0x0048822f      mov ecx, dword [ebp - 0x64]
+        │   0x00488232      call 0x487f70
+       ┌──< 0x00488237      jmp 0x488271
+       │└─> 0x00488239      mov edx, dword [ebp - 0x4c]
+       │    0x0048823c      mov eax, dword [edx]
+       │    0x0048823e      mov ecx, dword [ebp - 0x4c]
+       │    0x00488241      invalid
+       │    0x00488242      nop
+       │    0x00488243      in al, 0
+            0x0054beac      mov byte [ebp - 0x29], 0
+            0x0054beb0      mov ecx, dword [ebp - 0x28]
+            0x0054beb3      call 0x440da0
+            0x0054beb8      mov byte [ebp - 0x29], al
+            0x0054bebb      movzx edx, byte [ebp - 0x29]
+            0x0054bebf      test edx, edx
+        ┌─< 0x0054bec1      jne 0x54bffa
+        │   0x0054bec7      mov ecx, dword [ebp - 0x28]
+        │   0x0054beca      call 0x440d80
+        │   0x0054becf      movzx eax, al
+        │   0x0054bed2      test eax, eax
+       ┌──< 0x0054bed4      jne 0x54bffa
+       ││   0x0054beda      mov ecx, dword [ebp - 0x28]
+       ││   0x0054bedd      mov edx, dword [ecx]
+       ││   0x0054bedf      mov ecx, dword [ebp - 0x28]
+       ││   0x0054bee2      mov eax, dword [edx + 0x100]
+       ││   0x0054bee8      call eax
+       ││   0x0054beea      movzx ecx, al
+            0x00440c0d      mov byte [ebp - 0xd], 0
+            0x00440c11      mov eax, dword [ebp - 0x18]
+            0x00440c14      mov ecx, dword [eax + 0x28]
+            0x00440c17      call 0x440da0
+            0x00440c1c      movzx ecx, al
+            0x00440c1f      test ecx, ecx
+        ┌─< 0x00440c21      jne 0x440c3e
+        │   0x00440c23      mov edx, dword [ebp - 0x18]
+        │   0x00440c26      mov ecx, dword [edx + 0x28]
+        │   0x00440c29      call 0x440d80
+        │   0x00440c2e      movzx eax, al
+        │   0x00440c31      test eax, eax
+       ┌──< 0x00440c33      jne 0x440c3e
+       ││   0x00440c35      mov dword [ebp - 0x1c], 0
+      ┌───< 0x00440c3c      jmp 0x440c45
+      │└└─> 0x00440c3e      mov dword [ebp - 0x1c], 1
+      └───> 0x00440c45      mov cl, byte [ebp - 0x1c]
+            0x00440c48      mov byte [ebp - 0xd], cl
+            0x00440c4b      mov edx, dword [ebp - 0x18]
+            0x00440c4e      mov ecx, dword [edx + 0x28]
+            0x00440c51      call 0x8d6f30
+            0x00440c56      test eax, eax
+        ┌─< 0x00440c58      je 0x440c6c
+        │   0x00440c5a      mov eax, dword [ebp - 0x18]
+        │   0x00440c5d      mov ecx, dword [eax + 0x28]
+        │   0x00440c60      call 0x8d6f30
+        │   0x00440c65      mov ecx, eax
+        │   0x00440c67      call 0x541ac0
+        └─> 0x00440c6c      movzx ecx, byte [ebp - 0xd]
+            0x00440c70      test ecx, ecx
+            0x00440c72      invalid
+            0x0055e106      mov ecx, dword [ebp - 0x68]
+            0x0055e109      call 0x55d310
+            0x0055e10e      mov dword [ebp - 0x18], eax
+            0x0055e111      cmp dword [ebp - 0x18], 0
+        ┌─< 0x0055e115      je 0x55e15c
+        │   0x0055e117      mov ecx, dword [ebp - 0x68]
+        │   0x0055e11a      push ecx
+        │   0x0055e11b      call 0x4bf220
+        │   0x0055e120      add esp, 4
+        │   0x0055e123      mov dword [ebp - 0x58], eax
+        │   0x0055e126      mov ecx, dword [ebp - 0x58]
+        │   0x0055e129      call 0x4d1440
+        │   0x0055e12e      mov ecx, dword [ebp - 0x58]
+        │   0x0055e131      call 0x4d1610
+        │   0x0055e136      invalid
+        │   0x0055e137      dec ebp

@@ -1,0 +1,88 @@
+Fallout: New Vegas 1.4.0.525 PE32 x86, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Source: repository research executable, radare2 MCP bounded disassembly
+These windows identify candidate transfer scopes. They do not establish a committed transfer or cover quick loot.
+
+Single-item transfer: the menu side selects both endpoints
+0x0075d6ca      mov eax, dword [ebp - 0x34]
+0x0075d6cd      add eax, 0x98
+0x0075d6d2      mov ecx, dword [ebp - 0x34]
+0x0075d6d5      cmp dword [ecx + 0xf8], eax
+0x0075d6db      jne 0x75d6e8
+0x0075d6dd      mov edx, dword [ebp - 0x34]
+0x0075d6e0      mov eax, dword [edx + 0x74]
+0x0075d6e3      mov dword [ebp - 0x38], eax
+0x0075d6e6      jmp 0x75d6f1
+0x0075d6e8      mov ecx, dword [0x11dea3c]
+0x0075d6ee      mov dword [ebp - 0x38], ecx
+0x0075d6f1      mov edx, dword [ebp - 0x38]
+0x0075d6f4      mov dword [ebp - 0x10], edx
+0x0075d6f7      mov eax, dword [ebp - 0x34]
+0x0075d6fa      add eax, 0x98
+0x0075d6ff      mov ecx, dword [ebp - 0x34]
+0x0075d702      cmp dword [ecx + 0xf8], eax
+0x0075d708      jne 0x75d715
+0x0075d70a      mov edx, dword [0x11dea3c]
+0x0075d710      mov dword [ebp - 0x3c], edx
+0x0075d713      jmp 0x75d71e
+0x0075d715      mov eax, dword [ebp - 0x34]
+0x0075d718      mov ecx, dword [eax + 0x74]
+0x0075d71b      mov dword [ebp - 0x3c], ecx
+0x0075d71e      mov edx, dword [ebp - 0x3c]
+0x0075d721      mov dword [ebp - 4], edx
+0x0075d724      mov eax, dword [ebp - 0x10]
+0x0075d727      push eax
+0x0075d728      mov ecx, dword [ebp - 4]
+0x0075d72b      push ecx
+0x0075d72c      mov edx, dword [ebp + 0xc]
+0x0075d72f      push edx
+0x0075d730      mov ecx, dword [ebp - 0x34]
+0x0075d733      call 0x75d510
+
+Single-item transfer: one branch dispatches virtual slot +0x17C
+0x0075d7b7      push 0
+0x0075d7b9      push 1
+0x0075d7bb      push 0
+0x0075d7bd      push 0
+0x0075d7bf      push 0
+0x0075d7c1      push 0
+0x0075d7c3      push 0
+0x0075d7c5      mov eax, dword [ebp + 0x10]
+0x0075d7c8      push eax
+0x0075d7c9      mov ecx, dword [ebp - 8]
+0x0075d7cc      push ecx
+0x0075d7cd      mov ecx, dword [ebp + 0xc]
+0x0075d7d0      call 0x44ddc0
+0x0075d7d5      push eax
+0x0075d7d6      mov edx, dword [ebp - 4]
+0x0075d7d9      mov eax, dword [edx]
+0x0075d7db      mov ecx, dword [ebp - 4]
+0x0075d7de      mov edx, dword [eax + 0x17c]
+0x0075d7e4      call edx
+0x0075d7e6      jmp 0x75da53
+
+Take All callback: this per-entry path uses the container as receiver for the same slot
+0x0075dc2c      push 0
+0x0075dc2e      mov eax, dword [0x11d93f8]
+0x0075dc33      cmp dword [eax + 0x80], 2
+0x0075dc3a      sete cl
+0x0075dc3d      movzx edx, cl
+0x0075dc40      push edx
+0x0075dc41      mov ecx, dword [ebp + 0xc]
+0x0075dc44      call 0x726070
+0x0075dc49      push eax
+0x0075dc4a      mov eax, dword [ebp - 0x14]
+0x0075dc4d      push eax
+0x0075dc4e      mov ecx, dword [ebp + 0xc]
+0x0075dc51      call 0x44ddc0
+0x0075dc56      push eax
+0x0075dc57      mov ecx, dword [0x11d93f8]
+0x0075dc5d      mov edx, dword [ecx + 0x74]
+0x0075dc60      mov eax, dword [0x11d93f8]
+0x0075dc65      mov ecx, dword [eax + 0x74]
+0x0075dc68      mov edx, dword [edx]
+0x0075dc6a      mov eax, dword [edx + 0x17c]
+0x0075dc70      call eax
+0x0075dc72      mov esp, ebp
+0x0075dc74      pop ebp
+0x0075dc75      ret

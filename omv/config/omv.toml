@@ -192,18 +192,20 @@ local_lights_fade_seconds = 0.75
 [graphics.embedded_effects.blooming_hdr]
 # Engine-owned bloom/HDR pass. Fixed phase: final_image_space.
 enabled = true
-bloom_intensity = 0.34
-bright_threshold = 0.62
-radius_pixels = 2.8
-soft_knee = 0.28
-exposure_bias = 0.02
+bloom_intensity = 0.60
+bright_threshold = 0.64
+radius_pixels = 3.4
+soft_knee = 0.18
+exposure_bias = 0.08
 highlight_shoulder = 0.58
 saturation = 0.92
 warmth = 0.18
 shadow_lift = 0.10
 dither = 0.32
 debug_bloom = false
-atmosphere = 0.24
+atmosphere = 0.36
+# Highlight-preserving pyramid. Atmosphere controls the wide band.
+multiscale = true
 
 [graphics.embedded_effects.color_grade]
 # OMV-authored display-referred grade. Fixed phase: final_image_space, fused

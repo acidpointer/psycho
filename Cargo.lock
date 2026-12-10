@@ -62,6 +62,7 @@ dependencies = [
  "serde_json",
  "serini",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

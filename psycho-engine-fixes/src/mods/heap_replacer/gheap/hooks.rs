@@ -9,16 +9,9 @@
 //!   - AI start / AI join sync flags
 //!   - native OOM retry with safe BSTaskManagerThread semaphore release
 //!
-//! No explicit `havok_gc` call here. It races with AI Linear Task
-//! Threads (PPL Concurrency Runtime pool dispatched by IOManager),
-//! which are NOT joined by AI_JOIN and can only be drained by
-//! `stop_havok_drain` (FUN_008324e0). Even from the main thread,
-//! calling `havok_gc` at Phase 7 reproduces the documented crash at
-//! 0x00C94DA5 inside hkScaledMoppBvTreeShape while AI Linear Task
-//! Thread 2 is walking collision data -- see
-//! analysis/ghidra/output/memory/havok_gc_thread_analysis.txt. The
-//! game's own stage 4 / stage 5 / AI_JOIN paths already invoke
-//! havok_gc internally at safe points, so we do not need to.
+//! The AI and IO counters are diagnostic. The pressure call runs before
+//! the frame's AI join on the multi-threaded path. The current destruction
+//! transaction's radio calls do not establish AI or Havok quiescence.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{mem::size_of, ptr};
@@ -50,11 +43,27 @@ pub unsafe extern "thiscall" fn hook_gheap_msize(_this: *mut c_void, ptr: *mut c
     unsafe { allocator::msize(ptr) }
 }
 
-/// GameHeap::Reallocate hook (thiscall). Forwards to [`allocator::realloc`].
+/// GameHeap::Reallocate overload at 0x00AA4150.
+pub unsafe extern "thiscall" fn hook_gheap_realloc_without_context(
+    _this: *mut c_void,
+    ptr: *mut c_void,
+    new_size: usize,
+) -> *mut c_void {
+    unsafe { allocator::realloc(ptr, new_size) }
+}
+
+/// Resize through the 0x00AA4200 overload, which cleans up five stack arguments.
+///
+/// # Safety
+///
+/// A non-null pointer must name a live allocation accepted by the game heap.
 pub unsafe extern "thiscall" fn hook_gheap_realloc(
     _this: *mut c_void,
     ptr: *mut c_void,
     new_size: usize,
+    _file: u32,
+    _line: u32,
+    _function: u32,
 ) -> *mut c_void {
     unsafe { allocator::realloc(ptr, new_size) }
 }
@@ -234,22 +243,22 @@ pub unsafe extern "fastcall" fn hook_ai_thread_join(mgr: *mut c_void) {
     game_guard::clear_ai_active();
 }
 
-// ---- Havok world synchronization hooks ----
+// ---- IOManager pause and resume hooks ----
 
-pub unsafe extern "fastcall" fn hook_hkworld_lock(this: *mut c_void) {
-    hang::havok_lock_enter();
-    game_guard::set_havok_active();
-    if let Ok(original) = statics::HKWORLD_LOCK_HOOK.original() {
+pub unsafe extern "fastcall" fn hook_io_manager_pause(this: *mut c_void) {
+    hang::io_pause_enter();
+    game_guard::mark_io_pause();
+    if let Ok(original) = statics::IO_MANAGER_PAUSE_HOOK.original() {
         unsafe { original(this) };
     }
 }
 
-pub unsafe extern "fastcall" fn hook_hkworld_unlock(this: *mut c_void) {
-    hang::havok_unlock_enter();
-    if let Ok(original) = statics::HKWORLD_UNLOCK_HOOK.original() {
+pub unsafe extern "fastcall" fn hook_io_manager_resume(this: *mut c_void) {
+    hang::io_resume_enter();
+    if let Ok(original) = statics::IO_MANAGER_RESUME_HOOK.original() {
         unsafe { original(this) };
     }
-    game_guard::clear_havok_active();
+    game_guard::mark_io_resume();
 }
 
 /// Check if PDD queues with pending items have valid buffer pointers.
@@ -337,4 +346,73 @@ pub unsafe extern "thiscall" fn hook_oom_stage_exec(
 
     unsafe { *done = 1 };
     stage + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::heap_replacer::gheap::{pool, vanilla_large_heap};
+    use core::{arch::asm, ptr::null_mut};
+
+    // Invoke the real detour using the native caller's five stack arguments.
+    // Restore the caller's stack even if the detour used the wrong cleanup.
+    unsafe fn context_realloc(ptr: *mut c_void, size: usize) -> (*mut c_void, bool) {
+        let result;
+        let balanced: u32;
+        unsafe {
+            asm!(
+                "push esi",
+                "sub esp, 8",
+                "mov esi, esp",
+                "push 0",
+                "push 0",
+                "push 0",
+                "push edx",
+                "push eax",
+                "call {realloc}",
+                "cmp esp, esi",
+                "sete dl",
+                "movzx edx, dl",
+                "mov esp, esi",
+                "add esp, 8",
+                "pop esi",
+                realloc = sym hook_gheap_realloc,
+                inlateout("eax") ptr => result,
+                inlateout("edx") size => balanced,
+                in("ecx") null_mut::<c_void>(),
+                clobber_abi("C"),
+            );
+        }
+        (result, balanced != 0)
+    }
+
+    #[test]
+    fn context_realloc_preserves_stack_and_allocation() {
+        vanilla_large_heap::disable_default_tail_for_tests();
+        assert!(pool::init());
+        let (ptr, balanced) = unsafe { context_realloc(null_mut(), 16) };
+        assert!(
+            balanced,
+            "realloc did not clean up all five stack arguments"
+        );
+        assert!(!ptr.is_null());
+        unsafe { ptr.cast::<u8>().write_bytes(0xa5, 16) };
+
+        let (grown, balanced) = unsafe { context_realloc(ptr, 32) };
+        assert!(balanced);
+        assert!(!grown.is_null());
+        assert_eq!(
+            unsafe { core::slice::from_raw_parts(grown.cast::<u8>(), 16) },
+            &[0xa5; 16]
+        );
+
+        assert_eq!(unsafe { context_realloc(grown, 8) }, (grown, true));
+        assert_eq!(
+            unsafe { context_realloc(grown, usize::MAX) },
+            (null_mut(), true)
+        );
+        assert_eq!(unsafe { grown.cast::<u8>().read() }, 0xa5);
+        assert_eq!(unsafe { context_realloc(grown, 0) }, (null_mut(), true));
+        assert!(pool::ptr_info(grown.cast_const()).unwrap().is_free);
+    }
 }

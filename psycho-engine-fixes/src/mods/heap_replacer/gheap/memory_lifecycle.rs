@@ -5,13 +5,11 @@
 //! proven pressure request through one native Begin/Free/End transaction. It
 //! does not run a periodic or unconditional post-load PDD purge.
 //!
-//! Final allocator failure uses the native stage executor synchronously. Main
-//! thread stages 0 through 6 run while IO dequeue, active IO iterations,
-//! AI/Havok task groups, renderer, and scene ownership are quiescent. Worker
-//! failures retain the native stage-8 publish/wait/retry contract, including
-//! Psycho's validated BSTaskManagerThread semaphore guard. A process-wide
-//! owner prevents cleanup allocations from recursively entering another
-//! recovery transaction.
+//! Final main-thread allocator failure calls the native stage executor with
+//! the IO barrier and native scene setup active. The existing call order has
+//! no verified AI/Havok barrier. Workers retain the native stage-8
+//! publish/wait/retry contract. A process-wide owner prevents cleanup
+//! allocations from recursively entering another destruction transaction.
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -32,8 +30,8 @@ pub(crate) fn request_pressure(generation: u64) {
 
 /// Consume pending pressure reclamation at Phase 10.
 ///
-/// The caller is the established main-thread maintenance hook. Cleanup waits
-/// until the native pending-cell handle is quiescent.
+/// The caller is the established main-thread maintenance hook. Existing
+/// behavior defers cleanup while the player's heartbeat sound handle is active.
 pub(crate) fn on_main_thread_frame() {
     if !globals::is_main_thread_by_tid() {
         return;
@@ -41,7 +39,7 @@ pub(crate) fn on_main_thread_frame() {
 
     let pressure = PRESSURE_REQUEST.load(Ordering::Acquire);
     let pressure_pending = pressure > PRESSURE_HANDLED.load(Ordering::Acquire);
-    if !pressure_pending || globals::is_bst_cell_load_pending() {
+    if !pressure_pending || globals::heartbeat_handle_blocks_pressure() {
         return;
     }
 

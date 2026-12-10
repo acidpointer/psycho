@@ -52,7 +52,7 @@ pub fn prepare_gheap_hooks(hook_realloc_1: bool) -> anyhow::Result<bool> {
                 match GHEAP_REALLOC_HOOK_1.init(
                     "gheap_realloc1",
                     GHEAP_REALLOC_ADDR_1 as *mut c_void,
-                    hook_gheap_realloc,
+                    hook_gheap_realloc_without_context,
                 ) {
                     Ok(()) => true,
                     Err(error) => {
@@ -158,20 +158,20 @@ pub fn prepare_gheap_hooks(hook_realloc_1: bool) -> anyhow::Result<bool> {
             MSIZE_HOOK.init("msize", MSIZE_ADDR as *mut c_void, hook_msize)?;
         }
 
-        // havok world lock tracking
+        // IOManager pause and resume tracking
         {
-            use gheap::hooks::{hook_hkworld_lock, hook_hkworld_unlock};
+            use gheap::hooks::{hook_io_manager_pause, hook_io_manager_resume};
             use gheap::statics::*;
 
-            HKWORLD_LOCK_HOOK.init(
-                "hkworld_lock",
-                HKWORLD_LOCK_ADDR as *mut c_void,
-                hook_hkworld_lock,
+            IO_MANAGER_PAUSE_HOOK.init(
+                "io_manager_pause",
+                IO_MANAGER_PAUSE_ADDR as *mut c_void,
+                hook_io_manager_pause,
             )?;
-            HKWORLD_UNLOCK_HOOK.init(
-                "hkworld_unlock",
-                HKWORLD_UNLOCK_ADDR as *mut c_void,
-                hook_hkworld_unlock,
+            IO_MANAGER_RESUME_HOOK.init(
+                "io_manager_resume",
+                IO_MANAGER_RESUME_ADDR as *mut c_void,
+                hook_io_manager_resume,
             )?;
         }
     }
@@ -329,8 +329,8 @@ fn enable_gheap_hooks(
     transaction.enable_inline(&OOM_STAGE_EXEC_HOOK)?;
     transaction.enable_inline(&NISOURCETEXTURE_DTOR_HOOK)?;
     transaction.enable_inline(&MODEL_TASK_DTOR_HOOK)?;
-    transaction.enable_inline(&HKWORLD_LOCK_HOOK)?;
-    transaction.enable_inline(&HKWORLD_UNLOCK_HOOK)?;
+    transaction.enable_inline(&IO_MANAGER_PAUSE_HOOK)?;
+    transaction.enable_inline(&IO_MANAGER_RESUME_HOOK)?;
 
     transaction.enable_inline(&super::crt_inline::FREE_HOOK)?;
     transaction.enable_inline(&super::crt_inline::MSIZE_HOOK)?;

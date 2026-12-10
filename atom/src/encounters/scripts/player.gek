@@ -1,16 +1,20 @@
 begin Function { }
-    if eval (MenuMode) || (player.GetDisabled) || (GetPlayerControlsDisabled 1 0 1 0 1 0 0)
-        SetFunctionValue 0
+    if eval (MenuMode)
+        SetFunctionValue 1
+        Return
+    endif
+    if eval (GetPlayerControlsDisabled 1 0 1 0 1 0 0)
+        SetFunctionValue 2
+        Return
+    endif
+    if eval (player.GetDisabled)
+        SetFunctionValue 3
+        Return
+    endif
+    let ref currentCell := player.GetParentCell
+    if eval currentCell
+        SetFunctionValue (Ar_List currentCell, (player.IsInCombat), (player.GetPos X), (player.GetPos Y), (player.GetPos Z), (player.GetAV Health), (player.GetLevel), (player.IsInInterior), (player.GetParentCellOwner), player)
     else
-        let ref currentCell := player.GetParentCell
-        if eval currentCell
-            let ref currentWorld := player.GetParentWorldspace
-            SetFunctionValue (Ar_List currentCell, currentWorld, (player.IsInCombat), (player.GetPos X), (player.GetPos Y), (player.GetPos Z), (player.GetAV Health), (player.GetLevel), (player.IsInInterior), (player.GetParentCellOwner))
-        else
-            if eval (player.IsInInterior) || (player.GetParentCellOwner)
-                let currentWorld := 0
-            endif
-            SetFunctionValue 0
-        endif
+        SetFunctionValue 0
     endif
 end

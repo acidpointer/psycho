@@ -1296,10 +1296,10 @@ impl PoolHeap {
     }
 
     pub fn alloc(&self, size: usize) -> *mut c_void {
-        let idx = (size + 3) >> 2;
-        if idx >= SIZE_LOOKUP_LEN {
+        if size > POOL_MAX_SIZE {
             return null_mut();
         }
+        let idx = (size + 3) >> 2;
         let class_idx = self.size_to_class[idx];
         if class_idx == NO_CLASS {
             return null_mut();
@@ -1326,8 +1326,10 @@ impl PoolHeap {
 
     #[inline]
     fn class_for_size(&self, size: usize) -> Option<(u8, u32)> {
-        let lookup = (size + 3) >> 2;
-        let class_index = *self.size_to_class.get(lookup)?;
+        if size > POOL_MAX_SIZE {
+            return None;
+        }
+        let class_index = self.size_to_class[(size + 3) >> 2];
         if class_index == NO_CLASS {
             return None;
         }
@@ -1560,6 +1562,69 @@ pub fn ptr_info(ptr: *const c_void) -> Option<PoolPtrInfo> {
     HEAP.get().and_then(|h| h.ptr_info(ptr))
 }
 
+/// Read a freed cell's first word while its slab excludes allocator reuse.
+///
+/// # Safety
+///
+/// The native object contract must supply an initialized first word in any
+/// freed cell that the caller asks this function to inspect.
+pub(super) unsafe fn free_cell_first_word(ptr: *mut c_void, item_size: u32) -> Option<usize> {
+    let slab = HEAP.get()?.pool_from_addr(ptr.cast_const())?;
+    let _lock = slab.acquire();
+    let info = unsafe { slab.ptr_info_locked(ptr.cast_const()) }?;
+    if !info.committed
+        || !info.issued
+        || info.offset != 0
+        || !info.is_free
+        || info.item_size != item_size
+        || (item_size as usize) < size_of::<usize>()
+    {
+        return None;
+    }
+
+    #[cfg(test)]
+    model_task_read_test::try_reuse(ptr);
+    // The issued, committed cell remains free under the same allocator lock.
+    Some(unsafe { ptr.cast::<usize>().read_unaligned() })
+}
+
+#[cfg(test)]
+pub(super) mod model_task_read_test {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static REUSE_TARGET: Cell<*mut c_void> = const { Cell::new(null_mut()) };
+    }
+
+    pub fn schedule_reuse(ptr: *mut c_void) {
+        REUSE_TARGET.set(ptr);
+    }
+
+    // Exercise the actual pool reuse path at a fixed point in the guard's
+    // read, without making the test wait on the lock it is inspecting.
+    pub fn try_reuse(ptr: *mut c_void) {
+        if ptr != REUSE_TARGET.replace(null_mut()) {
+            return;
+        }
+        let heap = HEAP.get().expect("test pool");
+        let pool = heap.pool_from_addr(ptr).expect("test cell's pool");
+        if pool
+            .lock
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let _lock = PoolLock(&pool.lock);
+        let PoolAllocResult::Allocated(cell) = (unsafe { pool.alloc() }) else {
+            panic!("the returned model-task cell must be available");
+        };
+        assert_eq!(cell.cast::<c_void>(), ptr);
+        unsafe { cell.cast::<usize>().write_unaligned(0) };
+    }
+}
+
 pub fn pin_task_refcount(task: *mut c_void) -> PoolTaskPinResult {
     HEAP.get()
         .map(|heap| heap.pin_task_refcount(task))
@@ -1628,6 +1693,20 @@ pub fn overflow_metadata_reserved_bytes() -> usize {
 mod tests {
     use super::*;
     use std::{sync::Barrier, thread};
+
+    #[test]
+    fn rejects_out_of_range_sizes_before_class_lookup() {
+        super::super::vanilla_large_heap::disable_default_tail_for_tests();
+        let heap = PoolHeap::create().expect("pool heap shell");
+        let largest = heap.alloc(POOL_MAX_SIZE);
+        assert!(!largest.is_null());
+        assert!(heap.free(largest));
+        assert!(heap.class_for_size(POOL_MAX_SIZE).is_some());
+        for size in [POOL_MAX_SIZE + 1, usize::MAX - 2, usize::MAX] {
+            assert!(heap.alloc(size).is_null());
+            assert_eq!(heap.class_for_size(size), None);
+        }
+    }
 
     #[test]
     fn first_small_class_allocation_reserves_only_its_commit_unit() {

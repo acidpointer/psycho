@@ -986,6 +986,9 @@ pub(crate) struct BloomingHdrConfig {
     pub(crate) dither: f32,
     pub(crate) debug_bloom: bool,
     pub(crate) atmosphere: f32,
+    /// Working-look A/B preference. Frozen schema-one presets stay portable.
+    #[serde(skip_serializing)]
+    pub(crate) multiscale: bool,
 }
 
 impl Default for BloomingHdrConfig {
@@ -1004,6 +1007,7 @@ impl Default for BloomingHdrConfig {
             dither: 0.32,
             debug_bloom: false,
             atmosphere: 0.24,
+            multiscale: false,
         }
     }
 }

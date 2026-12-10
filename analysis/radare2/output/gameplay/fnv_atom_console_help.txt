@@ -1,0 +1,101 @@
+            0x005b1ba0      55             push ebp
+            0x005b1ba1      8bec           mov ebp, esp
+            0x005b1ba3      81eccc020000   sub esp, 0x2cc
+            0x005b1ba9      a1bc161c01     mov eax, dword [0x11c16bc]  ; [0x11c16bc:4]=0xbb40e64e
+            0x005b1bae      33c5           xor eax, ebp
+            0x005b1bb0      8945f4         mov dword [ebp - 0xc], eax
+            0x005b1bb3      8b4510         mov eax, dword [ebp + 0x10]
+            0x005b1bb6      c780080200..   mov dword [eax + 0x208], 0
+            0x005b1bc0      8b4d10         mov ecx, dword [ebp + 0x10]
+            0x005b1bc3      8b910c040000   mov edx, dword [ecx + 0x40c]
+            0x005b1bc9      8b4510         mov eax, dword [ebp + 0x10]
+            0x005b1bcc      8d8c100c02..   lea ecx, [eax + edx + 0x20c]
+            0x005b1bd3      894dfc         mov dword [ebp - 4], ecx
+            0x005b1bd6      8b55fc         mov edx, dword [ebp - 4]
+            0x005b1bd9      668b4508       mov ax, word [ebp + 8]
+            0x005b1bdd      668902         mov word [edx], ax
+            0x005b1be0      8b4d10         mov ecx, dword [ebp + 0x10]
+            0x005b1be3      8b910c040000   mov edx, dword [ecx + 0x40c]
+            0x005b1be9      83c202         add edx, 2
+            0x005b1bec      8b4510         mov eax, dword [ebp + 0x10]
+            0x005b1c7c      0fbf55f8       movsx edx, word [ebp - 8]
+            0x005b1c80      6bd20c         imul edx, edx, 0xc          ; 12
+            0x005b1c83      8b450c         mov eax, dword [ebp + 0xc]
+            0x005b1c86      0fb64c1008     movzx ecx, byte [eax + edx + 8]
+            0x005b1c8b      85c9           test ecx, ecx
+        ┌─< 0x005b1c8d      7528           jne 0x5b1cb7
+        │   0x005b1c8f      0fbf55f8       movsx edx, word [ebp - 8]
+        │   0x005b1c93      6bd20c         imul edx, edx, 0xc          ; 12
+        │   0x005b1c96      8b450c         mov eax, dword [ebp + 0xc]
+        │   0x005b1c99      8b0c10         mov ecx, dword [eax + edx]
+        │   0x005b1c9c      51             push ecx
+        │   0x005b1c9d      6880900301     push str.Missing_parameter__s._r_nCompiled_script_not_saved_ ; 0x1039080 ; "Missing parameter %s.\r\nCompiled script not saved!"
+        │   0x005b1ca2      8b5514         mov edx, dword [ebp + 0x14]
+        │   0x005b1ca5      52             push edx
+        │   0x005b1ca6      e8e5cdffff     call 0x5aea90
+        │   0x005b1cab      83c40c         add esp, 0xc
+        │   0x005b1cae      32c0           xor al, al
+       ┌──< 0x005b1cb0      e9ff1d0000     jmp 0x5b3ab4
+            0x005a3230      83c404         add esp, 4
+            0x005a3233      50             push eax
+            0x005a3234      68505d0301     push str._s_is_in_combat    ; 0x1035d50 ; "%s is in combat"
+            0x005a3239      e8c2091600     call 0x703c00
+            0x005a323e      83c408         add esp, 8
+        ┌─< 0x005a3241      eb1a           jmp 0x5a325d
+        │   0x005a3243      8b45f8         mov eax, dword [ebp - 8]
+        │   0x005a3246      50             push eax
+        │   0x005a3247      e8d4f4edff     call 0x482720
+        │   0x005a324c      83c404         add esp, 4
+        │   0x005a324f      50             push eax
+        │   0x005a3250      683c5d0301     push str._s_is_not_in_combat ; 0x1035d3c ; "%s is not in combat"
+        │   0x005a3255      e8a6091600     call 0x703c00
+        │   0x005a325a      83c408         add esp, 8
+        └─> 0x005a325d      b001           mov al, 1
+            0x005a325f      8be5           mov esp, ebp
+            0x005a3261      5d             pop ebp
+            0x005a3262      c3             ret
+            0x00703c00      55             push ebp
+            0x00703c01      8bec           mov ebp, esp
+            0x00703c03      51             push ecx
+            0x00703c04      e80736dbff     call 0x4b7210
+            0x00703c09      85c0           test eax, eax
+        ┌─< 0x00703c0b      746b           je 0x703c78
+        │   0x00703c0d      e8fe35dbff     call 0x4b7210
+        │   0x00703c12      8bc8           mov ecx, eax
+        │   0x00703c14      e8d7372300     call 0x9373f0
+        │   0x00703c19      0fb6c0         movzx eax, al
+        │   0x00703c1c      85c0           test eax, eax
+       ┌──< 0x00703c1e      7458           je 0x703c78
+       ││   0x00703c20      6a00           push 0
+       ││   0x00703c22      e839750100     call 0x71b160
+       ││   0x00703c27      83c404         add esp, 4
+       ││   0x00703c2a      85c0           test eax, eax
+      ┌───< 0x00703c2c      7418           je 0x703c46
+      │││   0x00703c2e      6a01           push 1                      ; 1
+      │││   0x00703c30      e82b750100     call 0x71b160
+      │││   0x00703c35      83c404         add esp, 4
+      │││   0x00703c38      8bc8           mov ecx, eax
+      │││   0x00703c3a      e8e103daff     call 0x4a4020
+      │││   0x00703c3f      0fb6c8         movzx ecx, al
+      │││   0x00703c42      85c9           test ecx, ecx
+     ┌────< 0x00703c44      750c           jne 0x703c52
+     │└───> 0x00703c46      e82533ebff     call 0x5b6f70
+     │ ││   0x00703c4b      0fb6d0         movzx edx, al
+     │ ││   0x00703c4e      85d2           test edx, edx
+     │┌───< 0x00703c50      7426           je 0x703c78
+     └────> 0x00703c52      8d450c         lea eax, [ebp + 0xc]
+      │││   0x00703c55      8945fc         mov dword [ebp - 4], eax
+      │││   0x00703c58      8b4dfc         mov ecx, dword [ebp - 4]
+      │││   0x00703c5b      51             push ecx
+      │││   0x00703c5c      8b5508         mov edx, dword [ebp + 8]
+      │││   0x00703c5f      52             push edx
+      │││   0x00703c60      6a01           push 1                      ; 1
+      │││   0x00703c62      e8f9740100     call 0x71b160
+      │││   0x00703c67      83c404         add esp, 4
+      │││   0x00703c6a      8bc8           mov ecx, eax
+      │││   0x00703c6c      e82f940100     call 0x71d0a0
+      │││   0x00703c71      c745fc0000..   mov dword [ebp - 4], 0
+      └└└─> 0x00703c78      8be5           mov esp, ebp
+            0x00703c7a      5d             pop ebp
+            0x00703c7b      c3             ret
+            0x00703c7c      cc             int3

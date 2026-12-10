@@ -1,8 +1,8 @@
 ======================================================================
-FAMINE BOX OWNERSHIP SAVE PATH AUDIT
+LOOT STORAGE BOX OWNERSHIP SAVE PATH AUDIT
 ======================================================================
 Crash context to explain:
-  Ref on stack: TESObjectREFR Famine Box, FormID 7F000AEB, plugin Famine.esp, cell Famine Cell not loaded
+  Ref on stack: TESObjectREFR 7F000AEB, a mod-added loot storage box whose cell was unloaded
   Save file on stack: autosave.fos.tmp
   Crash path: 0x00562305 -> 0x004D4112 -> core hook -> 0x004BEDCC -> 0x00865DFB
 

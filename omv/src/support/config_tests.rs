@@ -598,11 +598,21 @@ fn deprecated_frame_pacing_cadence_key_is_preserved_on_save() {
 }
 
 #[test]
-fn shipped_bloom_values_match_the_subtle_mojave_tuning_contract() {
+fn shipped_bloom_profile_and_legacy_fallback_are_distinct() {
     let shipped: PsychoGraphicsConfig =
         toml::from_str(include_str!("../../config/omv.toml")).expect("shipped OMV config");
     let actual = shipped.graphics.embedded_effects.blooming_hdr;
-    let expected = BloomingHdrConfig::default();
+    let fallback = BloomingHdrConfig::default();
+    let expected = BloomingHdrConfig {
+        bloom_intensity: 0.60,
+        bright_threshold: 0.64,
+        radius_pixels: 3.4,
+        soft_knee: 0.18,
+        exposure_bias: 0.08,
+        atmosphere: 0.36,
+        multiscale: true,
+        ..fallback
+    };
     assert_eq!(actual.bloom_intensity, expected.bloom_intensity);
     assert_eq!(actual.bright_threshold, expected.bright_threshold);
     assert_eq!(actual.radius_pixels, expected.radius_pixels);
@@ -614,8 +624,9 @@ fn shipped_bloom_values_match_the_subtle_mojave_tuning_contract() {
     assert_eq!(actual.shadow_lift, expected.shadow_lift);
     assert_eq!(actual.dither, expected.dither);
     assert_eq!(actual.atmosphere, expected.atmosphere);
+    assert_eq!(actual.multiscale, expected.multiscale);
+    assert!(!fallback.multiscale);
     assert!(actual.bright_threshold >= 0.60);
-    assert!(actual.bloom_intensity <= 0.40);
     assert!((0.85..=1.0).contains(&actual.saturation));
     assert!(actual.warmth <= 0.20);
     assert!(ColorGradeConfig::default().lut_strength <= 0.45);

@@ -21,11 +21,11 @@
 /// }
 /// ```
 pub struct SaveWriter<'a> {
-    ser: &'a crate::api::serialization::Serialization<'a>,
+    ser: &'a crate::api::serialization::Serialization<'static>,
 }
 
 impl<'a> SaveWriter<'a> {
-    pub(crate) fn new(ser: &'a crate::api::serialization::Serialization<'a>) -> Self {
+    pub(crate) fn new(ser: &'a crate::api::serialization::Serialization<'static>) -> Self {
         Self { ser }
     }
 
@@ -51,7 +51,7 @@ impl<'a> SaveWriter<'a> {
 
 /// Writes individual fields within an open record.
 pub struct RecordWriter<'a> {
-    ser: &'a crate::api::serialization::Serialization<'a>,
+    ser: &'a crate::api::serialization::Serialization<'static>,
 }
 
 impl RecordWriter<'_> {
@@ -133,11 +133,11 @@ impl RecordWriter<'_> {
 /// }
 /// ```
 pub struct LoadReader<'a> {
-    ser: &'a crate::api::serialization::Serialization<'a>,
+    ser: &'a crate::api::serialization::Serialization<'static>,
 }
 
 impl<'a> LoadReader<'a> {
-    pub(crate) fn new(ser: &'a crate::api::serialization::Serialization<'a>) -> Self {
+    pub(crate) fn new(ser: &'a crate::api::serialization::Serialization<'static>) -> Self {
         Self { ser }
     }
 
@@ -236,6 +236,11 @@ impl<'a> LoadReader<'a> {
         let raw = self.read_u32()?;
         let resolved = self.ser.resolve_ref_id(raw)?;
         Ok(super::types::FormId::new(resolved))
+    }
+
+    /// Remap an authored FormID read from a packed record buffer.
+    pub fn resolve_form_id(&self, id: u32) -> Result<u32, SaveError> {
+        Ok(self.ser.resolve_ref_id(id)?)
     }
 
     /// Read a raw FormId without load-order resolution.

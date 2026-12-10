@@ -1,6 +1,6 @@
 //! Encounter settings read from the MCM-owned Atom.ini.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -15,6 +15,12 @@ pub struct EncounterConfig {
     pace: u8,
     #[serde(rename = "iThreat")]
     threat: u8,
+    #[serde(rename = "iMinInterval")]
+    min_interval: u16,
+    #[serde(rename = "iMaxInterval")]
+    max_interval: u16,
+    #[serde(rename = "iSize")]
+    size: u8,
 }
 
 impl Default for EncounterConfig {
@@ -23,6 +29,9 @@ impl Default for EncounterConfig {
             enabled: 0,
             pace: 1,
             threat: 1,
+            min_interval: 120,
+            max_interval: 180,
+            size: 2,
         }
     }
 }
@@ -36,6 +45,11 @@ pub enum EncounterConfigError {
     /// A value was outside the choices exposed by MCM.
     #[error("invalid Encounters setting {0}: {1}")]
     Value(&'static str, u8),
+    /// The automatic encounter interval is outside its supported bounds.
+    #[error(
+        "Encounters intervals must satisfy 15 <= minimum <= maximum <= 1800 seconds, found {0}..={1}"
+    )]
+    Interval(u16, u16),
 }
 
 impl EncounterConfig {
@@ -51,10 +65,19 @@ impl EncounterConfig {
             ("bEnabled", config.enabled, 1),
             ("iPace", config.pace, 2),
             ("iThreat", config.threat, 2),
+            ("iSize", config.size, 3),
         ] {
             if value > max {
                 return Err(EncounterConfigError::Value(name, value));
             }
+        }
+        if !(15..=1800).contains(&config.min_interval)
+            || !(config.min_interval..=1800).contains(&config.max_interval)
+        {
+            return Err(EncounterConfigError::Interval(
+                config.min_interval,
+                config.max_interval,
+            ));
         }
         Ok(config)
     }
@@ -74,38 +97,38 @@ impl EncounterConfig {
         self.threat
     }
 
-    pub(super) fn quiet_seconds(self) -> f64 {
-        [240.0, 150.0, 90.0][usize::from(self.pace)]
+    /// Index of the selected MCM composition choice.
+    pub fn size(self) -> u8 {
+        self.size
+    }
+
+    /// Inclusive automatic encounter interval bounds in active gameplay seconds.
+    pub fn interval_seconds(self) -> (u16, u16) {
+        (self.min_interval, self.max_interval)
     }
 
     pub(super) fn repetitive_fights(self) -> u8 {
         [3, 2, 2][usize::from(self.pace)]
     }
-
-    pub(super) fn retry_seconds(self) -> u64 {
-        [32, 20, 15][usize::from(self.pace)]
-    }
-
-    pub(super) fn level_limit(self, level: f64) -> f64 {
-        (level * [0.8, 1.25, 1.6][usize::from(self.threat)]).max(1.0)
-    }
-
-    pub(super) fn target_level(self, level: f64) -> f64 {
-        (level * [0.55, 0.85, 1.2][usize::from(self.threat)]).max(1.0)
-    }
 }
 
-static CONFIG: AtomicU8 = AtomicU8::new(0b01010);
+static CONFIG: AtomicU32 = AtomicU32::new(0b01010 | (120 << 5) | (180 << 16) | (2 << 27));
 
 /// Publish the full settings snapshot in one operation after MCM saves.
 pub(crate) fn publish_config(config: EncounterConfig) {
-    let packed = config.enabled | config.pace << 1 | config.threat << 3;
+    let packed = u32::from(config.enabled | config.pace << 1 | config.threat << 3)
+        | (u32::from(config.min_interval) << 5)
+        | (u32::from(config.max_interval) << 16)
+        | (u32::from(config.size) << 27);
     if CONFIG.swap(packed, Ordering::AcqRel) != packed {
         log::info!(
-            "[ENCOUNTERS] Settings enabled={} pace={} threat={}",
+            "[ENCOUNTERS] Settings enabled={} pace={} threat={} size={} interval={}..={}s",
             config.enabled(),
             config.pace(),
-            config.threat()
+            config.threat(),
+            config.size(),
+            config.min_interval,
+            config.max_interval
         );
     }
 }
@@ -113,8 +136,11 @@ pub(crate) fn publish_config(config: EncounterConfig) {
 pub(super) fn current() -> EncounterConfig {
     let value = CONFIG.load(Ordering::Acquire);
     EncounterConfig {
-        enabled: value & 1,
-        pace: (value >> 1) & 3,
-        threat: (value >> 3) & 3,
+        enabled: (value & 1) as u8,
+        pace: ((value >> 1) & 3) as u8,
+        threat: ((value >> 3) & 3) as u8,
+        min_interval: ((value >> 5) & 0x7ff) as u16,
+        max_interval: ((value >> 16) & 0x7ff) as u16,
+        size: ((value >> 27) & 3) as u8,
     }
 }

@@ -1,0 +1,58 @@
+- offset -  CCCD CECF D0D1 D2D3 D4D5 D6D7 D8D9 DADB  CDEF0123456789AB
+0x011029cc  0000 0000 0000 0000 0000 0000 643b 1801  ............d;..
+0x011029dc  e029 1001 0000 0000 0000 0000 0200 0000  .)..............
+- offset -  2425 2627 2829 2A2B 2C2D 2E2F 3031 3233  456789ABCDEF0123
+0x01014224  cc29 1001 80b6 4100 00f7 4000 182a 1001  .)....A...@..*..
+            0x0040ef00      55             push ebp
+            0x0040ef01      8bec           mov ebp, esp
+            0x0040ef03      51             push ecx
+            0x0040ef04      894dfc         mov dword [ebp - 4], ecx
+            0x0040ef07      6a04           push 4                      ; 4
+            0x0040ef09      8b4dfc         mov ecx, dword [ebp - 4]
+            0x0040ef0c      e86ffdffff     call 0x40ec80
+            0x0040ef11      8b45fc         mov eax, dword [ebp - 4]
+            0x0040ef14      c70028420101   mov dword [eax], 0x1014228  ; [0x1014228:4]=0x41b680
+            0x0040ef1a      8b4dfc         mov ecx, dword [ebp - 4]
+            0x0040ef1d      8b5508         mov edx, dword [ebp + 8]
+            0x0040ef20      89510c         mov dword [ecx + 0xc], edx
+            0x0040ef23      8b45fc         mov eax, dword [ebp - 4]
+            0x0040ef26      8be5           mov esp, ebp
+            0x0040ef28      5d             pop ebp
+            0x0040ef29      c20400         ret 4
+            0x0040ef2c      cc             int3
+- offset -   0 1  2 3  4 5  6 7  8 9  A B  C D  E F  0123456789ABCDEF
+0x01109500  0000 0000 0000 0000 0000 0000 c09b 1801  ................
+0x01109510  1495 1001 0000 0000 0000 0000 0200 0000  ................
+- offset -  9C9D 9E9F A0A1 A2A3 A4A5 A6A7 A8A9 AAAB  CDEF0123456789AB
+0x0102409c  0095 1001 8064 4f00 db0f 4940 5985 753f  .....dO...I@Y.u?
+            0x004f6345      894dd4         mov dword [ebp - 0x2c], ecx
+            0x004f6348      8b4dd4         mov ecx, dword [ebp - 0x2c]
+            0x004f634b      83c104         add ecx, 4
+            0x004f634e      e87d3f4700     call 0x96a2d0
+            0x004f6353      c745fc0000..   mov dword [ebp - 4], 0
+            0x004f635a      8b45d4         mov eax, dword [ebp - 0x2c]
+            0x004f635d      c700a0400201   mov dword [eax], 0x10240a0  ; [0x10240a0:4]=0x4f6480
+            0x004f6363      8b4dd4         mov ecx, dword [ebp - 0x2c]
+            0x004f6366      8a5508         mov dl, byte [ebp + 8]
+            0x004f6369      88510c         mov byte [ecx + 0xc], dl
+            0x004f636c      8b45d4         mov eax, dword [ebp - 0x2c]
+            0x004f636f      0fb6480c       movzx ecx, byte [eax + 0xc]
+            0x004f6373      85c9           test ecx, ecx
+        ,=< 0x004f6375      0f84e3000000   je 0x4f645e
+        |   0x004f637b      833dc87f1c..   cmp dword [0x11c7fc8], 0    ; [0x11c7fc8:4]=0
+       ,==< 0x004f6382      0f85c9000000   jne 0x4f6451
+       ||   0x004f6388      c745ec0000..   mov dword [ebp - 0x14], 0
+       ||   0x004f638f      c745f00000..   mov dword [ebp - 0x10], 0
+       ||   0x004f6396      c745e80000..   mov dword [ebp - 0x18], 0
+      ,===< 0x004f639d      eb09           jmp 0x4f63a8
+            0x0096a2d0      55             push ebp
+            0x0096a2d1      8bec           mov ebp, esp
+            0x0096a2d3      51             push ecx
+            0x0096a2d4      894dfc         mov dword [ebp - 4], ecx
+            0x0096a2d7      8b45fc         mov eax, dword [ebp - 4]
+            0x0096a2da      c70000000000   mov dword [eax], 0
+            0x0096a2e0      8b4dfc         mov ecx, dword [ebp - 4]
+            0x0096a2e3      c741040000..   mov dword [ecx + 4], 0
+            0x0096a2ea      8b45fc         mov eax, dword [ebp - 4]
+            0x0096a2ed      8be5           mov esp, ebp
+            0x0096a2ef      5d             pop ebp

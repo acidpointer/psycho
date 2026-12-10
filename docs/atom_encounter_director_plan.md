@@ -1,16 +1,15 @@
 # Atom encounter director
 
-Status: the first playable exterior implementation is in the regular
-ATOM build. The engine and gameplay acceptance checks remain user-run.
-Later design milestones below cover broader actor pools, groups, interiors,
-and durable save history.
+Status: the regular ATOM build includes the expanded exterior candidate.
+The [implementation plan](#implementation-plan-and-acceptance) defines the
+remaining work and the user-run gameplay acceptance gates.
 
 The director uses no plugin-file scans, mod inspection, authored encounter
 profiles, fixed content identities, precomputed rosters, or static spawn
 points. It resolves required interfaces at runtime and keeps world, actor, and
-location decisions independent of plugin or record names. The native
-audit guides capability discovery. The director adds no fixed engine-address
-bindings.
+location decisions independent of plugin or record names. Native calls use
+verified bindings for the supported executable. Content discovery uses
+the running game's forms and relationships.
 
 ## Player experience
 
@@ -26,9 +25,9 @@ native combat audio from a side street.
 
 Atom supplies additional encounters and counts authored fights toward its own
 pacing. The game continues to own quests, encounter triggers, leveled lists,
-respawns, faction reactions, detection, and combat. A recent vanilla fight
-buys the same recovery as an Atom fight of comparable intensity. Safe areas,
-story sequences, unknown environments, and active fights take precedence over
+respawns, faction reactions, detection, and combat. Vanilla and ATOM fights
+both count toward repetition. Safe areas, story sequences, and unknown
+environments take precedence over
 a pending director opportunity. This keeps the system useful in the unmarked
 space between destinations, where a surprise can change the player's route.
 [Atom architecture](atom.md) and
@@ -39,11 +38,11 @@ space between destinations, where a surprise can change the player's route.
 | State | Admission and effect |
 |---|---|
 | Ineligible | Menus, loading, fast travel, wait/sleep, death, dialogue, VATS, scripted/control-locked scenes, protected areas, or an unverified world context suspend scheduling. Discontinuous travel earns zero progress. Reacquire a stable context on arrival. |
-| Quiet travel | Accumulate eligible unpaused movement time and meaningful route progress since the last high-pressure episode. A short stop to survey the road can retain earned opportunity while the context is still valid. Standing still, circling, and repeatedly crossing the same small area earn little or no further progress. |
-| Repetitive combat | After a series of demonstrably low-pressure contacts, bias the next eligible lull toward a contrasting situation. Similar recent enemy families and setups increase that bias. Continuing to kill enemies in one camp keeps its area limits in effect. |
-| Opportunity | At spaced checks, quiet progress or a proven repetitive run can raise the chance of an encounter. A repetitive run still requires a stable, eligible lull after combat. Cap the chance and allow an empty result. Missing safe content or placement yields a bounded retry delay and no queued debt. |
-| Active | Any verified player or party combat suppresses new director placement, including brief fights. Allow one live Atom encounter at a time. A distant encounter that the player skirts or never pursues can resolve without a fight. |
-| Recover | A sustained or costly fight earns a longer pause. A brief contact earns short spacing and can contribute evidence of repetition. A bypassed encounter also earns spacing so the next corner does not immediately roll another. |
+| Quiet travel and downtime | Track movement and route progress separately from calm time. A player who stays still can earn a late opportunity after a sustained lull. Crossing the same small area does not earn the quiet-travel signal. |
+| Repetitive combat | After a series of demonstrably low-pressure contacts, bias the next eligible opportunity toward a contrasting situation. Similar recent enemy families and setups increase that bias. Continuing to kill enemies in one camp keeps its area limits in effect. |
+| Opportunity | Draw the next pacing window from the configured range. Repeated easy fights can bring it forward after the minimum interval. When safe content or placement is missing, recheck the current context after ten eligible samples. The director holds one opportunity and starts a fresh interval on a committed encounter. |
+| Active | Automatic scheduling waits while an ATOM actor remains alive and enabled in the current world. Corpses remain owned for looting and safe retirement. Manual requests can overlap. After the drawn window opens, an observed single short fight with little health loss can admit a solo automatic encounter. Longer, damaging, or multi-threat fights allow recovery before automatic placement. |
+| Spacing | A committed ATOM encounter starts the next spacing window. Brief easy fights can contribute evidence of repetition. |
 
 Track **pressure** and **repetition** separately. Use verified player and
 companion combat relationships, pursuit duration, hostile damage, and nearby
@@ -62,13 +61,13 @@ Choose a situation and composition together. Require evidence that the actor
 belongs in the current worldspace and near the destination, then filter by
 habitat, faction relationships, and threat budget. Prefer eligible options
 that differ from what the player recently faced. A different dog base still
-reads as dogs. After several quick, easy dog fights, an eligible lull might
+reads as dogs. After several quick, easy dog fights, an eligible opportunity might
 lead to a small raider patrol or a territorial threat on a side route. Vary
 the behavior and the decision facing the player before raising difficulty.
 Local ecology sets the ceiling. Charge the budget for capabilities that
 change the fight, such as ranged reach, pursuit speed, toughness, and
 expected approach geometry. Quiet and repetitive stretches use the same
-placement, recovery, and local limits. Update the player's
+placement, spacing, and local limits. Update the player's
 variety history on contact, discovery, or another verified player-facing
 signal. Keep that history bounded. Exact thresholds and weights are
 playtest tuning.
@@ -80,13 +79,13 @@ playtest tuning.
 | Territorial threat | A rare, strong local creature occupies a visible side route after the reveal. The player can turn back. | A suitable habitat and threat ceiling, with enough approach distance for a decision and a real exit. |
 | Crossfire | A short exchange between two locally plausible factions pulls attention toward a side street. | Later milestone. Prove both faction relationships, nearby civilian and quest safety, and bounded native group behavior. |
 
-The examples describe candidate behaviors. Initial product limits are one
-live encounter, one actor in the placement prototype, and at most three total
-actors when small groups qualify. A group divides the same threat budget
-across its members. Encounters inherit ordinary native rewards from eligible
-actor forms. Spot and area reuse limits and admission that excludes
-reward-heavy forms protect against turning a route into a repeatable loot
-source. A safe cleanup path preserves what the player already took.
+The examples describe candidate behaviors. Automatic scheduling waits while
+there are living, enabled ATOM actors in the current world. A manual request
+can add another encounter. Each qualifying placement can add up to three
+actors. A group divides a shared threat budget across its members. Encounters
+inherit ordinary native rewards from eligible actor forms. Spot and area
+reuse limits and reward-aware admission protect against turning a route into
+a repeatable loot source. Safe cleanup preserves what the player already took.
 
 ## Habitat and placement
 
@@ -139,13 +138,22 @@ helper can recover a base for some leveled references. These are candidate
 observations. Whether they can distinguish an original local placement from
 a foreign override is still open. If the engine reports only the winning
 placement and effective base, those two cases can be indistinguishable.
-The exterior implementation checks the actor's separate native starting
-world before admitting its concrete base. The authored reference and base
-must also have a single contributing source and originate from the current
-worldspace's source namespace.
-A missing capability leaves the candidate ineligible.
+The exterior implementation requires a nearby authored reference whose
+native starting world matches the current worldspace. Direct placements
+provide their effective authored base. Leveled placements provide the exact
+concrete entry selected by the engine. The concrete base must resolve back
+to the same authored form in the engine. This permits a placement to use a
+base from a plugin dependency and requires independent witnesses in every
+world. A missing origin or concrete selection leaves the candidate ineligible.
+Reference persistence controls the placed reference's lifetime. Roster
+admission uses evidence about the base, which ATOM instantiates separately.
+After the native protection checks, an NPC base can enter the roster through
+an engine-selected leveled entry, the base's Respawn flag, or two distinct
+authored hostile placements of that exact base in the current exterior scan.
+The scan never counts a repeated row for the same reference as corroboration.
+An NPC without this evidence reports `unproven_npc_reuse`.
 [xNVSE reference declarations](../libnvse/xnvse/nvse/nvse/GameObjects.h)
-and [xNVSE reference helpers](../libnvse/xnvse/nvse/nvse/GameObjects.cpp).
+and [GECK reference semantics](https://geckwiki.com/index.php/Reference).
 
 ### Habitat and safe placement
 
@@ -306,13 +314,13 @@ flowchart LR
   message and several reset messages. Use it to schedule quiet-travel and
   episode processing. Existing Atom AI research proves worker combat
   execution. Prove the allowed owner phase and lifetimes separately before
-  running native navigation or placement. Recheck live combat at commit.
+  running native navigation or placement.
   Keep only copied values between callbacks.
   [xNVSE main-loop source](../libnvse/xnvse/nvse/nvse/Hooks_Gameplay.cpp),
   [Atom dispatch](../atom/src/lib.rs), and
   [Atom AI ownership evidence](atom_ai_behavior_research.md#ownership-threading-and-strategy-authoring).
 - The vanilla command table exposes `IsInCombat` and `GetCombatTarget`
-  for verified actor-state reads at the active combat gate. The vendored xNVSE
+  for observing active fights and their opponents. The vendored xNVSE
   event path delivers two pointers for classic game events, deduplicates
   contact events, and defers worker callbacks to the main thread. For
   `OnHit` they identify victim and attacker. There is no damage value, and
@@ -409,10 +417,15 @@ writes one setting to `Atom.ini`.
 | Row and help text | INI key | Values and default | Effect |
 |---|---|---|---|
 | `Enable Encounters` / `Dynamic encounters` | `Encounters:bEnabled` | Toggle. Default off (`0`). | Enables the director after its runtime capabilities are ready and a grace window has passed. |
-| `Encounter Pace` / `Encounter frequency` | `Encounters:iPace` | `Sparse` (`0`), `Standard` (`1`, default), `Frequent` (`2`). | Adjusts how often eligible travel and repetitive-combat lulls yield an opportunity. Genuine combat recovery, active encounter limits, and area spacing still govern placement. |
+| `Encounter Pace` / `Scene frequency` | `Encounters:iPace` | `Sparse` (`0`), `Standard` (`1`, default), `Frequent` (`2`). | Sets the chance to act on a suitable opportunity and the repetition threshold. The configured minimum interval still applies. |
 | `Threat Level` / `Enemy difficulty` | `Encounters:iThreat` | `Low` (`0`), `Standard` (`1`, default), `High` (`2`). | Biases the threat budget for new encounters within the proven local choices and release limits. Higher settings still require the same world, habitat, placement, and escape checks. |
+| `Minimum Interval` / `Gameplay seconds` | `Encounters:iMinInterval` | Integer seconds, default `120`. | Lower bound for a new automatic opportunity. |
+| `Maximum Interval` / `Gameplay seconds` | `Encounters:iMaxInterval` | Integer seconds, default `180`. | Upper bound for the random draw. Encounter spacing and placement eligibility can defer the opportunity. |
+| `Encounter Size` / `Group variety` | `Encounters:iSize` | `Solo` (`0`), `Pairs` (`1`), `Mixed` (`2`, default), `Squads` (`3`). | Prefers the selected group size when placement and the shared threat budget allow it. |
 
-Use MCM type `4` for the toggle and type `1` for each choice. Add typed
+Use MCM type `4` for the toggle, type `1` for each choice, and type `2`
+for each interval. Accept bounds from 15 through 1800 seconds, including equal
+bounds for a fixed interval. Add typed
 encounter settings to the unified `AtomConfig` snapshot, with the same
 defaults in Rust and JSON. Missing keys in an older INI keep the feature
 off. Reject invalid recognized values through the existing loader, preserving
@@ -424,7 +437,7 @@ gameplay update consumes them, including any enable or disable transition.
 Disabling cancels uncommitted opportunities and closes admission for new
 ones. The runtime continues to own and safely retire any live encounters.
 Changing pace or threat affects the next decision while the active encounter
-retains its captured plan. Preserve spot history, recovery, and random
+retains its captured plan. Preserve spot history, spacing, and random
 state across setting changes. The INI owns preferences. Spot selection,
 locality, and reuse remain automatic. The initial implementation preserves
 history across up to eight saves created and reloaded in the same game
@@ -433,142 +446,1251 @@ process.
 [ATOM configuration ownership](atom.md#mcm-extender-and-configuration-ownership),
 and [existing reload path](../atom/src/runtime.rs).
 
+## Situation-first implementation
+
+Keep the existing opportunity scheduler and the manual `atom surprise`
+request. An opportunity chooses a situation before it chooses actors and
+sites. Player and party combat changes the pressure score and can favor a
+distant site. Both trigger paths remain eligible during combat. The game
+owns detection, pursuit, and combat throughout.
+
+| Situation | Native behavior and placement |
+|---|---|
+| Lone threat | One eligible local actor at a hidden point on an approach. For far sites, validate a native Travel leg toward a nearer waypoint so the actor can enter detection range. Use ordinary AI and native detection throughout. |
+| Squad | Two or three instances of a proven local base on one approach. Each member has its own hidden, grounded, navigable position. Distant members can travel to the same validated waypoint under native AI. |
+| Split encounter | Two independently validated sites in the same opportunity. Each site has a local behavior and can resolve on its own. Start with two sites and qualify three through the same path. |
+
+Keep a single live encounter in the current world for automatic scheduling.
+Retain ownership separately so older corpses can remain available to loot.
+Allow manual requests to add to the actors already tracked. Each opportunity
+can spawn at most three actors, and one site can accommodate multiple
+actors. All sites share the same pressure budget, including actors
+already targeting the party.
+Use the existing per-actor level ceiling and observed nearby threat
+for the first pass. Verify capabilities before charging for equipment,
+range, speed, or toughness. Record actual contacts separately from
+spawns, so unseen activity does not consume the player's variety history.
+Native combat targets and contact events can confirm engagement. Sight
+and detection checks are proxies for the player's attention.
+
+### Discovery and placement
+
+Keep the concrete authored base and starting-world provenance checks in
+`native.rs`. Keep a bounded roster of hostile sources per world and qualify
+each site through native traversal and protection checks. Friendly patrols
+still need a nearby witness. For pairs, classify
+compatibility from positive native evidence, such as compatible actors
+observed together with no hostility between them. A negative
+`GetShouldAttack` result alone does not establish alliance. Keep
+independent groups on separate approaches when a relationship cannot
+be established. [Native hostility query](../analysis/radare2/output/gameplay/fnv_encounter_hostility.txt).
+
+Use the proposed 1,500-3,000, 3,000-4,500, and 4,500-6,500 unit bands as
+initial tuning. Extend the anchor query along with placement eligibility.
+Choose a weighted band suited to the situation, then select among valid
+points with the director's private random stream. Use a valid nearer band
+if the far band is unavailable and the situation still works. Thin the
+shortlist by geometry, witness locality, occupancy, and history before
+issuing expensive native navigation and visibility queries.
+
+`GetRefs` enumerates the exterior worldspace cell map. Use the native
+active grid and cell readiness separately. The cell state accessor reads
+`+0x26`. The stricter native predicate at `0x004511E0` accepts states 5
+and 6, and the native attachment follow-up requires state 6. Use grid
+membership and stable attachment as prerequisites. Prove navmesh and
+collision readiness at the chosen callback before admitting placement.
+The existing navmesh point and distance candidates require separate
+verification of full-path success, actor clearance, and phase ownership.
+A patrol needs a usable path from each start to its destination. A split
+encounter needs distinct approaches and a usable bypass. Keep distance,
+path, and cover checks separate. Revalidate all of them on commit, with
+scoped and third-person camera coverage. Expand beyond runtime-discovered
+reference anchors only after the native placement and relocation boundary
+is qualified for the new points.
+[xNVSE cell scan](../libnvse/xnvse/nvse/nvse/Commands_MiscRef.cpp),
+[active grid contract](fnv_runtime_occlusion_plane_implementation_plan.md#241-the-native-visibility-pass-covers-the-whole-loaded-grid),
+[native navigation](../analysis/radare2/output/gameplay/fnv_encounter_navigation_and_lifecycle.txt),
+and [native cell readiness](../analysis/radare2/output/gameplay/fnv_encounter_travel_and_cell_readiness.txt).
+
+### Native movement
+
+The supported executable already constructs a reference-target Travel
+package at `0x00953E00`. It requests package type 6 through `0x00670B90`,
+configures a near-reference destination through `0x0067F3C0` and
+`0x00671D30`, and publishes through actor slot `+0x2F4`.
+`Character` and `Creature` both use `0x0087EAC0` at that slot. This
+provides a DLL-only route to an ATOM-owned runtime Travel leg with a
+destination selected in a live cell. Prove which thread may publish,
+what the actor process retains and releases, how save/load and cell detach
+treat the package and destination, and how combat interrupts it. Use the
+native caller as a contract reference. Configure the encounter behavior
+after those checks, including normal combat interruption and expiry.
+
+Vanilla `AddScriptPackage` accepts a package form on an actor reference.
+xNVSE `SetPackageLocationReference` mutates the supplied package and
+`GetCurrentPackage` reads the actor process. Shared package forms and
+unchecked clones are unsuitable for private destinations. Native
+`Patrol` follows a linked-reference chain. Start with the single Travel
+leg and existing runtime-selected destination references to avoid a
+chain of owned markers. Observe package and position to confirm arrival,
+since package completion can also signal path failure. Leave vanilla AI
+in charge when a Travel leg ends or is interrupted.
+ATOM reads the live actor process at `+0x68` and dispatches its verified
+`GetCurrentPackage` slot at `+0x27C`, the same dispatch used by the vanilla
+actor wrapper and xNVSE. The native read retains the package pointer even
+when its FormID is zero. Publication checks the factory, location setter
+and publisher. ATOM matches the native caller's flags at package `+0x1C`.
+The package clears Must Reach Location and sets Must Complete before
+publication.
+[Native Travel evidence](../analysis/radare2/output/gameplay/fnv_encounter_travel_and_cell_readiness.txt),
+[xNVSE package commands](../libnvse/xnvse/nvse/nvse/Commands_Packages.cpp),
+[GECK Patrol Package](https://geckwiki.com/index.php/Patrol_Package),
+and [GECK OnPackageDone](https://geckwiki.com/index.php/OnPackageDone).
+
+### Commit, persistence, and rollout
+
+Replace `Option<Owned>` with bounded per-encounter member records. Reserve
+capacity and every proposed site before creation. Validate both the anchor
+and final member positions. Create through the current concrete-base
+`PlaceAtMe` path in one eligible update, capturing each returned FormID
+immediately. Keep verified members when a later member fails. Track any
+rollback until native deletion is confirmed. Charge each occupied site
+once. The current per-site history applies the local cooldown immediately
+after one successful placement. Evaluate an entire proposed split
+against prior history and its own reservations before publication.
+Count all occupied sites toward area density and apply the cooldown once
+per encounter. Retain rare reuse, departure, and a separate split cooldown.
+
+Replace the fixed 4,096-unit retirement distance with encounter lifetime
+and departure criteria that account for the intended spawn range. A
+new far actor needs time to become discoverable. Retire only verified
+owned references after confirmed departure and safe interaction, visibility,
+and combat checks. Keep retiring members tracked until their native
+lifetime ends. Persist committed sites and members through versioned xNVSE
+co-saves, using a stable assigned opcode base. Resolve authored IDs after
+load, and require saved identity evidence beyond a dynamic FormID and base
+before adopting or deleting an actor. Test the ordinary placement save
+lifetime first. If it persists without the co-save, qualify independent
+ownership recovery before enabling repeated creation after an ambiguous
+load. Persist destination intent and recover native packages only through
+their verified lifetime contract.
+
+The consolidated [implementation plan](#implementation-plan-and-acceptance)
+orders these gameplay and lifecycle changes against the existing exterior
+implementation.
+
 ## Implemented exterior encounters
 
-The normal ATOM DLL initializes the director on the game thread after
-`DeferredInit` when the player enables it. It samples the player about once
-per gameplay second. Quiet travel needs continued movement and net progress.
-Short fights with little health loss can increase pressure when the same
-opponent base repeats. Longer or damaging fights reset pressure and extend
-recovery. Player and teammate combat suppress placement. The first tuning
-values give sparse, standard, and frequent play 240, 150, and 90 seconds of
-quiet movement before checking for an opportunity. These are gameplay
-parameters for the first playtest. Native AI retains detection and combat.
+The normal ATOM DLL samples eligible exterior gameplay. Automatic pacing
+uses calm time, travel, repeated easy fights, observed party threats,
+fight duration, and damage relative to health at the start of the fight.
+The inclusive MCM draw opens the normal opportunity window. Repetition
+can open it early after the configured minimum. At a suitable opportunity,
+one shared pacing roll chooses quiet or permits one weighted strategy
+selection. Each strategy takes a copied context and proposes a goal, cast,
+formation, and approach. The registry covers passing patrols, friendly
+patrols, lookouts, aftermath investigations, changes after repeated fights,
+and rare split approaches. Registering a strategy changes scene variety
+within the same pacing policy.
+A failed placement search or a momentarily empty cast roster keeps the
+intent and level draw within the current 90-second retry window. A
+separate spatial seed allows new probes without changing the draw. An
+expired window, changed settings, or a failed context check starts a new
+interval. Manual requests use their own random stream and reach the same
+planner. A successful commit starts the next automatic interval.
+Recovery applies after a fight unless consecutive complete samples
+identify one opponent and verify the duration and damage limits. Each
+strategy that can run during a fight opts into that behavior. Area
+spacing and elite spacing still apply.
+Automatic pacing treats a surviving hostile encounter as current pressure
+while it targets the party or has a live member within 4,096 units.
+An actor pending retirement still contributes pressure while it targets
+the party. Manual requests continue to use their own pacing rules.
 
-A local scan reads loaded actors in the current exterior cell and attached
-neighbors. It admits concrete creature bases witnessed on local authored
-actors. The effective reference must be unscripted through its concrete
-base, non-essential, non-persistent, aggressive, and outside owned cells.
-The reference's live world and native starting world must agree. ATOM uses
-both the authored reference and base record's runtime source metadata to
-exclude overrides and foreign provenance. It never opens a plugin file.
-For an engine-resolved leveled actor, `GetBaseForm` can supply its permanent
-concrete base. Unresolved bases and leveled-list forms remain outside the
-spawn pool.
+Encounter Size selects Solo, Pairs, Mixed, or Squads. In Mixed, lookouts
+can use pairs, passing patrols and changes after repeated fights can use
+three actors, and investigations can use a solo. Rare split approaches
+use distinct sites. Formation checks use individually probed offsets
+and share one level budget. Support can use a different reusable actor
+base when the authored pool or family gives a connection and the native
+base factions and aggression agree. Each group counts as one spot.
+An automatic hostile group can keep a verified shared approach when a
+full goal route fails. A failed formation can shrink to a pair or solo.
 
-Spots come from a native creature's position or a recently vacated position
-in the same cell. A live actor must have already stood at a vacated point.
-ATOM checks distance, nearby actors, and cover through the admitted camera
-collision query. Vanilla `GetLOS` checks the placement anchor again before
-`PlaceAtMe`. ATOM relocates only its newly created reference and verifies
-the resulting base, world, cell, and position. This checks a local
-ground witness. Full route and escape-path validation still needs native
-navigation qualification. The implementation permits one live ATOM
-creature, keeps a three-spot neighborhood limit and 128-spot cache, and
-rolls for reuse only after departure, return, and cooldown. Cache entries
-record native placement. Current cover and occupancy are checked again
-when an old point is considered.
+Committed profiles reduce repeats in the current world. The same goal
+and allegiance still count when a prior scene used a different band
+or committed a smaller group. NPC display names and creature models
+group casts for variety. Recent families rank behind equally eligible
+fresh families before sorting by proximity to the preferred challenge
+level. Each eligible family gets one random ticket at equal rank, even
+if it covers several bases or witnesses. The bounded resident sample
+covers the full roster instead of a contiguous slice of discovered
+placements. Native fallback still favors the strongest level, with
+variety breaking ties. Replacements use the same ranking. A reuse point
+must satisfy the cooldown and chance of every cached spot it overlaps.
 
-The native `Creature` vtable points to the starting-location getter at
-`0x0087F920` for this supported executable. Its XYZ return agrees with the
-separate native `GetStartingPos` path. The getter reads the live actor's
-starting world or cell pointer at `+0x170`. ATOM copies that identity from
-the xNVSE-resolved creature and validates the cell or world type before use.
-No native address is used as a new call target. The vanilla relocation
-handler checks the newly allocated reference's `0xFF` FormID class and
-passes XYZ offsets to the move routine. ATOM uses the command surface for
-that operation.
-[Native origin and relocation evidence](../analysis/radare2/output/gameplay/fnv_encounter_origin_and_relocation.txt).
+```mermaid
+flowchart LR
+    subgraph Before
+        A[Automatic interval] --> B[Independent cast, goal, shape and distance rolls]
+    end
+    subgraph Current
+        D[Automatic interval and observations] --> E[Quiet or one weighted scene intent]
+        M[Manual command] --> F
+        E --> F[Validate local witnesses and reserve sites]
+        F --> G[Place and track each actor]
+        G --> H[Native Travel or ordinary AI]
+    end
+```
 
-Save notification snapshots are in memory and keyed to the engine-provided
-save path. A successful reload can adopt the matching snapshot after
-checking the owned actor's identity and observed position. Persistent
-cross-process history needs ATOM's own xNVSE opcode base. Release xNVSE
-skips the co-save write callback for a plugin with no registered base.
-The implementation uses ordinary native placement and tracks cleanup
-only for references it can identify as its own. Native save retention
-after a game restart remains a user-run check.
-[xNVSE serialization](../libnvse/xnvse/nvse/nvse/Serialization.cpp).
+ATOM normalizes embedded UDF text to CRLF before sending it to xNVSE.
+The runtime compiler passes the supplied text through to a preprocessor
+that finds line boundaries using CRLF.
+[xNVSE runtime compiler](../libnvse/xnvse/nvse/nvse/GameScript.cpp)
+and [xNVSE preprocessor](../libnvse/xnvse/nvse/nvse/ScriptUtils.cpp).
 
-### First gameplay acceptance
+ATOM copies ready cells within two layers of the player from the engine's
+attached grid and calls xNVSE `GetRefsInCell` at depth zero in each.
+The xNVSE multi-cell scan uses signed 8-bit coordinates and sign-extends
+negative Y into the packed key's X word. The native engine masks Y into
+the low 16 bits. Actor and marker observations use the current parent cell
+for world identity because the xNVSE reference worldspace command can
+prefer an extra persistent cell. The actor query caps the copied sample
+at 96 references across those cells. The director also observes the grid
+after the player changes cells between regular scans. The local grid
+supplies live fight observations, terrain heights, occupancy, and
+navigation. Actor source admission uses the entire current worldspace.
+In a dense grid, the 96-reference script cap affects fight evidence.
+Placement still runs if a native occupancy snapshot of the attached cells
+can protect positions omitted by the script scan. A busy cell can defer
+that opportunity until the native occupancy snapshot is available.
 
-Enable Encounters in the MCM menu and choose Frequent for a shorter test
-route. In an exterior with native creatures, travel until a qualifying
-encounter occurs. Verify that the actor is from the local population,
-appears away from the player and out of view, and uses normal detection,
-movement, and combat. Compare quiet travel, repeated easy fights, a costly
-fight, and a pause. Visit a sewer and a second worldspace and verify that the
-sewer stays excluded and the second world only admits native local sources.
-Save with an encounter present, reload in the same process, disable the
-feature, and leave the area. Verify that existing combat and corpses nearby
-are left alone, the owned creature retires when safe, and nothing new
-spawns after disable.
+ATOM samples Fallout's in-memory runtime records on the main gameplay
+thread. Each worldspace provides its persistent cell, and the engine's
+exterior grid provides every attached cell in that same world. Roster
+sampling covers the full attached grid regardless of the narrower
+terrain scan around the player. It retains eligible sources as ordinary
+cells stream out. Temporary references enter the pool when the engine
+makes them resident. Thus the in-memory roster can cover distant
+persistent placements and explored cells, with coverage dependent on
+which references the game has materialized.
 
-Filter `atom-latest.log` by `[ENCOUNTERS]`. The log records MCM settings,
-exterior transitions, combat recovery, and pacing progress every 30 active
-gameplay seconds. Each opportunity reports its trigger and roll. An accepted
-roll records the selected actor and spot or summarizes the failed locality,
-level, variety, occupancy, history, and cover checks. Placement logs identify
-native vetoes, verified spawns, and rollback. Save reload and ownership
-messages show whether ATOM recovered a prior encounter.
+In FNV 1.4.0.525, `TESWorldSpace +0x34` owns the persistent cell, and
+`TESObjectCELL +0xAC` holds the native reference list. The engine's
+visitor at `0x0054AF4A` accesses that list through `0x009604F0` between
+`CellRefLockEnter` and `CellRefLockLeave`. The latter use the owner and
+depth words at `CELL +0x80`. ATOM follows the verified native ownership
+protocol and retries a busy cell on a later sample. It copies reference
+IDs during the list walk and qualifies bounded batches after releasing
+the lock. The native adapter checks page permissions with `VirtualQuery`
+where it needs a mapping check. Fallout's ownership and cell locks govern
+the lifetimes of the borrowed records. Each new save session learns its
+rosters from the current engine state. [Native reference list and lock](../analysis/radare2/output/gameplay/fnv_encounter_runtime_roster.txt),
+[xNVSE layouts and cell scan](../libnvse/xnvse/nvse/nvse/Commands_MiscRef.cpp),
+and [persistent-cell accessor](https://github.com/jazzisparis/JIP-LN-NVSE/blob/main/functions_jip/jip_fn_worldspace.h).
 
-## Implementation and acceptance
+    Fallout persistent cell + attached cells --> World roster
+    Local terrain and navigation             --> Safe spawn sites
+    World roster + safe spawn sites          --> Encounter plan
 
-1. **Build the read-only runtime slice.** Add `atom/src/encounters/` and
-   wire it into ATOM's existing lifecycle in `atom/src/lib.rs` and
-   `atom/src/runtime.rs`. Use xNVSE command lookup and compiled in-memory
-   calls for supported queries. Use an isolated base-game session to verify
-   worldspace, placement provenance, effective actor identity, combat, and
-   movement. Discover local leveled templates automatically and select
-   reference-backed spots from the live route. Record the accepted evidence
-   and rejection reasons. The pass condition is a local roster and at least
-   one reachable, occluded spot discovered without actor creation.
-2. **Prove one owned actor end to end.** Let ATOM select a valid exterior
-   spot at runtime. Call vanilla placement for a qualified concrete actor,
-   or use the leveled command after the possible outcomes pass admission.
-   Observe one actor enter the right cell, navigate naturally, detect the
-   player through native AI, and remain avoidable. Exercise collision,
-   ownership, failure after creation, cell unload, departure, corpse looting,
-   safe retirement, and save recovery before permitting repeated creation.
-3. **Add director policy and persistent spot history.** Repeat the same
-   routes with the director enabled and disabled. Compare a hard vanilla
-   fight, a quiet trip with a short stop, a run of easy same-family fights,
-   and idle or repetitive movement near one camp. Verify recovery after the hard fight,
-   a chance of action after quiet travel, and a changed situation after the
-   repetitive run when an eligible lull and suitable spot exist. Confirm that
-   ATOM keeps its local limits, preserves opportunities to bypass, and avoids
-   encounters during active combat. Revisit one block enough to fill its
-   cache, cross its cell boundary, save and reload, and return after a long
-   excursion. Verify bounded local and global history, near-point
-   deduplication, blocked immediate reuse, and occasional reuse after a
-   qualified return. Track time between fights, family and setup diversity,
-   placement density, reuse frequency, peak live actor counts, and native
-   query time. Verify that a world transition discards pending placement
-   and that locality proof never carries over to an unrelated space.
-   Establish tuning thresholds from the runs.
-4. **Qualify the opt-in MCM slice.** Add the `Encounters` submenu and typed
-   settings. Open the shipped ATOM menu in the runtime test, save each choice,
-   close it, and observe the new settings at the next eligible decision.
-   Verify a legacy INI, matching defaults, persistence across restart,
-   enabling, disabling during a pending encounter and while an actor is live,
-   and separate effects for pace and threat. Confirm the menu fits the
-   viewport and safe retirement continues after disable.
-5. **Expand after the exterior slice qualifies.** Introduce small groups
-   and patrols after their native pathing and partial-creation gates. Add
-   interiors after topology and local discovery are proven, and crossfire
-   after its faction and civilian-safety gate.
+The game thread uses effective actor forms, native levels, and typed
+leveled lists. Reference origin wins when the engine has recorded one.
+The persistent cell supplies world provenance for actors whose starting
+world is still unset. Each world keeps distinct eligible bases and
+rotates through them independently of their distance from the player.
+When region data is available, most draws favor proven sources whose
+authored cell shares a runtime region with the player's cell, after threat
+and allegiance ranking. The other draws preserve wider worldspace variety.
+In Fallout New Vegas 1.4.0.525, `ExtraRegionList` construction at
+`0x0040EF00` assigns extra type 4 and stores `TESRegionList` at `+0x0C`.
+The list constructor initializes its inline head at `+0x04` as two pointer
+slots. ATOM reads the IDs synchronously and retains no pointers. Same-world
+provenance and destination safety apply to every draw.
+[Native region constructors](../analysis/radare2/output/gameplay/fnv_encounter_cell_regions.txt),
+[xNVSE region layout](../libnvse/xnvse/nvse/nvse/GameForms.h).
+Live observations use party targeting, `GetShouldAttack`, aggression and
+faction relation. Friend, Ally, and neutral NPCs with aggression 0 or 1
+and no territorial aggro radius can supply a friendly encounter when
+Fallout reports no party targeting or attack. For dormant sources, native
+base aggression gives a provisional reaction and the spawned actor must
+pass the live check.
+Local admission and spawn verification use the same reaction policy.
+Confirmed live reactions give exact authored bases a three-minute
+observation in the current world's roster. A matching live witness or
+confirmed base wins comparable choices. A confirmed opposite reaction
+can populate the other roster. A missing or inconclusive reaction can
+exclude a candidate for the current attempt. Provisional candidates need
+a site with cover for safe rollback.
+The current opportunity can try up to three replacements using its proven
+site and route. It preserves the encounter budget and group clearance.
+A failed placement must be safely retired before replacing it at that
+site. The log records the observed relation, aggression, and attack
+decision for verification failures.
+Quest, script, teammate, and essential protections still apply. Creature
+variants using the same model share repetition history.
+[Native roster provenance](../analysis/radare2/output/gameplay/fnv_encounter_roster_provenance.txt)
+and [GECK aggression levels](https://geckwiki.com/index.php/AI_Data_Tab).
 
-Use actual ATOM and game data for acceptance. Exercise a known sewer,
-settlement, quest scene, open terrain with no occlusion, unreachable terrain,
-and a continuous exterior cell crossing. Verify rapid camera turns, VATS,
-fast travel, wait/sleep, disable with active actors, load of older and failed
-saves, absent co-save, and a partial group commit. Test the runtime selection
-and placement boundary with confirmed local actors, scripted and quest-owned
-actors, and candidates whose locality is unresolved. Verify local variants
-of shared families where observable, pending work during world changes, and
-reference identity after load. Run the affected ATOM suite, supported
-32-bit release build, and required Proton load-to-gameplay playtest before
-qualification. The first gameplay gate is one correctly placed, avoidable
-actor whose observed save and cell lifecycle satisfies its ownership
-contract. Update the shipped menu and gameplay documentation when this
-slice qualifies.
+Friendly actors keep their native levels and use a separate actor-count
+budget of up to two compatible members with a verified Cross or Patrol
+route. `atom friendly` requests this encounter through the existing
+command slot. Quiet automatic opportunities can also choose one when a
+friendly scene is locally supported. A peaceful active patrol can coexist
+with a hostile encounter. ATOM leaves faction memberships, reputation,
+and combat decisions to the game.
+[Native relation evidence](../analysis/radare2/output/gameplay/fnv_encounter_goal_readback_and_reaction.txt),
+[GECK actor faction relation](https://geckwiki.com/index.php/GetFactionRelation).
+
+The director expands concrete entries in the leveled-list tree attached to
+the original base recorded by an observed authored actor. The native
+selector at `0x0047CE68` reads the template field via `0x0059BB30` and uses
+the list component at `+0x30`. The list resolver at `0x00487F70` recurses
+through nested lists and skips entries that contribute no actors. ATOM
+follows lists of the root's actor type. It verifies each form in the runtime
+table, skips lists already visited, and requires the observed concrete
+selection to be reachable from the root. Expansion matches
+the live base's aggression and faction ranks and checks each candidate's
+protections. The pool accepts inherited actor data after native resolution
+and skips expansion from a witness with per-reference faction overrides. The
+pool retains the authored witness for revalidation at placement.
+The live scan checks up to four source roots per attempt and rotates its
+starting witness. A root walk visits every reachable entry once up to the
+malformed-list guard of 16,384 nodes. Resident sampling rechecks roots
+on a later sweep. Candidate selection and commit confirm that a cached
+concrete donor still belongs to the live root, so runtime list edits take
+effect without restarting the game.
+Resident witnesses in attached or persistent cells are rechecked against
+the original placement and leveled root. A stale witness or root excludes
+only that provenance from the current opportunity. Other live sources for
+the same base can still supply it.
+These reads occur on the gameplay thread and retain no native pointers in
+the roster. The regular witnessed roster remains available independently.
+
+Vanilla `GetLevel` calls `0x0087F9F0`, which passes the actor's base data to
+`0x0047DED0` in ECX and returns the level in AX. The getter applies the
+current player multiplier and native minimum and maximum. ATOM uses this
+read-only calculation for scaled concrete bases after verifying the entry
+and active player. For fixed levels it reads the same base-data level word.
+The resulting reference's level and relative threat cost are checked at
+creation. When the draw is above an eligible source's native level, ATOM can
+copy a concrete, script-free NPC or creature into a dedicated runtime base
+and set its fixed level before native placement. The copy retains ordinary
+equipment and loot rules. NPC and creature template resolvers set bit 15 of
+the template word through `0x0047CCC0` after applying inherited actor data.
+ATOM checks that flag on each inherited link in an authored same-type donor
+chain. The bounded walk rejects missing forms, cycles and donors that still
+require a leveled-list selection. A recorded level mismatch queues retirement.
+Fallout's regular `SetLevel` writes the
+actor base through `0x0047DFE0` and can affect every reference using that
+base. ATOM writes the new base's level only. Fixed health and damage fields
+still follow the authored record and Fallout's own actor initialization.
+[Native level evidence](../analysis/radare2/output/gameplay/fnv_encounter_pool_levels.txt),
+[nested pools and SetLevel](../analysis/radare2/output/gameplay/fnv_encounter_nested_pools_and_setlevel.txt).
+
+`actor_scaling` uses the verified 1.4.0.525 PE32 native factory `0x00465110`,
+NPC and creature CopyFrom slots at `+0x108`, and DataHandler registration at
+`0x004603B0`. It copies bounds and writes the signed fixed-level word in
+TESActorBaseData at base `+0x3C`, clearing PC Level Mult and Respawn. The
+authored template link records the source. The copy carries the native
+resolved flag with inheritance bits clear. Roster deferrals report whether
+scaling is available and summarize source rejection reasons when it is.
+`actor_reference` owns the placement and native identity readback.
+
+```text
+Previous   Director -> native placement and actor inspection
+Current    Director -> actor_reference -> native placement and form access
+           Director -> actor_scaling   -> native form access
+                       actor_reference -> actor_scaling for copy identity
+```
+
+The modern save writer reads the actor's base at `0x0084EE72` and encodes
+its ID at `0x0084EED8`. The created-base writer at `0x00861820` belongs to
+the legacy test save path reached from `0x008620BE`. ATOM's version-7
+co-save stores the private base ID, authored source ID and fixed level. The
+existing xNVSE preload callback at `0x00847FD9` restores a free base ID
+through `0x00485C10` before reference loading. It leaves occupied IDs alone
+and resolves authored IDs through the load-order mapping.
+
+The modern reference reader at `0x0084F8E0` normally clears a runtime base
+ID at `0x0084F93C`, before lookup at `0x0084F956` and attachment at
+`0x0084FB0F`. ATOM installs one direct-call hook at `0x0084F92D` during
+xNVSE `DeferredInit`. The adapter reads the decoded reference ID from
+`[EBP+8]`, takes the base ID from the original stack argument and preserves
+the native byte-returning thiscall contract. It exempts the exact pair in
+the active ATOM record only while the live base matches its native source
+and fixed level. The native predicate handles other IDs. The reader has two
+callers (`0x00849EEA`, `0x00852EFE`), so the pair remains available for
+reference creation after the initial load. Access is synchronized across
+native reads and session changes. The hook retains no engine pointers and
+calls the form lookup after releasing its registry lock. A missing co-save,
+missing source or ID collision leaves that reference subject to Fallout's
+ordinary load handling. Existing co-save versions remain readable.
+
+Each base is registered on the gameplay or save-load thread in the native
+created-base list at `0x011DE45C + 0x2C`. A streamed-out actor can still have
+a change record. ATOM preserves its reconstruction data across saves and
+checks `0x0084AAD0`, the same native change map consulted by the ID allocator
+at `0x00469785`, before treating a missing pointer as final destruction.
+Retirement checks the native deleted flag after the script requests it and
+retries if a saved retirement resumes with an unmarked actor. The native
+list head at save-owner `+0x2C` is embedded. Its nodes carry a FormID at
+`+0` and the next pointer at `+4`. ATOM unlinks only its own base ID on the
+gameplay thread, promotes the successor when removing the embedded head,
+and detaches the freed node from any successor before calling its native
+deleting destructor at `0x004702F0`. It verifies the ID is absent before
+destroying the base. ATOM walks that same bounded list for membership
+before registration, during restore and after unlink. An unreadable list
+is an unknown result. Private scaling and restore use the verified list
+contract independently of the shared lookup and removal entry points.
+Placement verifies the created reference's actual base, level, allegiance
+and pose before approving it. `BuildRef` combines the 8-bit module and
+24-bit form arguments, including runtime forms. For a private base, the
+ownership script reads the attached base through xNVSE `GetBaseObject`.
+`GetBaseForm` remains the authored identity query for ordinary actors
+because it can resolve a leveled runtime base back to its authored form.
+Baseline saves without scaled actors allocate no copies.
+[Private actor base evidence](../analysis/radare2/output/gameplay/fnv_encounter_private_actor_bases.txt).
+
+An opportunity keeps one weighted preferred offset across retries. The
+director looks for local hostile bases and leveled-list variants from +1
+through +7 before applying the preference. Lower tiers can fill gaps in the
+target tier, and a higher tier can qualify when the lower tiers cannot support
+a site. A mixed roster admits +8 through +10 only on an elite draw. If the
+usable challenge tiers contain only elites, the director can plan a solo
+elite once the same spacing gate opens. Committing an elite starts a
+600-sample cooldown and persists it in the co-save. Ordinary encounters can
+use native hostiles at or below the player level when the preferred tiers
+cannot support a site. Among suitable fallback leads for the planned group
+size, the director prefers the highest native level. A fallback member
+costs the same as a +1 member. A failed private-base creation or placement
+can retry the selected actor at its native level after any private copy is
+reclaimed. Explicit level requests require the exact offset. Squads and
+splits retain their +7 ceiling and can use native fallback members.
+Deferral logs report the local level distribution and effective hostile limit.
+They also show the count of scalable sources. Spawn logs include the authored
+level, verified level, native fallback status, source and runtime base IDs,
+and starting health.
+
+The selected scene supplies its preferred distance band. Passing patrols
+favor forward and side approaches from observed movement. A manual band
+command requests an exact band. Spatial selection shuffles eligible points
+with the attempt seed. Authored idle markers and native corpses provide
+reference-based positions. Hostile ground probes use terrain heights from
+local observations and probe open directions at the player's elevation
+within the existing budget. Source and site qualification are independent.
+Friendly ground probes use the same local terrain samples as hostile probes.
+If local terrain observations support only the outer band, an ordinary
+hostile search can extend from 6,500 to 8,192 units using the very-far
+probe budget.
+Raw ground probes compare the collision Z
+against the engine's resolved water plane, which allows dry ground in
+cells containing water. Ground and clearance casts use the collision
+filter from native `PlaceAtMe` and the native cast output's hit-body
+field. ATOM verifies active-grid membership and stable attachment before
+the engine resolves each navmesh triangle from its navigation map.
+Route, occupancy, and actor bounds still apply. Each site spends its
+clearance probes on distinct radius and height pairs, so several records
+with the same footprint share one probe. Distance bands use the
+horizontal distance from the player. A placement outside the view plane
+must leave the full actor bounds and a margin behind the live world
+camera. Placements in front of that plane require physical cover.
+The spawn path repeats the actor-specific visibility and clearance checks
+immediately before creation. A split encounter also needs a separate
+usable bypass.
+[Native placement collision filter](../analysis/radare2/output/gameplay/fnv_encounter_placement_collision.txt)
+and [world camera and axis evidence](graphics_fnv_omv_ao_blink_research_plan.md).
+The native coordinate path uses the internal placement operation called
+by vanilla PlaceAtMe. Both paths capture native actor IDs as they are
+returned and track them independently through verification and cleanup.
+A coordinate placement also checks that its XYZ resolves to the planned,
+unowned exterior cell, including when an authored marker supplied the XYZ.
+A lone actor in either farther band needs a Travel leg to an existing
+waypoint in the medium band. The waypoint must be closer to the player
+and connected to both the starting point and the player in the same world.
+When a nearby living teammate is present, an ordinary hostile start
+must instead be at least 4,500 horizontal units from the player and
+each sampled teammate. Placement gives priority to points at least 6,500
+units from the party when the attached grid can support the route.
+Hostile waypoint targets also stay at least 3,000 units from the party.
+The first leg can take a lateral route if it passes the native
+connectivity and bypass checks. Explicit manual distance requests retain
+their requested bands. A single-band search can spend the same total
+route budget as a search over all bands.
+
+Teammate classification reads the live byte used by vanilla
+`GetPlayerTeammate`. In FNV 1.4.0.525 its evaluator at `0x005A4820` checks
+that the reference is an actor and calls the accessor at `0x00566950`,
+which reads `Actor +0x18D`. ATOM checks the accessor bytes, then copies
+positions from the same attached exterior snapshot used for occupancy.
+Both the scan and the checks run on the game thread. Native detection
+and companions' combat decisions still govern contact.
+[Teammate accessor disassembly](../analysis/radare2/output/gameplay/fnv_encounter_teammate_flag.txt).
+
+The waypoint scan reserves room for native XMarkers even when idle markers
+fill their share of the scan. A high idle-marker count alone cannot establish
+a usable approach.
+If the leg cannot be planned, placement can use a nearer band with its
+own route budget and a denser set of ground probes. Waypoint search and
+formation routing have separate budgets from the main approach. Each split
+site gets its own bounded searches, must remain distinct, and must preserve
+a usable bypass with every other site. Split leads favor families and
+waypoints unused by earlier sites while retaining the strongest native
+fallback. The route search can return to an alternate stop or patrol
+waypoint when a later leg fails within the same path-query budget. A goal
+request without a fixed formation can keep a valid solo route if the support
+cannot join it. The
+placement log distinguishes a missing waypoint, a failed route, an
+exhausted route budget, and no bypass. `travel_mismatch` records the first
+unavailable native Travel entry, or zero when its entries match.
+Escape probes use native ground and navmesh queries. The approximate route
+length is compared with the minimum distance a route through a reserved
+spawn or activity point would require. Native detection still governs
+contact.
+The spawn log records the request type, the actor's display name and
+reference and base FormIDs, verified world, cell, XYZ, source cell and
+distance, and Travel waypoint.
+An attempt reports one committed or deferred summary. Spawn lines record
+individual references. Automatic retries reuse the opportunity record,
+and temporary suspension in the same world leaves the world log alone.
+The first party contact is logged once per member.
+Cross, Patrol, and Guard use verified reference-backed Travel legs. A
+Patrol pauses at its first stop, visits a second waypoint, and leaves.
+Guard assigns a local post to the lead and a separate, reachable post to
+each lookout. Lookouts hold longer, then use the shared exit. The planner
+keeps a player bypass around the full set of reserved points. It can fall
+back to a shorter approach or to a near placement when the active distance
+rules allow it. It prefers a viable full squad over a smaller group with a
+more elaborate goal. Recent scene profiles influence goal selection. A hold
+only completes if the actor stays within its goal's
+radius at each sample. Drifting outside restarts the approach and hold.
+
+The scanner also searches the nearest attached cells for authored references
+matching the engine's XMarker and XMarkerHeading base forms. Fallout New
+Vegas 1.4.0.525 initializes their
+registered base pointers at `0x011CA244` and `0x011CA248` in the game data
+loader. ATOM reads them synchronously on the game thread during placement
+planning. Enabled, script-free, unowned markers go through the existing
+path and placement checks. The scanner caps additional waypoint output at
+24 across nine cells. The planning log shows how many actors received full
+goals and records the simpler approach when the route or bypass fails.
+[Native marker bases](../analysis/radare2/output/gameplay/fnv_encounter_waypoint_bases.txt).
+
+Investigation can use a recent exterior fight as its destination. Two
+consecutive complete scans must see an authored, unprotected opponent
+targeting the party while alive and then dead in the same cell. The scene
+expires after 60 gameplay samples. On a later valid opportunity, ATOM
+rechecks that the body is still there and looks for an authored waypoint
+within 900 units. The waypoint must be connected to the body, the group's
+approach, and a separate exit, with a player bypass available. The group
+starts outside the scene, visits the waypoint, waits briefly, and leaves.
+There is one successful use of each observation. A scene can also open
+an investigation after the drawn automatic interval, existing cooldown,
+and 12 calm samples. If only the scene qualifies the opportunity, a failed
+route defers the attempt. Ordinary opportunities can still use the usual
+goals. Native perception and combat search continue to govern what the
+actors detect and fight.
+[GECK Combat Search](https://geckwiki.com/index.php/Combat_Search).
+
+Native combat and detached route cells pause goal advancement. Full goals
+and simple approaches use the same Travel state. Attached actors can
+receive validated requests even in lower process. The activation clock
+charges eligible attached samples while waiting for package readback.
+The movement clock charges high-process samples only while the package
+is active. Leg observations start fresh on reload. The high-process
+level is zero in the native process word at
+`BaseProcess +0x28`. [xNVSE process layout](../libnvse/xnvse/nvse/nvse/GameProcess.h).
+A group loss or severe injury
+can send survivors or an injured actor to the exit when their combat
+ends. Ordinary departures do not trigger casualty withdrawal for the
+rest of the group. If Travel ends before arrival, the actor can retry
+the checked leg within the activation budget. A failed leg sends a full
+goal to its planned exit or queues a simple approach for safe retirement.
+An owned route can continue through the distant-actor cleanup threshold
+until its finite lifetime expires. Verified movement toward the target
+keeps a leg active. A bounded native path recheck can account for a detour
+when straight-line progress stops. In Fallout New Vegas
+1.4.0.525, the generic
+`RemoveScriptPackage` handler at `0x005CC7C0` also changes package-list
+and process state. Goal transitions publish the next verified Travel leg
+through the existing engine path. The `LocationData` constructor at
+`0x0067F030` and setter at `0x0067F140` write an 8-bit kind. Radius and
+target are at offsets `+0x04` and `+0x08`. ATOM reads the tag without its
+alignment padding and logs package activation, physical waypoint arrival,
+and the completed hold separately. A hold counts consecutive observation
+samples within the station radius outside combat. An actor that wanders
+outside the radius reapproaches the station using Travel. Leg state logs
+the validated initial path cost, remaining straight-line distance,
+activation and movement sample counts, and the terminal reason.
+Each route stage searches further waypoints while reserving path queries
+for its remaining legs and members. The spawn log shows role, route
+reference IDs, actual level, and offset alongside the chosen goal and
+group.
+[Native package interruption evidence](../analysis/radare2/output/gameplay/fnv_encounter_package_interruption.txt),
+[native package readback](../analysis/radare2/output/gameplay/fnv_encounter_goal_readback_and_reaction.txt).
+An encounter the player never approaches becomes eligible for retirement
+after three minutes of gameplay sampling. Retirement still checks cover,
+distance, and the actor's own combat state.
+Validated group centers are the history locations, including after a
+partial commit. Admission counts recent spots and spots the player has
+yet to leave toward the neighborhood cap. After departure and the reuse
+cooldown, a fresh committed site can replace an older one. ATOM evicts
+the oldest eligible entries needed to fit the committed sites. A failed
+attempt keeps existing history. Each created reference enters cleanup
+ownership immediately. Only a verified actor commits a site and starts
+encounter spacing. The result reports `Partial` with actual and planned
+actor counts if verification leaves fewer actors than requested.
+Unverified actors stay out of the live encounter count. A retiring actor
+still targeting the party contributes to automatic pressure.
+The native path length and triangle checks are static evidence. Actor
+movement, bypass quality, and camera presentation still require gameplay
+acceptance.
+[Native placement and Travel evidence](../analysis/radare2/output/gameplay/fnv_encounter_travel_and_cell_readiness.txt).
+
+Co-save records are versioned and preserve the random stream, interval,
+cooldowns, spots, contact history, and active members. The expanded record
+uses the existing one-byte count for up to 255 tracked actors and reads
+versions 1 through 8. Version 3 adds the legacy pending level draw, elite spacing,
+last contact goal, and each approved member's level, starting health,
+goal route, and phase. Version 4 adds the actor's role and the extra
+Patrol waypoint. Version 5 adds the committed Investigate goal. Version 6
+stores whether a member was admitted as friendly. Version 7 adds private
+base reconstruction and deletion tracking. Version 8 saves the eight most
+recent committed scene profiles and the timestamp of the last fight episode.
+Profiles contain actual cast keys, goal, allegiance, site and member counts,
+and the lead's distance band. Confirmed party contact also updates the
+existing cast and goal history. A pending strategy uses fresh observations
+after a load. A missing route reference
+on load keeps the actor in the ownership record for safe retirement. If a
+member's base, world, or cell can no longer be remapped, ATOM skips that
+member after validating its complete record. Remaining members and director
+history are still read and verified.
+The save callback captures live poses for registered, verified actors.
+During ordinary gameplay, ATOM resolves the ID again and matches its
+registered actor instance, exact base, and known native start before
+issuing AI or retirement commands. A private base additionally keeps its
+verified native registration address for the current session. The saved
+identity stores values only. The existing native reference allocator and
+change-map reader establish the dormant check. An intact change record
+allows an unavailable actor or a verified actor with incomplete data to
+wait for reattachment. A conflicting FormID or type terminates ownership
+and records the actual FormID and numeric type. Neither actor commands nor
+a co-save record target the conflicting form.
+The preload callback stages copied records. After successful
+`PostLoadGame`, ATOM checks reference type, base and world, then verifies
+each actor independently against its native starting location or its
+saved pose. The native actor starts with a null starting location.
+Fallout New Vegas 1.4.0.525 can rebuild it from the current pose through
+actor vtable slot `0x11B` and `0x0087F800`. The rebuilt origin must match
+the stored pose exactly. If one origin is unavailable and the other
+does not establish identity, the cell and current pose must match the
+stored values exactly. A matching origin still requires a nearby live
+pose in the same world.
+
+The first playable sample rechecks any remaining unverified members.
+Unprovable entries are reported once and removed from ATOM's ownership
+list before it issues any AI or cleanup command to them. Verified peers
+and director history continue independently. Existing native Travel
+packages remain engine-owned and can be read back against saved intent.
+A transient runtime call failure defers that sample or member. Gameplay
+sampling and eligible cleanup retry without reinitializing the director.
+When a private reference loses ownership, ATOM withdraws its exact
+reference/base pair from the native reader and holds the private base for
+cleanup. Cleanup requires the original base registration, no owned member
+using it, and both the old reference and its native change record to be gone.
+
+```text
+Previous   Live actor / streamed actor / loaded actor -> one restore branch
+Current    Live actor -> live identity checks -> AI or safe retirement
+           Streamed actor / save restore -> native rebind -> live actor
+           Terminal mismatch -> revoke the pair -> deferred private-base cleanup
+```
+A malformed co-save still blocks encounter work for that load and does
+not admit a same-process fallback snapshot. Native orphan recovery
+after removing a co-save remains unqualified. The examined
+`MarkAsTemporary` implementation unregisters the form and is unsuitable
+for a member that must remain resolvable by FormID.
+[xNVSE serialization](../libnvse/xnvse/nvse/nvse/Serialization.cpp),
+[save/load callback boundaries](../libnvse/xnvse/nvse/nvse/Hooks_SaveLoad.cpp),
+[native starting location evidence](../analysis/radare2/output/gameplay/fnv_encounter_restore_pose.txt),
+and [native retirement and lifetime evidence](../analysis/radare2/output/gameplay/fnv_encounter_travel_and_cell_readiness.txt).
+
+### Manual request and gameplay acceptance
+
+Enable encounters in MCM. In the console, run `atom surprise` and close the
+console. The command queues one attempt for the next playable sample.
+Multiple commands entered in the same console session run in arrival
+order, one per playable sample, with room for eight pending commands.
+The request can run during combat or while ATOM tracks an earlier
+encounter. It skips automatic pacing and the short area cooldown, and
+can choose a recently fought actor family when other local bases are
+unavailable. It keeps protection, local-roster, threat, cover, spot
+reuse, and area history limits.
+On load, a first attempt may rebuild its roster from authored actors
+whose bases come from dependencies. Run a second request with the first
+encounter still active and room for another site. Verify both attempts
+log their actors under `trigger=surprise` with distinct reference IDs
+and coordinates. Save and reload with both encounters still active and
+verify both are counted and tracked through retirement. Verify a far
+spawn logs its waypoint and starts Travel, followed by native detection
+if the paths intersect.
+Subcommands share a single provisional opcode, `0x64A7`. It lies above the
+published registry's allocations and below the repository's PsychoInfo
+slot. xNVSE requires the registration during plugin load. ATOM checks its
+command name and slot before registration and checks the dispatch entry
+again at `DeferredInit`. If the short command is unavailable, use
+`DispatchEventAlt "Atom:Command" "surprise"` in the console. Public
+registration still requires an assigned slot.
+[xNVSE opcode registry](https://geckwiki.com/index.php/NVSE_Opcode_Base) and
+[xNVSE registration contract](../libnvse/xnvse/nvse/nvse/PluginAPI.h).
+
+`atom` and `atom help` print usage immediately, including with encounters
+disabled. The Fallout New Vegas 1.4.0.525 default parser at `0x005B1BA0`
+writes the supplied argument count as a 16-bit value. The command reads at
+most two length-prefixed strings from the live script buffer. The console
+callback uses the verified native formatter at `0x00703C00` with a fixed
+format string. The `Atom:Command` event accepts the same words as a single
+string, including `"level 5"`, and writes feedback to the log.
+[Native console evidence](../analysis/radare2/output/gameplay/fnv_atom_console_help.txt).
+
+| Command | Requested behavior |
+|---|---|
+| `atom surprise`, `atom friendly` | Ordinary hostile encounter or a friendly patrol. |
+| `atom cross`, `atom patrol`, `atom guard`, `atom investigate` | Require the named goal. Investigation needs a recently confirmed fight scene. |
+| `atom solo`, `atom pair`, `atom squad` | Require a plan for one, two, or three hostiles at one site. |
+| `atom split`, `atom split3` | Require two or three valid sites, each with one hostile. |
+| `atom medium`, `atom far`, `atom veryfar` | Restrict placement to the requested distance band. |
+| `atom level 5` | Request one hostile with the exact native level offset. The supported offsets are 1 through 10, with the existing elite cooldown for 8 through 10. |
+| `atom withdraw` | Send current-world owned actors with goals to their planned exits when their native combat permits. |
+| `atom status`, `atom roster`, `atom spots` | Write live pacing and actor ownership, world roster coverage and live witnesses, or nearby spot history to `atom-latest.log`. |
+
+Close the console to process a request. The gameplay tick uses the same
+world, roster, protection, path, bypass, and ownership checks as ordinary
+encounters. A request with no valid plan defers and logs the failed stage.
+If the engine rejects a member during placement, only approved actors
+commit. The log records their actual count and coordinates.
+
+Load an exterior save in the world that reported an empty roster. Use
+`atom roster` after returning to gameplay. The log reports the
+number of resident references examined in the current sweep and separate
+observed and resident counts. Use `atom surprise` and `atom friendly`
+from the same area after the roster has populated. Successful placements
+show the actor's name, coordinates, source cell, and the
+`resident_source` indicator. A deferral identifies the roster or placement stage. Ground
+probe failures include the cell, ray, water, or navmesh check.
+Repeat in a second world and a sewer to verify separate native populations
+and interior suspension.
+
+For a level-17 player in the reported level-9/13 roster, use `atom surprise`
+and close the console. If the stronger tiers cannot support a safe site,
+expect the highest eligible native level that can. A level-13 fallback
+logs `level=13 offset=-4 native_fallback=true`. Run `atom level 4`
+and close the console. An eligible local copy should log `level=21` and
+`offset=+4`, with an authored lower level and a separate `FF` base. Save
+with the actor alive, restart the game, and load that save. Verify the same
+reference ID and level with the game console and check `atom status` for
+ownership. Also save again after loading from a cell outside the encounter's
+grid, then return to the encounter after loading that second save. The
+authored source actor should retain its original level.
+
+For timing, set both intervals to 60 and check the logged fixed draw.
+Then set a range such as 45 to 90 and check that each logged draw lies
+inside it. Confirm that the menu pauses time. Run `atom surprise` during
+ordinary combat with no ATOM creature already active. Expect
+`Opportunity trigger=surprise active_combat=true` while the fight continues,
+followed by placement or a roster or spot rejection. Let an automatic
+interval expire during a sustained fight and verify that the next attempt
+waits for recovery. Check a quiet walk, a sustained quiet stop, and a run
+of repeated easy fights for their logged opportunity reasons. After an
+automatic placement rejection, verify that a retry keeps the current
+window and that a successful spawn starts a fresh one. Select Squads and
+verify separate positions and reference IDs for each member, then reload
+the active group and verify normal ownership and retirement.
+Kill an ATOM encounter and keep its corpse nearby while traveling within
+the same world. The corpse should remain lootable and should no longer
+produce the `live_encounter` pacing state. Fill a neighborhood's spot
+history, leave it, and return after the reuse window. Confirm that an
+eligible new site logs `Reclaimed spot` before recording its own entry.
+Save with an ATOM creature present, reload in the same process,
+then disable encounters and leave the area. Verify that the owned actor
+retires when safe and new placement stops.
+
+Filter `atom-latest.log` by `[ENCOUNTERS]` for interval draws, the
+opportunity trigger, roster and placement rejections, verified spawns,
+cache reuse, and ownership changes.
+
+## Implementation plan and acceptance
+
+### Engine source audit for routes and allegiance
+
+The local `fnv_decomp` reconstruction at `091be58e` covers the supported
+Fallout New Vegas 1.4.0.525 executable. Its `build/units.json` binds the
+entries below. Cross-check the source by address because local declarations
+can use placeholder names.
+
+- `Pathing::ComputeTeleportDoorPathLength` at `0x006D4EB0` routes between
+  spaces. `TeleportPath::ComputeLength` at `0x006F49C0` returns the chord
+  when the route contains no teleport doors. ATOM now uses
+  `Pathing::ComputeApproximatePathingDistance` at `0x006D5490`, the native
+  melee VATS query. It searches loaded navmesh triangles and measures the
+  resulting points. A failed search can write a straight-line fallback,
+  so callers require a successful return as well as a finite distance.
+  The chord supplies the lower bound for a successful single-triangle
+  path. The query uses default traversal settings and approximate costs.
+  It does not establish that a particular actor can traverse every edge.
+  Placement keeps its existing query budgets and compares the measured
+  approach against its distance ceiling. Live Travel readback and movement
+  remain necessary to establish that an actor can complete the leg.
+- `Actor::PutCreatedPackage` at `0x0087EAC0` clears combat when publishing
+  a current Travel package. ATOM checks the same actor combat accessor as
+  vanilla `IsInCombat` after route validation and before package creation.
+  `BaseProcess::SetCurrentPackageAndTarget` takes the package into the
+  process, but publication has no activation result. A lower-tier process
+  with no matching native readback stays on the bounded retry path. An
+  active leg in a lower-tier process waits for continuous observations.
+- `GetShouldAttack` at `0x0059ED30` and `Actor::GetShouldAttackActor` at
+  `0x008B06D0` account for live combat and perk overrides. ATOM confirms
+  hostility from a positive native attack result or an active target in
+  the player's party. A witness with indeterminate allegiance needs the
+  same cached evidence or covered verification as any provisional source.
+  Allied and friendly relations and the existing quiet neutral NPC policy
+  qualify for friendly casting. The spawned copy still requires its own
+  live reaction and pose verification.
+
+```text
+Before   Placement and Travel -> teleport route -> space-to-space distance
+         Live attack result + aggression -> inferred allegiance
+
+After    Placement and Travel -> loaded navmesh route -> approximate distance
+         Live attack and faction observations -> confirmed or provisional cast
+```
+
+Runtime acceptance uses an exterior route around a physical obstruction, a
+route with disconnected terrain, and a friendly/hostile encounter near an
+active fight. Check that invalid routes defer or fall back, moving actors
+read back their Travel leg, and combat resumes or proceeds under native AI.
+
+### Follow-up for distant exterior encounters
+
+The changes below are implemented. Sampling suspension and resumption
+are reported automatically. Menu and focus transitions have a two-second
+grace period. A ten-second watchdog distinguishes a missing gameplay
+callback from callbacks that admit no gameplay observations. It samples
+the existing xNVSE `OnFramePresent` notification and recognizes loading,
+menu, and focus context. Render checks are decimated and rate-limited.
+If neither callback runs, a long gap is reported when sampling returns,
+with the cause left unknown. `atom status` reads the same cached evidence
+on demand. The table preserves the baseline observations for the gameplay
+recheck. [xNVSE Present and gameplay dispatch](../libnvse/xnvse/nvse/nvse/Hooks_Gameplay.cpp).
+
+The companion-aware playtest committed a solo, a pair, and two three-actor
+squads. The logged player distances were 6,587 to 7,128 units. The two
+squads that made contact first did so after 36.2 and 62.8 seconds. Target
+distance and formation work now have gameplay evidence. The same run
+exposed remaining issues in route execution, encounter sampling, and
+allegiance selection.
+
+| Finding | Evidence and boundary |
+|---|---|
+| The same movement deadline applies to every leg. | The Enclave Officer and three Super Mutants all logged active Travel, then `Goal leg expired` with `stalled=false`. Goal advancement gives every leg 45 high-process samples and starts counting before package activation. The planner discards the native path result after checking that a route exists. The log has no path cost or remaining distance, so it cannot show why each actor was still short of its target. |
+| A fallback leg can fail silently. | The two Talon actors kept the verified first waypoint without full goals. The log has no Travel request or activation for either. The same reference and base pairs appear later in the loot kill-entry reports. Those reports identify kill-path entry, without a killer or exact death time. Combat, process readiness, changed navigation, and package publication remain distinct possible explanations for the missing Travel records. |
+| Route clocks disagree. | Full goals and simple approaches have separate retry state. A failed path check latches a simple approach's request flag in lower process, and a full goal can enter `Deferred` there. Neither necessarily retries until conditions change. The full route can time out before its package activates. Its stall check accepts any sufficiently large displacement, including wandering that gains no ground. Independent age and distance rules can retire an actor before the route finishes. |
+| The director can become unobservable while the game continues. | Encounter entries end at 02:27:22 UTC. Loot menu and save work continues until 02:52:25. The encounter heartbeat counts completed gameplay observations and should still run during a combat wait. Input context, session state, the player UDF, and attached-grid admission can all return before that heartbeat. Because those exits share no suspension reason, this log cannot establish the gate that stopped observations. |
+| The resident roster can spend the whole retry budget on ineligible reactions. | An Outcast Mister Gutsy failed hostile verification before the Officer committed. A later attempt rejected a friendly Paladin and three Brotherhood Outcast copies, used all three replacements, and retried successfully with Radscorpions ten seconds later. Base aggression is provisional. The current ordering gives recently verified candidates no advantage over provisional candidates. A missing or indeterminate reaction also takes the same quarantine path as a confirmed mismatch. |
+
+The native Travel publisher takes a reference-backed waypoint and returns
+no activation result. The current package readback, physical arrival, and
+route completion are separate observations. The live faction evaluator
+`0x005A46D0` calls `0x008B87A0` with actor references. That function reads
+reference-level faction changes through `0x0042E800` and includes
+player-specific relationship handling. Base factions and aggression alone
+cannot substitute for a live reaction. For playable state, the supported
+executable's `MenuMode` path at `0x00702360` reads InterfaceManager's active
+byte and mode word. xNVSE extends the vanilla control gate at
+`0x005A03F7` and exposes a read-only combined player-controls query.
+[Native Travel and path evidence](../analysis/radare2/output/gameplay/fnv_encounter_travel_and_cell_readiness.txt),
+[faction evaluator](../analysis/radare2/output/gameplay/fnv_encounter_goal_readback_and_reaction.txt),
+[runtime context disassembly](../analysis/radare2/output/gameplay/fnv_encounter_runtime_context.txt),
+and [xNVSE control ownership](../libnvse/xnvse/nvse/nvse/Hooks_Gameplay.cpp).
+
+```text
+Before   Full goal -> goal timer -> native Travel
+         Simple approach -> member timer -> native Travel
+         Cached input frame -> silent early exits -> director heartbeat
+
+After    Full goal or simple approach -> shared Travel leg -> native Travel
+         Current game context -> observable admission -> director heartbeat
+```
+
+1. Make suspension observable before tuning pacing. Share the already
+   verified live menu and focus predicates with encounters so they can
+   decide eligibility at the xNVSE gameplay boundary. Keep distinct results
+   for session load, menu and focus, control locks, missing player, protected
+   area, and a grid awaiting attachment. Use the read-only control mask.
+   Record the last callback and admitted sample and log state transitions
+   once. Have `atom status` report cached admission even when it cannot
+   run an encounter sample. Ordinary combat recovery and active-encounter
+   pacing are separate from sampling suspension. A fresh sample restores
+   observation automatically when its native context becomes eligible.
+2. Unify movement on owned actors. Keep one Travel leg state for goals and
+   fallback approaches. Distinguish waiting for a process or cell, failed
+   path validation, publication, active readback, arrival, combat
+   interruption, stalled movement, and timeout. Use a bounded activation
+   budget and retry eligible requests at the existing cadence. If a lower
+   process cannot report continuous movement, recheck on process promotion
+   or attachment change. Leave cell-streaming and combat pauses out of the
+   movement budget. Extend an active leg past the old deadline only when
+   there is evidence of useful progress. Reuse the native path measure
+   from admission or revalidation and use bounded rechecks for detours
+   instead of assuming a speed for each actor type. Keep a finite cleanup
+   bound and make it cooperate with active Travel. Restore durable route
+   intent from existing saves and revalidate transient leg state on load.
+   Log initial route cost, remaining distance, and the terminating reason.
+   Record a fallback as an approach without claiming the full goal ran.
+3. Promote verified casting evidence. Rank a current matching live witness
+   or a recently verified copy of the exact authored base ahead of an
+   otherwise comparable provisional source. Learn from successful
+   verification as well as confirmed mismatches. Keep observations scoped
+   to the world and save session, and expire or refresh them as native
+   relationships change. Handle unreadable or indeterminate reactions
+   as unverified attempts without recording a contradictory allegiance.
+   An otherwise eligible provisional source needs a site where the
+   existing safe rollback can run if verification fails. Keep the
+   placement-time check authoritative and report the authored base,
+   evidence source, and rejection reason. Shared names and leveled-list
+   entries remain useful for variety and formation, with live reaction
+   evidence required for allegiance.
+
+Exercise the shipped admission, retry, movement timing, and co-save paths
+offline where they consume copied values. Check that an active progressing
+leg survives the former deadline, that a stalled or unactivated leg has a
+bounded failure path, and that suspended samples advance neither pacing nor
+route time. Check evidence precedence and expiry for confirmed and unknown
+reactions. The user then verifies natural arrival and departure on the
+same exterior route, a fallback approach with a readable outcome, resume
+after a menu or area transition, and friendly and hostile selection after
+a relationship change. Compare squad size and party contact with the
+companion-aware baseline. Native route execution and the cause of the
+observed sampling gap still require gameplay evidence.
+
+### Scope and ownership
+
+The intended result is an additive encounter director. Travelers, patrols,
+guards, and other local hostiles have goals that can play out while the
+player watches, avoids them, or continues traveling. Quiet stretches remain
+possible. The director chooses when pressure makes sense, what the actors
+are doing, and where the player might intersect with them. FNV owns native
+movement, perception, combat, and authored quests and encounters.
+
+The existing exterior build provides manual and automatic opportunities,
+solo and grouped placement, spot history, and co-save ownership. Available
+playtest logs for the earlier build show manual and automatic solo spawns,
+native party contact, and retirement. The expanded candidate adds local
+leveled-list variants, weighted levels, a relative threat budget, a bypass
+check, and staged Crossing and Guard goals with withdrawal. The pacing,
+new goals, squads, split sites, reclamation, and save/reload behavior still
+need explicit gameplay acceptance.
+
+```mermaid
+flowchart LR
+    A[xNVSE and native observations] --> B[Director chooses opportunity and goal]
+    C[Local population and routes] --> B
+    B --> D[Select levels, members, sites and exit routes]
+    D --> E[Revalidate and commit owned actors]
+    E --> F[Native AI runs each action]
+    F --> G[Observe progress, contact and outcome]
+    G --> B
+    E --> H[Co-save ownership and goal state]
+    G --> H
+```
+
+Keep pressure policy and goal choice in the director. Keep spatial search
+and reservations in placement. Engine and native adapters own reads,
+validated game calls, and temporary package publication. The session owns
+committed actors and group progress. The co-save owns copied IDs and state
+across launches. Add a module only where it clarifies those responsibilities.
+Log through the existing encounter logger. Keep initialization and all
+gameplay mutation at the established lifecycle boundaries on the game thread.
+
+### 1. Discover the local population and protection context
+
+- Keep the bounded scan of attached cells and the existing direct-placement
+  path. Trace a local authored spawn reference through its effective actor
+  base and template inheritance to its native leveled list. Use xNVSE to
+  enumerate the contents of a known list and verified engine reads for any
+  needed entry metadata. Treat list entry rank and effective actor level as
+  separate fields. Preserve the locally observed concrete selection when the
+  full list lineage is unresolved.
+- Record reusable evidence for each result. Include the source reference or
+  local template, its native starting world or cell, the concrete candidate,
+  the neighborhood, and the observations used to establish eligibility.
+  Resolve inheritance relevant to factions, stats, inventory, scripts, and
+  native behavior before treating a candidate as interchangeable with its donor.
+  An actor moved from elsewhere or created by ATOM can inform pressure and
+  variety. Hostile eligibility requires positive authored evidence in the
+  destination world. Site geometry and protections qualify the habitat
+  independently. Apply the same rules to dependency records and to
+  mod-added worldspaces discovered in the live game.
+- Resolve protection before content enters the roster or a site is selected.
+  Use established runtime ownership, essential and teammate flags, quest and
+  script state, protected entrances and arrivals, encounter zones where their
+  semantics are verified, and current nearby friendly traffic. Use native
+  hostility, affiliation, movement capability, and collision evidence. Defer
+  ambiguous identity, overrides, scripts, ownership, or placement context. Keep quest
+  actors and shared authored records game-owned.
+- Keep candidate and lineage work bounded and reusable across nearby scans.
+  Invalidate stale evidence on context or load changes. Recheck concrete
+  eligibility for the actual destination at commit. Log whether a candidate
+  came from a direct placement, a witnessed leveled choice, or a verified
+  local list entry. Runtime inputs drive every content decision.
+
+Exit gate. On base-game and modded routes, observe multiple hostile families
+in one world and enter an area populated by a single family. Check that a
+safe later encounter can use a previously observed family from that world.
+Repeat in a separate world and a protected context. Check low- and
+high-density routes and an area with no eligible world population. The player
+provides the runtime evidence. [xNVSE leveled-list queries](https://geckwiki.com/index.php/GetLevCreatureRefs)
+and [GECK leveled character semantics](https://geckwiki.com/index.php/LeveledCharacter).
+
+### 2. Replace the level ceiling and group threat budget
+
+Draw a weighted preferred offset from player level +1 through +10 once per
+opportunity. Native levels at or below the player can fill ordinary
+encounters when the challenge tiers are unavailable.
+Keep the draw for the life of that opportunity, including all fallback
+sites and retries. Rebase selection on a fresh opportunity when the player
+levels or changes encounter context. A failed search or a menu pause gives
+no reason to redraw an otherwise valid opportunity.
+
+Proposed Standard weights per opportunity before local selection and pacing.
+
+| Level above player | +1 | +2 | +3 | +4 | +5 | +6 | +7 | +8 | +9 | +10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Probability | 26% | 22% | 16% | 12% | 9% | 6% | 4% | 3% | 1.5% | 0.5% |
+
+For a level-20 player, a +5 draw prefers an eligible level-25 hostile. Level
+23 or 26 can fill a gap if local or placement evidence precludes the target.
+The same preference applies to `atom surprise`. Local levels, pressure, and
+geometry can shift the realized distribution. Separate elite eligibility and
+spacing keep high-level encounters rare.
+
+- Start by selecting verified native effective levels. Include fixed levels,
+  player-scaled bases with their native limits, and the effective result of
+  template inheritance. Validate actual `GetLevel` at creation and recheck
+  the summed encounter cost. Register each returned actor before fallible
+  verification so a mismatch uses safe rollback or retirement.
+- Use a private fixed-level actor base for supported concrete sources below
+  the target. Verify the native level after placement and on quickload and
+  a full restart. Confirm that faction, equipment and loot follow the local
+  source and the source actor keeps its original stats.
+  [GECK fixed and scaled levels](https://geckwiki.com/index.php/Stats_Tab_-_NPC)
+  and [SetLevel side effects](https://geckwiki.com/index.php/SetLevel).
+- Remove the current shared cap based on summing absolute levels. That cap
+  prices two level-21 hostiles out of a level-20 Standard encounter. Keep a
+  separate per-actor level contract and budget the situation by headcount,
+  relative level, and positively verified combat capabilities. Add effective
+  health, damage resistance or armor, movement, ranged reach, equipment, and
+  native attack capabilities in the order their observations qualify. Charge
+  the budget across all simultaneous sites and account for existing party
+  pressure. Favor a single elite at +8 to +10. Squad support normally stays
+  at +1 to +3. Shrink the group before
+  exceeding its budget. Retain native loot and account for repeat farming
+  through reward and area admission.
+- Use the existing MCM Threat Level choice for range-preserving weight and
+  budget tuning. The candidate draws +8 through +10 in 3.5% of Low draws,
+  5% of Standard draws, and 8% of High draws before spacing and local
+  eligibility are applied. Pace still governs timing, and Encounter Size still
+  governs preferred composition. Preserve saved INI values and defaults.
+  Keep proposed tuning separate from verified engine behavior.
+
+Exit gate. Verify exact actual levels in mixed native pools and at low,
+middle, and high player levels. Exercise missing tiers, empty eligible
+pools, fixed and scaled bases, partial group commits, and save/reload. Check
+the draw distribution through the production selector separately from the
+observed spawn distribution, which is filtered by local availability.
+
+### 3. Plan complete situations, including where they end
+
+- Plan the goal, approach, destination, exit, group positions, and player
+  bypass before creating actors. Keep randomized distance bands and bounded
+  independent budgets for near ground, distant waypoints, formations, and
+  routes. Reuse the proven native collision and navigation queries. Verify
+  attachment, world or interior identity, water and floor access, actor
+  bounds, reachable paths, camera cover, occupancy, and protected context.
+  Revalidate before creation. At a farther distance, require a usable
+  native route and goal between the spawn point and the area of activity.
+- Extend bypass checks to solos and single-site groups as well as splits.
+  Check from the player's route and consider all committed sites together.
+  When a candidate fails, search other permitted positions or use a smaller
+  situation with a plausible goal. Use a nearer band when a distant group
+  cannot reach its destination. Reject the attempt when all valid choices
+  are exhausted. Report the actual bottleneck, including roster, protection,
+  waypoint, navigation, cover, budget, or spacing.
+- Count a cohesive group as one site. Keep rare split encounters at two or
+  three independently validated centers with one shared threat and member
+  budget. Match revisits by world and verified spatial context. Replace
+  old departed spots after the existing cooldown and preserve rare reuse
+  with a finite cache. Prefer a different goal on a reused site. Account
+  for separate floors and disconnected paths when their topology is known.
+  Record only occupied sites and preserve a group's validated center on
+  partial creation. Keep any short-lived rejection cache local to the live
+  attachment and navigation context.
+
+Exit gate. Revisit the previous sparse-waypoint failure route and exercise
+open visible terrain, inaccessible floors, water, narrow approaches, rapid
+camera changes, occupied approaches, and stale cells. Verify all three
+bands, each size fallback, and at least one traversable bypass for each
+offered situation. A safe skip is an expected result on unsuitable terrain.
+
+### 4. Give hostiles goals and roles
+
+Choose an intention before selecting its members and start positions. A
+goal has a purpose, a group and roles, validated route or targets, a current
+phase, completion conditions, and an interruption or exit policy. Use
+existing native actions on references ATOM owns. Give players a chance to
+notice real footsteps, activity, sight lines, or combat and decide whether
+to intervene. An undisturbed group can finish its task and leave while the
+player does something else.
+
+| Goal | Behavior | Required evidence before enabling it |
+|---|---|---|
+| Cross or patrol | A scout or squad takes two or more connected legs, pauses at a waypoint when appropriate, and exits. A patrol can pass the player without contact. | Verified Travel publication and readback, private route selection, and distinct usable approaches. Qualify package startup and cancelation before using native linked Patrol. |
+| Guard or territorial defense | A sentry watches an approach or a creature remains in its local territory. Native AI reacts to intrusion. The site has a way around it. | A justified local territory or post, native Guard or constrained idle behavior, and valid mobility and detection. Verify the hold radius and the conditions for returning or leaving. |
+| Regroup or withdraw | Surviving members move toward safe cover or leave along a cached exit when losses or pressure make the original goal untenable. | Confirmed member loss or combat state, a reachable retreat target, and native handoff that avoids fighting the active combat controller. |
+| Scavenge or rest | A squad searches a small area or pauses at a suitable place, then departs. Local affordances drive visible idles and limited interactions. | Verified idle markers or safe unowned affordances and a bounded native Sandbox or equivalent package. Qualify object use, dialogue, and reward effects before admitting them. |
+| Investigate | An actor checks an area around a verified disturbance, then resumes its task or leaves. | Native sound, detection, or combat evidence with a bounded search area. Validate the observation before assigning an investigation. |
+| Crossfire | Two locally hostile groups cross paths while pursuing independent goals. Off-course players can hear or see the fight and choose whether to intervene. | Independent admission for each group, positive native mutual hostility, verified combat behavior, civilian safety, separate approaches, and a shared encounter budget. |
+
+Start with Cross, Guard, and Withdraw. Use bounded sequences of the existing
+reference-target Travel operation where possible. Advance a leg after
+checking both native package state and actual arrival. Classify blocked,
+expired, interrupted, and completed actions separately. After combat, choose
+whether to resume, regroup, withdraw, or finish based on survivors,
+destination validity, and available routes. Native AI keeps tactical
+combat control. Re-publish a package only on a verified transition or a
+bounded recovery path. Stop activity cleanly when the route unloads or the
+goal becomes invalid. On return, revalidate the last confirmed goal phase
+and current actor position before continuing.
+
+Add mixed squads after proving that compatible local actors can share a
+goal. Derive lead, support, and lookout roles from observed equipment,
+affiliation, mobility, and location. Use native accompany or verified
+separate destinations when role-specific movement adds value. Keep a
+same-base formation available where the local pool supports it. Revalidate
+faction compatibility before mixing bases, and let the smallest viable
+surviving unit determine whether the task can continue.
+
+Exit gate. Follow a squad unseen as it completes its route and leaves. Then
+repeat the encounter and engage partway through. Verify native combat
+interrupts the route, a valid response follows, and the player can leave
+without triggering pursuit across unrelated cells. Save and reload during
+travel, at hold, in combat, and during withdrawal. Validate each later
+goal in isolation before adding it to the director's choices.
+[GECK Patrol](https://geckwiki.com/index.php/Patrol_Package),
+[Sandbox](https://geckwiki.com/index.php/Sandbox_Package),
+[Accompany](https://geckwiki.com/index.php/Accompany_Package), and
+[package completion](https://geckwiki.com/index.php/OnPackageDone).
+
+### 5. Strategy director and acceptance
+
+A strategy is a function registered in `encounters/director/strategies.rs`.
+It reads the sampled context and returns a positive weight and one scene
+intent. The director owns the clock, draw, history and retry state. The
+session supplies actual observations and commits. Placement reads the
+intent and returns a plan using its existing native checks. Successful
+commits update site and scene history. Failed searches leave both intact.
+Only the placement seed changes on a retry. Once a scene has committed,
+its native route and ownership continue under the usual actor lifecycle.
+
+Incomplete combat evidence cannot establish an easy fight. Recovery starts
+after sustained pressure ends. A verified light fight can admit a distant
+solo approach while the nearby party-pressure limit remains clear. A
+lookout tries its guard route and can use native AI from a qualified medium
+site when a route is unavailable. An investigation requires the reobserved
+fight site and a complete route. Split approaches require distinct sites
+and retain the shared threat and bypass checks.
+
+Exit gate. Follow a passing patrol without engaging. Compare a quiet walk,
+a sustained pause, circling one block, repeated easy fights, and a prolonged
+fight. Check the selected strategy, quiet and expired outcomes, and whether
+placement retries retain the same scene. Run `atom split3`, `atom friendly`,
+and `atom level 4`, then save and reload while actors remain active. Verify
+distinct approaches where supported, native allegiance, the exact level
+offset, retained ownership and scene history. Load a v7 save with an active
+scaled actor as a separate compatibility case.
+
+### 6. Make commits, saves, and cleanup durable
+
+- Keep ownership reservations up front and track every native result before
+  further checks. Validate actual base, world, cell, position, level,
+  package eligibility, and committed threat before activating the planned
+  goal. Retain valid members on a partial commit, then reassess whether the
+  reduced group can still perform the goal. Use the native safe retirement
+  path for failed members and preserve ownership until deletion is confirmed.
+- Extend the versioned xNVSE co-save with committed group identity, members,
+  role and phase, verified route reference IDs, departure and expiry state,
+  level and threat plan, and the history needed to resume policy without
+  rerolling. Read older records, resolve authored IDs on load, and qualify
+  the identity of dynamic actor references beyond an ID match. Restore
+  intent and revalidate it against the live world before publishing any
+  native action. Persist copied data and IDs, with all native pointers
+  confined to synchronous engine calls.
+- Exercise disable and re-enable, world changes, disappearing members,
+  player death, and cell unload. Combat and loot remain engine-owned.
+  Preserve corpses for safe looting and keep them out of the active-threat
+  count. On a missing or ambiguous co-save, admit only independently
+  verified owned references. Establish the safe recovery behavior for
+  orphaned actors before relying on any recovery in a new placement path.
+
+Exit gate. Verify partial placement, combat interruption, loot retention,
+safe retirement, quickload, full restart, legacy and damaged co-saves, a
+missing co-save, and reload with several manually spawned encounters.
+Check that no unrelated reference is adopted or removed and that the
+director resumes only when the live state permits it.
+
+### 7. Expand the usable world and qualify the complete build
+
+- Qualify the exterior path across separate native and mod-added worlds
+  first. Add interiors after proving room connectivity, cell ownership,
+  indigenous actor eligibility, occlusion, usable route and escape, and
+  clearance for the concrete actor. Use interior cell and connected-room
+  evidence for sewers and other interiors. Protect transition doors,
+  arrivals, public or owned spaces, and scripted sequences. Keep interior
+  encounters deferred until their own acceptance conditions pass.
+- Deliver goals and environmental support through the normal ATOM DLL.
+  Exercise live reload and saved values for Enable Encounters, Pace,
+  Threat Level, minimum and maximum intervals, and Encounter Size via
+  `MCMExtUpdate`. Use the existing `atom surprise` entry point and namespace.
+  Each attempt should be traceable by trigger, goal, level draw and actual
+  levels, locality evidence, world and site, actor name and reference ID,
+  XYZ, path progress, outcome, and cleanup reason. Keep retry logs bounded
+  and identify the failed stage so a rejection can be investigated.
+- Validate a populated route under the normal gameplay tick. Measure actor
+  scans, candidate counts, collision and path queries, package transitions,
+  peak owned actors, and history growth against the existing bounded
+  exterior path. Qualify additional budgets from actual work and observed
+  engine time. Run focused applicable offline checks, the affected suite,
+  formatting, `git diff --check`, the architecture review, and the
+  optimized `i686-pc-windows-gnu` build. Game launch, deployment, and
+  gameplay acceptance are user-run. Close each runtime gate with explicit
+  confirmation on the production candidate.
+
+### Rollout order
+
+1. **Comparable exterior baseline.** Reproduce the earlier successful and
+   rejected routes in the normal build, and capture the current log and
+   gameplay acceptance for manual overlap, solo, squads, split sites,
+   pacing, cache reclamation, and current ownership. Use those cases to
+   compare behavior as each implementation slice is qualified.
+2. **First expanded exterior slice.** Implement local leveled-pool proof,
+   weighted +1 to +10 selection, the replacement group budget, and complete
+   placement and exit checks. Deliver Cross, Guard, and Withdraw through the
+   verified package and lifecycle paths. Run them through the current
+   director and manual entry point to qualify real placement and movement.
+3. **Full exterior director.** Add goal-aware pacing, roles and mixed squads,
+   safe ambient goals, territory and rare elites, and the completed
+   group/co-save lifecycle. Qualify independent split situations and
+   crossfire once native affiliations and civilian protection are proven.
+4. **Interior extension and final qualification.** Qualify native topology
+   and population discovery for interior types, finish tuning MCM and
+   runtime budgets, and run the cross-world, gameplay, and save matrix on
+   the supported production build.

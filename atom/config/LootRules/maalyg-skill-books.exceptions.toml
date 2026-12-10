@@ -1,0 +1,19 @@
+# Protect skill books added by MaalyG Skill Books.
+
+protected_editor_ids = [
+    "MGBookofScience",
+    "MGScoutHandbook",
+    "MGBookDcJournal",
+    "MGBookFlamethrower",
+    "MGBookGrognak",
+    "MGBookPugilism",
+    "MGBookChineseArmy",
+    "MGBookElectronics",
+    "MGBookGuns",
+    "MGBookJunktown",
+    "MGBookNikola",
+    "MGBookLying",
+    "MGBookTumbler",
+    "MGBookDuckandCover",
+    "MGBookSurvival",
+]

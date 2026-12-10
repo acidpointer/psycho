@@ -1,0 +1,7 @@
+# Protect the Statesman Hotel's wrecked Protectron.
+
+[[forms]]
+plugin = "Fallout3.esm"
+protected_references = [
+    0x02D508, # MS18WreckedProtectron01REF
+]

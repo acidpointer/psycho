@@ -130,9 +130,12 @@ jobs:
             <(zipinfo -1 "$omv_archive" | grep -v '/$' | sort)
 
           diff -u \
-            <(printf '%s\n' \
-              "Data/MCM/Atom.json" \
-              "Data/NVSE/plugins/atom.dll" | sort) \
+            <({
+              printf '%s\n' "Data/MCM/Atom.json" "Data/NVSE/plugins/atom.dll"
+              for rule in atom/config/LootRules/*.toml; do
+                printf '%s\n' "Data/config/Atom/LootRules/${rule##*/}"
+              done
+            } | sort) \
             <(zipinfo -1 "$atom_archive" | grep -v '/$' | sort)
 
       - name: Publish GitHub release

@@ -110,6 +110,9 @@ pub const GHEAP_PATCHES: &[OwnedCodePatch] = &[
 // flag back to one. The complete GameHeap allocation-entry hook bypasses that
 // branch, so changing the flag would be temporary and misleading.
 
+// The replacement accessor bypasses the native map. The skipped member stays
+// zero-initialized: teardown skips enumeration and virtual calls when the
+// bucket count is zero and skips freeing a null bucket table.
 pub const SHEAP_PATCHES: &[OwnedCodePatch] = &[patch!(
     "embedded scrap-heap constructor",
     0x00AA38CA,

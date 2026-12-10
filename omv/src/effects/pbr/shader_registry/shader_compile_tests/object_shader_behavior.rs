@@ -975,7 +975,7 @@ Output Main(Input input) {
     .expect("bloom-extract fixture vertex shader");
     let pixel_bytecode = crate::shaders::compile_hlsl_source_target(
         "bloom_hdr_extract.hlsl",
-        include_bytes!("../../../../../shaders/embedded/bloom_hdr_extract.hlsl"),
+        crate::effects::blooming_hdr::EXTRACT_SHADER,
         "ps_3_0",
     )
     .expect("shipped bloom-extract pixel shader");

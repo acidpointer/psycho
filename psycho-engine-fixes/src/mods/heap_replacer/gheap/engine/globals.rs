@@ -54,22 +54,10 @@ impl Drop for IoDequeueBarrier {
 /// True when the game is in a loading screen (save load, fast travel, coc).
 /// Simple volatile read. No edge detection overhead on the hot path.
 /// Loading transitions are logged by the watchdog thread instead.
-/// WARNING: includes console/menu state. Use is_real_loading() for
-/// loading detection that doesn't fire on console open/close.
+/// The flag also reflects menu and Pip-Boy state.
 #[inline]
 pub fn is_loading() -> bool {
     unsafe { *(addr::LOADING_FLAG as *const u8) != 0 }
-}
-
-/// True only during actual cell data loading (not console/menu/pause).
-/// Calls FUN_00702360 directly, bypassing the IsMenuMode check in LOADING_FLAG.
-/// Ghidra-validated: LOADING_FLAG = FUN_00702360() || FUN_00709bc0().
-/// FUN_00709bc0 checks console/menu state -> causes false loading transitions.
-pub fn is_real_loading() -> bool {
-    let is_real_loading =
-        unsafe { FnPtr::<types::IsRealLoadingFn>::from_address_unchecked(addr::IS_REAL_LOADING) }
-            .as_fn();
-    unsafe { is_real_loading() }
 }
 
 /// HeapCompact stages. The game's HeapCompact dispatcher at Phase 6
@@ -147,16 +135,16 @@ pub fn game_manager() -> Option<*mut c_void> {
     if ptr.is_null() { None } else { Some(ptr) }
 }
 
-/// Check if BSTaskManagerThread has a pending cell load in progress.
-/// Returns true if busy (handle != -1), false if idle.
-pub fn is_bst_cell_load_pending() -> bool {
+/// Preserve the existing pressure filter while the engine cleanup owner is
+/// being verified. This reads a sound identifier, not a streaming task.
+pub fn heartbeat_handle_blocks_pressure() -> bool {
     unsafe {
-        let tes = *(addr::TES_SINGLETON as *const *const u8);
-        if tes.is_null() {
-            return true; // assume busy if singleton not available
+        let player = *(addr::PLAYER_SINGLETON as *const *const u8);
+        if player.is_null() {
+            return true;
         }
-        let handle = *(tes.add(addr::TES_PENDING_CELL_LOAD_OFFSET) as *const i32);
-        handle != -1
+        let sound_id = *(player.add(addr::PLAYER_HEARTBEAT_SOUND_OFFSET) as *const i32);
+        sound_id != -1
     }
 }
 
@@ -458,17 +446,6 @@ unsafe fn deferred_cleanup_small(param: u8) {
     unsafe { cleanup(param) };
 }
 
-/// Havok garbage collect (FUN_00c459d0).
-///
-/// force=true forces full collection. This operates on the Havok memory
-/// system, NOT the physics world. Safe to call without holding the
-/// Havok world lock.
-pub unsafe fn havok_gc(force: u8) {
-    let collect =
-        unsafe { FnPtr::<types::HavokGcFn>::from_address_unchecked(addr::HAVOK_GC) }.as_fn();
-    unsafe { collect(force) };
-}
-
 /// PDD purge (FUN_00868d70).
 ///
 /// Purges all deferred destruction queues. try_lock=true means it will
@@ -480,41 +457,15 @@ pub unsafe fn pdd_purge() {
     unsafe { purge(0) }; // blocking purge
 }
 
-/// StopHavok_DRAINAI (FUN_008324e0, mode=0).
-///
-/// Drains PPL Concurrency Runtime task groups used by IOManager to dispatch
-/// AI Linear Task Thread work. This is the vanilla game's mechanism for
-/// ensuring no AI physics tasks are in-flight before cell destruction.
-///
-/// Must be called from the main thread before Stage 5 cell unload.
-/// Without this drain, IOManager tasks dispatch to AI Linear Task Threads
-/// which access freed Havok collision shapes -> crash at 0x00C94DA5.
-///
-/// See: analysis/ghidra/output/memory/vanilla_ai_io_drain.txt
-unsafe fn stop_havok_drain() {
-    let stop = unsafe {
-        FnPtr::<types::HavokStopStartFn>::from_address_unchecked(
-            super::super::statics::HAVOK_STOP_START_ADDR,
+/// Preserve the existing radio transitions while cleanup ownership is reviewed.
+unsafe fn set_radio_enabled(enabled: u8) {
+    let set_enabled = unsafe {
+        FnPtr::<types::RadioSetEnabledFn>::from_address_unchecked(
+            super::super::statics::RADIO_SET_ENABLED_ADDR,
         )
     }
     .as_fn();
-    unsafe { stop(0) };
-}
-
-/// StartHavok (FUN_008324e0, mode=1).
-///
-/// Restarts Havok simulation after destruction. Must be paired with a
-/// prior `stop_havok_drain()` call. Called on the main thread after
-/// `post_destruction_restore()` so the world is unlocked before the
-/// simulation resumes stepping.
-unsafe fn start_havok() {
-    let start = unsafe {
-        FnPtr::<types::HavokStopStartFn>::from_address_unchecked(
-            super::super::statics::HAVOK_STOP_START_ADDR,
-        )
-    }
-    .as_fn();
-    unsafe { start(1) };
+    unsafe { set_enabled(enabled) };
 }
 
 /// Prevent new IO dequeues and wait for active BSTaskManagerThread iterations.
@@ -667,7 +618,7 @@ pub fn io_barrier_diagnostic_counts() -> (u64, u64) {
     )
 }
 
-/// Owns the IO barrier and the native scene/Havok teardown interval.
+/// Owns the IO barrier and native scene teardown interval.
 pub(crate) struct Destruction {
     _io_barrier: IoDequeueBarrier,
     state: Option<[u8; 12]>,
@@ -680,7 +631,7 @@ impl Destruction {
     /// The caller owns the recovery transaction on the engine main thread.
     pub(crate) unsafe fn begin(wait_limit_ms: u32) -> Option<Self> {
         let io_barrier = unsafe { acquire_io_dequeue_barrier(wait_limit_ms)? };
-        unsafe { stop_havok_drain() };
+        unsafe { set_radio_enabled(0) };
         let state = unsafe { pre_destruction_setup() };
         Some(Self {
             _io_barrier: io_barrier,
@@ -688,7 +639,7 @@ impl Destruction {
         })
     }
 
-    /// Run the captured stage provider while the engine is quiescent.
+    /// Run the captured stage provider within the destruction interval.
     ///
     /// # Safety
     /// The interval is active and `stage` is a native main-thread stage.
@@ -704,12 +655,12 @@ impl Destruction {
         }
     }
 
-    /// Restore scene state and restart Havok. The IO guard remains owned
+    /// Restore scene state and enable the radio. The IO guard remains owned
     /// until drop so callers can finish the transaction's diagnostics.
     pub(crate) fn restore(&mut self) {
         if let Some(mut state) = self.state.take() {
             unsafe { post_destruction_restore(&mut state) };
-            unsafe { start_havok() };
+            unsafe { set_radio_enabled(1) };
         }
     }
 }

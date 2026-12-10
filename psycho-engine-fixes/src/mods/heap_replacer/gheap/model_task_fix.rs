@@ -6,8 +6,9 @@
 //! at +0x14 contained 1, so the vanilla destructor called
 //! FUN_00559450(1) and faulted reading address 1.
 //!
-//! Normal live destructors still run through vanilla. Only cells that
-//! gheap already marks free are skipped.
+//! The guard reads free-cell metadata and the vtable under the same pool lock.
+//! Normal live destructors still run through vanilla. The native caller owns
+//! the identity passed to the hook.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,7 +23,8 @@ const MODEL_TASK_POOL_SIZE: u32 = 80;
 static STALE_MODEL_TASK_DTORS: AtomicU64 = AtomicU64::new(0);
 
 pub unsafe extern "thiscall" fn hook_model_task_dtor(this: *mut c_void, flags: u32) -> *mut c_void {
-    if is_stale_model_task(this) {
+    // Native destructor callers supply the pointer to an initialized task.
+    if unsafe { is_stale_model_task(this) } {
         log_skip(this, flags);
         return this;
     }
@@ -39,20 +41,11 @@ pub unsafe extern "thiscall" fn hook_model_task_dtor(this: *mut c_void, flags: u
     }
 }
 
-fn is_stale_model_task(this: *mut c_void) -> bool {
-    let Some(info) = pool::ptr_info(this) else {
-        return false;
-    };
-    if !info.committed || !info.issued || info.offset != 0 || info.item_size != MODEL_TASK_POOL_SIZE
-    {
-        return false;
-    }
-    if !info.is_free {
-        return false;
-    }
-
-    let vtable = unsafe { core::ptr::read_unaligned(this as *const usize) };
-    vtable == MODEL_TASK_VTABLE || vtable == MODEL_TASK_DTOR_VTABLE
+unsafe fn is_stale_model_task(this: *mut c_void) -> bool {
+    matches!(
+        unsafe { pool::free_cell_first_word(this, MODEL_TASK_POOL_SIZE) },
+        Some(MODEL_TASK_VTABLE | MODEL_TASK_DTOR_VTABLE)
+    )
 }
 
 fn log_skip(this: *mut c_void, flags: u32) {
@@ -64,5 +57,30 @@ fn log_skip(this: *mut c_void, flags: u32) {
             this as usize,
             flags,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_model_task_classification_excludes_pool_reuse() {
+        super::super::vanilla_large_heap::disable_default_tail_for_tests();
+        assert!(pool::init());
+        let ptr = pool::alloc(MODEL_TASK_POOL_SIZE as usize);
+        assert!(!ptr.is_null());
+        unsafe { ptr.cast::<usize>().write_unaligned(MODEL_TASK_VTABLE) };
+        assert!(!unsafe { is_stale_model_task(ptr) });
+        assert!(pool::free(ptr));
+
+        pool::model_task_read_test::schedule_reuse(ptr);
+        let stale = unsafe { is_stale_model_task(ptr) };
+        let cell = pool::ptr_info(ptr).expect("model-task cell");
+        if !cell.is_free {
+            assert!(pool::free(ptr));
+        }
+        assert!(stale, "a reused cell changed the stale destructor decision");
+        assert!(cell.is_free);
     }
 }

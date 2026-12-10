@@ -1,0 +1,42 @@
+0x01195000  0x0103edd8 0x01011584 0x000011c6 0x01011584  ................
+0x01195010  0x00000001 0x00000000 0x005d93f0 0x005b1ba0  ..........]...[.
+0x01195020  0x005a4820 0x00000000                         HZ.....
+            0x005a4820      55             push ebp
+            0x005a4821      8bec           mov ebp, esp
+            0x005a4823      51             push ecx
+            0x005a4824      8b4514         mov eax, dword [ebp + 0x14]
+            0x005a4827      d9ee           fldz
+            0x005a4829      dd18           fstp qword [eax]
+            0x005a482b      837d0800       cmp dword [ebp + 8], 0
+        ┌─< 0x005a482f      7465           je 0x5a4896
+        │   0x005a4831      8b4d08         mov ecx, dword [ebp + 8]
+        │   0x005a4834      8b11           mov edx, dword [ecx]
+        │   0x005a4836      8b4d08         mov ecx, dword [ebp + 8]
+        │   0x005a4839      8b8200010000   mov eax, dword [edx + 0x100]
+        │   0x005a483f      ffd0           call eax
+        │   0x005a4841      0fb6c8         movzx ecx, al
+        │   0x005a4844      85c9           test ecx, ecx
+       ┌──< 0x005a4846      744e           je 0x5a4896
+       ││   0x005a4848      8b5508         mov edx, dword [ebp + 8]
+       ││   0x005a484b      8955fc         mov dword [ebp - 4], edx
+       ││   0x005a484e      8b4dfc         mov ecx, dword [ebp - 4]
+       ││   0x005a4851      e8fa20fcff     call 0x566950
+       ││   0x005a4856      0fb6c0         movzx eax, al
+       ││   0x005a4859      85c0           test eax, eax
+      ┌───< 0x005a485b      7407           je 0x5a4864
+      │││   0x005a485d      8b4d14         mov ecx, dword [ebp + 0x14]
+      │││   0x005a4860      d9e8           fld1
+      │││   0x005a4862      dd19           fstp qword [ecx]
+      └───> 0x005a4864      8b1598fd2601   mov edx, dword [0x126fd98]  ; [0x126fd98:4]=0
+            0x00566950      55             push ebp
+            0x00566951      8bec           mov ebp, esp
+            0x00566953      51             push ecx
+            0x00566954      894dfc         mov dword [ebp - 4], ecx
+            0x00566957      8b45fc         mov eax, dword [ebp - 4]
+            0x0056695a      8a808d010000   mov al, byte [eax + 0x18d]
+            0x00566960      8be5           mov esp, ebp
+            0x00566962      5d             pop ebp
+            0x00566963      c3             ret
+            0x00566964      cc             int3
+            0x00566965      cc             int3
+            0x00566966      cc             int3

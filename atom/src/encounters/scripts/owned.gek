@@ -1,22 +1,38 @@
-begin Function { int ownedMod, int ownedLocal, int actorMod, int actorLocal, int retire }
-    let ref ownedRef := BuildRef ownedMod ownedLocal
-    let ref actorBase := BuildRef actorMod actorLocal
-    if eval !(IsFormValid ownedRef)
+begin Function { int atomOwnedMod, int atomOwnedLocal, int atomBaseMod, int atomBaseLocal, int atomRetire }
+    let ref atomOwnedRef := BuildRef atomOwnedMod atomOwnedLocal
+    if eval !(IsFormValid atomOwnedRef)
         SetFunctionValue 0
-    elseif eval actorBase != (ownedRef.GetBaseForm)
-        SetFunctionValue -1
-    else
-        let ref actorWorld := ownedRef.GetParentWorldspace
-        let ref actorCell := ownedRef.GetParentCell
-        let ref currentWorld := player.GetParentWorldspace
-        let int distant := actorWorld != currentWorld
-        if eval !distant
-            let distant := (ownedRef.GetDistance player) > 4096
-        endif
-        if eval retire && !(ownedRef.IsInCombat) && distant && !(player.GetLOS ownedRef)
-            ownedRef.Disable
-            ownedRef.MarkForDelete
-        endif
-        SetFunctionValue (Ar_List actorWorld, actorCell, (ownedRef.GetPos X), (ownedRef.GetPos Y), (ownedRef.GetPos Z), (ownedRef.GetDead))
+        Return
     endif
+
+    let ref atomExpectedBase := BuildRef atomBaseMod atomBaseLocal
+    let ref atomActualBase := atomOwnedRef.GetBaseForm
+    if eval atomBaseMod == 255
+        let atomActualBase := atomOwnedRef.GetBaseObject
+    endif
+    if eval atomExpectedBase != atomActualBase
+        SetFunctionValue -1
+        Return
+    endif
+
+    let ref atomOwnedCell := atomOwnedRef.GetParentCell
+    let int atomOwnedCombat := atomOwnedRef.IsInCombat
+    if eval atomRetire
+        if eval !atomOwnedCombat && !(player.GetLOS atomOwnedRef)
+            atomOwnedRef.Disable
+            atomOwnedRef.MarkForDelete
+        endif
+        SetFunctionValue 0
+        Return
+    endif
+
+    let ref atomOwnedTarget := atomOwnedRef.GetCombatTarget
+    let int atomOwnedPartyTarget := 0
+    if eval atomOwnedTarget && atomOwnedCombat
+        if eval atomOwnedTarget == player || (atomOwnedTarget.GetPlayerTeammate)
+            let atomOwnedPartyTarget := 1
+        endif
+    endif
+    let array_var atomOwnedRow := Ar_List atomOwnedCell, (atomOwnedRef.GetPos X), (atomOwnedRef.GetPos Y), (atomOwnedRef.GetPos Z), (atomOwnedRef.GetDead), atomOwnedCombat, atomOwnedPartyTarget, (atomOwnedRef.GetDisabled), (atomOwnedRef.GetLevel), (atomOwnedRef.GetAV Health)
+    SetFunctionValue atomOwnedRow
 end

@@ -1,6 +1,6 @@
-sampler2D FirstPersonDepth : register(s2);
 sampler2D BloomTexture : register(s4);
 sampler2D ColorLut : register(s5);
+sampler2D HalationTexture : register(s8);
 #ifndef OMV_TONE_VARIANT
 #define OMV_TONE_VARIANT 0
 #endif
@@ -11,7 +11,7 @@ sampler2D AdaptiveToneResponse : register(s7);
 // Compose's existing c9 slot carries the declared LUT upper domain. Extraction
 // and blur retain their own c9 payloads; constants are bound per pass.
 float4 LutDomainMax : register(c9);
-// x defers display noise to optics; y admits masked first-person spatial AA.
+// x defers noise, y admits first-person AA, z admits halation, w is multiscale.
 float4 ComposePassData : register(c20);
 float4 OptionData0 : register(c3);
 float4 OptionData1 : register(c4);
@@ -23,9 +23,7 @@ float4 LutDomainBias : register(c18);
 // Adaptive: x/y = response UV scale/bias. z = inverse response width.
 float4 AdaptiveToneData : register(c19);
 
-static const float DepthEndpointEpsilon = 0.000001f;
 static const float3 WarmTint = float3(1.08f, 1.02f, 0.90f);
-static const float3 CoolTint = float3(0.94f, 0.99f, 1.08f);
 
 struct PixelInput {
     float2 uv : TEXCOORD0;
@@ -35,36 +33,16 @@ float3 SampleBloom(float2 uv) {
     return tex2Dlod(BloomTexture, float4(uv, 0.0f, 0.0f)).rgb;
 }
 
-bool IsFirstPersonPixel(float2 uv) {
-    if (FrameData.w < 0.5f) {
-        return false;
-    }
-
-    float depth = tex2Dlod(FirstPersonDepth, float4(uv, 0.0f, 0.0f)).r;
-    return depth > DepthEndpointEpsilon && depth < (1.0f - DepthEndpointEpsilon);
-}
-
-bool TouchesFirstPerson(float2 uv) {
+float FirstPersonCoverage(float2 uv) {
     float2 texel = ScreenData.zw;
-    return
-        IsFirstPersonPixel(uv) ||
-        IsFirstPersonPixel(uv + float2( texel.x, 0.0f)) ||
-        IsFirstPersonPixel(uv + float2(-texel.x, 0.0f)) ||
-        IsFirstPersonPixel(uv + float2(0.0f,  texel.y)) ||
-        IsFirstPersonPixel(uv + float2(0.0f, -texel.y));
-}
-
-float3 ApplySaturation(float3 color, float amount) {
-    float luma = Luma(color);
-    return lerp(float3(luma, luma, luma), color, max(amount, 0.0f));
-}
-
-float3 ApplyWarmth(float3 color) {
-    float warmth = clamp(OptionData1.w, -1.0f, 1.0f);
-    float3 tint = warmth >= 0.0f
-        ? lerp(float3(1.0f, 1.0f, 1.0f), WarmTint, warmth)
-        : lerp(float3(1.0f, 1.0f, 1.0f), CoolTint, -warmth);
-    return color * tint;
+    [branch] if (BloomViewmodelPixel(uv)) {
+        return 1.0f;
+    }
+    float neighbors = float(BloomViewmodelPixel(uv + float2( texel.x, 0.0f)))
+        + float(BloomViewmodelPixel(uv + float2(-texel.x, 0.0f)))
+        + float(BloomViewmodelPixel(uv + float2(0.0f,  texel.y)))
+        + float(BloomViewmodelPixel(uv + float2(0.0f, -texel.y)));
+    return neighbors * 0.125f;
 }
 
 float3 DebandScene(float2 uv, float3 center, float3 originalCenter, out float flatWeight) {
@@ -193,23 +171,17 @@ float3 ApplyFinishing(float3 inputColor, float3 halationBlur, float2 uv) {
     return color;
 }
 
-float3 ComposeBloom(float3 base, float3 bloomContribution, float shoulder) {
-    float3 additive = base + bloomContribution * (1.0f - base * (0.25f + shoulder * 0.55f));
-    float3 screen = 1.0f - (1.0f - saturate(base)) * (1.0f - saturate(bloomContribution));
-    return lerp(additive, screen, shoulder * 0.70f);
-}
-
 float4 Main(PixelInput input) : COLOR0 {
     float4 baseSample = SampleScene(input.uv);
     float3 base = baseSample.rgb;
     // Both silhouette sides need filtering. Reuse bloom's existing one-pixel
     // coverage footprint instead of adding a mask pass or more depth samples.
     // Pixels beyond that footprint retain world TAA; missing coverage is inert.
-    bool touchesFirstPerson = false;
-    if (ComposePassData.y > 0.5f || max(GradeData4.y, GradeData6.y) > 0.5f) {
-        touchesFirstPerson = TouchesFirstPerson(input.uv);
+    float firstPerson = 0.0f;
+    if (FrameData.w > 0.5f && max(ComposePassData.y, max(GradeData4.y, ComposePassData.z)) > 0.5f) {
+        firstPerson = FirstPersonCoverage(input.uv);
     }
-    if (ComposePassData.y > 0.5f && touchesFirstPerson) {
+    if (ComposePassData.y > 0.5f && firstPerson > 0.0f) {
         base = ResolveFxaa(input.uv, base, float4(0.08f, 0.25f, 3.0f, 0.75f));
     }
     float debandFlatWeight = 0.0f;
@@ -217,19 +189,12 @@ float4 Main(PixelInput input) : COLOR0 {
         base = DebandScene(input.uv, base, baseSample.rgb, debandFlatWeight);
     }
 
-    float3 highlightBlur = 0.0f;
-    if (max(GradeData4.y, GradeData6.y) > 0.5f) {
-        float exposure = exp2(clamp(OptionData1.x, -0.5f, 0.5f));
-        highlightBlur = ApplySaturation(SampleBloom(input.uv), OptionData1.z);
-        highlightBlur = ApplyWarmth(highlightBlur) * exposure;
-        if (touchesFirstPerson) {
-            highlightBlur *= 0.28f;
-        }
-    }
-
+    float protection = 1.0f - 0.72f * firstPerson;
     float3 bloom = 0.0f;
     if (GradeData4.y > 0.5f) {
-        bloom = highlightBlur;
+        float exposure = exp2(clamp(OptionData1.x, -0.5f, 0.5f));
+        bloom = BloomTint(SampleBloom(input.uv), OptionData1.z, OptionData1.w)
+            * (exposure * protection);
         if (OptionData2.z > 0.5f) {
             return float4(saturate(bloom * 4.0f), baseSample.a);
         }
@@ -238,11 +203,17 @@ float4 Main(PixelInput input) : COLOR0 {
     float bloomLift = 1.0f + OptionData2.x * 0.25f;
     float3 bloomContribution = bloom * max(OptionData0.x, 0.0f) * bloomLift;
     float shoulder = OptionData1.y;
-    float3 ungraded = ComposeBloom(base, bloomContribution, shoulder);
+    float3 ungraded = ComposeBloom(base, bloomContribution, shoulder, ComposePassData.w > 0.5f);
     float3 color = ungraded;
 
     if (GradeData4.x > 0.5f) {
-        color = ApplyFinishing(color, highlightBlur, input.uv);
+        float3 halation = 0.0f;
+        if (ComposePassData.z > 0.5f) {
+            halation = tex2Dlod(HalationTexture, float4(input.uv, 0.0f, 0.0f)).rgb;
+            halation = lerp(Luma(halation).xxx, halation, 0.82f)
+                * lerp(1.0f.xxx, WarmTint, 0.12f) * protection;
+        }
+        color = ApplyFinishing(color, halation, input.uv);
         if (GradeData3.z > 0.5f) {
             color = input.uv.x < 0.5f ? ungraded : color;
         }

@@ -14,6 +14,7 @@ use crate::camera::{
 };
 pub use crate::encounters::{EncounterConfig, EncounterConfigError};
 use crate::input::{ConfigError as InputConfigError, InputConfig};
+use crate::loot::{LootConfig, LootConfigError};
 
 /// Complete configuration snapshot consumed by Atom's native modules.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -24,6 +25,7 @@ pub struct AtomConfig {
     third_person: ThirdPersonConfig,
     fov: CameraFovConfig,
     encounters: EncounterConfig,
+    loot: LootConfig,
 }
 
 impl AtomConfig {
@@ -40,6 +42,7 @@ impl AtomConfig {
             third_person: ThirdPersonConfig::from_ini(text)?,
             fov: CameraFovConfig::from_ini(text)?,
             encounters: EncounterConfig::from_ini(text)?,
+            loot: LootConfig::from_ini(text)?,
         })
     }
 
@@ -77,6 +80,11 @@ impl AtomConfig {
     pub const fn encounters(self) -> EncounterConfig {
         self.encounters
     }
+
+    /// Return the selected loot preset and preserved Custom settings.
+    pub const fn loot(self) -> LootConfig {
+        self.loot
+    }
 }
 
 /// Failure to deserialize a recognized Atom setting.
@@ -100,4 +108,7 @@ pub enum AtomConfigError {
     /// The encounter settings were invalid.
     #[error(transparent)]
     Encounters(#[from] EncounterConfigError),
+    /// The loot settings were invalid.
+    #[error(transparent)]
+    Loot(#[from] LootConfigError),
 }

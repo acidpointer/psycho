@@ -1067,6 +1067,16 @@ Each effect remains controlled by its own user-facing toggle. This preserves
 the existing artistic rays while Phase 3 supplies world-medium directional
 scattering and depth-derived visibility.
 
+Sunshaft extraction and composition map image-local UVs into separate world
+and viewmodel viewports supplied by the depth producer. The native first-person
+routine, `Main::DrawWorld_MTRender1stPerson` at `0x00875110`, clears depth
+and sets its own camera viewport and FOV. The matched decomp and both verified
+direct callsites show a separate native draw. The receiver and radial-source
+mask use the same viewmodel transform so cropped captures preserve the hand
+silhouette and its projected shadow together. Frames with no viewport record
+retain the full-image mapping. The five GPU passes, sampling budget and exact
+receiver exclusion remain in place. See [native disassembly](../analysis/radare2/output/omv_native_image_space_and_viewmodel_20261211.txt).
+
 ## Configuration and ImGui
 
 Wire every active lighting control through TOML, sanitized config, embedded

@@ -1,0 +1,99 @@
+arch     x86
+baddr    0x400000
+binsz    16084808
+bintype  pe
+bits     32
+canary   true
+injprot  false
+retguard false
+class    PE32
+cmp.csum 0x00f64bd0
+compiled Fri Jul  1 07:45:33 2011
+crypto   false
+dbg_file D:\_Fallout3\Platforms\Common\build\win32\FalloutNV.pdb
+endian   little
+havecode true
+hdr.csum 0x00f64bd0
+guid     9196089162EE4D29BF48E8D767B32DB91
+laddr    0x0
+lang     c
+linenum  false
+lsyms    false
+machine  i386
+nx       false
+os       windows
+overlay  true
+cc       cdecl
+pic      false
+relocs   false
+signed   false
+sanitize false
+static   false
+stripped false
+uncaps   false
+subsys   Windows GUI
+va       true
+            0x00469ea7      6a01           push 1                      ; 1
+            0x00469ea9      8b4dec         mov ecx, dword [ebp - 0x14]
+            0x00469eac      e8afad0f00     call 0x564c60
+            0x00469eb1      6a00           push 0
+            0x00469eb3      8b45ec         mov eax, dword [ebp - 0x14]
+            0x00469eb6      50             push eax
+            0x00469eb7      8b4de8         mov ecx, dword [ebp - 0x18]
+            0x00469eba      e871e30d00     call 0x548230
+            0x00469ebf      0fb64de7       movzx ecx, byte [ebp - 0x19]
+            0x00469ec3      51             push ecx
+            0x00564c60      55             push ebp
+            0x00564c61      8bec           mov ebp, esp
+            0x00564c63      83ec08         sub esp, 8
+            0x00564c66      894df8         mov dword [ebp - 8], ecx
+            0x00564c69      8b4df8         mov ecx, dword [ebp - 8]
+            0x00564c6c      e8bfa72400     call 0x7af430
+            0x00564c71      85c0           test eax, eax
+        ┌─< 0x00564c73      744d           je 0x564cc2
+        │   0x00564c75      8b4df8         mov ecx, dword [ebp - 8]
+        │   0x00564c78      e8b3a72400     call 0x7af430
+        │   0x00564c7d      8bc8           mov ecx, eax
+        │   0x00564c7f      e8ecc4e9ff     call 0x401170
+        │   0x00564c84      83f81c         cmp eax, 0x1c               ; 28
+       ┌──< 0x00564c87      7439           je 0x564cc2
+       ││   0x00564c89      8b4df8         mov ecx, dword [ebp - 8]
+       ││   0x00564c8c      e82f91eeff     call 0x44ddc0
+       ││   0x00564c91      8945fc         mov dword [ebp - 4], eax
+       ││   0x00564c94      0fb64508       movzx eax, byte [ebp + 8]
+       ││   0x00564c98      85c0           test eax, eax
+      ┌───< 0x00564c9a      740e           je 0x564caa
+      │││   0x00564c9c      8b4dfc         mov ecx, dword [ebp - 4]
+      │││   0x00564c9f      81c900010000   or ecx, 0x100               ; 256
+      │││   0x00564ca5      894dfc         mov dword [ebp - 4], ecx
+     ┌────< 0x00564ca8      eb0c           jmp 0x564cb6
+     │└───> 0x00564caa      8b55fc         mov edx, dword [ebp - 4]
+     │ ││   0x00564cad      81e2fffeffff   and edx, 0xfffffeff         ; 4294967039
+     │ ││   0x00564cb3      8955fc         mov dword [ebp - 4], edx
+     └────> 0x00564cb6      8b45fc         mov eax, dword [ebp - 4]
+       ││   0x00564cb9      50             push eax
+       ││   0x00564cba      8b4df8         mov ecx, dword [ebp - 8]
+            0x00564eb0      55             push ebp
+            0x00564eb1      8bec           mov ebp, esp
+            0x00564eb3      83ec08         sub esp, 8
+            0x00564eb6      894df8         mov dword [ebp - 8], ecx
+            0x00564eb9      8b4df8         mov ecx, dword [ebp - 8]
+            0x00564ebc      e8ff8eeeff     call 0x44ddc0
+            0x00564ec1      8945fc         mov dword [ebp - 4], eax
+            0x00564ec4      0fb64508       movzx eax, byte [ebp + 8]
+            0x00564ec8      85c0           test eax, eax
+        ┌─< 0x00564eca      740e           je 0x564eda
+        │   0x00564ecc      8b4dfc         mov ecx, dword [ebp - 4]
+        │   0x00564ecf      81c900800000   or ecx, 0x8000
+        │   0x00564ed5      894dfc         mov dword [ebp - 4], ecx
+       ┌──< 0x00564ed8      eb0c           jmp 0x564ee6
+       │└─> 0x00564eda      8b55fc         mov edx, dword [ebp - 4]
+       │    0x00564edd      81e2ff7fffff   and edx, 0xffff7fff
+       │    0x00564ee3      8955fc         mov dword [ebp - 4], edx
+       └──> 0x00564ee6      8b45fc         mov eax, dword [ebp - 4]
+            0x00564ee9      50             push eax
+            0x00564eea      8b4df8         mov ecx, dword [ebp - 8]
+            0x00564eed      e85ee6e9ff     call 0x403550
+            0x00564ef2      8be5           mov esp, ebp
+            0x00564ef4      5d             pop ebp
+            0x00564ef5      c20400         ret 4

@@ -41,8 +41,11 @@
 //! ## Dispatch cost
 //!
 //! `free`, `msize`, and `realloc` check pool and block ownership first. Only
-//! pointers outside those tiers reach this side table, which is one `Mutex`
-//! and a linear scan over a small `Vec`.
+//! pointers outside those tiers reach this side table. When no direct mappings
+//! are live, an atomic byte-count read resolves the miss. A populated table
+//! uses one `Mutex` and a linear scan over a small `Vec`. Exact-base queries
+//! can also rule out addresses that are not aligned to a page. Interior
+//! classification checks the full range of a live mapping.
 //!
 //! ## Logging
 //!
@@ -77,6 +80,13 @@ static ALLOC_FAIL_COUNT: AtomicU64 = AtomicU64::new(0);
 static TOTAL_VAS_BYTES: AtomicU64 = AtomicU64::new(0);
 static PEAK_VAS_BYTES: AtomicU64 = AtomicU64::new(0);
 static MAX_ALLOCATION_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The byte count is published with each table mutation under the same lock.
+/// Every tracked mapping has positive size, so zero proves an empty table.
+#[inline]
+fn has_live_blocks() -> bool {
+    TOTAL_VAS_BYTES.load(Ordering::Acquire) != 0
+}
 
 /// Allocate `size` bytes via the arena's large-alloc range (if available)
 /// or direct `VirtualAlloc`. Returns NULL on failure.
@@ -134,19 +144,19 @@ pub fn alloc(size: usize) -> *mut c_void {
         base: ptr as usize,
         size: rounded,
     };
-    let tracked = {
+    let total = {
         let mut blocks = match BLOCKS.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         if blocks.try_reserve(1).is_ok() {
             blocks.push(block);
-            true
+            Some(TOTAL_VAS_BYTES.fetch_add(rounded as u64, Ordering::Release) + rounded as u64)
         } else {
-            false
+            None
         }
     };
-    if !tracked {
+    let Some(total) = total else {
         log::error!(
             "[VA] tracking allocation failed: base=0x{:08x} size={}",
             block.base,
@@ -160,9 +170,8 @@ pub fn alloc(size: usize) -> *mut c_void {
             );
         }
         return null_mut();
-    }
+    };
     ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-    let total = TOTAL_VAS_BYTES.fetch_add(rounded as u64, Ordering::Relaxed) + rounded as u64;
     PEAK_VAS_BYTES.fetch_max(total, Ordering::Relaxed);
     MAX_ALLOCATION_BYTES.fetch_max(rounded as u64, Ordering::Relaxed);
     ptr
@@ -175,10 +184,10 @@ pub fn alloc(size: usize) -> *mut c_void {
 /// Standard C free contract: the pointer must not be concurrently
 /// freed by another thread.
 pub unsafe fn free(ptr: *mut c_void) -> bool {
-    if ptr.is_null() {
+    let target = ptr.addr();
+    if target == 0 || !target.is_multiple_of(PAGE_SIZE) || !has_live_blocks() {
         return false;
     }
-    let target = ptr as usize;
 
     let mut blocks = match BLOCKS.lock() {
         Ok(g) => g,
@@ -200,19 +209,19 @@ pub unsafe fn free(ptr: *mut c_void) -> bool {
         return true;
     }
     blocks.swap_remove(idx);
+    TOTAL_VAS_BYTES.fetch_sub(b.size as u64, Ordering::Release);
     drop(blocks);
     FREE_COUNT.fetch_add(1, Ordering::Relaxed);
-    TOTAL_VAS_BYTES.fetch_sub(b.size as u64, Ordering::Relaxed);
     true
 }
 
 /// Return the stored (page-rounded) size for a va_alloc pointer, or
 /// `None` if the pointer is not in the side table.
 pub fn size_of(ptr: *const c_void) -> Option<usize> {
-    if ptr.is_null() {
+    let target = ptr.addr();
+    if target == 0 || !target.is_multiple_of(PAGE_SIZE) || !has_live_blocks() {
         return None;
     }
-    let target = ptr as usize;
     let blocks = match BLOCKS.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
@@ -231,7 +240,7 @@ pub fn size_of(ptr: *const c_void) -> Option<usize> {
 /// address in a live reservation; `Some(Some(size))` identifies its exact
 /// allocation base.
 pub fn live_size_if_owned(ptr: *const c_void) -> Option<Option<usize>> {
-    if ptr.is_null() {
+    if ptr.is_null() || !has_live_blocks() {
         return None;
     }
     let target = ptr as usize;
@@ -278,4 +287,112 @@ pub fn free_count() -> u64 {
 
 pub fn fail_count() -> u64 {
     ALLOC_FAIL_COUNT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hint::black_box;
+    use std::sync::Barrier;
+    use std::time::{Duration, Instant};
+
+    const ROUNDS: usize = 5;
+    const ITERATIONS: usize = 100_000;
+    const BUFFER_SIZE: usize = 21 * 1024 * 1024;
+
+    #[test]
+    fn concurrent_direct_mappings_keep_their_ownership_until_release() {
+        let start = Barrier::new(2);
+        let exercise = || {
+            start.wait();
+            for _ in 0..16 {
+                let pointer = alloc(BUFFER_SIZE);
+                assert!(!pointer.is_null());
+                assert_eq!(size_of(pointer), Some(BUFFER_SIZE));
+                let interior = pointer.cast::<u8>().wrapping_add(1).cast();
+                assert_eq!(live_size_if_owned(interior), Some(None));
+                assert_eq!(size_of(interior), None);
+                assert!(unsafe { free(pointer) });
+            }
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(&exercise);
+            let second = scope.spawn(&exercise);
+            first.join().expect("first direct-VA worker");
+            second.join().expect("second direct-VA worker");
+        });
+    }
+
+    fn time_lookup(threads: usize, foreign: usize, owned: Option<usize>) -> Duration {
+        let start = Barrier::new(threads + 1);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        for _ in 0..ITERATIONS {
+                            let base = black_box(owned.unwrap_or(foreign));
+                            black_box(size_of(base as *const c_void));
+                            black_box(live_size_if_owned((base + 1) as *const c_void));
+                            black_box(unsafe { free(black_box(foreign) as *mut c_void) });
+                        }
+                    })
+                })
+                .collect();
+            let beginning = Instant::now();
+            start.wait();
+            for handle in handles {
+                handle.join().expect("lookup worker");
+            }
+            beginning.elapsed()
+        })
+    }
+
+    #[test]
+    #[ignore = "benchmarks the process-wide direct-VA table; run alone in release mode"]
+    fn benchmark_va_ownership_queries() {
+        let foreign = Box::new(0u32);
+        let foreign_address = (&*foreign as *const u32).addr();
+        let mut owned = Vec::new();
+        assert_eq!(live_count(), 0);
+        for live in [0, 1, 16] {
+            while owned.len() < live {
+                let pointer = alloc(BUFFER_SIZE);
+                assert!(!pointer.is_null());
+                owned.push(pointer);
+            }
+            let last = owned.last().map(|pointer| pointer.addr());
+            assert_eq!(size_of(foreign_address as *const c_void), None);
+            assert_eq!(live_size_if_owned(foreign_address as *const c_void), None);
+            assert!(!unsafe { free(foreign_address as *mut c_void) });
+            if let Some(base) = last {
+                assert_eq!(size_of(base as *const c_void), Some(BUFFER_SIZE));
+                assert_eq!(live_size_if_owned((base + 1) as *const c_void), Some(None));
+                assert_eq!(
+                    live_size_if_owned(base as *const c_void),
+                    Some(Some(BUFFER_SIZE))
+                );
+            }
+
+            for threads in [1, 4] {
+                let mut durations = [Duration::ZERO; ROUNDS];
+                for duration in &mut durations {
+                    *duration = time_lookup(threads, foreign_address, last);
+                }
+                durations.sort_unstable();
+                let calls = (threads * ITERATIONS * 3) as f64;
+                std::println!(
+                    "VA lookup: {live} live, {threads} threads, {:.2} ns/query median ({:.2} to {:.2})",
+                    durations[ROUNDS / 2].as_nanos() as f64 / calls,
+                    durations[0].as_nanos() as f64 / calls,
+                    durations[ROUNDS - 1].as_nanos() as f64 / calls,
+                );
+            }
+        }
+        for pointer in owned {
+            assert!(unsafe { free(pointer) });
+            assert_eq!(live_size_if_owned(pointer), None);
+        }
+        assert_eq!(live_count(), 0);
+    }
 }

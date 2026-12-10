@@ -34,6 +34,8 @@ For task routing and authority chains, see
 | [`parallel_io_engine_contract.md`](parallel_io_engine_contract.md) | Native parallel IO and SpeedTree engine contract | contract |
 | [`lod_streaming_handoff_engine_fix_plan.md`](lod_streaming_handoff_engine_fix_plan.md) | LOD streaming and handoff engine-fix plan | plan/research |
 | [`gheap_large_modlist_compatibility.md`](gheap_large_modlist_compatibility.md) | Gheap large-modlist compatibility contract | reference |
+| [`gheap_decomp_audit_and_fix_plan.md`](gheap_decomp_audit_and_fix_plan.md) | Gheap decompilation audit and fix plan | plan/research |
+| [`fnv_launch_to_menu_performance_plan.md`](fnv_launch_to_menu_performance_plan.md) | Fallout: New Vegas launch-to-menu performance research and fix plan | plan/research |
 | [`save_integrity.md`](save_integrity.md) | Save integrity boundary | contract |
 | [`zlib_stream_ownership.md`](zlib_stream_ownership.md) | FNV zlib replacement: ownership, correctness, and performance contract | contract |
 | [`havok_entity_batch_engine_contract.md`](havok_entity_batch_engine_contract.md) | Havok sparse entity consumption contract | contract |
@@ -123,6 +125,7 @@ For task routing and authority chains, see
 | [`atom_ai_policy_research.md`](atom_ai_policy_research.md) | Atom AI policy research and native data evidence | plan/research |
 | [`atom_ai_behavior_research.md`](atom_ai_behavior_research.md) | Atom AI decisions, native execution, and first-version feasibility | plan/research |
 | [`atom_encounter_director_plan.md`](atom_encounter_director_plan.md) | Atom encounter director, pacing, placement, and actor lifecycle | exterior candidate / plan |
+| [`atom_loot_manager_plan.md`](atom_loot_manager_plan.md) | Atom loot scarcity, contextual shuffle, and adaptive loot director | plan/research |
 | [`atom_ballistics_core_plan.md`](atom_ballistics_core_plan.md) | Atom ballistics core implementation plan | plan/research |
 | [`atom_ballistics_flight_feedback_research.md`](atom_ballistics_flight_feedback_research.md) | Atom Ballistics flight feedback research | plan/research |
 | [`atom_ballistics_ricochet_research.md`](atom_ballistics_ricochet_research.md) | Atom Ballistics ricochet engine contract | plan/research |

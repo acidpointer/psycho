@@ -46,7 +46,7 @@ const MAX_PRESET_BYTES: u64 = 1024 * 1024;
 const MAX_PRESET_SCAN_DEPTH: usize = 4;
 const MAX_PRESET_NAME_ATTEMPTS: u32 = 10_000;
 const DEFAULT_PRESET_ID: &str = "00000000-0000-4000-8000-000000000001";
-const DEFAULT_PRESET_VERSION: &str = "1.7.0";
+const DEFAULT_PRESET_VERSION: &str = "1.8.0";
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PresetKey {
@@ -339,10 +339,12 @@ impl PresetVisualSettingsV1 {
             .embedded_effects
             .volumetric_lighting
             .local_lights_fade_seconds;
+        let multiscale_bloom = target.embedded_effects.blooming_hdr.multiscale;
         target.screen_space_shaders = self.omv_enabled;
         self.native_pbr.apply(&mut target.native_pbr);
         target.native_sky = self.native_sky;
         target.embedded_effects = self.embedded_effects;
+        target.embedded_effects.blooming_hdr.multiscale = multiscale_bloom;
         target
             .embedded_effects
             .volumetric_lighting

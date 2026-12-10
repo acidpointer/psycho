@@ -41,7 +41,7 @@ float3 ApplyOutputNoise(float3 color, float2 uv, float debandFlatWeight) {
         color += color * grain;
     }
     float ditherStrength = max(
-        GradeData4.y > 0.5f ? OptionData2.y : 0.0f,
+        OptionData2.y,
         GradeData4.x > 0.5f && GradeData5.z > 0.5f
             ? GradeData2.z * GradeData0.x * debandFlatWeight * DebandDitherNoiseScaleCodes
             : 0.0f

@@ -182,9 +182,7 @@ pub(super) unsafe fn capture(input_owner: *mut c_void) -> Option<NativeInputStat
         )
     };
     let controller_mode = controller_mode();
-    let top_level =
-        unsafe { core::ptr::read_volatile(TOP_LEVEL_WINDOW_ADDRESS as *const *mut c_void) };
-    let focused = !top_level.is_null() && get_foreground_window() == top_level;
+    let focused = game_window_focused();
     let menu_mode = unsafe { menu_mode_active() };
 
     Some(NativeInputState::from_engine(
@@ -201,6 +199,34 @@ pub(super) unsafe fn capture(input_owner: *mut c_void) -> Option<NativeInputStat
         focused,
         menu_mode,
     ))
+}
+
+fn game_window_focused() -> bool {
+    let top_level =
+        unsafe { core::ptr::read_volatile(TOP_LEVEL_WINDOW_ADDRESS as *const *mut c_void) };
+    !top_level.is_null() && get_foreground_window() == top_level
+}
+
+/// Read current UI context on the main loop independently of input publication.
+pub(super) fn gameplay_context() -> super::ActionContext {
+    use super::ActionContext;
+    if !game_window_focused() {
+        ActionContext::Unfocused
+    } else if unsafe { menu_mode_active() } {
+        ActionContext::Menu
+    } else {
+        ActionContext::Gameplay
+    }
+}
+
+/// Read xNVSE's combined movement, fighting, and looking lock when available.
+pub(super) fn encounter_controls_locked() -> bool {
+    PLAYER_CONTROLS.get().is_some_and(|controls| {
+        controls.any_disabled(
+            DisabledCheck::ByAnyModOrVanilla,
+            ControlFlags::MOVEMENT | ControlFlags::FIGHTING | ControlFlags::LOOKING,
+        )
+    })
 }
 
 /// Publish Atom's processed controller state to FNV's current XInput slot.

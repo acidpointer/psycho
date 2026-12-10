@@ -760,6 +760,7 @@ fn sync_blooming_hdr_config(source: &ScreenShaderSource, config: &mut BloomingHd
             "dither" => config.dither = option_float(option),
             "debug_bloom" => config.debug_bloom = option_bool(option),
             "atmosphere" => config.atmosphere = option_float(option),
+            "multiscale" => config.multiscale = option_bool(option),
             _ => {}
         }
     }

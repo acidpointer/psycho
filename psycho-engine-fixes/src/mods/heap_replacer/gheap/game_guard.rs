@@ -1,9 +1,9 @@
-//! AI and Havok activity state used by cleanup and hang diagnostics.
+//! AI and IOManager call state used by hang diagnostics.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // ---------------------------------------------------------------------------
-// AI active flag (for OOM game-stage decisions)
+// AI dispatch marker
 // ---------------------------------------------------------------------------
 
 static AI_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -24,25 +24,24 @@ pub fn is_ai_active() -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Havok physics active flag (for cell unload sync)
+// IOManager pause/resume marker
 // ---------------------------------------------------------------------------
 
-/// Set when hkWorld_Lock is called (physics stepping in progress).
-/// Cleared when hkWorld_Unlock is called.
-/// Used by cell unload to wait for physics to complete.
-static HAVOK_PHYSICS_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Last observed pause request, cleared when the resume call returns.
+/// Diagnostic only. This flag does not prove worker quiescence.
+static IO_PAUSE_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
-pub fn set_havok_active() {
-    HAVOK_PHYSICS_ACTIVE.store(true, Ordering::Release);
+pub fn mark_io_pause() {
+    IO_PAUSE_REQUESTED.store(true, Ordering::Release);
 }
 
 #[inline]
-pub fn clear_havok_active() {
-    HAVOK_PHYSICS_ACTIVE.store(false, Ordering::Release);
+pub fn mark_io_resume() {
+    IO_PAUSE_REQUESTED.store(false, Ordering::Release);
 }
 
 #[inline]
-pub fn is_havok_active() -> bool {
-    HAVOK_PHYSICS_ACTIVE.load(Ordering::Acquire)
+pub fn io_pause_requested() -> bool {
+    IO_PAUSE_REQUESTED.load(Ordering::Acquire)
 }

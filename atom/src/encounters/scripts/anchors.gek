@@ -1,0 +1,33 @@
+begin Function { int atomCellMod, int atomCellLocal, int atomMarkerType, int atomMarkerLimit, int atomMarkerMod, int atomMarkerLocal, int atomHeadingMod, int atomHeadingLocal }
+    let ref atomScanCell := BuildRef atomCellMod atomCellLocal
+    let ref atomMarkerBase := BuildRef atomMarkerMod atomMarkerLocal
+    let ref atomHeadingBase := BuildRef atomHeadingMod atomHeadingLocal
+    let int atomFilter := (atomMarkerMod || atomMarkerLocal || atomHeadingMod || atomHeadingLocal)
+    let array_var markers := player.GetRefsInCell atomScanCell atomMarkerType 0 1 8500
+    let array_var result := Ar_Construct "Array"
+    let int count := Ar_Size markers
+    let int index := 0
+    let int admitted := 0
+    ref marker
+    ref markerBase
+    ref markerCell
+    array_var row
+    while index < count && index < 2048 && admitted < atomMarkerLimit
+        let marker := markers[index]
+        if eval marker
+            let markerBase := marker.GetBaseForm
+            if eval markerBase && (!atomFilter || markerBase == atomMarkerBase || markerBase == atomHeadingBase)
+                if eval !(marker.GetDisabled) && !(marker.IsInInterior) && !(marker.GetOwner) && !(IsQuestItem marker) && !(GetScript marker)
+                    let markerCell := marker.GetParentCell
+                    if eval markerCell && !(marker.GetParentCellOwner)
+                        let row := Ar_List marker, markerCell, (marker.GetPos X), (marker.GetPos Y), (marker.GetPos Z)
+                        Ar_Append result row
+                        let admitted += 1
+                    endif
+                endif
+            endif
+        endif
+        let index += 1
+    loop
+    SetFunctionValue result
+end

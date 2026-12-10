@@ -57,15 +57,9 @@ float4 Main(PixelInput input) : COLOR0 {
             if (AdaptData2.y > 0.5f) {
                 float3 bloom = tex2Dlod(BloomTexture, float4(uv, 0.0f, 0.0f)).rgb;
                 bloom = all(bloom >= 0.0f) && all(bloom < 65504.0f) ? bloom : 0.0f;
-                bloom = lerp(dot(bloom, LumaFactors).xxx, bloom, AdaptData3.y);
-                float3 tint = AdaptData3.z >= 0.0f
-                    ? lerp(1.0f.xxx, float3(1.08f, 1.02f, 0.90f), AdaptData3.z)
-                    : lerp(1.0f.xxx, float3(0.94f, 0.99f, 1.08f), -AdaptData3.z);
-                bloom *= tint * exp2(AdaptData2.w) * AdaptData2.z * (1.0f + AdaptData3.w * 0.25f);
-                float shoulder = AdaptData3.x;
-                float3 additive = scene + bloom * (1.0f - scene * (0.25f + shoulder * 0.55f));
-                float3 screen = 1.0f - (1.0f - saturate(scene)) * (1.0f - saturate(bloom));
-                combined = lerp(additive, screen, shoulder * 0.70f);
+                bloom = BloomTint(bloom, AdaptData3.y, AdaptData3.z)
+                    * (exp2(AdaptData2.w) * AdaptData2.z * (1.0f + AdaptData3.w * 0.25f));
+                combined = ComposeBloom(scene, bloom, AdaptData3.x, AdaptData2.x > 0.5f);
             }
             peak = max(peak, max(combined.r, max(combined.g, combined.b)));
         }

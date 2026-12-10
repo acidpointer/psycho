@@ -79,7 +79,7 @@ fn built_in_preset_round_trips_through_strict_schema_one() {
     let text = builtin_text();
     let parsed = parse_preset(&text).expect("parse built-in preset");
     assert_eq!(parsed.metadata.id, DEFAULT_PRESET_ID);
-    assert_eq!(parsed.metadata.version, "1.7.0");
+    assert_eq!(parsed.metadata.version, "1.8.0");
     assert!(parsed.dependencies.lut.is_some());
     assert_eq!(
         parsed.payload_revision().unwrap(),
@@ -197,6 +197,7 @@ fn semantic_versions_are_strict_and_independent_from_schema_versions() {
 fn updated_preset_version_preserves_family_and_captures_current_payload() {
     let mut source = builtin_default_preset().unwrap();
     source.metadata.id = "35ec76b6-366e-40af-8386-1bd333c9b502".to_owned();
+    source.metadata.version = "1.6.0".to_owned();
     let mut menu = GraphicsMenuConfig::default();
     menu.screen_space_shaders = false;
     let mut luts = LutCatalog::default();

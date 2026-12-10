@@ -36,6 +36,7 @@ ENGINE_CFG="$DIR/psycho-engine-fixes/config/$ENGINE_CFGNAME"
 OMV_CFG="$DIR/omv/config/$OMV_CFGNAME"
 OMV_NOTICE="$DIR/omv/$OMV_NOTICENAME"
 ATOM_MCM_SRC="$DIR/atom/mcm/$ATOM_MCM_NAME"
+ATOM_LOOT_RULES_SRC="$DIR/atom/config/LootRules"
 OMV_SHADER_SRC_DIR="$DIR/omv/shaders/runtime"
 OMV_LUT_SRC_DIR="$DIR/omv/luts"
 STALE_OMV_SHADER_FILES=(
@@ -71,6 +72,7 @@ OMV_LEGACY_SHADER_DIR="$OMV_LEGACY_DATA_DIR/shaders"
 ATOM_MOD_DIR="$MO2_MODS_DIR/Atom"
 ATOM_PLUGIN_DIR="$ATOM_MOD_DIR/NVSE/plugins"
 ATOM_MCM_DIR="$ATOM_MOD_DIR/MCM"
+ATOM_LOOT_RULES_DIR="$ATOM_MOD_DIR/config/Atom/LootRules"
 
 LOADER_PATH="$GAME_ROOT/$LOADER_DLL"
 CORE_PATH="$GAME_SYRINGE_DIR/$CORE_DLL"
@@ -195,10 +197,11 @@ function install_omv() {
 }
 
 function install_atom() {
-    require_files "$ATOM_BIN" "$ATOM_MCM_SRC" || return
-    mkdir -p "$ATOM_PLUGIN_DIR" "$ATOM_MCM_DIR" || return
+    require_files "$ATOM_BIN" "$ATOM_MCM_SRC" "$ATOM_LOOT_RULES_SRC"/*.toml || return
+    mkdir -p "$ATOM_PLUGIN_DIR" "$ATOM_MCM_DIR" "$ATOM_LOOT_RULES_DIR" || return
     cp "$ATOM_BIN" "$ATOM_PATH" || return
-    cp "$ATOM_MCM_SRC" "$ATOM_MCM_PATH"
+    cp "$ATOM_MCM_SRC" "$ATOM_MCM_PATH" || return
+    cp "$ATOM_LOOT_RULES_SRC"/*.toml "$ATOM_LOOT_RULES_DIR/"
 }
 
 function build_and_install() {

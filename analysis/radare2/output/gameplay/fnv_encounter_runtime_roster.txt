@@ -1,0 +1,135 @@
+0x00541ac0      55             push ebp
+0x00541ac1      8bec           mov ebp, esp
+0x00541ac3      51             push ecx
+0x00541ac4      894dfc         mov dword [ebp - 4], ecx
+0x00541ac7      68ecea0201     push str.TESObjectCELL::CellRefLockEnter__ ; 0x102eaec ; "TESObjectCELL::CellRefLockEnter()"
+0x00541acc      8b4dfc         mov ecx, dword [ebp - 4]
+0x00541acf      81c180000000   add ecx, 0x80                           ; 128
+0x00541ad5      e816e1ecff     call 0x40fbf0
+0x00541ada      8be5           mov esp, ebp
+0x00541adc      5d             pop ebp
+0x00541add      c3             ret
+0x00541ade      cc             int3
+0x00541adf      cc             int3
+0x00541ae0      55             push ebp
+0x00541ae1      8bec           mov ebp, esp
+0x00541ae3      51             push ecx
+0x00541ae4      894dfc         mov dword [ebp - 4], ecx
+0x00541ae7      8b4dfc         mov ecx, dword [ebp - 4]
+0x00541aea      81c180000000   add ecx, 0x80                           ; 128
+0x00541af0      e8abe0ecff     call 0x40fba0
+0x00541af5      8be5           mov esp, ebp
+0x00541af7      5d             pop ebp
+0x00541af8      c3             ret
+0x0054af4a      e8716bffff     call 0x541ac0
+0x0054af4f      0fb64508       movzx eax, byte [ebp + 8]
+0x0054af53      50             push eax
+0x0054af54      8b4dfc         mov ecx, dword [ebp - 4]
+0x0054af57      e894554100     call 0x9604f0
+0x0054af5c      50             push eax
+0x0054af5d      b9800e1e01     mov ecx, 0x11e0e80
+0x0054af62      e8e9314200     call 0x96e150
+0x0054af67      8b4dfc         mov ecx, dword [ebp - 4]
+0x0054af6a      e8716bffff     call 0x541ae0
+0x0054af6f      8be5           mov esp, ebp
+0x009604f0      55             push ebp
+0x009604f1      8bec           mov ebp, esp
+0x009604f3      51             push ecx
+0x009604f4      894dfc         mov dword [ebp - 4], ecx
+0x009604f7      8b45fc         mov eax, dword [ebp - 4]
+0x009604fa      05ac000000     add eax, 0xac                           ; 172
+0x009604ff      8be5           mov esp, ebp
+0x00960501      5d             pop ebp
+0x00960502      c3             ret
+0x0040fba0      55             push ebp
+0x0040fba1      8bec           mov ebp, esp
+0x0040fba3      51             push ecx
+0x0040fba4      894dfc         mov dword [ebp - 4], ecx
+0x0040fba7      e834000000     call 0x40fbe0
+0x0040fbac      8b45fc         mov eax, dword [ebp - 4]
+0x0040fbaf      8b4804         mov ecx, dword [eax + 4]
+0x0040fbb2      83e901         sub ecx, 1
+0x0040fbb5      8b55fc         mov edx, dword [ebp - 4]
+0x0040fbb8      894a04         mov dword [edx + 4], ecx
+0x0040fbbb      8b45fc         mov eax, dword [ebp - 4]
+0x0040fbbe      83780400       cmp dword [eax + 4], 0
+0x0040fbc2      7509           jne 0x40fbcd
+0x0040fbc4      8b4dfc         mov ecx, dword [ebp - 4]
+0x0040fbc7      c70100000000   mov dword [ecx], 0
+0x0040fbcd      8be5           mov esp, ebp
+0x0040fbcf      5d             pop ebp
+0x0040fbd0      c3             ret
+0x0040fbd1      cc             int3
+0x0040fbd2      cc             int3
+0x0040fbf0      53             push ebx
+0x0040fbf1      8bdc           mov ebx, esp
+0x0040fbf3      51             push ecx
+0x0040fbf4      83e4e0         and esp, 0xffffffe0
+0x0040fbf7      83c404         add esp, 4
+0x0040fbfa      55             push ebp
+0x0040fbfb      8bec           mov ebp, esp
+0x0040fbfd      83ec60         sub esp, 0x60
+0x0040fc00      894dfc         mov dword [ebp - 4], ecx
+0x0040fc03      e888000000     call 0x40fc90
+0x0040fc08      8945c0         mov dword [ebp - 0x40], eax
+0x0040fc0b      8b45fc         mov eax, dword [ebp - 4]
+0x0040fc0e      8b08           mov ecx, dword [eax]
+0x0040fc10      3b4dc0         cmp ecx, dword [ebp - 0x40]
+0x0040fc13      7511           jne 0x40fc26
+0x0040fc15      8b55fc         mov edx, dword [ebp - 4]
+0x0040fc18      8b4204         mov eax, dword [edx + 4]
+0x0040fc1b      83c001         add eax, 1
+0x0040fc1e      8b4dfc         mov ecx, dword [ebp - 4]
+0x0040fc21      894104         mov dword [ecx + 4], eax
+0x0040fc24      eb56           jmp 0x40fc7c
+0x0040fc26      c745bc0000..   mov dword [ebp - 0x44], 0
+0x0040fc2d      8b55c0         mov edx, dword [ebp - 0x40]
+0x0040fc30      52             push edx
+0x0040fc31      6a00           push 0
+0x0040fc33      8b45fc         mov eax, dword [ebp - 4]
+0x0040fc36      50             push eax
+0x0040fc37      e824b80200     call 0x43b460
+0x0040fc3c      83c40c         add esp, 0xc
+0x0040fc3f      85c0           test eax, eax
+0x0040fc41      742a           je 0x40fc6d
+0x0040fc43      8b4dbc         mov ecx, dword [ebp - 0x44]
+0x0040fc46      83c101         add ecx, 1
+0x0040fc49      894dbc         mov dword [ebp - 0x44], ecx
+0x0040fc4c      817dbc1027..   cmp dword [ebp - 0x44], 0x2710          ; '\x10\''
+0x0040fc53      760c           jbe 0x40fc61
+0x0040fc55      6a01           push 1                                  ; 1
+0x0040fc57      e844000000     call 0x40fca0
+0x0040fc5c      83c404         add esp, 4
+0x0040fc5f      eb0a           jmp 0x40fc6b
+0x0040fc61      6a00           push 0
+0x0040fc63      e838000000     call 0x40fca0
+0x0040fc68      83c404         add esp, 4
+0x0040fc6b      ebc0           jmp 0x40fc2d
+0x0040fc6d      e86effffff     call 0x40fbe0
+0x0040fc72      8b55fc         mov edx, dword [ebp - 4]
+0x0040fc75      c742040100..   mov dword [edx + 4], 1
+0x0040fc7c      8be5           mov esp, ebp
+0x0040fc7e      5d             pop ebp
+0x0040fc7f      8be3           mov esp, ebx
+0x0040fc81      5b             pop ebx
+0x0040fc82      c20400         ret 4
+0x0040fc85      cc             int3
+0x0040fc86      cc             int3
+0x0040fc87      cc             int3
+0x0040fc88      cc             int3
+0x0040fc89      cc             int3
+0x0040fc8a      cc             int3
+0x0043b460      55             push ebp
+0x0043b461      8bec           mov ebp, esp
+0x0043b463      8b450c         mov eax, dword [ebp + 0xc]
+0x0043b466      50             push eax
+0x0043b467      8b4d10         mov ecx, dword [ebp + 0x10]
+0x0043b46a      51             push ecx
+0x0043b46b      8b5508         mov edx, dword [ebp + 8]
+0x0043b46e      52             push edx
+0x0043b46f      ff15bcf1fd00   call dword [sym.imp.KERNEL32.dll_InterlockedCompareExchange] ; 0xfdf1bc
+0x0043b475      5d             pop ebp
+0x0043b476      c3             ret
+0x0043b477      cc             int3
+0x0043b478      cc             int3
+0x0043b479      cc             int3

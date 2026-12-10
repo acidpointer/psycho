@@ -217,7 +217,7 @@ pub(crate) fn prepare_spawn(
         request.cached.distance
     } else {
         let distance = unsafe {
-            native::combat_ray_distance(source, request.origin, request.direction, range)?
+            super::ray::combat_ray_distance(source, request.origin, request.direction, range)?
         };
         let sample = CombatAimSample {
             valid: true,

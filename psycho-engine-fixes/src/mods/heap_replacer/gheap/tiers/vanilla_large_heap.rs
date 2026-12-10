@@ -102,13 +102,17 @@ pub fn run_once() {
         return;
     }
 
-    let before = super::vas::sample();
-    let mut reclaimed = 0usize;
-
-    reclaimed = reclaimed
-        .saturating_add(unsafe { inspect_and_maybe_reclaim("Default", DEFAULT_HEAP_OFFSET) });
-    reclaimed =
-        reclaimed.saturating_add(unsafe { inspect_and_maybe_reclaim("File", FILE_HEAP_OFFSET) });
+    let default_heap = unsafe { read_usize(addr::HEAP_SINGLETON + DEFAULT_HEAP_OFFSET) };
+    let file_heap = unsafe { read_usize(addr::HEAP_SINGLETON + FILE_HEAP_OFFSET) };
+    // Normal mode-2 startup suppresses both constructors. Skip the process-wide
+    // VAS walk when there is no reservation to reclaim.
+    let before = if default_heap != 0 || file_heap != 0 {
+        super::vas::sample()
+    } else {
+        None
+    };
+    let reclaimed = unsafe { inspect_and_maybe_reclaim("Default", default_heap) }
+        .saturating_add(unsafe { inspect_and_maybe_reclaim("File", file_heap) });
 
     if reclaimed == 0 {
         return;
@@ -133,8 +137,7 @@ pub fn run_once() {
     }
 }
 
-unsafe fn inspect_and_maybe_reclaim(label: &str, heap_offset: usize) -> usize {
-    let heap = unsafe { read_usize(addr::HEAP_SINGLETON + heap_offset) };
+unsafe fn inspect_and_maybe_reclaim(label: &str, heap: usize) -> usize {
     if heap == 0 {
         log::info!(
             "[VANILLA_HEAP] {}: heap pointer is null, reclaim skipped",

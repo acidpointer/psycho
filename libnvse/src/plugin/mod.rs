@@ -737,6 +737,29 @@ impl PluginContext {
         Ok(())
     }
 
+    /// Register a save callback with access to this plugin's co-save records.
+    pub fn on_save_records<F>(&mut self, cb: F) -> Result<(), PluginError>
+    where
+        F: Fn(&cosave::SaveWriter<'_>) + 'static,
+    {
+        let records = self.inner.query_serialization()?;
+        self.on_save(move || cb(&cosave::SaveWriter::new(&records)))
+    }
+
+    /// Read records in xNVSE's pre-load pass before the engine reports success.
+    pub fn on_preload_records<F>(&mut self, cb: F) -> Result<(), PluginError>
+    where
+        F: Fn(&cosave::LoadReader<'_>) + 'static,
+    {
+        let records = self.inner.query_serialization()?;
+        let handle = self.plugin_handle();
+        self.serialization_mut()?
+            .set_preload_callback(handle, move || {
+                cb(&cosave::LoadReader::new(&records));
+            })?;
+        Ok(())
+    }
+
     /// Register a load callback.
     ///
     /// Called each time the player loads a save. Restore your

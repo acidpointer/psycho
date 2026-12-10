@@ -14,9 +14,11 @@
 pub mod ballistics;
 pub mod camera;
 pub mod config;
+mod cosave;
 mod encounters;
 pub mod input;
 pub(crate) mod integrity;
+pub mod loot;
 
 mod plugininfo;
 mod runtime;
@@ -28,6 +30,7 @@ use libnvse::api::player_controls::PlayerControls;
 use libnvse::plugin::{PluginContext, PluginError};
 use libnvse::{NVSEInterfaceFFI, PluginInfoFFI};
 use std::path::PathBuf;
+use std::rc::Rc;
 use thiserror::Error;
 
 /// Fallout: New Vegas 1.4.0.525's packed xNVSE runtime version.
@@ -105,7 +108,7 @@ struct NvseServices {
     runtime_directory: PathBuf,
     event_manager: Result<EventManager, NVSEInterfaceError>,
     player_controls: Result<PlayerControls, NVSEInterfaceError>,
-    encounters: encounters::Runtime,
+    encounters: Rc<encounters::Runtime>,
 }
 
 fn plugin_load(nvse: *const NVSEInterfaceFFI) -> Result<(), PluginLoadError> {
@@ -114,13 +117,19 @@ fn plugin_load(nvse: *const NVSEInterfaceFFI) -> Result<(), PluginLoadError> {
     }
 
     let mut context = PluginContext::new(nvse, plugininfo::PLUGIN_NAME)?;
+    let runtime_directory = PathBuf::from(context.game_directory()?);
+    let event_manager = context.event_manager();
+    let player_controls = context.player_controls_interface();
+    let encounters = Rc::new(encounters::Runtime::new(&context));
     let services = NvseServices {
-        runtime_directory: PathBuf::from(context.game_directory()?),
-        event_manager: context.event_manager(),
-        player_controls: context.player_controls_interface(),
-        encounters: encounters::Runtime::new(&context),
+        runtime_directory,
+        event_manager,
+        player_controls,
+        encounters: Rc::clone(&encounters),
     };
     context.on_message(move |message| handle_message(message, &services))?;
+    let encounter_saves = encounters::register_console_command(&mut context).then_some(encounters);
+    cosave::register(&mut context, encounter_saves);
 
     // xNVSE owns the registered callback address for the entire session.
     std::mem::forget(context);
@@ -135,7 +144,7 @@ fn handle_message(message: &NVSEMessage, services: &NvseServices) {
                 services.event_manager.as_ref(),
                 services.player_controls.as_ref(),
             ) {
-                log::error!("[INIT] Atom is unavailable because DeferredInit failed: {error:#}");
+                log::error!("[INIT] Atom DeferredInit reported an error: {error:#}");
                 return;
             }
         }
@@ -156,6 +165,7 @@ fn handle_message(message: &NVSEMessage, services: &NvseServices) {
         _ => {}
     }
     services.encounters.handle_message(message);
+    loot::handle_message(message);
 }
 
 /// Publish an external native owner for Atom's camera outputs.

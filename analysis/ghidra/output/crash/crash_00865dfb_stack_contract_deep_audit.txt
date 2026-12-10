@@ -5,7 +5,7 @@ Runtime facts from latest CrashLogger:
   EIP=0x00865DFB, EAX=0x00000007
   ECX/ESI/EDI=0x0170F4F8 -> BGSSaveFormBuffer
   EDX=0xC4B30200 -> ExtraOwnership
-  Stack includes Famine Box / PWBFamineBoxREF / Famine.esp
+  Stack includes a mod-added loot storage box.
   Calltrace: 0x00865DFB <- 0x004BEDCC <- psycho_engine_fixes <- 0x004D4112 <- 0x00562305
 
 Questions this script must answer:

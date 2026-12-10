@@ -87,15 +87,17 @@ creates `omv.toml` only when it is missing. Release archives contain
 `omv.default.toml`, not an update-overwritable working configuration.
 The built-in preset version and payload revision are test-locked; changing its
 values requires publishing a new default-preset version deliberately.
-The current built-in version is `1.7.0`, with format and config schema 1.
-It retains the built-in family identity and adopts the gameplay-tested DOF
-settings, including High quality Round blur and a `15.59164`-pixel reference
-far radius. Version `1.6.0` introduced the following values:
+The current built-in version is `1.8.0`, with format and config schema 1.
+It calibrates Bloom for a defined highlight core and a softer wide band. The
+distribution working configuration enables multiscale, and applying a preset
+preserves that local mode choice. Version `1.7.0` adopted the gameplay-tested
+DOF settings, including High quality Round blur and a `15.59164`-pixel
+reference far radius. Version `1.6.0` introduced the following values:
 CA `0.4`, grain `0.12` with particle size `1.743985`, Fast AO strength/floor
 `0.9`/`0.4`, neutral object roughness/direct/ambient scales, dielectric terrain
 with ambient and saturation scales one, cloud transparency one, and a
 `180`-degree motion blur shutter. Other creative values,
-including weather response, LUT, Bloom, halation, fog and vignette, remain.
+including weather response, LUT, halation, fog and vignette, remain.
 Solar color now uses the native disk candidate, shared by the disk and haze;
 the optional additive sunset tint is neutral on all three channels. Existing
 saved presets retain their explicit solar settings. The sky horizon follows

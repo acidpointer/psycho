@@ -9,7 +9,7 @@ so the runtime fix can skip or clear invalid owner pointers at the boundary.
   ECX/ESI: BGSSaveFormBuffer vtable 0x01082308
   EDX: ExtraOwnership vtable 0x010158B4
   Extra type on stack: 0x21
-  Ref context: Famine Box / PWBFamineBoxREF / Famine.esp
+  Ref context: mod-added loot storage box.
 
 # Calltrace
   0x00865DFB

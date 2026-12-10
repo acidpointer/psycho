@@ -2,8 +2,8 @@ begin Function { int anchorMod, int anchorLocal, int actorMod, int actorLocal }
     let ref anchorRef := BuildRef anchorMod anchorLocal
     let ref actorBase := BuildRef actorMod actorLocal
     ref created
-    if eval (IsFormValid anchorRef) && (IsFormValid actorBase) && !(MenuMode) && !(player.IsInCombat) && !(player.IsInInterior)
-        if eval !(anchorRef.GetDisabled) && !(anchorRef.IsInInterior) && ((anchorRef.GetParentWorldspace) == (player.GetParentWorldspace)) && !(player.GetLOS anchorRef)
+    if eval (IsFormValid anchorRef) && (IsFormValid actorBase) && !(IsQuestItem actorBase) && !(GetScript actorBase) && !(MenuMode) && !(player.IsInInterior)
+        if eval (anchorRef.GetParentCell) && !(anchorRef.GetDisabled) && !(anchorRef.IsInInterior) && !(anchorRef.GetParentCellOwner)
             let created := anchorRef.PlaceAtMe actorBase 1
             SetFunctionValue created
         else

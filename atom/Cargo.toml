@@ -14,6 +14,7 @@ log = { workspace = true }
 serde = { workspace = true }
 serini = "0.3.0"
 thiserror = { workspace = true }
+toml = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

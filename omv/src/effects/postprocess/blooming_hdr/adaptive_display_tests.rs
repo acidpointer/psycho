@@ -268,6 +268,227 @@ fn assert_highlight_detail(pixels: &[[f32; 4]], width: usize, context: &str) {
 }
 
 #[test]
+fn bloom_contract_zero_intensity_preserves_over_white_and_skips_blur() {
+    let mut h = Harness::new(
+        65,
+        35,
+        AdaptiveToneConfig {
+            auto_exposure_enabled: false,
+            tone_mapper_mode: ToneMapperMode::Neutral,
+            ..AdaptiveToneConfig::default()
+        },
+    );
+    h.highlight_ramp([1.0; 3], 1.01, 1.85);
+    h.frame(false, 1.0 / 60.0);
+    let baseline = h.pixels();
+    let mut config = EmbeddedEffectsConfig::default();
+    config.blooming_hdr.bloom_intensity = 0.0;
+    config.blooming_hdr.dither = 0.0;
+    h.bloom = shaders::merge_embedded_sources(&config, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    h.frame(false, 1.0 / 60.0);
+    assert!(
+        h.pixels() == baseline,
+        "zero intensity changed the fixed-tone highlight ramp"
+    );
+    assert!(
+        h.effect.targets.is_none(),
+        "zero intensity allocated a blur"
+    );
+}
+
+#[test]
+fn bloom_contract_uses_the_native_depth_viewport() {
+    use crate::backend::DepthImageFrame;
+    let mut h = Harness::new(64, 32, AdaptiveToneConfig::legacy_disabled());
+    let mut config = EmbeddedEffectsConfig::default();
+    config.blooming_hdr.dither = 0.0;
+    h.bloom = shaders::merge_embedded_sources(&config, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    h.image(&vec![0x7FBCBCBC; 64 * 32]);
+    h.frame(false, 1.0 / 60.0);
+    let baseline = h.pixels();
+    let mut depth_pixels = vec![0xFF808080; 80 * 48];
+    for row in depth_pixels.chunks_exact_mut(80).skip(8).take(32) {
+        row[8..72].fill(0xFF000000);
+    }
+    let depth = create_argb_texture(&h.owner.as_ref(), 80, 48, &depth_pixels).unwrap();
+    let mut frame = FrameInputs::default();
+    frame.first_person_rendered = true;
+    frame.depth.first_person_texture = DepthTexture::new(depth.as_raw_base_texture());
+    frame.depth.first_person_projection.reversed_depth = Some(true);
+    frame.depth.first_person_projection.image = DepthImageFrame {
+        sampled_extent: [80, 48],
+        allocation_extent: [80, 48],
+        viewport: [8, 8, 64, 32],
+        ..DepthImageFrame::default()
+    };
+    h.frame_with_inputs(false, 1.0 / 60.0, &frame, false);
+    assert!(
+        h.pixels() == baseline,
+        "coverage outside the viewport affected Bloom"
+    );
+}
+
+#[test]
+fn bloom_contract_halation_is_independent_of_bloom() {
+    let mut h = Harness::new(65, 35, AdaptiveToneConfig::legacy_disabled());
+    h.option("halation_enabled", ShaderOptionValue::Bool(true));
+    let mut input = vec![0x7F242424; 65 * 35];
+    for row in input.chunks_exact_mut(65) {
+        row[26..39].fill(0x7FFFFFFF);
+    }
+    h.image(&input);
+    h.frame(false, 1.0 / 60.0);
+    let baseline = h.pixels();
+    assert!(baseline[24][0] > baseline[24][2]);
+    let mut config = EmbeddedEffectsConfig::default();
+    config.blooming_hdr.bloom_intensity = 0.0;
+    config.blooming_hdr.bright_threshold = 0.95;
+    config.blooming_hdr.soft_knee = 0.02;
+    config.blooming_hdr.radius_pixels = 0.5;
+    config.blooming_hdr.dither = 0.0;
+    h.bloom = shaders::merge_embedded_sources(&config, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    h.frame(false, 1.0 / 60.0);
+    assert!(h.pixels() == baseline, "Bloom controls reshaped Halation");
+}
+
+#[test]
+fn bloom_contract_multiscale_retains_a_moving_one_pixel_highlight() {
+    let mut h = Harness::new(128, 64, AdaptiveToneConfig::legacy_disabled());
+    let mut config = EmbeddedEffectsConfig::default();
+    config.blooming_hdr.debug_bloom = true;
+    config.blooming_hdr.dither = 0.0;
+    config.blooming_hdr.bright_threshold = 0.62;
+    config.blooming_hdr.soft_knee = 0.02;
+    let mut energy = [[0.0_f32; 4]; 2];
+    for (mode, measurements) in energy.iter_mut().enumerate() {
+        config.blooming_hdr.multiscale = mode == 1;
+        h.bloom = shaders::merge_embedded_sources(&config, Vec::new())
+            .into_iter()
+            .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+        for (phase, measurement) in measurements.iter_mut().enumerate() {
+            let mut input = vec![0x7F202020; 128 * 64];
+            input[(32 + phase) * 128 + 64 + phase] = 0x7FFFFFFF;
+            h.image(&input);
+            h.frame(false, 1.0 / 60.0);
+            let output = h.pixels();
+            assert!(output.iter().all(|p| (p[3] - 127.0 / 255.0).abs() < 0.001));
+            *measurement = output.iter().map(|p| p[0]).sum();
+        }
+    }
+    assert!(
+        energy[0][0] > 4.0 * energy[0][1],
+        "fixture must expose a legacy phase-dependent response: {energy:?}"
+    );
+    let [first, ..] = energy[1];
+    assert!(
+        first > 1.0,
+        "multiscale extraction lost the impulse: {energy:?}"
+    );
+    assert!(
+        energy[1].iter().all(|e| (e - first).abs() < first * 0.025),
+        "moving the donor changed glow energy: {energy:?}"
+    );
+}
+
+#[test]
+fn bloom_contract_multiscale_is_normalized_on_an_odd_image() {
+    let mut h = Harness::new(73, 49, AdaptiveToneConfig::legacy_disabled());
+    let mut config = EmbeddedEffectsConfig::default();
+    config.blooming_hdr.multiscale = true;
+    config.blooming_hdr.debug_bloom = true;
+    config.blooming_hdr.dither = 0.0;
+    h.image(&vec![0x7FC4BBA7; 73 * 49]);
+    let mut levels = Vec::new();
+    for (radius, wide) in [(0.5, 0.0), (2.8, 0.24), (7.0, 1.0)] {
+        config.blooming_hdr.radius_pixels = radius;
+        config.blooming_hdr.atmosphere = wide;
+        h.bloom = shaders::merge_embedded_sources(&config, Vec::new())
+            .into_iter()
+            .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+        h.frame(false, 1.0 / 60.0);
+        let output = h.pixels();
+        let center = output[24 * 73 + 36];
+        assert!(
+            (0.05..0.95).contains(&center[0]),
+            "fixture must exercise a non-clipped glow"
+        );
+        assert!(
+            output
+                .iter()
+                .all(|p| p.iter().zip(center).all(|(a, b)| (a - b).abs() < 0.002)),
+            "constant source changed at the image border for {radius}, {wide}"
+        );
+        levels.push(center[0]);
+    }
+    assert!(
+        levels.iter().all(|v| (v - levels[0]).abs() < 0.002),
+        "band mixing changed constant glow energy: {levels:?}"
+    );
+
+    // Exercise the same field through the real non-diagnostic writer and its
+    // fixed tone variant. A constant moderate highlight must brighten, retain
+    // its channel ordering, and keep the original alpha.
+    h.option(
+        "tone_mapper_mode",
+        ShaderOptionValue::Integer(ToneMapperMode::Neutral.index()),
+    );
+    h.bloom = None;
+    h.frame(false, 1.0 / 60.0);
+    let baseline = h.pixels()[24 * 73 + 36];
+    config.blooming_hdr.debug_bloom = false;
+    h.bloom = shaders::merge_embedded_sources(&config, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    h.frame(false, 1.0 / 60.0);
+    let composed = h.pixels()[24 * 73 + 36];
+    assert!(
+        composed[0] > baseline[0] + 0.002,
+        "normal compose lost the multiscale glow"
+    );
+    assert!(composed[0] > composed[1] && composed[1] > composed[2]);
+    assert_eq!(composed[3], baseline[3]);
+}
+
+#[test]
+fn shipped_bloom_profile_adds_a_warm_halo_without_lifting_ambient_midtone() {
+    let mut h = Harness::new(96, 64, AdaptiveToneConfig::legacy_disabled());
+    let shipped: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../config/omv.toml")).unwrap();
+    h.bloom = shaders::merge_embedded_sources(&shipped.graphics.embedded_effects, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    let mut input = vec![0x7F626262; 96 * 64];
+    for row in input.chunks_exact_mut(96).skip(24).take(16) {
+        row[40..56].fill(0x7FFFE8A0);
+    }
+    h.image(&input);
+    h.frame(false, 1.0 / 60.0);
+    let output = h.pixels();
+    let midtone = 98.0 / 255.0;
+    let colors = |x: usize| output[32 * 96 + x];
+    let halo = colors(38);
+    assert!(
+        halo[0] > midtone + 0.015,
+        "warm light produced no halo: {halo:?}"
+    );
+    assert!(
+        halo[0] > halo[1] && halo[1] > halo[2],
+        "halo lost its warm source color: {halo:?}"
+    );
+    assert!(
+        (colors(24)[0] - midtone).abs() < 0.006,
+        "glow lifted unrelated midtones"
+    );
+    assert!((halo[3] - 127.0 / 255.0).abs() < 0.001);
+}
+
+#[test]
 fn bloom_debug_bypasses_final_noise_with_and_without_optics() {
     let mut h = Harness::new(65, 35, AdaptiveToneConfig::legacy_disabled());
     h.image(&vec![0x7FCACACA; 65 * 35]);

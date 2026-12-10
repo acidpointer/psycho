@@ -568,6 +568,8 @@ pub(super) fn contact_ao_source(config: &ContactAoConfig) -> ScreenShaderSource 
 }
 
 pub(super) fn blooming_hdr_source(config: &BloomingHdrConfig) -> ScreenShaderSource {
+    let mut multiscale = bool_option("multiscale", "Multiscale bloom", config.multiscale, 3, 0);
+    multiscale.binding = None; // Selects the CPU pass schedule, not an option lane.
     embedded_source(
         EmbeddedEffectKind::BloomingHdr,
         "Bloom and HDR",
@@ -594,7 +596,7 @@ pub(super) fn blooming_hdr_source(config: &BloomingHdrConfig) -> ScreenShaderSou
             ),
             float_option(
                 "radius_pixels",
-                "Radius px",
+                "Spread",
                 config.radius_pixels,
                 0.5,
                 7.0,
@@ -650,6 +652,7 @@ pub(super) fn blooming_hdr_source(config: &BloomingHdrConfig) -> ScreenShaderSou
                 5,
                 3,
             ),
+            multiscale,
         ],
     )
 }

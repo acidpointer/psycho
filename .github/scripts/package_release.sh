@@ -32,6 +32,7 @@ OMV_CONFIG_PATH="$WORKSPACE_DIR/omv/config/$OMV_CONFIG_SOURCE_FILE"
 OMV_SHADER_SOURCE_DIR="$WORKSPACE_DIR/omv/shaders/runtime"
 OMV_LUT_SOURCE_DIR="$WORKSPACE_DIR/omv/luts"
 ATOM_MCM_PATH="$WORKSPACE_DIR/atom/mcm/$ATOM_MCM_FILE"
+ATOM_LOOT_RULES_DIR="$WORKSPACE_DIR/atom/config/LootRules"
 
 CORE_ARCHIVE="psycho-engine-fixes-$VERSION.zip"
 HELPER_ARCHIVE="psycho-engine-fixes-nvse-helper-$VERSION.zip"
@@ -41,7 +42,7 @@ ATOM_ARCHIVE="atom-nvse-$VERSION.zip"
 echo "Building GitHub release artifacts ($TARGET, $VERSION)..."
 cargo build --release --target "$TARGET" -p syringe -p psycho-engine-fixes -p psycho-engine-fixes-helper -p omv -p atom
 
-for path in "$LOADER_PATH" "$CORE_PATH" "$HELPER_PATH" "$OMV_PATH" "$ATOM_PATH" "$CONFIG_PATH" "$OMV_CONFIG_PATH" "$ATOM_MCM_PATH"; do
+for path in "$LOADER_PATH" "$CORE_PATH" "$HELPER_PATH" "$OMV_PATH" "$ATOM_PATH" "$CONFIG_PATH" "$OMV_CONFIG_PATH" "$ATOM_MCM_PATH" "$ATOM_LOOT_RULES_DIR"/*.toml; do
     if [[ ! -f "$path" ]]; then
         echo "ERROR: missing release input: $path" >&2
         exit 1
@@ -107,8 +108,10 @@ pack_dir "$STAGING/omv" "$OMV_ARCHIVE"
 # Atom is an ESP-less xNVSE plugin with a JSON-owned MCM Extender menu.
 mkdir -p "$STAGING/atom/Data/NVSE/plugins"
 mkdir -p "$STAGING/atom/Data/MCM"
+mkdir -p "$STAGING/atom/Data/config/Atom/LootRules"
 cp "$ATOM_PATH" "$STAGING/atom/Data/NVSE/plugins/$ATOM_DLL"
 cp "$ATOM_MCM_PATH" "$STAGING/atom/Data/MCM/$ATOM_MCM_FILE"
+cp "$ATOM_LOOT_RULES_DIR"/*.toml "$STAGING/atom/Data/config/Atom/LootRules/"
 pack_dir "$STAGING/atom" "$ATOM_ARCHIVE"
 
 if zipinfo -1 "$RELEASE_DIR/$OMV_ARCHIVE" \

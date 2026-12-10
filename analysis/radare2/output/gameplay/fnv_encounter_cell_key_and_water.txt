@@ -1,0 +1,79 @@
+Fallout: New Vegas 1.4.0.525 PE32, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Native coordinate packing, point-to-grid-key caller, and cell water-plane accessor
+0x00587410      55             push ebp
+0x00587411      8bec           mov ebp, esp
+0x00587413      51             push ecx
+0x00587414      0fbf4508       movsx eax, word [ebp + 8]
+0x00587418      8945fc         mov dword [ebp - 4], eax
+0x0058741b      8b4dfc         mov ecx, dword [ebp - 4]
+0x0058741e      c1e110         shl ecx, 0x10
+0x00587421      894dfc         mov dword [ebp - 4], ecx
+0x00587424      0fbf550c       movsx edx, word [ebp + 0xc]
+0x00587428      81e2ffff0000   and edx, 0xffff
+0x0058742e      0fb7c2         movzx eax, dx
+0x00587431      0b45fc         or eax, dword [ebp - 4]
+0x00587434      8945fc         mov dword [ebp - 4], eax
+0x00587437      8b45fc         mov eax, dword [ebp - 4]
+0x0058743a      8be5           mov esp, ebp
+0x0058743c      5d             pop ebp
+0x005874db      8b4508         mov eax, dword [ebp + 8]
+0x005874de      51             push ecx
+0x005874df      d900           fld dword [eax]
+0x005874e1      d91c24         fstp dword [esp]
+0x005874e4      e8a7f8e7ff     call 0x406d90
+0x005874e9      83c404         add esp, 4
+0x005874ec      c1f80c         sar eax, 0xc
+0x005874ef      8945f8         mov dword [ebp - 8], eax
+0x005874f2      8b4d08         mov ecx, dword [ebp + 8]
+0x005874f5      51             push ecx
+0x005874f6      d94104         fld dword [ecx + 4]
+0x005874f9      d91c24         fstp dword [esp]
+0x005874fc      e88ff8e7ff     call 0x406d90
+0x00587501      83c404         add esp, 4
+0x00587504      c1f80c         sar eax, 0xc
+0x00587507      8945fc         mov dword [ebp - 4], eax
+0x0058750a      0fb755fc       movzx edx, word [ebp - 4]
+0x0058750e      52             push edx
+0x0058750f      0fb745f8       movzx eax, word [ebp - 8]
+0x00587513      50             push eax
+0x00587514      e8f7feffff     call 0x587410
+0x00587519      83c408         add esp, 8
+0x0058751c      8b             invalid
+0x005471e0      55             push ebp
+0x005471e1      8bec           mov ebp, esp
+0x005471e3      83ec08         sub esp, 8
+0x005471e6      894df8         mov dword [ebp - 8], ecx
+0x005471e9      8b4df8         mov ecx, dword [ebp - 8]
+0x005471ec      e8efa6f0ff     call 0x4518e0
+0x005471f1      0fb6c0         movzx eax, al
+0x005471f4      85c0           test eax, eax
+0x005471f6      740f           je 0x547207
+0x005471f8      8b4df8         mov ecx, dword [ebp - 8]
+0x005471fb      e8d0ededff     call 0x425fd0
+0x00547200      0fb6c8         movzx ecx, al
+0x00547203      85c9           test ecx, ecx
+0x00547205      7408           je 0x54720f
+0x00547207      d9055c5f0101   fld dword [0x1015f5c]
+0x0054720d      eb38           jmp 0x547247
+0x0054720f      8b55f8         mov edx, dword [ebp - 8]
+0x00547212      d94250         fld dword [edx + 0x50]
+0x00547215      dc1db0310201   fcomp qword [0x10231b0]
+0x0054721b      dfe0           fnstsw ax
+0x0054721d      f6c444         test ah, 0x44                           ; 68
+0x00547220      7b08           jnp 0x54722a
+0x00547222      8b45f8         mov eax, dword [ebp - 8]
+0x00547225      d94050         fld dword [eax + 0x50]
+0x00547228      eb1d           jmp 0x547247
+0x0054722a      8b4df8         mov ecx, dword [ebp - 8]
+0x0054722d      e89e6b0000     call 0x54ddd0
+0x00547232      8945fc         mov dword [ebp - 4], eax
+0x00547235      837dfc00       cmp dword [ebp - 4], 0
+0x00547239      740a           je 0x547245
+0x0054723b      8b4dfc         mov ecx, dword [ebp - 4]
+0x0054723e      e89dc4f0ff     call 0x4536e0
+0x00547243      eb02           jmp 0x547247
+0x00547245      d9ee           fldz
+0x00547247      8be5           mov esp, ebp
+0x00547249      5d             pop ebp
+0x0054724a      c3             ret

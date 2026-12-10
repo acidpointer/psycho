@@ -20,6 +20,7 @@ mod motion;
 mod native;
 mod ownership;
 mod presentation;
+mod ray;
 mod scope;
 mod targeting;
 mod zoom;
@@ -58,7 +59,9 @@ pub use targeting::{
 pub use zoom::linear_zoom_delta;
 
 pub(crate) use diagnostics::log_diagnostics_summary;
-pub(crate) use native::{encounter_collision_available, encounter_has_cover};
+pub(crate) use ray::{
+    encounter_collision_available, encounter_ground, encounter_has_cover, encounter_room,
+};
 pub(crate) use scope::{
     CameraUpdateScope, MovementScope, enter_camera_update_scope, enter_movement_scope,
     fallback_camera_pitch, fallback_movement_override, leave_camera_update_scope,

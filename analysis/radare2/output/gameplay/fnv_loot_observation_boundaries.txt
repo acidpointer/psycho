@@ -1,0 +1,523 @@
+Fallout: New Vegas 1.4.0.525 PE32 x86, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Source: fnv_reverse/FalloutNV.exe, radare2 bounded disassembly with PE relocations applied.
+
+The menu and iterator windows establish the ordinary native list path, not
+the first exposure across all callers. The removal windows establish
+attempt direction and recursive execution, not the quantity transferred.
+Earlier world flag reads and lock acquisition are in
+fnv_loot_nested_and_exposure.txt. The player pickup target is in
+fnv_loot_ammo_pickup.txt. The actor refresh caller shared by the level-up
+path is documented in docs/crash_20261020_levelup_inventory_plan.md.
+
+ContainerMenu setup passes a zero form to the full list builder
+0x0075b665      push 0
+0x0075b667      mov ecx, dword [0x11d93f8]
+0x0075b66d      call 0xa1dc20
+0x0075b672      push 0
+0x0075b674      mov ecx, dword [0x11d93f8]
+0x0075b67a      call 0x75c280
+0x0075b67f      mov eax, dword [ebp - 8]
+0x0075b682      jmp 0x75b6cf
+
+Full build requests the source-side list with the menu target at +0x74
+0x0075c59a      call 0x719ef0
+0x0075c59f      push 0
+0x0075c5a1      push 0
+0x0075c5a3      push 0
+0x0075c5a5      push 0
+0x0075c5a7      push 0x75cfc0
+0x0075c5ac      mov ecx, dword [ebp - 0xbc]
+0x0075c5b2      mov edx, dword [ecx + 0x74]
+0x0075c5b5      push edx
+0x0075c5b6      mov ecx, dword [ebp - 0xbc]
+0x0075c5bc      add ecx, 0xc8
+0x0075c5c2      call 0x719ef0
+0x0075c5c7      mov eax, dword [ebp - 0xbc]
+0x0075c5cd      add eax, 0x78
+0x0075c5d0      mov dword [ebp - 0x78], eax
+
+List build acquires the source inventory before the first row
+0x00719f85      lea eax, [ebp - 0x10]
+0x00719f88      push eax
+0x00719f89      lea ecx, [ebp - 0x14]
+0x00719f8c      push ecx
+0x00719f8d      movzx edx, byte [ebp + 0x1c]
+0x00719f91      push edx
+0x00719f92      mov ecx, dword [ebp + 8]
+0x00719f95      call 0x575510
+0x00719f9a      cmp dword [ebp - 0x14], 0
+0x00719f9e      je 0x71a1ba
+0x00719fa4      cmp dword [ebp - 0x10], 0
+0x00719fa8      je 0x71a1ba
+0x00719fae      mov eax, dword [ebp - 0x14]
+0x00719fb1      push eax
+0x00719fb2      mov ecx, dword [ebp - 0x10]
+0x00719fb5      call 0x4ca330
+0x00719fba      mov dword [ebp - 0x1c], eax
+0x00719fbd      cmp dword [ebp - 0x1c], 0
+
+List row publication
+0x0071a122      push 0
+0x0071a124      mov edx, dword [ebp + 0x10]
+0x0071a127      push edx
+0x0071a128      lea eax, [ebp - 0xb4]
+0x0071a12e      push eax
+0x0071a12f      mov ecx, dword [ebp - 0x1c]
+0x0071a132      push ecx
+0x0071a133      mov ecx, dword [ebp - 0xcc]
+0x0071a139      call 0x71a320
+0x0071a13e      mov dword [ebp - 0x28], eax
+
+The ordinary inventory iterator uses the shared create-or-attach getter
+0x0057555d      mov edx, dword [ebp - 0xc]
+0x00575560      push edx
+0x00575561      call 0x4bf220
+0x00575566      add esp, 4
+0x00575569      mov ecx, dword [ebp + 0x10]
+0x0057556c      mov dword [ecx], eax
+0x0057556e      mov edx, dword [ebp + 0x10]
+0x00575571      mov ecx, dword [edx]
+0x00575573      call 0x4ca200
+0x00575578      mov ecx, dword [ebp + 0xc]
+0x0057557b      mov dword [ecx], eax
+0x0057557d      mov esp, ebp
+0x0057557f      pop ebp
+
+The single-item route passes the selected destination and source to RemoveItem
+0x0075da24      cmp dword [ecx + 0x80], 2
+0x0075da2b      sete dl
+0x0075da2e      movzx eax, dl
+0x0075da31      push eax
+0x0075da32      mov ecx, dword [ebp + 0x10]
+0x0075da35      push ecx
+0x0075da36      mov edx, dword [ebp - 8]
+0x0075da39      push edx
+0x0075da3a      mov ecx, dword [ebp + 0xc]
+0x0075da3d      call 0x44ddc0
+0x0075da42      push eax
+0x0075da43      mov eax, dword [ebp - 4]
+0x0075da46      mov edx, dword [eax]
+0x0075da48      mov ecx, dword [ebp - 4]
+0x0075da4b      mov eax, dword [edx + 0x17c]
+0x0075da51      call eax
+
+Take All normal inventory entry uses the player destination and source receiver
+0x0075dc1d      push 0
+0x0075dc1f      push 1
+0x0075dc21      push 0
+0x0075dc23      push 0
+0x0075dc25      mov edx, dword [0x11dea3c]
+0x0075dc2b      push edx
+0x0075dc2c      push 0
+0x0075dc2e      mov eax, dword [0x11d93f8]
+0x0075dc33      cmp dword [eax + 0x80], 2
+0x0075dc3a      sete cl
+0x0075dc3d      movzx edx, cl
+0x0075dc40      push edx
+0x0075dc41      mov ecx, dword [arg_ch]
+0x0075dc44      call 0x726070
+0x0075dc49      push eax
+0x0075dc4a      mov eax, dword [var_14h]
+0x0075dc4d      push eax
+0x0075dc4e      mov ecx, dword [arg_ch]
+0x0075dc51      call 0x44ddc0
+0x0075dc56      push eax
+0x0075dc57      mov ecx, dword [0x11d93f8]
+0x0075dc5d      mov edx, dword [ecx + 0x74]
+0x0075dc60      mov eax, dword [0x11d93f8]
+0x0075dc65      mov ecx, dword [eax + 0x74]
+0x0075dc68      mov edx, dword [edx]
+0x0075dc6a      mov eax, dword [edx + 0x17c]
+0x0075dc70      call eax
+
+Take All also dispatches the world pickup slot for a separate reference-backed row
+0x0075daf5      push 0
+0x0075daf7      push 1
+0x0075daf9      mov ecx, dword [ebp - 4]
+0x0075dafc      call 0x41de00
+0x0075db01      push eax
+0x0075db02      mov edx, dword [0x11dea3c]
+0x0075db08      mov eax, dword [edx]
+0x0075db0a      mov ecx, dword [0x11dea3c]
+0x0075db10      mov edx, dword [eax + 0x3d0]
+0x0075db16      call edx
+
+The primary TESObjectREFR, Character and Creature vtables share RemoveItem
+RTTI locator, locator payload, decorated name and +0x17C slot for each type:
+0x0102f558  0x0110dbac
+0x0110dbac  0x00000000 0x00000000 0x00000000 0x011841cc
+0x0110dbbc  0x0110dbc0
+.?AVTESObjectREFR@@
+0x0102f6d8  0x005750a0
+0x01086a68  0x0111e41c
+0x0111e41c  0x00000000 0x00000000 0x00000000 0x011a0f14
+0x0111e42c  0x0111e430
+.?AVCharacter@@
+0x01086be8  0x005750a0
+0x010870a8  0x0111e4f0
+0x0111e4f0  0x00000000 0x00000000 0x00000000 0x011a106c  ............l...
+0x0111e500  0x0111e504
+.?AVCreature@@
+0x01087228  0x005750a0
+
+The RemoveItem wrapper attaches or reuses data before the downstream operation
+0x00575116      mov ecx, dword [ebp - 0x20]
+0x00575119      push ecx
+0x0057511a      call 0x4bf220
+0x0057511f      add esp, 4
+0x00575122      mov dword [ebp - 0xc], eax
+...
+0x00575142      mov edx, dword [ebp + 0xc]
+0x00575145      push edx
+0x00575146      mov eax, dword [ebp + 0x10]
+0x00575149      push eax
+0x0057514a      movzx ecx, byte [ebp + 0x14]
+0x0057514e      push ecx
+0x0057514f      mov edx, dword [ebp + 8]
+0x00575152      push edx
+0x00575153      mov eax, dword [ebp - 0x20]
+0x00575156      push eax
+0x00575157      mov ecx, dword [ebp - 0xc]
+0x0057515a      call 0x4c37d0
+0x0057515f      mov dword [ebp - 4], eax
+
+The downstream inventory operation can call itself on the same data
+0x004c3e59      push ecx
+0x004c3e5a      movzx edx, byte [ebp + 0x10]
+0x004c3e5e      push edx
+0x004c3e5f      mov eax, dword [ebp + 0xc]
+0x004c3e62      push eax
+0x004c3e63      mov ecx, dword [ebp + 8]
+0x004c3e66      push ecx
+0x004c3e67      mov ecx, dword [ebp - 0x2c8]
+0x004c3e6d      call 0x4c37d0
+0x004c3e72      mov dword [ebp - 0x18], eax
+0x004c3e75      cmp dword [ebp - 0x34], 0
+
+Actor inventory refresh forwards the reset byte to the base reference reset
+0x0089fc17      movzx ecx, byte [ebp + 8]
+0x0089fc1b      push ecx
+0x0089fc1c      mov ecx, dword [ebp - 0x20]
+0x0089fc1f      call 0x574920
+0x0089fc24      mov edx, dword [ebp - 0x20]
+0x0089fc27      mov eax, dword [edx]
+
+The queued completion applies its previously captured disabled or deleted result
+0x00440c6c      movzx ecx, byte [ebp - 0xd]
+0x00440c70      test ecx, ecx
+0x00440c72      jne 0x440cec
+0x00440c74      push 0
+0x00440c76      mov edx, dword [ebp - 0x18]
+0x00440c79      mov ecx, dword [edx + 0x28]
+0x00440c7c      call 0x8d6f30
+0x00440c81      push eax
+0x00440c82      mov ecx, dword [0x11dea10]
+0x00440c88      call 0x4511e0
+0x00440c8d      movzx eax, al
+0x00440c90      test eax, eax
+0x00440c92      je 0x440cec
+0x00440c94      mov ecx, dword [ebp - 0x18]
+0x00440c97      add ecx, 0x30
+0x00440c9a      call 0x559450
+0x00440c9f      test eax, eax
+0x00440ca1      je 0x440cc8
+0x00440ca3      mov ecx, dword [ebp - 0x18]
+0x00440ca6      add ecx, 0x30
+0x00440ca9      call 0x559450
+0x00440cae      mov ecx, eax
+0x00440cb0      call 0x43b230
+0x00440cb5      push eax
+
+Single take passes count, entry and tile, then the helper returns with RET 0xC
+0x0075e01c      mov edx, dword [ebp + 8]
+0x0075e01f      push edx
+0x0075e020      mov eax, dword [0x11d93fc]
+0x0075e025      push eax
+0x0075e026      mov ecx, dword [ebp - 0xc]
+0x0075e029      push ecx
+0x0075e02a      mov ecx, dword [0x11d93f8]
+0x0075e030      call 0x75d6b0
+0x0075da53      mov esp, ebp
+0x0075da55      pop ebp
+0x0075da56      ret 0xc
+
+Take All passes the callback to the source-side list walker, which calls it with Tile and EntryData as cdecl arguments
+0x0075c04a      push 0
+0x0075c04c      push 0x75da60
+0x0075c051      mov ecx, dword [ebp - 0x20]
+0x0075c054      add ecx, 0xc8
+0x0075c05a      call 0x7314c0
+0x0075c05f      push 0
+0x0075c061      push 0x121
+0x0075c066      push str.UIItemTakeAll
+0x007314c0      push ebp
+0x007314c1      mov ebp, esp
+0x007314c3      sub esp, 0xc
+0x007314c6      mov dword [ebp - 8], ecx
+0x007314c9      cmp dword [ebp - 8], 0
+0x007314cd      je 0x7314da
+0x007314cf      mov eax, dword [ebp - 8]
+0x007314d2      add eax, 4
+0x007314d5      mov dword [ebp - 0xc], eax
+0x007314d8      jmp 0x7314e1
+0x007314da      mov dword [ebp - 0xc], 0
+0x007314e1      mov ecx, dword [ebp - 0xc]
+0x007314e4      mov dword [ebp - 4], ecx
+0x00731547      mov ecx, dword [ebp - 4]
+0x0073154a      call 0x6815c0
+0x0073154f      mov ecx, dword [eax]
+0x00731551      mov edx, dword [ecx + 4]
+0x00731554      push edx
+0x00731555      mov ecx, dword [ebp - 4]
+0x00731558      call 0x6815c0
+0x0073155d      mov eax, dword [eax]
+0x0073155f      mov ecx, dword [eax]
+0x00731561      push ecx
+0x00731562      call dword [ebp + 8]
+0x00731565      add esp, 8
+0x00731568      jmp 0x7314e9
+0x0073156d      mov esp, ebp
+0x0073156f      pop ebp
+0x00731570      ret 0xc
+0x0075dc72      mov esp, ebp
+0x0075dc74      pop ebp
+0x0075dc75      ret
+
+The world-backed row lookup checks ExtraReferencePointer (0x39)
+0x0041de09      mov dword [ebp - 8], 0
+0x0041de10      push 0x39
+0x0041de12      mov ecx, dword [ebp - 0xc]
+0x0041de15      call 0x410220
+0x0041de1a      mov dword [ebp - 4], eax
+0x0041de1d      cmp dword [ebp - 4], 0
+0x0041de21      je 0x41de2c
+0x0041de23      mov eax, dword [ebp - 4]
+0x0041de26      mov ecx, dword [eax + 0xc]
+
+The full builder uses RET 4. Tile float lookup returns zero for an absent trait
+0x0075cc61      call 0xec408c
+0x0075cc66      mov esp, ebp
+0x0075cc68      pop ebp
+0x0075cc69      ret 4
+0x00a011b0      push ebp
+0x00a011b1      mov ebp, esp
+0x00a011b3      sub esp, 0xc
+0x00a011b6      mov dword [ebp - 0xc], ecx
+0x00a011b9      mov eax, dword [ebp + 8]
+0x00a011bc      push eax
+0x00a011bd      mov ecx, dword [ebp - 0xc]
+0x00a011c0      call 0xa00f30
+0x00a011c5      mov dword [ebp - 4], eax
+0x00a011c8      cmp dword [ebp - 4], 0
+0x00a011cc      je 0xa011dc
+0x00a011ce      mov ecx, dword [ebp - 4]
+0x00a011d1      fld dword [ecx + 8]
+0x00a011d4      fstp dword [ebp - 8]
+0x00a011d7      fld dword [ebp - 8]
+0x00a011da      jmp 0xa011de
+0x00a011dc      fldz
+0x00a011de      mov esp, ebp
+0x00a011e0      pop ebp
+0x00a011e1      ret 4
+
+InventoryChanges::Data builds an empty list through 0x0096A2D0.
+The constructor stores a null list if its eight-byte allocation is unavailable.
+0x004beffb      mov dword [eax + 4], ecx
+0x004beffe      push 8
+0x004bf000      call section..text
+0x004bf005      add esp, 4
+0x004bf008      mov dword [ebp - 0x18], eax
+0x004bf00b      mov byte [ebp - 4], 1
+0x004bf00f      cmp dword [ebp - 0x18], 0
+0x004bf013      je 0x4bf022
+0x004bf015      mov ecx, dword [ebp - 0x18]
+0x004bf018      call 0x96a2d0
+0x004bf01d      mov dword [ebp - 0x28], eax
+0x004bf020      jmp 0x4bf029
+0x004bf022      mov dword [ebp - 0x28], 0
+0x004bf029      mov edx, dword [ebp - 0x28]
+0x004bf02c      mov dword [ebp - 0x14], edx
+0x004bf02f      mov byte [ebp - 4], 0
+0x004bf033      mov eax, dword [ebp - 0x24]
+0x004bf036      mov ecx, dword [ebp - 0x14]
+0x004bf039      mov dword [eax], ecx
+0x0096a2d4      mov dword [ebp - 4], ecx
+0x0096a2d7      mov eax, dword [ebp - 4]
+0x0096a2da      mov dword [eax], 0
+0x0096a2e0      mov ecx, dword [ebp - 4]
+0x0096a2e3      mov dword [ecx + 4], 0
+0x0096a2ea      mov eax, dword [ebp - 4]
+0x0096a2ed      mov esp, ebp
+0x0096a2ef      pop ebp
+0x0096a2f0      ret
+
+xNVSE's shipped ExtraContainerChanges::Data::Create also explicitly
+initializes objList to NULL in nvse/nvse/GameExtraData.cpp. A registered
+Data owner can therefore have zero inventory deltas with either an empty
+list node or a null list pointer.
+
+Menu transfer receiver candidates. The transfer bodies pass form, extra list
+and a branch-owned count to the destination reference's +0x190 slot.
+ABI and callsite windows alone do not prove the amount committed.
+0x004c5328      mov eax, dword [ebp - 0xac]
+0x004c532e      push eax
+0x004c532f      mov ecx, dword [ebp + 0x18]
+0x004c5332      push ecx
+0x004c5333      mov edx, dword [ebp + 0xc]
+0x004c5336      push edx
+0x004c5337      mov eax, dword [ebp + 0x20]
+0x004c533a      mov edx, dword [eax]
+0x004c533c      mov ecx, dword [ebp + 0x20]
+0x004c533f      mov eax, dword [edx + 0x190]
+0x004c5345      call eax
+0x004c6744      mov eax, dword [ebp + 0x14]
+0x004c6747      push eax
+0x004c6748      mov ecx, dword [ebp + 0x18]
+0x004c674b      push ecx
+0x004c674c      mov edx, dword [ebp + 0xc]
+0x004c674f      push edx
+0x004c6750      mov eax, dword [ebp + 0x20]
+0x004c6753      mov edx, dword [eax]
+0x004c6755      mov ecx, dword [ebp + 0x20]
+0x004c6758      mov eax, dword [edx + 0x190]
+0x004c675e      call eax
+
+Verified stock table entries for the player pickup path and AddItem dispatch:
+0x0108ae0c  0x00953ff0
+0x0108abcc  0x00892520
+0x0102f6ec  0x00576130                                   0aW.
+0x01086bfc  0x00892520
+
+Player/character AddItem reaches thiscall 0x00574FA0 at 0x008926C2.
+The ordinary TESObjectREFR receiver reaches it at 0x00576245.
+The shared wrapper attaches or reuses Data and dispatches 0x004C29A0.
+0x008926b3      mov ecx, dword [arg_10h]
+0x008926b6      push ecx
+0x008926b7      mov edx, dword [arg_ch]
+0x008926ba      push edx
+0x008926bb      mov eax, dword [arg_8h]
+0x008926be      push eax
+0x008926bf      mov ecx, dword [var_44h]
+0x008926c2      call 0x574fa0
+0x00575073      mov ecx, dword [ebp - 0xc]
+0x00575076      push ecx
+0x00575077      call 0x4bf220
+0x0057507c      add esp, 4
+0x0057507f      mov dword [ebp - 8], eax
+0x00575082      mov edx, dword [ebp + 0x10]
+0x00575085      push edx
+0x00575086      mov eax, dword [ebp + 0xc]
+0x00575089      push eax
+0x0057508a      mov ecx, dword [ebp + 8]
+0x0057508d      push ecx
+0x0057508e      mov ecx, dword [ebp - 8]
+0x00575091      call 0x4c29a0
+0x00575096      mov esp, ebp
+0x00575098      pop ebp
+ResetInventory full-branch getter
+            0x00574972      8b45e8         mov eax, dword [ebp - 0x18]
+            0x00574975      50             push eax
+            0x00574976      e8a5a8f4ff     call 0x4bf220
+            0x0057497b      83c404         add esp, 4
+            0x0057497e      8945f4         mov dword [ebp - 0xc], eax
+            0x00574981      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x00574984      e817cef5ff     call 0x4d17a0
+        ┌─< 0x00574989      eb1e           jmp 0x5749a9
+        │   0x0057498b      8b4de8         mov ecx, dword [ebp - 0x18]
+        │   0x0057498e      e82dfa0500     call 0x5d43c0
+        │   0x00574993      8bc8           mov ecx, eax
+        │   0x00574995      e81665eaff     call 0x41aeb0
+        │   0x0057499a      8b4de8         mov ecx, dword [ebp - 0x18]
+        │   0x0057499d      51             push ecx
+        │   0x0057499e      e87da8f4ff     call 0x4bf220
+Leveled, authored and scripted passes with native cleanup
+            0x005749ce      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x005749d1      e86acaf5ff     call 0x4d1440
+            0x005749d6      0fb65508       movzx edx, byte [ebp + 8]
+            0x005749da      85d2           test edx, edx
+        ┌─< 0x005749dc      7508           jne 0x5749e6
+        │   0x005749de      8b4df4         mov ecx, dword [ebp - 0xc]
+        │   0x005749e1      e82accf5ff     call 0x4d1610
+        └─> 0x005749e6      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x005749e9      e872cff5ff     call 0x4d1960
+            0x005749ee      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x005749f1      e8ea83ebff     call 0x42cde0
+            0x005749f6      0fb6c0         movzx eax, al
+            0x005749f9      85c0           test eax, eax
+ResetInventory and scripted-pass ABI
+            0x00574a7a      8be5           mov esp, ebp
+            0x00574a7c      5d             pop ebp
+            0x00574a7d      c20400         ret 4
+            0x004d2464      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x004d2467      64890d0000..   mov dword fs:[0], ecx
+            0x004d246e      59             pop ecx
+            0x004d246f      8be5           mov esp, ebp
+            0x004d2471      5d             pop ebp
+            0x004d2472      c3             ret
+Take All range checks use the list index trait
+            0x00731507      68ac0f0000     push 0xfac                  ; 4012
+            0x0073150c      8b4dfc         mov ecx, dword [ebp - 4]
+            0x0073150f      e8ac00f5ff     call 0x6815c0
+            0x00731514      8b10           mov edx, dword [eax]
+            0x00731516      8b0a           mov ecx, dword [edx]
+            0x00731518      e893fc2c00     call 0xa011b0
+            0x0073151d      e89e4d7900     call 0xec62c0
+            0x00731522      3b4510         cmp eax, dword [ebp + 0x10]
+        ┌─< 0x00731525      7d46           jge 0x73156d
+        │   0x00731527      68ac0f0000     push 0xfac                  ; 4012
+        │   0x0073152c      8b4dfc         mov ecx, dword [ebp - 4]
+        │   0x0073152f      e88c00f5ff     call 0x6815c0
+        │   0x00731534      8b00           mov eax, dword [eax]
+        │   0x00731536      8b08           mov ecx, dword [eax]
+Tile value lookup returns EAX and a missing value becomes zero through GetFloat
+            0x00a00fcf      837dfcff       cmp dword [ebp - 4], 0xffffffff
+        ┌─< 0x00a00fd3      740f           je 0xa00fe4
+        │   0x00a00fd5      8b4df0         mov ecx, dword [ebp - 0x10]
+        │   0x00a00fd8      8b5114         mov edx, dword [ecx + 0x14]
+        │   0x00a00fdb      8b45fc         mov eax, dword [ebp - 4]
+        │   0x00a00fde      8b0c82         mov ecx, dword [edx + eax*4]
+        │   0x00a00fe1      894df8         mov dword [ebp - 8], ecx
+        └─> 0x00a00fe4      6830331f01     push 0x11f3330
+            0x00a00fe9      ff1500f1fd00   call dword [sym.imp.KERNEL32.dll_LeaveCriticalSection] ; 0xfdf100 ; "h\r\xd8" ; VOID LeaveCriticalSection(LPCRITICAL_SECTION lpCriticalSection)
+            0x00a00fef      8b45f8         mov eax, dword [ebp - 8]
+            0x00a00ff2      8be5           mov esp, ebp
+            0x00a00ff4      5d             pop ebp
+            0x00a00ff5      c20400         ret 4
+            0x00a00ff8      cc             int3
+            0x00a011c0      e86bfdffff     call 0xa00f30
+            0x00a011c5      8945fc         mov dword [ebp - 4], eax
+            0x00a011c8      837dfc00       cmp dword [ebp - 4], 0
+        ┌─< 0x00a011cc      740e           je 0xa011dc
+        │   0x00a011ce      8b4dfc         mov ecx, dword [ebp - 4]
+        │   0x00a011d1      d94108         fld dword [ecx + 8]
+        │   0x00a011d4      d95df8         fstp dword [ebp - 8]
+        │   0x00a011d7      d945f8         fld dword [ebp - 8]
+       ┌──< 0x00a011da      eb02           jmp 0xa011de
+       │└─> 0x00a011dc      d9ee           fldz
+       └──> 0x00a011de      8be5           mov esp, ebp
+            0x00a011e0      5d             pop ebp
+            0x00a011e1      c20400         ret 4
+            0x00a011e4      cc             int3
+Non-fading Disable adds to a pending list
+            0x005aa523      0fb64d0c       movzx ecx, byte [ebp + 0xc]
+            0x005aa527      85c9           test ecx, ecx
+        ,=< 0x005aa529      7523           jne 0x5aa54e
+        |   0x005aa52b      8b5508         mov edx, dword [ebp + 8]
+        |   0x005aa52e      52             push edx
+        |   0x005aa52f      e8fc000000     call 0x5aa630
+        |   0x005aa534      83c404         add esp, 4
+        |   0x005aa537      0fb6c0         movzx eax, al
+        |   0x005aa53a      85c0           test eax, eax
+       ,==< 0x005aa53c      750e           jne 0x5aa54c
+Delayed script actions remove a reference from that list before calling Disable
+        :   0x005aa777      b998ac1c01     mov ecx, 0x11cac98
+        :   0x005aa77c      e83f6e0d00     call 0x6815c0
+        :   0x005aa781      8b00           mov eax, dword [eax]
+        :   0x005aa783      8945f4         mov dword [ebp - 0xc], eax
+        :   0x005aa786      b998ac1c01     mov ecx, 0x11cac98
+        :   0x005aa78b      e820500900     call 0x63f7b0
+        :   0x005aa790      8b4df4         mov ecx, dword [ebp - 0xc]
+        :   0x005aa793      e8689cfcff     call 0x574400
+        `=< 0x005aa798      ebcc           jmp 0x5aa766
+            0x005aa79a      c745fce8ac..   mov dword [ebp - 4], 0x11cace8

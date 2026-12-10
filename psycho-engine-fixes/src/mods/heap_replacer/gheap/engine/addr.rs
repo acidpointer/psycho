@@ -38,19 +38,13 @@ pub const TES_OBJECT: usize = 0x011DEA0C;
 /// DataHandler / game manager pointer. Passed to FindCellToUnload.
 pub const GAME_MANAGER: usize = 0x011DEA10;
 
-/// TES singleton pointer. Contains the pending cell load handle at +0x77C.
-pub const TES_SINGLETON: usize = 0x011DEA3C;
+/// PlayerCharacter singleton pointer.
+pub const PLAYER_SINGLETON: usize = 0x011DEA3C;
 
 /// Loading flag (u8). Set during save load, fast travel, cell transition.
 /// Phase 1 of the frame loop refreshes this from IsLoading || IsMenuMode.
-/// WARNING: includes console/menu state (FUN_00709bc0). Use IS_REAL_LOADING
-/// for actual cell loading detection to avoid false transitions.
+/// Also reflects menu and Pip-Boy state.
 pub const LOADING_FLAG: usize = 0x011DEA2B;
-
-/// FUN_00702360: true only during actual cell data loading (not console/menu).
-/// Ghidra: called at InnerLoop lines 64,102 as one of two conditions for
-/// LOADING_FLAG. The other condition (FUN_00709bc0) checks console/menu state.
-pub const IS_REAL_LOADING: usize = 0x00702360;
 
 /// AI running flag (u8). Set to 1 by AI_START, cleared by AI_JOIN.
 /// This is the game's own flag, separate from our AtomicBool.
@@ -60,22 +54,16 @@ pub const AI_ACTIVE_FLAG: usize = 0x011DFA19;
 /// Ghidra: JIP source GameTasks.h:659, GetSingleton at 0x11C3B3C.
 pub const MODEL_LOADER: usize = 0x011C3B3C;
 
-/// FUN_008774a0: CellTransitionOrchestrator (thiscall, 561 bytes).
-/// Runs HavokStopStart, PDD, async flush during cell transitions.
-/// Called from ONE site: 0x0086b664 in the main loop.
-pub const CELL_TRANSITION_ORCHESTRATOR: usize = 0x008774A0;
-
 /// Loading state counter (i32, treated as AtomicI32). Incremented to suppress
 /// NVSE PLChangeEvent dispatch during our destruction protocol.
 pub const LOADING_STATE_COUNTER: usize = 0x01202D6C;
 
 // ---------------------------------------------------------------------------
-// TES singleton offsets
+// PlayerCharacter offsets
 // ---------------------------------------------------------------------------
 
-/// Offset from TES_SINGLETON to the pending cell load handle (i32).
-/// Value of -1 means no cell load pending (BSTaskManagerThread idle).
-pub const TES_PENDING_CELL_LOAD_OFFSET: usize = 0x77C;
+/// Offset of the heartbeat BSSoundHandle. Its sound identifier is at +0.
+pub const PLAYER_HEARTBEAT_SOUND_OFFSET: usize = 0x77C;
 
 // ---------------------------------------------------------------------------
 // IOManager and BSTaskManagerThread
@@ -158,10 +146,10 @@ pub const PROCESS_PENDING_CLEANUP: usize = 0x00452490;
 /// Returns low byte 1 if a cell was unloaded, 0 if none remain.
 pub const FIND_CELL_TO_UNLOAD: usize = 0x00453A80;
 
-/// FUN_00878160: pre-destruction setup (hkWorld_Lock + scene graph invalidate).
+/// MemoryLevelManager::BeginMemoryFree. Pauses IO and sets up scene cleanup.
 pub const PRE_DESTRUCTION_SETUP: usize = 0x00878160;
 
-/// FUN_00878200: post-destruction restore (hkWorld_Unlock + restore state).
+/// MemoryLevelManager::EndMemoryFree. Restores scene state and resumes IO.
 pub const POST_DESTRUCTION_RESTORE: usize = 0x00878200;
 
 /// FUN_00878250: combined PDD + async flush + cleanup.
@@ -179,22 +167,6 @@ pub const SPIN_LOCK_ACQUIRE: usize = 0x0040FBF0;
 /// the lock pointer; the function preserves nested depth and publishes owner
 /// zero only for the outermost release.
 pub const SPIN_LOCK_RELEASE: usize = 0x0040FBA0;
-
-// ---------------------------------------------------------------------------
-// Havok physics synchronization
-// ---------------------------------------------------------------------------
-
-/// FUN_00C3E310: hkWorld_Lock (fastcall, world ptr in ECX).
-/// Called before stepping physics and during cell transitions.
-pub const HKWORLD_LOCK: usize = 0x00C3E310;
-
-/// FUN_00C3E340: hkWorld_Unlock (fastcall, world ptr in ECX).
-/// Called after physics step completes.
-pub const HKWORLD_UNLOCK: usize = 0x00C3E340;
-
-/// FUN_00C459D0: Havok GC (hkMemorySystem::garbageCollect).
-/// force=true forces full collection. Does NOT require world lock.
-pub const HAVOK_GC: usize = 0x00C459D0;
 
 // ---------------------------------------------------------------------------
 // Game functions -- BSTaskManagerThread semaphore management (OOM Stage 8)

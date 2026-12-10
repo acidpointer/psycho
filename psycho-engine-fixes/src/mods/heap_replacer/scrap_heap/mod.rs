@@ -42,10 +42,11 @@ pub use runtime::ScrapSnapshot;
 
 // ---- Types ----
 
-/// ABI of the native fixed-size ScrapHeap initializer.
-pub type SheapInitFixFn = unsafe extern "fastcall" fn(*mut c_void, *mut c_void);
-/// ABI of the native variable-size ScrapHeap initializer.
-pub type SheapInitVarFn = unsafe extern "fastcall" fn(*mut c_void, *mut c_void, usize);
+/// ABI of the native fixed-size ScrapHeap initializer, which returns `this`.
+pub type SheapInitFixFn = unsafe extern "fastcall" fn(*mut c_void, *mut c_void) -> *mut c_void;
+/// ABI of the native variable-size ScrapHeap initializer, which returns `this`.
+pub type SheapInitVarFn =
+    unsafe extern "fastcall" fn(*mut c_void, *mut c_void, usize) -> *mut c_void;
 /// ABI of the native aligned ScrapHeap allocation entrypoint.
 pub type SheapAllocFn =
     unsafe extern "fastcall" fn(*mut c_void, *mut c_void, usize, usize) -> *mut c_void;
@@ -134,12 +135,16 @@ pub unsafe extern "C" fn hook_get_thread_local() -> *mut c_void {
 /// `sheap_ptr` must be the identity supplied by the hooked native ABI, and the
 /// engine must have ended the lifetime of allocations from its previous
 /// generation.
-pub unsafe extern "fastcall" fn hook_init_fix(sheap_ptr: *mut c_void, _edx: *mut c_void) {
+pub unsafe extern "fastcall" fn hook_init_fix(
+    sheap_ptr: *mut c_void,
+    _edx: *mut c_void,
+) -> *mut c_void {
     if sheap_ptr.is_null() {
         log::error!("[scrap_heap] init_fix: null heap pointer");
-        return;
+        return sheap_ptr;
     }
     Runtime::get_instance().purge(sheap_ptr);
+    sheap_ptr
 }
 
 /// Reset Psycho state for the native variable-size initialization boundary.
@@ -156,12 +161,13 @@ pub unsafe extern "fastcall" fn hook_init_var(
     sheap_ptr: *mut c_void,
     _edx: *mut c_void,
     _size: usize,
-) {
+) -> *mut c_void {
     if sheap_ptr.is_null() {
         log::error!("[scrap_heap] init_var: null heap pointer");
-        return;
+        return sheap_ptr;
     }
     Runtime::get_instance().purge(sheap_ptr);
+    sheap_ptr
 }
 
 /// Maximum OOM retry attempts before giving up.
@@ -276,4 +282,40 @@ pub fn initialize_runtime() -> anyhow::Result<()> {
         "ScrapHeap reusable reserve could not establish its minimum capacity"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::arch::asm;
+
+    #[test]
+    fn constructors_return_the_scrap_heap_identity() {
+        initialize_runtime().expect("ScrapHeap reserve");
+        let mut heap = SheapStruct::new_nulled();
+        let identity = (&raw mut heap).cast::<c_void>();
+        let fixed: *mut c_void;
+        let aligned: *mut c_void;
+        // Inspect the native return register independently of the Rust signatures.
+        unsafe {
+            asm!(
+                "call {fixed_init}",
+                fixed_init = sym hook_init_fix,
+                in("ecx") identity,
+                lateout("eax") fixed,
+                clobber_abi("C"),
+            );
+            asm!(
+                "sub esp, 12",
+                "push 0x10000",
+                "call {aligned_init}",
+                "add esp, 12",
+                aligned_init = sym hook_init_var,
+                in("ecx") identity,
+                lateout("eax") aligned,
+                clobber_abi("C"),
+            );
+        }
+        assert_eq!((fixed, aligned), (identity, identity));
+    }
 }

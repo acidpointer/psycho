@@ -195,11 +195,6 @@ struct MonitorInfo {
 mod sys {
     use libc::c_void;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        pub fn IsBadReadPtr(lp: *const c_void, ucb: usize) -> i32;
-    }
-
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn AdjustWindowRectEx(
@@ -252,16 +247,13 @@ mod sys {
     }
 }
 
-/// Returns `true` if the memory region is readable, `false` if it is bad.
-///
-/// Wraps WinAPI `IsBadReadPtr`. Microsoft documents this function as obsolete
-/// and says it should not be used; it is not compiler-deprecated in MinGW.
-/// Prefer ownership metadata, or page queries when only mapping is knowable.
+/// Compatibility entry point for queries of page permissions.
 ///
 /// # Safety
-/// Unsafe WinAPI call.
+/// The query alone cannot establish the lifetime or layout of a native value.
+/// Use [`are_pages_readable`] for new page queries.
 pub unsafe fn is_readable_ptr(ptr: *const c_void, ucb: usize) -> bool {
-    unsafe { sys::IsBadReadPtr(ptr, ucb) == 0 }
+    ucb == 0 || are_pages_readable(ptr, ucb)
 }
 
 /// Adjust a window rectangle for style flags.

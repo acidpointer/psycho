@@ -225,7 +225,7 @@ pub(super) fn install_movement() -> Result<MovementPredecessors, HookInstallErro
 
 /// Admit camera-correct object selection, then optional projectile convergence.
 pub(super) fn install_aim() -> Result<AimPredecessors, HookInstallError> {
-    let combat_ray_admitted = match super::native::validate_combat_ray_contract() {
+    let combat_ray_admitted = match super::ray::validate_combat_ray_contract() {
         Ok(()) => true,
         Err(error) => {
             log::warn!(

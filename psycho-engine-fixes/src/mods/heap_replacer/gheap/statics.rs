@@ -26,7 +26,7 @@ pub static GHEAP_MSIZE_HOOK: LazyLock<InlineHookContainer<GameHeapMsizeFn>> =
     LazyLock::new(InlineHookContainer::new);
 pub static GHEAP_REALLOC_HOOK_1: LazyLock<InlineHookContainer<GameHeapReallocFn>> =
     LazyLock::new(InlineHookContainer::new);
-pub static GHEAP_REALLOC_HOOK_2: LazyLock<InlineHookContainer<GameHeapReallocFn>> =
+pub static GHEAP_REALLOC_HOOK_2: LazyLock<InlineHookContainer<GameHeapReallocWithContextFn>> =
     LazyLock::new(InlineHookContainer::new);
 
 // ---- Main loop / frame hooks ----
@@ -56,11 +56,8 @@ pub const AI_THREAD_START_ADDR: usize = 0x008C78C0;
 /// Only on multi-threaded systems (processor count > 1).
 pub const AI_THREAD_JOIN_ADDR: usize = 0x008C7990;
 
-/// StopHavok_DRAINAI (FUN_008324e0). Drains PPL task groups that
-/// IOManager uses to dispatch AI Linear Task Thread work.
-/// mode=0: stops + drains (safe before cell destruction).
-/// mode=1: restarts simulation.
-pub const HAVOK_STOP_START_ADDR: usize = 0x008324E0;
+/// FalloutRadio::SetRadioEnabled.
+pub const RADIO_SET_ENABLED_ADDR: usize = 0x008324E0;
 
 pub static MAIN_LOOP_MAINTENANCE_HOOK: LazyLock<InlineHookContainer<MainLoopMaintenanceFn>> =
     LazyLock::new(InlineHookContainer::new);
@@ -116,17 +113,17 @@ pub static OOM_STAGE_EXEC_HOOK: LazyLock<InlineHookContainer<OomStageExecFn>> =
 // pub const HAVOK_COLL_OBJ_DTOR_ADDR: usize = 0x00C40B70;
 // pub const HAVOK_RAYCAST_ADDR: usize = 0x00CBF860;
 
-// ---- Havok world synchronization ----
+// ---- IOManager pause and resume ----
 
-/// hkWorld_Lock: called before physics step and cell transitions.
-pub const HKWORLD_LOCK_ADDR: usize = 0x00C3E310;
+/// IOManager::Pause.
+pub const IO_MANAGER_PAUSE_ADDR: usize = 0x00C3E310;
 
-/// hkWorld_Unlock: called after physics step completes.
-pub const HKWORLD_UNLOCK_ADDR: usize = 0x00C3E340;
+/// IOManager::Resume.
+pub const IO_MANAGER_RESUME_ADDR: usize = 0x00C3E340;
 
-pub static HKWORLD_LOCK_HOOK: LazyLock<InlineHookContainer<HkWorldLockFn>> =
+pub static IO_MANAGER_PAUSE_HOOK: LazyLock<InlineHookContainer<IoManagerPauseResumeFn>> =
     LazyLock::new(InlineHookContainer::new);
-pub static HKWORLD_UNLOCK_HOOK: LazyLock<InlineHookContainer<HkWorldUnlockFn>> =
+pub static IO_MANAGER_RESUME_HOOK: LazyLock<InlineHookContainer<HkWorldUnlockFn>> =
     LazyLock::new(InlineHookContainer::new);
 
 // // ---- Actor process synchronization ----

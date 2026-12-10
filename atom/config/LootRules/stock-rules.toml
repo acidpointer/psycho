@@ -1,0 +1,13 @@
+# Low-value supplies and a reviewed native refill program.
+
+[[forms]]
+plugin = "FalloutNV.esm"
+low_value_supplies = [0x00000A, 0x00000F] # Bobby pins and caps
+
+# Reviewed self-refill activation program. The live container and all
+# quest bindings are checked at runtime, including for added placements.
+[[scripted_refills]]
+quest_owner = "FalloutNV.esm"
+quests = [0x163429, 0x163427]
+bytecode_size = 248
+fingerprint = "FFFC54505DC52282"

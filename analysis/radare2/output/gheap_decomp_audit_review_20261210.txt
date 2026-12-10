@@ -1,0 +1,281 @@
+Static evidence for review of docs/gheap_decomp_audit_and_fix_plan.md
+Date: 2026-12-10 UTC
+Image: fnv_reverse/FalloutNV.exe, PE32 i386, image base 0x00400000
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+Opened the image read-only through r2mcp open_file and identified it with
+show_info. The local radare2 CLI reports 6.2.2. Addresses are image VAs.
+r2mcp analyze(level=2, timeout_seconds=30) timed out during call analysis.
+No exhaustive xref claim is made. Existing xrefs to the stage executor are
+recorded in fnv_location_ownership_contract_20261007.txt, section 62.
+
+The community decompilation at 091be58e3187654bc499bb8827dd26da43e92f06
+accepted the image in its build_and_match.image_ok probe (16/16). The local
+review did not rebuild that project or rely on its guessed names as ABI
+evidence. No runtime tests were performed. This file is not patch authority.
+
+=== Realloc bodies and native stack cleanup ===
+
+r2mcp disassemble(address=0x00AA4200, num_instructions=55), selected output:
+0x00aa4217      call fcn.00aa44c0
+0x00aa421c      mov dword [var_8h], eax
+0x00aa4223      je 0xaa4264
+0x00aa422c      call fcn.00aa3e40
+0x00aa4231      mov dword [var_4h], eax
+0x00aa4234      mov edx, dword [var_8h]
+0x00aa423a      jbe 0xaa4242
+0x00aa424e      call fcn.00ec44d0
+0x00aa425d      call fcn.00aa4060
+0x00aa4272      call fcn.00eccf5d
+0x00aa4283      mov eax, dword [var_4h]
+0x00aa4286      mov esp, ebp
+0x00aa4288      pop ebp
+0x00aa4289      ret 0x14
+
+r2mcp disassemble(address=0x00AA4150, num_instructions=51), selected output:
+0x00aa4167      call fcn.00aa44c0
+0x00aa4173      je 0xaa41b4
+0x00aa417c      call fcn.00aa3e40
+0x00aa4181      mov dword [var_4h], eax
+0x00aa419e      call fcn.00ec44d0
+0x00aa41ad      call fcn.00aa4060
+0x00aa41c2      call fcn.00eccf5d
+0x00aa41d9      ret 8
+
+r2mcp disassemble(address=0x00AA233F, num_instructions=19), selected output:
+0x00aa2349      push eax
+0x00aa234e      push ecx
+0x00aa2351      push edx
+0x00aa2356      push ecx
+0x00aa2357      push edx
+0x00aa2358      mov ecx, 0x11f6238
+0x00aa235d      call fcn.00aa4200
+0x00aa2362      ret 0x24
+
+r2mcp disassemble(address=0x00AA2478, num_instructions=16), selected output:
+0x00aa247e      push ecx
+0x00aa2481      push edx
+0x00aa2486      push ecx
+0x00aa2487      push edx
+0x00aa2488      mov ecx, 0x11f6238
+0x00aa248d      call fcn.00aa4200
+0x00aa2492      ret 0x24
+
+=== Radio toggle, heartbeat and IO pause/resume ===
+
+r2mcp disassemble(address=0x008324E0, num_instructions=63), selected output:
+0x008324e3      movzx eax, byte [0x11dd436]
+0x008324ea      test eax, eax
+0x008324ec      je 0x8324f5
+0x008324ee      xor al, al
+0x008324f5      movzx ecx, byte [ebp + 8]
+0x00832508      call 0x8304a0
+0x0083250f      call 0x8325a0
+0x0083252c      call 0x8300c0
+0x00832534      call 0x8304c0
+0x0083253b      call 0x830ad0
+0x0083255b      call 0xad88f0
+0x00832565      call 0xad8d10
+0x00832579      call 0xad88f0
+0x00832583      call 0xad8d10
+0x0083258b      mov byte [0x11dd434], cl
+0x00832597      ret
+
+r2mcp disassemble(address=0x00877700, num_instructions=27), selected output:
+0x00877707      push 0x3e8
+0x0087770f      add ecx, 0x77c
+0x00877715      call 0xad8da0
+
+r2mcp disassemble(address=0x00C3E310, num_instructions=38), selected output:
+0x00c3e31a      call 0xc3e750
+0x00c3e329      cmp dword [ecx + 0x7c], 0
+0x00c3e335      call eax
+0x00c3e33a      ret
+0x00c3e34a      call 0xc3e7d0
+0x00c3e359      cmp dword [ecx + 0x80], 0
+0x00c3e36b      call eax
+
+=== Memory-level check and conditional AI paths in the frame loop ===
+
+r2mcp disassemble(address=0x0086EA96, num_instructions=32), selected output:
+0x0086eac0      push 1
+0x0086eac2      call 0x446ef0
+0x0086eac7      mov ecx, eax
+0x0086eac9      call 0x878080
+0x0086eadf      call 0x868850
+
+r2mcp disassemble(address=0x00878080, num_instructions=65), selected output:
+0x008780a4      call 0x878110
+0x008780ab      jbe 0x8780f8
+0x008780ca      call 0x878110
+0x008780cf      cmp dword [ebp - 8], eax
+0x008780d2      ja 0x8780ec
+0x008780e5      call 0x866a90
+0x008780ea      jmp 0x8780ba
+0x008780f3      call 0x878130
+0x0087811a      mov eax, dword [eax + 0x134]
+
+r2mcp disassemble(address=0x0086EC5C, num_instructions=17), selected output:
+0x0086ec65      je 0x86ec98
+0x0086ec71      cmp dword [eax], 1
+0x0086ec74      jle 0x86ec8e
+0x0086ec87      call fcn.008c78c0
+0x0086ec93      call 0x8ca070
+
+r2mcp disassemble(address=0x0086EDDA, num_instructions=38), selected output:
+0x0086edf0      call 0x8705d0
+0x0086ee15      je 0x86ee22
+0x0086ee20      je 0x86ee5f
+0x0086ee2b      jne 0x86ee5f
+0x0086ee36      jne 0x86ee5f
+0x0086ee42      cmp dword [eax], 1
+0x0086ee45      jle 0x86ee55
+0x0086ee4e      call fcn.008c7990
+0x0086ee5a      call 0x8ca300
+0x0086ee62      call 0x86f6a0
+
+r2mcp disassemble(address=0x0086EED4, num_instructions=28), selected output:
+0x0086eed4      jne 0x86eee9
+0x0086eee7      jne 0x86ef2b
+0x0086ef0e      call 0xaa7290
+0x0086ef2b      pop esi
+
+r2mcp disassemble(address=0x00866A90, num_instructions=19), selected output:
+0x00866a9a      mov eax, dword [ebp + 0x10]
+0x00866a9d      mov byte [eax], 1
+
+r2mcp disassemble(address=0x00AA3FD4, num_instructions=33), selected output:
+0x00aa3fe6      call 0x866a90
+0x00aa3fee      movzx eax, byte [var_9h]
+0x00aa3ff4      je 0xaa4013
+0x00aa3fff      call fcn.00aa4290
+0x00aa4017      je 0xaa3f63
+
+r2mcp disassemble(address=0x00AA4290, num_instructions=26), selected output:
+0x00aa429d      call fcn.00ecd1c7
+0x00aa42b4      ret 8
+
+=== CRT size and calloc ===
+
+r2mcp disassemble(address=0x00AA4578, num_instructions=17), selected output:
+0x00aa4583      call fcn.00ecd31f
+0x00aa458b      mov dword [var_10h], eax
+0x00aa4591      mov dword [var_4h], edx
+0x00aa4594      mov eax, dword [var_4h]
+0x00aa459a      ret 4
+
+r2mcp disassemble(address=0x00ECD348, num_instructions=13), selected output:
+0x00ecd353      or eax, 0xffffffff
+0x00ecd356      jmp 0xecd3ab
+
+r2mcp disassemble(address=0x00EDDD7D, num_instructions=38), selected output:
+0x00eddd92      call fcn.00ee15e2
+
+r2mcp disassemble(address=0x00ED0D24, num_instructions=23), selected output:
+0x00ed0d35      call fcn.00ee15e2
+
+r2mcp disassemble(address=0x00EE15E2, num_instructions=65), selected output:
+0x00ee1625      imul ecx, dword [arg_ch]
+0x00ee1629      mov esi, ecx
+0x00ee162e      cmp esi, edi
+0x00ee1630      jne 0xee1635
+0x00ee1632      xor esi, esi
+0x00ee1634      inc esi
+0x00ee1635      xor ebx, ebx
+
+r2mcp disassemble(address=0x00EE1693, num_instructions=23), selected output:
+0x00ee1697      push esi
+0x00ee1698      push 8
+0x00ee169a      push dword [0x12705bc]
+0x00ee16a0      call dword [sym.imp.KERNEL32.dll_HeapAlloc]
+
+=== Scrap map shutdown and constructor returns ===
+
+r2mcp disassemble(address=0x00AA3A40, num_instructions=55), selected output:
+0x00aa3a72      add eax, 0x114
+0x00aa3a8c      mov edx, dword [ebp - 0x48]
+0x00aa3a92      cmp eax, dword [edx + 4]
+0x00aa3a95      jae 0xaa3ab9
+0x00aa3ac6      cmp dword [ebp - 0x10], 0
+0x00aa3aca      je 0xaa3b29
+
+r2mcp disassemble(address=0x00AA3B29, num_instructions=33), selected output:
+0x00aa3b2c      add ecx, 0x114
+0x00aa3b32      call fcn.00ae91f0
+
+r2mcp disassemble(address=0x00AA3C60, num_instructions=36), selected output:
+0x00aa3c9b      add ecx, 0x114
+0x00aa3ca1      call fcn.00aa4a60
+
+r2mcp disassemble(address=0x00AE91F0, num_instructions=44), selected output:
+0x00ae9211      cmp edx, dword [ecx + 4]
+0x00ae9214      jae 0xae9274
+0x00ae921f      cmp dword [ecx + edx*4], 0
+0x00ae9255      mov edx, dword [eax]
+0x00ae925d      call eax
+
+r2mcp disassemble(address=0x00AA4A60, num_instructions=65), selected output:
+0x00aa4a8b      mov dword [eax], 0x10a25f8
+0x00aa4a9b      call fcn.00ae91f0
+0x00aa4aaa      mov dword [ecx], 0x10a2618
+0x00aa4ab3      cmp dword [edx + 8], 0
+0x00aa4ab7      je 0xaa4ad0
+0x00aa4acb      call fcn.00aa4060
+0x00aa4ade      ret
+
+r2mcp disassemble(address=0x00AA53F0, num_instructions=23), selected output:
+0x00aa5404      mov eax, dword [var_4h]
+0x00aa540a      ret
+
+r2mcp disassemble(address=0x00AA5410, num_instructions=29), selected output:
+0x00aa544f      mov eax, dword [var_4h]
+0x00aa5455      ret 4
+
+r2mcp disassemble(address=0x00AA4346, num_instructions=17), selected output:
+0x00aa4353      call fcn.00aa53f0
+0x00aa4358      mov dword [var_38h], eax
+
+=== Palette lock and worker semaphore wrapper ===
+
+r2mcp disassemble(address=0x00A61F30, num_instructions=48), selected output:
+0x00a61f3f      mov ecx, 0x11f4480
+0x00a61f44      call fcn.0040fbf0
+0x00a61f6a      call 0xa61670
+0x00a61f80      call 0xa61890
+0x00a61f87      sub dword [0x11f4484], 1
+0x00a61f93      mov dword [0x11f4480], 0
+0x00a61f9e      ret
+
+r2mcp disassemble(address=0x00866DC0, num_instructions=39), selected output:
+0x00866dd3      call fcn.00442530
+0x00866df3      call 0x4424c0
+
+r2mcp disassemble(address=0x00442530, num_instructions=29), selected output:
+0x0044253a      add ecx, 0x18
+0x0044253d      call fcn.00442550
+
+r2mcp disassemble(address=0x004424C0, num_instructions=36), selected output:
+0x004424ca      add ecx, 0xc
+0x004424cd      call fcn.004424e0
+0x004424e7      push 0xffffffffffffffff
+0x004424f0      call dword [sym.imp.KERNEL32.dll_WaitForSingleObject]
+
+=== Rust stack cleanup (compiler evidence, no execution) ===
+
+rustc 1.97.0 (2d8144b78 2026-07-07)
+rustc --target i686-pc-windows-gnu --crate-type lib --edition 2024
+      -C opt-level=2 --emit=asm -o /dev/stdout -
+
+Input:
+#![no_std]
+use core::ffi::c_void;
+#[unsafe(no_mangle)]
+pub extern "thiscall" fn realloc_two(_: *mut c_void, p: *mut c_void, _: usize) -> *mut c_void { p }
+#[unsafe(no_mangle)]
+pub extern "thiscall" fn realloc_five(_: *mut c_void, p: *mut c_void, _: usize, _: usize, _: usize, _: usize) -> *mut c_void { p }
+
+Selected output:
+_realloc_five:
+	retl	$20
+_realloc_two:
+	retl	$8

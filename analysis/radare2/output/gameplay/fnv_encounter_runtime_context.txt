@@ -1,0 +1,141 @@
+Fallout New Vegas 1.4.0.525, PE32 x86, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Static r2mcp disassembly of fnv_reverse/FalloutNV.exe.
+
+GetPlayerControlsDisabled evaluator at 0x005A02F0
+0x005a02f0      push ebp
+0x005a02f1      mov ebp, esp
+0x005a02f3      sub esp, 0xc
+0x005a02f6      mov eax, dword [ebp + 0x14]
+0x005a02f9      fldz
+0x005a02fb      fstp qword [eax]
+0x005a02fd      mov ecx, dword [ebp + 0xc]
+0x005a0300      mov dword [ebp - 4], ecx
+0x005a0303      mov edx, dword [ebp - 4]
+0x005a0306      push edx
+; [0x11dea3c:4]=0
+0x005a0307      mov ecx, dword [0x11dea3c]
+   ; 0x5a03f0(-1, 0x0, 0x0, -1)
+0x005a030d      call 0x5a03f0
+0x005a0312      movzx eax, al
+0x005a0315      test eax, eax
+   ; unlikely
+0x005a0317      je 0x5a0320
+0x005a0319      mov ecx, dword [ebp + 0x14]
+0x005a031c      fld1
+0x005a031e      fstp qword [ecx]
+; [0x126fd98:4]=0
+0x005a0320      mov edx, dword [0x126fd98]
+0x005a0326      mov eax, dword fs:[0x2c]
+0x005a032c      mov ecx, dword [eax + edx*4]
+0x005a032f      movzx edx, byte [ecx + 0x268]
+0x005a0336      test edx, edx
+   ; unlikely
+0x005a0338      je 0x5a03c2
+0x005a033e      mov eax, dword [ebp + 0x14]
+0x005a0341      sub esp, 8
+0x005a0344      fld qword [eax]
+0x005a0346      fstp qword [esp]
+
+Menu mode field comparison at 0x007023A0
+0x007023a0      push ebp
+0x007023a1      mov ebp, esp
+0x007023a3      push ecx
+0x007023a4      mov dword [ebp - 4], ecx
+0x007023a7      mov eax, dword [ebp - 4]
+0x007023aa      xor ecx, ecx
+0x007023ac      cmp dword [eax + 0xc], 1
+0x007023b0      setne cl
+0x007023b3      mov al, cl
+0x007023b5      mov esp, ebp
+0x007023b7      pop ebp
+0x007023b8      ret
+0x007023b9      int3
+0x007023ba      int3
+0x007023bb      int3
+0x007023bc      int3
+
+InterfaceManager activity byte at 0x009373F0
+0x009373f0      push ebp
+0x009373f1      mov ebp, esp
+0x009373f3      push ecx
+0x009373f4      mov dword [ebp - 4], ecx
+0x009373f7      mov eax, dword [ebp - 4]
+0x009373fa      mov al, byte [eax]
+0x009373fc      mov esp, ebp
+0x009373fe      pop ebp
+0x009373ff      ret
+0x00937400      push ebp
+0x00937401      mov ebp, esp
+0x00937403      sub esp, 0xc
+0x00937406      mov dword [ebp - 0xc], ecx
+0x00937409      cmp dword [ebp + 8], 0
+
+Vanilla player-control mask accessor at 0x005A03F0
+0x005a03f0      push ebp
+0x005a03f1      mov ebp, esp
+0x005a03f3      push ecx
+0x005a03f4      mov dword [ebp - 4], ecx
+0x005a03f7      mov eax, dword [ebp - 4]
+0x005a03fa      movzx ecx, byte [eax + 0x680]
+0x005a0401      and ecx, dword [ebp + 8]
+0x005a0404      setne al
+0x005a0407      mov esp, ebp
+0x005a0409      pop ebp
+0x005a040a      ret 4
+
+MenuMode helper at 0x00702360
+0x00702360      push ebp
+0x00702361      mov ebp, esp
+   ; 0x4b7210(0x0, 0x0, 0x0, 0x0)
+0x00702363      call 0x4b7210
+0x00702368      test eax, eax
+   ; likely
+0x0070236a      je 0x70238d
+   ; 0x4b7210(0x0, 0x0, 0x0, 0x0)
+0x0070236c      call 0x4b7210
+0x00702371      mov ecx, eax
+   ; 0x9373f0(0x0, 0x0, 0x0, 0x0)
+0x00702373      call 0x9373f0
+0x00702378      movzx eax, al
+0x0070237b      test eax, eax
+   ; likely
+0x0070237d      je 0x70238d
+   ; 0x4b7210(0x0, 0x0, 0x0, 0x0)
+0x0070237f      call 0x4b7210
+0x00702384      mov ecx, eax
+   ; 0x7023a0(0x0, 0x0, 0x0, 0x0)
+0x00702386      call 0x7023a0
+0x0070238b      jmp 0x70238f
+0x0070238d      xor al, al
+0x0070238f      pop ebp
+0x00702390      ret
+0x00702391      int3
+0x00702392      int3
+0x00702393      int3
+
+ExtraFactionChanges lookup at 0x0042E800
+0x0042e800      push ebp
+0x0042e801      mov ebp, esp
+0x0042e803      sub esp, 8
+0x0042e806      mov dword [ebp - 8], ecx
+; '^'
+; 94
+0x0042e809      push 0x5e
+0x0042e80b      mov ecx, dword [ebp - 8]
+   ; 0x410220(0x0, 0x0, -1, 0x0)
+0x0042e80e      call 0x410220
+0x0042e813      mov dword [ebp - 4], eax
+0x0042e816      mov eax, dword [ebp - 4]
+0x0042e819      mov esp, ebp
+0x0042e81b      pop ebp
+0x0042e81c      ret
+0x0042e81d      int3
+0x0042e81e      int3
+0x0042e81f      int3
+0x0042e820      push ebp
+0x0042e821      mov ebp, esp
+0x0042e823      push 0xffffffffffffffff
+0x0042e825      push 0xeeb0fb
+0x0042e82a      mov eax, dword fs:[0]
+0x0042e830      push eax

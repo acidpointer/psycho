@@ -21,7 +21,9 @@ use libc::c_void;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use libpsycho::os::windows::winapi::{MemoryState, MemoryType, get_tick_count, virtual_query};
+use libpsycho::os::windows::winapi::{
+    MemoryBasicInformation, MemoryState, MemoryType, get_tick_count, virtual_query,
+};
 use parking_lot::RwLock;
 
 /// Bytes in one mebibyte, used for VAS thresholds and log formatting.
@@ -83,6 +85,25 @@ fn next_region_address(current: usize, base: usize, size: usize) -> Option<usize
     (next > current).then_some(next)
 }
 
+#[cfg(test)]
+thread_local! {
+    static QUERY_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn count_region_queries<T>(f: impl FnOnce() -> T) -> (T, u32) {
+    QUERY_COUNT.set(0);
+    let result = f();
+    (result, QUERY_COUNT.get())
+}
+
+#[inline]
+fn query_region(addr: usize) -> Option<MemoryBasicInformation> {
+    #[cfg(test)]
+    QUERY_COUNT.set(QUERY_COUNT.get() + 1);
+    virtual_query(addr as *mut c_void).ok()
+}
+
 /// Walk and classify the usable 32-bit process address space.
 ///
 /// Returns `None` if a `VirtualQuery` call fails or reports no forward
@@ -94,7 +115,7 @@ pub fn sample() -> Option<Summary> {
     while addr < VA_LIMIT {
         // Do not publish partial totals: they could admit a reservation based
         // on free VAS that was never actually enumerated.
-        let info = virtual_query(addr as *mut c_void).ok()?;
+        let info = query_region(addr)?;
         summary.regions = summary.regions.saturating_add(1);
 
         let base = info.base_address as usize;
@@ -194,8 +215,31 @@ pub fn current_free_vas() -> Option<usize> {
     sample().map(|summary| summary.total_free)
 }
 
+/// Check live headroom for exact-spill growth. A previously observed hole
+/// supplies a probe address. Only the live query can establish headroom.
+pub(super) fn spill_reservation_allowed(reservation_bytes: usize) -> bool {
+    if let Some(required) = overflow_free_threshold(reservation_bytes).checked_add(1)
+        && let Some((hint, _)) = cached()
+        && let Some(end) = hint.largest_base.checked_add(hint.largest_free)
+        && let Some(probe) = end.min(VA_LIMIT).checked_sub(required)
+        && probe >= hint.largest_base.max(VA_START)
+        && let Some(region) = query_region(probe)
+        && region.is_free()
+        && region.contains_range(probe, required)
+    {
+        // Probe near the end so allocations advancing the start of a free
+        // region can leave enough room for later growth to use the same hint.
+        return true;
+    }
+    overflow_reservation_allowed(current_free_vas(), reservation_bytes)
+}
+
 pub fn overflow_reservation_allowed(free_vas: Option<usize>, reservation_bytes: usize) -> bool {
-    free_vas.is_none_or(|free| free > VAS_CRITICAL_REMAINING.saturating_add(reservation_bytes))
+    free_vas.is_none_or(|free| free > overflow_free_threshold(reservation_bytes))
+}
+
+fn overflow_free_threshold(reservation_bytes: usize) -> usize {
+    VAS_CRITICAL_REMAINING.saturating_add(reservation_bytes)
 }
 
 #[cfg(test)]

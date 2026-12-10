@@ -2,10 +2,10 @@ use super::{
     ADAPTIVE_METER_SHADER, ADAPTIVE_RESPONSE_WIDTH, AdaptiveToneSettings, AdaptiveUpdateClock,
     BLUR_SHADER, CHROMATIC_SHADER, COMPOSE_SHADER, COMPOSE_VARIANT_ADAPTIVE,
     COMPOSE_VARIANT_STATIC, ColorGradeSettings, ComposeVariant, EXTRACT_SHADER,
-    FILM_GRAIN_TEXTURE_SIZE, FinalColorWorkPlan, LUT_COUNT, LUT_SIZE, adaptive_reduce_source,
-    adaptive_response_source, apply_lut_recipe, color_grade_source_active, compose_variant_source,
-    film_grain_pixels, generate_builtin_lut, identity_lut_pixels, native_environment_weight,
-    schedule_adaptive_update,
+    FILM_GRAIN_TEXTURE_SIZE, FinalColorWorkPlan, LUT_COUNT, LUT_SIZE, PYRAMID_EXTRACT_SHADER,
+    PYRAMID_FILTER_SHADER, adaptive_reduce_source, adaptive_response_source, apply_lut_recipe,
+    color_grade_source_active, compose_variant_source, film_grain_pixels, generate_builtin_lut,
+    identity_lut_pixels, native_environment_weight, schedule_adaptive_update,
 };
 use crate::{
     backend::{FrameInputs, MaterialStateFrame, NativeSkyFrame},
@@ -424,29 +424,20 @@ fn finishing_dither_reference(
     input.map(|channel| (channel + noise).clamp(0.0, 1.0))
 }
 
-fn compose_bloom_reference(
-    base: [f32; 3],
-    bloom: [f32; 3],
-    intensity: f32,
-    shadow_lift: f32,
-    shoulder: f32,
-) -> [f32; 3] {
-    let lift = 1.0 + shadow_lift.clamp(0.0, 1.0) * 0.25;
-    let contribution = bloom.map(|channel| channel * intensity.max(0.0) * lift);
-    let shoulder = shoulder.clamp(0.0, 1.0);
-    let additive = std::array::from_fn(|channel| {
-        base[channel] + contribution[channel] * (1.0 - base[channel] * (0.25 + shoulder * 0.55))
-    });
-    let screen = std::array::from_fn(|channel| {
-        1.0 - (1.0 - base[channel].clamp(0.0, 1.0)) * (1.0 - contribution[channel].clamp(0.0, 1.0))
-    });
-    lerp3(additive, screen, shoulder * 0.70)
-}
-
 #[test]
 fn embedded_bloom_shaders_compile() {
     crate::shaders::assert_hlsl_compiles("bloom_hdr_extract.hlsl", EXTRACT_SHADER, "ps_3_0");
     crate::shaders::assert_hlsl_compiles("bloom_hdr_blur.hlsl", BLUR_SHADER, "ps_3_0");
+    crate::shaders::assert_hlsl_compiles(
+        "bloom_hdr_pyramid_extract.hlsl",
+        PYRAMID_EXTRACT_SHADER,
+        "ps_3_0",
+    );
+    crate::shaders::assert_hlsl_compiles(
+        "bloom_hdr_pyramid_filter.hlsl",
+        PYRAMID_FILTER_SHADER,
+        "ps_3_0",
+    );
     crate::shaders::assert_hlsl_compiles("bloom_hdr_compose.hlsl", COMPOSE_SHADER, "ps_3_0");
     crate::shaders::assert_hlsl_compiles(
         "bloom_hdr_compose_static.hlsl",
@@ -481,6 +472,21 @@ fn every_final_color_pass_stays_within_fixed_gpu_budgets() {
     for (name, source, max_instructions, max_samples) in [
         ("bloom_hdr_extract_budget.hlsl", EXTRACT_SHADER, 220, 10),
         ("bloom_hdr_blur_budget.hlsl", BLUR_SHADER, 80, 9),
+        // The reduction loops over at most sixteen source pixels with one
+        // color site and one optional depth site per iteration. The filter
+        // takes one bilinear read for reduction or five for reconstruction.
+        (
+            "bloom_hdr_pyramid_extract_budget.hlsl",
+            PYRAMID_EXTRACT_SHADER,
+            170,
+            2,
+        ),
+        (
+            "bloom_hdr_pyramid_filter_budget.hlsl",
+            PYRAMID_FILTER_SHADER,
+            100,
+            6,
+        ),
         // The approved first-person companion adds one mask fetch and
         // eight FXAA neighbours inside the existing draw. A standalone
         // pass would require another full-resolution write/copy owner.
@@ -726,36 +732,6 @@ fn adaptive_render_boundary_sanitizes_untrusted_menu_values() {
 }
 
 #[test]
-fn fused_bloom_reference_preserves_the_previous_neutral_contract() {
-    let base = [0.17, 0.46, 0.81];
-    assert_eq!(compose_bloom_reference(base, [0.0; 3], 1.7, 0.8, 0.6), base);
-    assert_eq!(compose_bloom_reference(base, [0.9; 3], 0.0, 0.8, 0.6), base);
-    let output = compose_bloom_reference(base, [0.25, 0.18, 0.09], 0.7, 0.4, 0.3);
-    assert!(
-        output
-            .iter()
-            .zip(base)
-            .all(|(value, original)| value > &original)
-    );
-    assert!(
-        output
-            .iter()
-            .all(|value| value.is_finite() && *value <= 1.25)
-    );
-
-    let blur_weights = [
-        0.188, 0.168, 0.168, 0.122, 0.122, 0.074, 0.074, 0.042, 0.042,
-    ];
-    assert!((blur_weights.into_iter().sum::<f32>() - 1.0).abs() < 1.0e-6);
-    let extract = std::str::from_utf8(EXTRACT_SHADER).expect("extract UTF-8");
-    let blur = std::str::from_utf8(BLUR_SHADER).expect("blur UTF-8");
-    assert_eq!(extract.matches("SampleColor(").count(), 6);
-    assert_eq!(extract.matches("IsFirstPersonPixel(").count(), 6);
-    assert_eq!(blur.matches("SampleBloom(").count(), 10);
-    assert!(extract.contains("return float4(0.0f, 0.0f, 0.0f, 1.0f)"));
-}
-
-#[test]
 fn final_color_work_and_memory_budgets_are_derived_from_runtime_plan() {
     let config = EmbeddedEffectsConfig::default();
     let sources = shaders::merge_embedded_sources(&config, Vec::new());
@@ -777,6 +753,13 @@ fn final_color_work_and_memory_budgets_are_derived_from_runtime_plan() {
     let grade_only = FinalColorWorkPlan::from_sources(None, grade_without_halation);
     let halation_grade = FinalColorWorkPlan::from_sources(None, grade);
     let fused = FinalColorWorkPlan::from_sources(bloom, grade);
+    let mut multiscale_config = config;
+    multiscale_config.blooming_hdr.multiscale = true;
+    let multiscale_sources = shaders::merge_embedded_sources(&multiscale_config, Vec::new());
+    let multiscale_bloom = multiscale_sources
+        .iter()
+        .find(|source| source.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    let multiscale = FinalColorWorkPlan::from_sources(multiscale_bloom, grade);
     assert_eq!(neither.effect_draw_count(), 0);
     assert!(!neither.has_work());
     assert_eq!(bloom_only.effect_draw_count(), 4);
@@ -784,10 +767,19 @@ fn final_color_work_and_memory_budgets_are_derived_from_runtime_plan() {
     assert_eq!(grade_only.effect_draw_count(), 2);
     assert_eq!(grade_only.quarter_resolution_draw_count(), 0);
     assert_eq!(halation_grade.effect_draw_count(), 5);
-    assert_eq!(halation_grade.quarter_resolution_draw_count(), 3);
-    assert_eq!(fused.effect_draw_count(), 5);
+    assert_eq!(halation_grade.quarter_resolution_draw_count(), 0);
+    assert_eq!(fused.effect_draw_count(), 8);
     assert_eq!(fused.quarter_resolution_draw_count(), 3);
-    for plan in [neither, bloom_only, grade_only, halation_grade, fused] {
+    assert_eq!(multiscale.effect_draw_count(), 10);
+    assert_eq!(multiscale.quarter_resolution_draw_count(), 2);
+    for plan in [
+        neither,
+        bloom_only,
+        grade_only,
+        halation_grade,
+        fused,
+        multiscale,
+    ] {
         assert_eq!(plan.internal_full_resolution_copy_count(), 0);
     }
 
@@ -859,10 +851,7 @@ fn every_finishing_family_switch_independently_controls_work() {
             plan.effect_draw_count(),
             if name == "halation" { 4 } else { 1 }
         );
-        assert_eq!(
-            plan.quarter_resolution_draw_count(),
-            if name == "halation" { 3 } else { 0 }
-        );
+        assert_eq!(plan.quarter_resolution_draw_count(), 0);
         if name == "lut" {
             assert!(
                 !FinalColorWorkPlan::from_sources_with_lut_available(None, Some(&source), false,)

@@ -419,3 +419,235 @@ fn existing_other_shard_capacity_is_reused_before_reservation() {
     assert_eq!(free_if_owned(converted), Some(true));
     retire_empty_after_engine_cleanup();
 }
+
+struct AddressReservations(Vec<*mut c_void>);
+
+impl AddressReservations {
+    fn reduce_free_vas_to(&mut self, limit: usize) -> super::super::vas::Summary {
+        use super::super::vas::sample;
+
+        let mut map = sample().expect("initial process map");
+        while map.total_free > limit {
+            let excess = map.total_free - limit;
+            let mut size = round_up_usize(excess, EXTENT_GRANULARITY)
+                .min(map.largest_free & !(EXTENT_GRANULARITY - 1));
+            loop {
+                assert!(size >= EXTENT_GRANULARITY, "unable to reserve VAS headroom");
+                let pointer = unsafe { virtual_reserve(None, size) };
+                if !pointer.is_null() {
+                    self.0.push(pointer);
+                    break;
+                }
+                size = (size / 2) & !(EXTENT_GRANULARITY - 1);
+            }
+            let next = sample().expect("process map after reservation");
+            assert!(
+                next.total_free < map.total_free,
+                "reservation must reduce free VAS"
+            );
+            map = next;
+        }
+        map
+    }
+}
+
+impl Drop for AddressReservations {
+    fn drop(&mut self) {
+        for pointer in self.0.drain(..) {
+            let _ = unsafe { virtual_release(pointer) };
+        }
+    }
+}
+
+#[test]
+#[ignore = "reserves address space throughout the test process; run alone"]
+fn exact_spill_survives_fragmentation_below_one_mib() {
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    assert!(init());
+    assert!(super::super::pool::init());
+    let mut dividers = AddressReservations(Vec::with_capacity(
+        (u32::MAX as usize / SMALL_EXTENT_SIZE) + 1,
+    ));
+    let mut query = EXTENT_GRANULARITY;
+    while let Ok(region) = virtual_query(query as *mut c_void) {
+        let base = region.base_address as usize;
+        let Some(end) = base
+            .checked_add(region.region_size)
+            .filter(|&end| end > query)
+        else {
+            break;
+        };
+        if region.memory_state() == MemoryState::Free {
+            let mut divider = base
+                .max(query)
+                .div_ceil(EXTENT_GRANULARITY)
+                .saturating_mul(EXTENT_GRANULARITY)
+                .saturating_add(SMALL_EXTENT_SIZE - EXTENT_GRANULARITY);
+            while divider <= end.saturating_sub(EXTENT_GRANULARITY) {
+                let pointer =
+                    unsafe { virtual_reserve(Some(divider as *const c_void), EXTENT_GRANULARITY) };
+                if !pointer.is_null() {
+                    assert_eq!(pointer as usize, divider);
+                    dividers.0.push(pointer);
+                }
+                divider = divider.saturating_add(SMALL_EXTENT_SIZE);
+            }
+        }
+        query = end;
+    }
+
+    let large = unsafe { virtual_reserve(None, SMALL_EXTENT_SIZE) };
+    if !large.is_null() {
+        let _ = unsafe { virtual_release(large) };
+    }
+    assert!(
+        large.is_null(),
+        "the process still has a contiguous 1 MiB hole"
+    );
+    let small = unsafe { virtual_reserve(None, EXTENT_GRANULARITY) };
+    assert!(
+        !small.is_null(),
+        "a 64 KiB extent must fit the measured layout"
+    );
+    unsafe { virtual_release(small) }.expect("release the 64 KiB probe");
+
+    let before = snapshot();
+    let first = alloc_pool_spill(21, 448);
+    let second = alloc_pool_spill(21, 448);
+    assert!(
+        !first.is_null(),
+        "the exact spill must use a smaller contiguous hole"
+    );
+    assert!(!second.is_null());
+    assert_eq!(owner_for_address(first), owner_for_address(second));
+    assert_eq!(size_of(first), Some(448));
+    assert_eq!(live_size_if_owned(first), Some(Some(448)));
+    let after = snapshot();
+    assert_eq!(after.slots - before.slots, 1);
+    assert_eq!(
+        after.committed_bytes - before.committed_bytes,
+        EXTENT_GRANULARITY
+    );
+    unsafe { first.cast::<u8>().write(0xa5) };
+    assert_eq!(free_if_owned(first), Some(true));
+    assert_eq!(unsafe { first.cast::<u8>().read() }, 0xa5);
+    assert_eq!(alloc_pool_spill(21, 448), first);
+    let grown = unsafe { super::super::allocator::realloc(first, 512) };
+    assert!(!grown.is_null());
+    assert!(unsafe { super::super::allocator::msize(grown) } >= 512);
+    assert_eq!(unsafe { grown.cast::<u8>().read() }, 0xa5);
+    assert_eq!(live_size_if_owned(first), Some(None));
+    unsafe { super::super::allocator::free(grown) };
+    assert_eq!(free_if_owned(second), Some(true));
+    let retired = retire_empty_after_engine_cleanup();
+    assert_eq!(retired.reserved_bytes, 2 * EXTENT_GRANULARITY);
+    assert_eq!(owner_for_address(first), None);
+}
+
+#[test]
+#[ignore = "reserves address space throughout the test process; run alone"]
+fn exact_spill_growth_reuses_address_space_hint() {
+    use super::super::vas::{MB, count_region_queries, sample};
+
+    const DIVIDERS: usize = 1500;
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    assert!(init());
+
+    // Match the December 10 watchdog's scale: thousands of mappings and a
+    // single free hole of at least 510 MiB.
+    let initial = sample().expect("initial process map");
+    let base = round_up_usize(initial.largest_base, EXTENT_GRANULARITY);
+    let mut dividers = AddressReservations(Vec::with_capacity(DIVIDERS));
+    for index in 0..DIVIDERS {
+        let divider = base + 511 * MB + index * 2 * EXTENT_GRANULARITY;
+        assert!(divider + EXTENT_GRANULARITY <= initial.largest_base + initial.largest_free);
+        let pointer =
+            unsafe { virtual_reserve(Some(divider as *const c_void), EXTENT_GRANULARITY) };
+        assert_eq!(pointer as usize, divider);
+        dividers.0.push(pointer);
+    }
+    let map = sample().expect("mapped process layout");
+    assert!(map.regions >= 3000);
+    assert!(map.largest_free >= 510 * MB);
+
+    let ((first, second), queries) =
+        count_region_queries(|| (alloc_pool_spill(21, 448), alloc_pool_spill(33, 3584)));
+    assert_eq!(live_size_if_owned(first), Some(Some(448)));
+    assert_eq!(live_size_if_owned(second), Some(Some(3584)));
+    assert_eq!(free_if_owned(first), Some(true));
+    assert_eq!(free_if_owned(second), Some(true));
+    assert_eq!(
+        retire_empty_after_engine_cleanup().reserved_bytes,
+        2 * SMALL_EXTENT_SIZE
+    );
+    assert_eq!(
+        queries, 2,
+        "one live VAS query should prove each reservation has headroom"
+    );
+}
+
+#[test]
+#[ignore = "reserves address space throughout the test process; run alone"]
+fn exact_spill_uses_small_extent_below_critical_vas_headroom() {
+    use super::super::vas::VAS_CRITICAL_REMAINING;
+
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    assert!(init());
+    let mut reservations = AddressReservations(Vec::new());
+    reservations.reduce_free_vas_to(VAS_CRITICAL_REMAINING);
+    let contiguous = unsafe { virtual_reserve(None, SMALL_EXTENT_SIZE) };
+    assert!(!contiguous.is_null(), "a 1 MiB extent must still fit");
+    unsafe { virtual_release(contiguous) }.expect("release the 1 MiB probe");
+
+    let allocation = alloc_pool_spill(21, 448);
+    assert!(!allocation.is_null());
+    assert_eq!(free_if_owned(allocation), Some(true));
+    assert_eq!(
+        retire_empty_after_engine_cleanup().reserved_bytes,
+        EXTENT_GRANULARITY,
+        "exact spill should preserve the critical headroom using the smaller extent",
+    );
+}
+
+#[test]
+#[ignore = "reserves address space throughout the test process; run alone"]
+fn concurrent_exact_spill_growth_shares_the_vas_headroom() {
+    use super::super::vas::VAS_CRITICAL_REMAINING;
+
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    assert!(init());
+    let mut reservations = AddressReservations(Vec::new());
+    let allocated = std::thread::scope(|scope| {
+        let workers = [(0, 21, 448), (1, 33, 3584)].map(|(shard, class, item_size)| {
+            let (start, gate) = std::sync::mpsc::channel();
+            let worker = scope.spawn(move || {
+                if gate.recv().is_err() {
+                    return 0;
+                }
+                grow_pool_spill(shard, class, item_size) as usize
+            });
+            (start, worker)
+        });
+        let limit = VAS_CRITICAL_REMAINING + SMALL_EXTENT_SIZE + SMALL_EXTENT_SIZE / 2;
+        let map = reservations.reduce_free_vas_to(limit);
+        assert!(map.total_free > VAS_CRITICAL_REMAINING + SMALL_EXTENT_SIZE + EXTENT_GRANULARITY);
+        assert!(map.largest_free >= 2 * SMALL_EXTENT_SIZE);
+        for (start, _) in &workers {
+            start.send(()).expect("release spill worker");
+        }
+        workers.map(|(_, worker)| worker.join().expect("spill worker"))
+    });
+
+    for (address, size) in allocated.into_iter().zip([448, 3584]) {
+        let pointer = address as *mut c_void;
+        assert!(!pointer.is_null());
+        assert_eq!(size_of(pointer), Some(size));
+        assert_eq!(free_if_owned(pointer), Some(true));
+    }
+    let retired = retire_empty_after_engine_cleanup();
+    assert_eq!(retired.slots_retired, 2);
+    assert_eq!(
+        retired.reserved_bytes,
+        SMALL_EXTENT_SIZE + EXTENT_GRANULARITY
+    );
+}

@@ -2,6 +2,11 @@
 
 ## Status and support claim
 
+The [gheap audit and fix plan](gheap_decomp_audit_and_fix_plan.md) records a
+correction to the earlier destruction analysis below. The call at
+`0x008324E0` changes radio state. The current AI/Havok exclusion is unverified.
+The IOManager pause/resume hooks record diagnostics only.
+
 This audit covers `psycho-engine-fixes` allocator mode `2` on Fallout: New
 Vegas 1.4.0.525 under Proton/Wine, with emphasis on large texture packs and
 large streamed-content setups. Its dynamic-actor retirement fix applies in
@@ -68,19 +73,26 @@ back rather than leaving mixed allocation domains. The first GameHeap realloc
 entry is the sole optional entry because its vanilla body still delegates
 through mandatory owned operations.
 
+The second realloc entry has five stack arguments and keeps the
+failure-preserving allocator detour. The scrap constructors return the
+identity pointer expected by the native ABI. These corrections leave the
+activation order intact. The CRT calloc detour attempts a minimum owned
+allocation for a zero product, matching the native decision to attempt
+allocation. Pool class lookup checks the supported size range before rounding.
+
 Source ownership:
 
 | Area | Files | Contract |
 |---|---|---|
 | Activation | `heap_replacer/install.rs`, `manifest.rs` | Preflight, initialize, then transactionally publish all allocation domains. |
 | Small objects | `gheap/tiers/pool.rs`, `geometry.rs` | 34 exact size classes through 3584 bytes with 552 lazy 1 MiB base slabs and 181 dormant 1 MiB overflow slabs. The initializing thread installs the reservation before publishing address slots and releasing `INIT`. Reservation bounds stay immutable after publication. Commit and FIFO metadata are serialized by the existing per-pool lock. |
-| Medium objects | `gheap/tiers/block.rs`, `address_index.rs` | Four shards. Exhausted pool classes use dedicated 1 MiB exact-spill extents, 3,585-byte through 1 MiB requests use bounded segregated variable extents, and larger requests use 64 KiB-rounded request-sized extents. Fixed availability indexes and a shared 64 KiB-page ownership index cover 1024 lazy extent slots. |
+| Medium objects | `gheap/tiers/block.rs`, `address_index.rs` | Four shards. Exhausted pool classes use dedicated 1 MiB or 64 KiB exact-spill extents, 3,585-byte through 1 MiB requests use bounded segregated variable extents, and larger requests use 64 KiB-rounded request-sized extents. Fixed availability indexes and a shared 64 KiB-page ownership index cover 1024 lazy extent slots. |
 | Huge objects | `gheap/tiers/va_alloc.rs` | Page-rounded reserve+commit above 16 MiB; exact side-table ownership; release on free. Final failure enters coordinated native recovery. |
-| Dispatch and recovery | `gheap/allocator.rs`, `memory_lifecycle.rs`, `engine/globals.rs` | Size-only dispatch passes a single-attempt allocator to native recovery. The destruction guard owns IO exclusion and restores scene state and Havok after cleanup and empty-extent retirement. |
+| Dispatch and recovery | `gheap/allocator.rs`, `memory_lifecycle.rs`, `engine/globals.rs` | Size-only dispatch passes a single-attempt allocator to native recovery. The destruction guard owns IO exclusion and restores scene state after cleanup and empty-extent retirement. AI/Havok exclusion remains open. |
 | Ownership queries | `heap_replacer/allocation_state.rs`, `allocation_state/native_large_state.rs` | Cold lifetime guards select the active allocator and classify ownership through its existing metadata. Native Default/File snapshots retain the owning lock through validated reads and mutations. |
 | ScrapHeap diagnostics | `heap_replacer/mem_stats.rs`, `mem_report.rs` | Region acquisition and drop update the same relaxed capacity counter read by runtime snapshots and the dashboard. The console report gathers those snapshots on demand. |
 | Pressure | `gheap/vas.rs`, `watchdog.rs`, `pressure.rs`, `memory_lifecycle.rs` | `VirtualQuery` total/holes, commit growth, tier occupancy, and failure counters. Proven VAS pressure is forwarded to one barrier-protected native reclamation transaction; the watchdog never mutates engine or allocator state. |
-| Lifetime safety | pool/block metadata, `memory_lifecycle.rs`, and targeted engine guards | Ordinary free does not overwrite pool/block payload bytes. Independently reserved empty medium extents are released only inside the coordinated IO/Havok/scene destruction boundary. |
+| Lifetime safety | pool/block metadata, `memory_lifecycle.rs`, and targeted engine guards | Ordinary free leaves pool/block payload bytes readable. Empty medium extents are released inside the destruction transaction under IO exclusion and native scene setup. |
 
 The Info command appends engine diagnostics to the allocator report on demand.
 Startup supplies a diagnostic callback when launching the existing watchdog
@@ -625,19 +637,38 @@ reclamation, routing, or retry policy. On the exceptional corrupt-retirement
 path only, it trades a bounded leak of uncertain list members for process
 safety.
 
+Exact spill checks all shards for existing class capacity and then an empty
+variable extent before asking the OS for a new reservation. New growth uses
+the pool overflow headroom check for a 1 MiB reservation plus the requested
+link metadata. When that reservation is refused or fails, a class may grow
+into one 64 KiB commit unit. If all 1024 shared extent slots held these smaller
+spills, their user VA would total 64 MiB. They compete with the existing
+medium and large extents for the same slots. A cold growth lock serializes
+spill reservations so the next sample observes prior mappings, including
+any whose release fails. A live query of a previously observed large hole can
+prove sufficient free VAS for a 1 MiB spill. If the hole no longer provides
+enough room on its own, growth checks total free VAS with a full scan. Both
+checks run outside the shard locks.
+
 ### UAF protection
 
 Pool/block metadata remains outside user bytes, and block free does not
 overwrite payload. FIFO returned-cell queues increase exact-class reuse
 distance, but reuse still exists and requires the established targeted engine
-guards. Pool slabs remain mapped. An empty medium
-extent is released only while the IO dequeue barrier, worker drains,
-AI/Havok stop, and native pre-destruction ownership are active. The atomic
+guards. Pool slabs remain mapped. Empty medium extents are released in the
+native destruction transaction with the IO dequeue barrier, worker drains,
+and scene setup active. The required AI/Havok exclusion remains open. The atomic
 address-page directory publishes an extent only after initialization and
 locked consumers revalidate every possibly owned pointer. Dynamic actor
 retirement validates exact allocation starts against gheap or Windows-heap
 ownership, or exact structurally plausible vanilla SBM cells, and detaches a
 malformed container before vanilla's promotion/free helper can consume it.
+
+The model-task destructor guard reads the freed-cell metadata and the
+vtable under one pool lock. Returning the stale decision uses only the
+captured value. A live destructor runs after that lock is released. This
+excludes reuse during classification. The identity of an object whose
+address was reused before entry still depends on the native dispatcher.
 
 ### Performance
 
@@ -649,10 +680,11 @@ instead of scanning historical blocks or allocating collection nodes under a
 global mutex.
 The watchdog retains a light five-second process-accounting poll for commit growth
 and failed-reservation retry state. Full `VirtualQuery` enumeration, allocator
-snapshots, class sorting, and detailed log writes run once per 60 seconds,
-during baseline calibration, on an explicit dashboard request, or on a lazy
-overflow reservation attempt. Normal dashboard chart sampling reads the
-published VAS and process caches without starting either operation.
+snapshots, class sorting, and detailed log writes run once per 60 seconds.
+Full VAS scans also run during baseline calibration, on an explicit dashboard
+request, on pool overflow, and when exact-spill growth cannot verify headroom
+with a single live query. Normal dashboard chart sampling reads the published
+VAS and process caches without starting either operation.
 Pressure-state output also forwards one request to the main-thread lifecycle;
 allocator admission still samples actual VAS when it needs a decision.
 Peak/max telemetry adds relaxed atomics only to allocations larger than 16
@@ -660,6 +692,19 @@ MiB. Pool exhaustion stays in a matching fixed-size spill extent; if both exact
 tiers encounter a resource failure, native cleanup/retry runs instead of
 mixing that lifetime into a variable extent. Four shards prevent unrelated
 worker traffic from serializing globally.
+
+Direct VirtualAlloc ownership queries use the live-byte count to bypass the
+side-table mutex when no mappings are live. Exact-base free and size queries
+also reject addresses that are not page aligned. Interior ownership still
+uses the locked range scan. The table updates accounting under its existing
+lock, and a failed release keeps its entry and bytes in the table. Pool and
+block ownership precedence stays the same.
+
+In the standalone 32-bit release benchmark with real 21 MiB direct mappings,
+four threads issued a mix of exact size, interior ownership and foreign-free
+queries. Median elapsed work per query over five rounds fell from 38.2 to
+1.0 ns with an empty table, 33.9 to 29.2 ns with one live mapping and 46.4 to
+34.7 ns with 16 live mappings. These are aggregate throughput measurements.
 
 Allocator operations execute without hitch-profiler timers, flag checks, or
 timing-counter updates. The ordinary sharded allocation, commitment,
@@ -1095,31 +1140,34 @@ patching consumers or identifying mods.
 Final gheap failure now retries the allocation after each native main-thread
 stage 0 through 6. Stage 5 may repeat while native cell eviction succeeds.
 Worker failures retain native stage 8: publish trigger 6 for the main thread,
-release only a semaphore proven to be owned by the current worker, wait one
-millisecond, and retry up to the native 15-second bound. A process-wide owner
+perform the worker semaphore handoff, sleep, and retry. The native retry
+counter leaves time in the semaphore wait unbounded. A process-wide owner
 prevents cleanup allocations from recursively starting another recovery.
-Valid calls to the shared stage hook chain its captured predecessor.
+The shared stage hook calls its captured predecessor after acquiring the
+recovery owner and entering the destruction transaction.
 
-Stages that may destroy ownership run only after all required barriers:
+The current destruction transaction has the following order:
 
 1. acquire the IOManager dequeue lock at `+0x20` with the engine's reentrant
-   lock ABI (`0x0040FBF0`/`0x0040FBA0`);
-2. drain each native IO worker and the BackgroundCloneThread iteration
-   semaphore; preventative pressure cleanup never waits for a busy worker,
-   while final allocation failure has one 500 ms aggregate emergency budget;
-3. stop and drain AI/Havok task groups;
-4. enter native pre-destruction setup at `0x00878160`;
-5. run the native stage or the pressure transaction at `0x00878250`;
-6. release wholly empty gheap extents while those owners remain quiescent;
-7. restore native state at `0x00878200`, restart Havok, then release the IO
+   lock ABI (`0x0040FBF0`/`0x0040FBA0`). This acquisition can block;
+2. probe each native IO worker and BackgroundCloneThread iteration semaphore.
+   Pressure reclamation uses zero wait budget for these probes. Final
+   allocation failure shares a 500 ms polling budget across the workers;
+3. call `FalloutRadio::SetRadioEnabled(false)`, then enter `BeginMemoryFree`
+   at `0x00878160` for native IO pause, scene setup and FaceGen try-lock;
+4. run the native OOM stage or `FreeReleasedObjects` at `0x00878250`, then
+   retire wholly empty gheap extents;
+5. call `EndMemoryFree` at `0x00878200`, enable the radio and release the IO
    dequeue lock.
 
 A detailed watchdog sample at or below the established VAS thresholds forwards
-one request to this transaction at Phase 10. It is production pressure relief,
-not a diagnostic-only mode. It performs the engine's full PDD, async/model
-cleanup, pending cleanup, and allocator extent retirement once per request. It
-does not enable periodic PDD, run unconditional cleanup after every load, hook
-destructors, change reference counts, classify modules, or patch another mod.
+one request to this transaction at Phase 10. `FreeReleasedObjects` clears
+garbage queues and unused models, processes queued lights and cleans up
+unused textures. Phase 10 precedes the frame's AI waits. The radio pair
+changes audio state when the native guard permits it and supplies no
+AI/Havok exclusion. The [D-02 plan](gheap_decomp_audit_and_fix_plan.md#b-establish-the-destruction-contract-d-02-d-12-and-section-47)
+records the common post-wait continuation and the independent stage callers
+whose ownership must be verified before changing the transaction.
 
 ### Three-way acceptance and unresolved runtime gate
 
@@ -1128,9 +1176,9 @@ destructors, change reference counts, classify modules, or patch another mod.
   the native allocate/cleanup/retry policy is restored; and pressure cleanup
   can release empty extents before an external consumer exhausts the process.
 - **UAF:** ordinary pool and medium frees still leave payload readable. Empty
-  medium mappings become unreadable only while native IO, AI/Havok, scene,
-  PDD, and model ownership are quiescent. Pool slabs and Default-tail extents
-  are never released by this policy.
+  medium mappings become unreadable inside the IO and scene transaction.
+  AI/Havok exclusion remains unverified. Pool slabs and Default-tail extents
+  retain their existing lifetime rules.
 - **Performance:** small-pool hot allocation still begins at one class hint;
   medium allocation takes one shard lock and bounded bitmap/list work, and
   pointer dispatch is constant-time. The costs are more lazy 1 MiB OS
@@ -1362,6 +1410,10 @@ unknown. The coverage omission is proven independently of those allocations.
 The new `native_large_state.rs` reader participates in classification, bounded
 field reads, and mutation. It runs only in modes `0` and `1`, after SBM and
 before Windows heaps. Mode `2` retains its existing ownership boundary.
+In native modes, the first Windows-heap size fallback takes a process heap
+snapshot. This restores the existing classifier path at the point of use.
+Subsequent queries use the cached snapshot and still require caller-owned
+object lifetime across reads and mutations.
 The relevant native contract is:
 
 | Property | Verified contract |
@@ -1432,8 +1484,10 @@ The candidate makes two behavioral changes:
    natural reset; sustained demand can grow capacity again.
 
 The watchdog still samples and publishes on its one-minute detailed cadence.
-It performs no cleanup. Phase 10 retains deferred requests until pending-cell,
-IO, Havok, renderer, and scene barriers permit the existing native transaction.
+It performs no cleanup. Phase 10 defers requests when the existing player
+heartbeat-handle filter or IO barrier refuses the transaction. The heartbeat
+field supplies no streaming state. A verified pending-cell condition and
+AI/Havok exclusion are open in the destruction plan.
 Only fully empty allocator-owned VirtualAlloc extents are released there;
 Default-tail extents and pool slabs retain their existing rules. Empty release
 returns the whole reservation to `MEM_FREE`; decommit alone cannot recover VA.

@@ -43,7 +43,7 @@ Each family has an independent switch and relevant controls:
 - coherent, luminance-aware monochrome film grain with independent particle
   size;
 - vignette;
-- independent bright-highlight halation using the shared Bloom blur resources;
+- independent bright-highlight halation using an eighth-resolution filter;
 - radial chromatic aberration.
 
 This separation is UI ownership only. Creative values remain in the stored
@@ -101,13 +101,40 @@ speckle. With CA enabled, sampler `s8` retains the pre-grade scene input for
 the original deband flatness classifier; no mask is packed into source alpha.
 Bloom's debug bypass suppresses noise in both writers and skips the companion.
 
-Bloom was recalibrated with the grade rather than treated as an independent
-orange glow: intensity `0.34`, threshold `0.62`, radius `2.8`, knee `0.28`,
-exposure `0.02`, shoulder `0.58`, saturation `0.92`, warmth `0.18`, shadow lift
-`0.10`, dither `0.32`, and atmosphere response `0.24`. The higher threshold and
-lower warmth preserve bright signage, sunsets, skin, and pale interiors without
-washing the entire frame. These are authored defaults and deterministic static
-quality targets; artistic acceptance still requires playtesting.
+OMV Default 1.8.0 sets Bloom intensity to `0.60`, threshold to `0.64`, spread
+to `3.4`, knee to `0.18`, exposure to `0.08`, shoulder to `0.58`, saturation to
+`0.92`, warmth to `0.18`, lift to `0.10`, dither to `0.32`, and Atmosphere to
+`0.36`. The profile gives small bright sources a defined core and a broad
+soft halo while leaving unrelated ambient midtones alone. Artistic acceptance
+still requires playtesting.
+
+`Bloom and HDR` exposes **Multiscale bloom** for visual comparison. The
+working look saves this choice, and applying schema-one presets preserves it.
+The shipped working configuration enables it. Existing working files without
+that key retain legacy bloom. Legacy keeps its authored single-scale response.
+In multiscale mode, **Spread** controls tent spacing relative to a 1080-pixel
+image height, and **Atmosphere** mixes in the widest highlight band. The
+legacy midtone veil still uses its original Atmosphere control.
+
+The multiscale route selects highlights from individual source texels before
+reducing them. It uses the existing gamma-2.2 display convention, with a
+continuous extension above white to keep float highlights ordered. A
+quarter-resolution pass integrates the selected light over 4x4 source cells,
+including partial cells at the image boundaries. Filtered reductions build
+eighth and sixteenth levels. Two normalized tent passes reconstruct the glow
+and mix it with the tighter quarter-resolution core. An Atmosphere value of
+zero skips the sixteenth-resolution reduction and its reconstruction. The
+existing compose draw blends this field in approximate display-linear light
+and returns to the display domain for the selected LUT and finishing. Fallout
+still owns native HDR and the first tone transform.
+
+The previous resource flow was `scene -> shared blur -> Bloom and Halation ->
+compose`. The new flow keeps the same scene and output owners:
+
+```text
+scene -> legacy or multiscale glow -> shared compose
+      -> independent Halation -----> shared compose
+```
 
 ## Film-grain redesign and reference basis
 
@@ -213,11 +240,21 @@ the shared fixed/automatic contrast and shoulder;
 `chromatic_aberration.hlsl` owns the optional optical pass.
 
 The fixed native phase is `final_image_space`. The established outer
-`ImageSpaceManager::ProcessImageSpaceShaders @ 0x00B55AC0` hook calls native
-image-space first, then OMV scene-post and final-image phases. Built-in order is:
+`BSShaderManager::RenderImageSpaceEffects` wrapper at `0x00B55AC0` calls
+`ImageSpaceManager::RenderEndOfFrameEffects` at `0x00B97900`. The matched PC
+decomp shows that function alternates native source and destination targets
+across active passes, directs the last pass to the requested destination and
+returns its temporary to the native texture manager. The native HDR setup at
+`0x00BAD580` registers its own reduced-resolution stages. OMV scene-post and
+final-image phases follow the native wrapper. A scene-linear integration would
+need a separately proven native HDR-pass entry, color format, and source
+lifetime. See [supported-executable disassembly](../analysis/radare2/output/omv_native_image_space_and_viewmodel_20261211.txt).
+
+Built-in order:
 
 1. native image-space and OMV scene-post work;
-2. highlight extraction and two-axis blur when Bloom or halation is enabled;
+2. legacy or multiscale highlight filtering for visible Bloom or its
+   diagnostic, and an independent filter for active Halation;
 3. spatial metering, reduction, and response generation, at no more than
    60 Hz, when automatic exposure or tone requires them;
 4. fused Bloom/color compose, creative finishing, then final display tone when
@@ -380,14 +417,16 @@ Fused compose bindings:
 | `s5` | Selected flattened LUT, clamped linear. |
 | `s6` | Generated 512-by-512 monochrome grain, wrapping linear. |
 | `s7` | Current linearly filtered FP16 response curve in the adaptive variant. |
+| `s8` | Independent Halation texture when active. |
 | `c0..c2` | Screen, frame, and camera data. |
 | `c3..c5` | Bounded Bloom controls or explicit zeros. |
-| `c9` | Bloom target dimensions/texel size. |
+| `c7` | First-person depth viewport scale and bias in the sampled allocation. |
+| `c9` | Validated LUT upper domain in compose. Low-resolution passes supply their own data. |
 | `c10..c14` | Grade values, strengths, master/debug flags, environment state. |
 | `c15..c16` | Independent family enable flags and grain particle size. |
 | `c17..c18` | LUT input-domain scale/bias and LUT size. |
 | `c19` | Fixed-tone slope, shoulder reserve, and tone strength. |
-| `c20` | Defer noise to the optical writer; enable masked first-person FXAA. |
+| `c20` | Defer noise, admit masked first-person FXAA and Halation, select multiscale blend. |
 
 Metering binds display color at `s0`, previous point-sampled history at `s1`,
 and completed Bloom at `s4`. Reduction and response generation consume the
@@ -483,10 +522,15 @@ and remains bounded to two code values at maximum strength. Film grain uses a
 bounded `-1..1` texture sample, a zero-centered multiplicative response,
 protected black and white endpoints, and changing frame offsets. Vignette is
 aspect corrected.
-Halation schedules highlight extraction and blur independently of visible
-Bloom, then adds only a warm red-biased halo. Each family has an independent
-dynamic shader gate; its disabled path performs no texture sampling specific to
-that family. Chromatic aberration remains a separate shader so channel
+Halation uses a fixed highlight selection, filter radius, and tint. Its source
+is independent of the Bloom checkbox, threshold, radius, and atmosphere.
+Viewmodel coverage follows the native producer viewport. Extraction checks
+coverage at the position of each contributing color texel and bounds the
+renormalization of partially covered cells. Compose uses the center and four
+axial neighbors to soften world-side glow attenuation while retaining the
+existing first-person FXAA footprint. Bloom dither can run without an
+intermediate, and a zero glow contribution preserves float scene color before
+grading. Chromatic aberration remains a separate shader so channel
 displacement samples deterministic finished color before the final noise.
 Its radial weight reaches full strength at every screen edge.
 
@@ -498,8 +542,12 @@ texture; a selection/content revision replaces it transactionally. The grain
 generator and its one-MiB managed texture are created with the effect, never in
 the routine draw path. A catalog change releases the effect so removed LUT and
 grain resources cannot linger. Device loss releases the effect and default-pool
-quarter-resolution Bloom targets; reset recreates them lazily. Resize/format
-changes recreate only the two Bloom targets. Automatic mode additionally owns
+Bloom targets; reset recreates them lazily. Each branch checks its filterable
+render-target format and retains its attachments for the current extent.
+An unsupported multiscale device or allocation falls back to legacy glow.
+Failure to allocate an optional legacy or Halation field leaves the rest of
+final color available. An allocation failure is cached for the device and
+extent. Automatic mode additionally owns
 two persistent 512x1 FP16 response targets plus two small metering targets.
 It invalidates history across
 Present gaps, resize, disable, and device recreation. Grain texture
@@ -513,6 +561,8 @@ Static upper bounds enforced from compiled bytecode are:
 |---|---:|---:|
 | Bloom extract | 220 instructions | 10 |
 | Bloom blur | 80 instructions | 9 |
+| Multiscale extraction | 170 instructions | 2 |
+| Multiscale reduction/reconstruction | 100 instructions | 6 |
 | Fused compose | 650 instructions | 23 |
 | Fixed tone compose | 685 instructions | 23 |
 | Adaptive compose | 670 instructions | 24 |
@@ -547,16 +597,29 @@ their equations. No ambient, AO, exposure, or shadow-visibility gain is used to
 compensate for this final-color defect. This corrects a proven finishing-stage
 loss; it does not assign every dark screenshot region to that stage.
 
-Grade only is one phase copy plus one full-resolution draw. Bloom is one copy,
-three quarter-resolution draws, and one full-resolution compose. Halation alone
-uses the same four-draw shape so it remains functional when visible Bloom is
-disabled; Bloom plus grade without chromatic remains four draws. Chromatic-only
+Grade only is one phase copy plus one full-resolution draw. Legacy Bloom adds
+three quarter-resolution draws. Multiscale adds at most five draws: two at
+quarter, two at eighth, and one at sixteenth resolution. Each reduction uses a
+bilinear read; each reconstruction uses four coarse taps and one fine tap.
+The first pass reads sixteen scene texels at most, plus matching coverage when
+first-person depth is available. Legacy extraction reads five bilinear taps
+when coverage is absent. Exact masked sampling uses at most eight
+color/coverage pairs on the aligned integer lattice and twenty for partial
+alignment. An active Halation adds three eighth-resolution draws
+and one compose lookup. At 4K the complete multiscale field owns about
+10.1 MiB in five RGBA16F targets (two 960x540, two 480x270, one 240x135).
+With a 32-bit scene format the two legacy Bloom targets total about 4 MiB
+and the independently enabled Halation pair about 1 MiB.
+Without first-person depth, the 4K multiscale Bloom passes issue at most
+about 11.7 million texture reads across those levels. The legacy Bloom passes
+issue about 11.9 million. These counts exclude the common full-resolution
+writer, Halation, and adaptation. They describe deterministic work and storage
+bounds. Chromatic-only
 adds one full-resolution draw and uses the already captured scene. Chromatic
 after compose writes compose to its persistent renderable intermediate and
-adds one full-resolution draw; it does not copy the backbuffer. Because
-chromatic aberration now defaults on, the previous Bloom-plus-grade plan is
-five effect draws. Automatic adaptation adds three small draws when its
-60 Hz scheduler is due, for at most eight effect draws on that Present. At
+adds one full-resolution draw; it does not copy the backbuffer. Automatic
+adaptation adds three small draws when its 60 Hz scheduler is due. The Bloom
+diagnostic skips Halation, adaptation, optics, and output noise. At
 120 Hz these draws normally run every other Present. Disabling adaptive
 exposure/tone restores the previous plan exactly; fixed-neutral tone changes
 only the compose variant. The first active automatic draw creates the complete meter/history
@@ -572,7 +635,7 @@ work, not per-frame work.
 The supported `i686-pc-windows-gnu` tests cover:
 
 - compilation and bytecode inspection of extract, blur, all compose variants,
-  the spatial meter, reduction, 512x1 response generator, and chromatic entry
+  the multiscale filter, spatial meter, reduction, 512x1 response generator, and chromatic entry
   points, including
   instruction/texture ceilings and prohibited derivatives;
 - exact `c10..c18`, `s5..s6`, chromatic `c0/c3/s0`, alpha, half-pixel, sampler,
@@ -616,6 +679,13 @@ The supported `i686-pc-windows-gnu` tests cover:
   with no new preset field or render pass;
 - absence of compilation, parsing, file I/O, allocation, or locks in the effect
   draw method and bounded CPU/GPU memory accounting.
+
+Compare both Bloom modes at the same camera and settings. Use a torch or
+neon sign for the core and halo, an overcast vista for terrain contrast, a
+doorway for exposure, and a bright light crossing an iron-sight silhouette
+for coverage. Exercise resize/device reset and compare reported GPU time
+at the same resolution and scene. The user accepts gameplay quality and
+performance before any default change.
 
 Static validation cannot prove subjective atmosphere or real GPU frame time.
 An ordinary Fallout NV playtest should compare noon, sunset, night,

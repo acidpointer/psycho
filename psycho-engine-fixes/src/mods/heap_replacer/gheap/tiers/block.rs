@@ -2,8 +2,11 @@
 //!
 //! Requests from 3,585 bytes through 1 MiB share independently reserved 1 MiB
 //! variable extents. An exhausted pool class grows into its own fixed-size
-//! 1 MiB spill extent instead of mixing small lifetimes into that variable
-//! tier. Larger requests use 64 KiB-rounded, request-sized extents. Keeping
+//! spill extent instead of mixing small lifetimes into that variable tier.
+//! Spill growth tries 1 MiB extents first and then one 64 KiB commit unit.
+//! Below the pool overflow headroom, new OS-backed spills use only the
+//! smaller extent. All extents still share the existing fixed shard slots.
+//! Larger requests use 64 KiB-rounded, request-sized extents. Keeping
 //! these bands separate prevents a long-lived small object from pinning a
 //! transition buffer or unrelated small-class overflow.
 //!
@@ -120,6 +123,12 @@ struct ExactState {
     free_tail: u32,
     links: Vec<u32>,
     live_cells: u32,
+}
+
+#[derive(Clone, Copy)]
+struct ExactSpillGrowth {
+    size: usize,
+    reserve_vas: bool,
 }
 
 struct LargeState {
@@ -337,11 +346,32 @@ impl Block {
     }
 
     fn new_large(base: *mut u8, size: u32, backing: BlockBacking, committed: usize) -> Self {
+        Self::new_without_variable_cells(
+            base,
+            size,
+            backing,
+            ExtentKind::Large,
+            committed,
+            BlockMode::Large(LargeState {
+                live: false,
+                usable_size: 0,
+            }),
+        )
+    }
+
+    fn new_without_variable_cells(
+        base: *mut u8,
+        size: u32,
+        backing: BlockBacking,
+        kind: ExtentKind,
+        committed: usize,
+        mode: BlockMode,
+    ) -> Self {
         Self {
             base,
             size,
             backing,
-            kind: ExtentKind::Large,
+            kind,
             committed,
             cells: Vec::new(),
             free_slots: Vec::new(),
@@ -351,10 +381,7 @@ impl Block {
             used_by_start: Vec::new(),
             live_allocations: 0,
             live_bytes: 0,
-            mode: BlockMode::Large(LargeState {
-                live: false,
-                usable_size: 0,
-            }),
+            mode,
         }
     }
 
@@ -529,11 +556,16 @@ impl Block {
         debug_assert!(matches!(self.mode, BlockMode::Variable));
         let requested = round_variable_request(requested);
         let picked_index = self.take_suitable_free(requested)?;
-        let picked_size = self.cells[picked_index as usize].size;
+        let picked = self.cells[picked_index as usize];
+        let start_slot = picked.offset as usize >> VARIABLE_START_SHIFT;
+        if start_slot >= self.used_by_start.len() || self.used_by_start[start_slot] != NO_USED_CELL
+        {
+            self.add_free(picked_index);
+            return None;
+        }
 
-        let remainder = picked_size - requested;
+        let remainder = picked.size - requested;
         if remainder >= MIN_CELL {
-            let picked = self.cells[picked_index as usize];
             let Some(new_index) = self.take_slot(Cell {
                 offset: picked.offset + requested,
                 size: remainder,
@@ -555,14 +587,6 @@ impl Block {
         }
 
         self.cells[picked_index as usize].free = false;
-        let offset = self.cells[picked_index as usize].offset;
-        let start_slot = offset as usize >> VARIABLE_START_SHIFT;
-        if start_slot >= self.used_by_start.len() || self.used_by_start[start_slot] != NO_USED_CELL
-        {
-            self.cells[picked_index as usize].free = true;
-            self.add_free(picked_index);
-            return None;
-        }
         self.used_by_start[start_slot] = picked_index as u16;
         self.live_allocations += 1;
         self.live_bytes = self
@@ -933,6 +957,25 @@ impl BlockHeap {
             ExtentKind::Small => SMALL_EXTENT_SIZE,
             ExtentKind::Large => round_up_usize(request, EXTENT_GRANULARITY),
         };
+        self.reserve_block(kind, extent_size, shard, None, |base, backing| match kind {
+            ExtentKind::Small => Block::try_new(base, extent_size as u32, backing, kind, 0),
+            ExtentKind::Large => Some(Block::new_large(base, extent_size as u32, backing, 0)),
+        })
+    }
+
+    /// Reserve and publish backing storage with the shard lock held.
+    fn reserve_block(
+        &mut self,
+        kind: ExtentKind,
+        extent_size: usize,
+        shard: usize,
+        exact_spill_admission: Option<bool>,
+        make_block: impl FnOnce(*mut u8, BlockBacking) -> Option<Block>,
+    ) -> Option<u16> {
+        let reserve_vas = exact_spill_admission.unwrap_or(true);
+        if !reserve_vas && !self.allow_default_tail {
+            return None;
+        }
         let slot = self.take_slot()?;
 
         let mut pointer = if self.allow_default_tail {
@@ -949,6 +992,10 @@ impl BlockHeap {
         if !pointer.is_null() {
             backing = BlockBacking::DefaultHeapTail;
         }
+        if pointer.is_null() && !reserve_vas {
+            self.free_slots.push(slot);
+            return None;
+        }
         if pointer.is_null() {
             pointer = match kind {
                 // Win32 documents top-down placement as slower when allocation
@@ -964,16 +1011,16 @@ impl BlockHeap {
         }
         if pointer.is_null() {
             self.free_slots.push(slot);
-            log_reserve_failure(extent_size, self.live_count());
+            log_reserve_failure(
+                extent_size,
+                self.live_count(),
+                exact_spill_admission.is_some(),
+            );
             return None;
         }
 
         let base = pointer.cast::<u8>();
-        let block = match kind {
-            ExtentKind::Small => Block::try_new(base, extent_size as u32, backing, kind, 0),
-            ExtentKind::Large => Some(Block::new_large(base, extent_size as u32, backing, 0)),
-        };
-        let Some(block) = block else {
+        let Some(block) = make_block(base, backing) else {
             if backing == BlockBacking::VirtualAlloc {
                 let _ = unsafe { virtual_release(pointer) };
             }
@@ -1022,7 +1069,7 @@ impl BlockHeap {
         class_index: u8,
         item_size: u32,
         shard: usize,
-        grow: bool,
+        growth: Option<ExactSpillGrowth>,
     ) -> Option<u16> {
         let reusable = self.blocks.iter().position(|entry| {
             matches!(
@@ -1033,29 +1080,40 @@ impl BlockHeap {
                         && matches!(block.mode, BlockMode::Variable)
             )
         });
-        if reusable.is_none() && !grow {
-            return None;
-        }
-        let state = ExactState::try_new(SMALL_EXTENT_SIZE as u32, class_index, item_size)?;
         let slot = match reusable {
             Some(slot) => {
+                let extent_size = self.blocks[slot].as_ref()?.size;
+                let state = ExactState::try_new(extent_size, class_index, item_size)?;
+                let converted = self.blocks[slot].as_mut()?.convert_empty_to_exact(state);
+                if !converted {
+                    return None;
+                }
                 let slot = slot as u16;
                 self.remove_availability(slot);
                 slot
             }
             None => {
-                let slot = self.new_block(item_size as usize, shard)?;
-                self.remove_availability(slot);
-                slot
+                let growth = growth?;
+                self.reserve_block(
+                    ExtentKind::Small,
+                    growth.size,
+                    shard,
+                    Some(growth.reserve_vas),
+                    |base, backing| {
+                        let state =
+                            ExactState::try_new(growth.size as u32, class_index, item_size)?;
+                        Some(Block::new_without_variable_cells(
+                            base,
+                            growth.size as u32,
+                            backing,
+                            ExtentKind::Small,
+                            0,
+                            BlockMode::Exact(state),
+                        ))
+                    },
+                )?
             }
         };
-        let converted = self.blocks[slot as usize]
-            .as_mut()
-            .is_some_and(|block| block.convert_empty_to_exact(state));
-        if !converted {
-            self.add_availability(slot);
-            return None;
-        }
         self.register_exact(slot, class_index);
         log::trace!(
             "[BLOCK] Exact spill extent ready: shard {} slot {}, class {}, item size {}, base 0x{:08X}",
@@ -1104,8 +1162,17 @@ impl BlockHeap {
         null_mut()
     }
 
+    #[cfg(test)]
     fn alloc_exact(&mut self, class_index: u8, item_size: u32, shard: usize) -> *mut c_void {
-        self.alloc_exact_with_growth(class_index, item_size, shard, true)
+        self.alloc_exact_with_growth(
+            class_index,
+            item_size,
+            shard,
+            Some(ExactSpillGrowth {
+                size: SMALL_EXTENT_SIZE,
+                reserve_vas: true,
+            }),
+        )
     }
 
     fn alloc_exact_with_growth(
@@ -1113,27 +1180,19 @@ impl BlockHeap {
         class_index: u8,
         item_size: u32,
         shard: usize,
-        grow: bool,
+        growth: Option<ExactSpillGrowth>,
     ) -> *mut c_void {
         let existing = self.alloc_exact_existing(class_index, item_size);
         if !existing.is_null() {
             return existing;
         }
-        let Some(slot) = self.new_exact_block(class_index, item_size, shard, grow) else {
-            return null_mut();
-        };
-        let Some(block) = self.blocks[slot as usize].as_mut() else {
-            return null_mut();
-        };
-        let Some((offset, size)) = block.alloc_offset(item_size) else {
-            return null_mut();
-        };
-        if !block.ensure_committed(offset as usize + size as usize) {
-            let _ = block.free(offset);
-            log_commit_failure(block.base as usize, offset as usize, size as usize);
+        if self
+            .new_exact_block(class_index, item_size, shard, growth)
+            .is_none()
+        {
             return null_mut();
         }
-        unsafe { block.base.add(offset as usize).cast() }
+        self.alloc_exact_existing(class_index, item_size)
     }
 
     fn live_count(&self) -> usize {
@@ -1397,7 +1456,9 @@ pub fn alloc(size: usize) -> *mut c_void {
 /// routine metadata allocation and preserves freed payload bytes.
 #[inline]
 pub(crate) fn alloc_pool_spill(class_index: u8, item_size: u32) -> *mut c_void {
-    if class_index as usize >= NUM_POOL_CLASSES || item_size == 0 {
+    if class_index as usize >= NUM_POOL_CLASSES
+        || !(1..=POOL_MAX_SIZE).contains(&(item_size as usize))
+    {
         return null_mut();
     }
     let preferred = preferred_shard(item_size as usize);
@@ -1417,18 +1478,58 @@ pub(crate) fn alloc_pool_spill(class_index: u8, item_size: u32) -> *mut c_void {
         let pointer =
             HEAPS[shard]
                 .lock()
-                .alloc_exact_with_growth(class_index, item_size, shard, false);
+                .alloc_exact_with_growth(class_index, item_size, shard, None);
         if !pointer.is_null() {
             return pointer;
         }
     }
+    grow_pool_spill(preferred, class_index, item_size)
+}
+
+// Serializing only new spill growth makes the next admission sample observe
+// the previous reservation (including backing whose rollback failed).
+static EXACT_SPILL_GROWTH: Mutex<()> = Mutex::new(());
+
+#[cold]
+fn grow_pool_spill(preferred: usize, class_index: u8, item_size: u32) -> *mut c_void {
+    let _growth = EXACT_SPILL_GROWTH.lock();
     for step in 0..SHARD_COUNT {
         let shard = (preferred + step) % SHARD_COUNT;
-        let pointer = HEAPS[shard]
-            .lock()
-            .alloc_exact(class_index, item_size, shard);
+        let pointer =
+            HEAPS[shard]
+                .lock()
+                .alloc_exact_with_growth(class_index, item_size, shard, None);
         if !pointer.is_null() {
             return pointer;
+        }
+    }
+
+    // Include the requested out-of-band links in the admission estimate.
+    // The live process map includes all already-reserved backing and metadata.
+    let link_bytes = (SMALL_EXTENT_SIZE / item_size as usize) * std::mem::size_of::<u32>();
+    let full_extent_allowed = super::vas::spill_reservation_allowed(SMALL_EXTENT_SIZE + link_bytes);
+
+    for growth in [
+        ExactSpillGrowth {
+            size: SMALL_EXTENT_SIZE,
+            reserve_vas: full_extent_allowed,
+        },
+        ExactSpillGrowth {
+            size: COMMIT_CHUNK,
+            reserve_vas: true,
+        },
+    ] {
+        for step in 0..SHARD_COUNT {
+            let shard = (preferred + step) % SHARD_COUNT;
+            let pointer = HEAPS[shard].lock().alloc_exact_with_growth(
+                class_index,
+                item_size,
+                shard,
+                Some(growth),
+            );
+            if !pointer.is_null() {
+                return pointer;
+            }
         }
     }
     null_mut()
@@ -1519,16 +1620,22 @@ fn reserve_extent_top_down(size: usize) -> *mut c_void {
 }
 
 #[cold]
-fn log_reserve_failure(size: usize, live: usize) {
+fn log_reserve_failure(size: usize, live: usize, use_cached_vas: bool) {
     let failures = FAIL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     if !failures.is_power_of_two() {
         return;
     }
-    if let Some(vas) = super::vas::sample() {
+    let error = std::io::Error::last_os_error();
+    let vas = if use_cached_vas {
+        super::vas::cached().map(|(summary, _)| summary)
+    } else {
+        super::vas::sample()
+    };
+    if let Some(vas) = vas {
         log::warn!(
             "[BLOCK] Extent reserve failed: size={}KB err={} failures={} live={} largest=0x{:08X}+{}MB free={}MB",
             size / 1024,
-            std::io::Error::last_os_error(),
+            error,
             failures,
             live,
             vas.largest_base,

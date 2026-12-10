@@ -666,6 +666,7 @@ fn bind_depth_contract_constants(
     let world = frame_inputs.depth.world_projection;
     let first_person = frame_inputs.depth.first_person_projection;
     let first_person_ready = first_person_contract_ready(frame_inputs);
+    const FULL_IMAGE_UV: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
     device.set_pixel_shader_constant_f(
         11,
         &[
@@ -675,24 +676,8 @@ fn bind_depth_contract_constants(
                 frame_inputs.first_person_rendered as u8 as f32,
                 first_person_ready as u8 as f32,
             ],
-            [
-                frame_inputs.camera.frustum_left,
-                frame_inputs.camera.frustum_right,
-                frame_inputs.camera.frustum_bottom,
-                frame_inputs.camera.frustum_top,
-            ],
-            [
-                first_person.camera.near_z,
-                first_person.camera.far_z,
-                first_person.camera.aspect_ratio,
-                0.0,
-            ],
-            [
-                first_person.camera.frustum_left,
-                first_person.camera.frustum_right,
-                first_person.camera.frustum_bottom,
-                first_person.camera.frustum_top,
-            ],
+            world.image.viewport_uv().unwrap_or(FULL_IMAGE_UV),
+            first_person.image.viewport_uv().unwrap_or(FULL_IMAGE_UV),
         ],
     )
 }
@@ -802,9 +787,9 @@ mod shader_behavior {
     use super::{SunshaftsBytecode, SunshaftsEffect};
     use crate::{
         backend::{
-            CameraFrame, CameraTransformFrame, DepthFrame, DepthProjectionFrame, DepthProvider,
-            DepthTexture, EnvironmentFrame, FrameInputs, MaterialStateFrame, NativeSkyFrame,
-            SunFrame,
+            CameraFrame, CameraTransformFrame, DepthFrame, DepthImageFrame, DepthProjectionFrame,
+            DepthProvider, DepthTexture, EnvironmentFrame, FrameInputs, MaterialStateFrame,
+            NativeSkyFrame, SunFrame,
         },
         config::EmbeddedEffectsConfig,
         shaders::{EmbeddedEffectKind, merge_embedded_sources},
@@ -1134,6 +1119,62 @@ mod shader_behavior {
         assert!(
             peaks[0] >= 0.10 * (128.0 / 255.0),
             "default bands lack substantive contrast: {peaks:?}"
+        );
+    }
+
+    #[test]
+    fn cropped_native_depth_keeps_the_hand_and_world_shadows_aligned() {
+        let owner = raster_device();
+        let device = owner.as_ref();
+        let bytecode = SunshaftsBytecode::compile().unwrap();
+        let mut effect = SunshaftsEffect::create_from_bytecode(&device, &bytecode).unwrap();
+        let source = source();
+        let scene = device
+            .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_X8R8G8B8)
+            .unwrap();
+        clear_target(&device, &scene, 0xFF80_8080);
+        let world = raw_depth(&device, true);
+        let weapon = raw_depth(&device, true);
+        let padded = device
+            .create_texture(128, 128, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+            .unwrap();
+        let mut padding = vec![0xFF40_0000; 128 * 128];
+        for (y, row) in padding.chunks_exact_mut(128).skip(16).take(64).enumerate() {
+            row[48..112].fill(0xFF00_0000);
+            if (25..39).contains(&y) {
+                row[77..83].fill(0xFF40_0000);
+            }
+        }
+        padded.write_level0_argb(128, 128, &padding).unwrap();
+        let image = DepthImageFrame {
+            sampled_extent: [128, 128],
+            allocation_extent: [128, 128],
+            viewport: [48, 16, 64, 64],
+            ..DepthImageFrame::default()
+        };
+
+        let mut inputs = frame(&world, [1.0, 0.0, 0.0]);
+        let world_reference = render_inputs(&mut effect, &device, &scene, &source, &inputs);
+        inputs.depth.texture = DepthTexture::new(padded.as_raw_base_texture());
+        inputs.depth.world_projection.image = image;
+        let cropped_world = render_inputs(&mut effect, &device, &scene, &source, &inputs);
+
+        let open_world = raw_depth(&device, false);
+        inputs = frame(&open_world, [1.0, 0.0, 0.0]);
+        inputs.first_person_rendered = true;
+        inputs.depth.first_person_texture = DepthTexture::new(weapon.as_raw_base_texture());
+        let hand_reference = render_inputs(&mut effect, &device, &scene, &source, &inputs);
+        inputs.depth.first_person_texture = DepthTexture::new(padded.as_raw_base_texture());
+        inputs.depth.first_person_projection.image = image;
+        let cropped_hand = render_inputs(&mut effect, &device, &scene, &source, &inputs);
+
+        assert!(
+            cropped_hand == hand_reference,
+            "first-person crop moved the blocker or changed its receivers"
+        );
+        assert!(
+            cropped_world == world_reference,
+            "world crop moved the sunshafts"
         );
     }
 

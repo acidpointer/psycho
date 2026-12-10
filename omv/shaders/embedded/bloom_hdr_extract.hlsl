@@ -1,13 +1,12 @@
 sampler2D SceneColor : register(s0);
-sampler2D FirstPersonDepth : register(s2);
 
 float4 ScreenData : register(c0);
 float4 FrameData : register(c1);
+float4 ExtractTarget : register(c9);
 float4 OptionData0 : register(c3);
 float4 OptionData1 : register(c4);
 float4 OptionData2 : register(c5);
 
-static const float DepthEndpointEpsilon = 0.000001f;
 static const float3 LumaFactors = float3(0.2126f, 0.7152f, 0.0722f);
 
 struct PixelInput {
@@ -27,23 +26,30 @@ float Smooth01(float value) {
     return value * value * (3.0f - 2.0f * value);
 }
 
-bool IsFirstPersonPixel(float2 uv) {
-    if (FrameData.w < 0.5f) {
-        return false;
+float4 WorldTap(float2 uv, float2 pixel) {
+    [branch] if (FrameData.w < 0.5f) {
+        return float4(SampleColor(uv), 1.0f);
     }
-
-    float depth = tex2Dlod(FirstPersonDepth, float4(uv, 0.0f, 0.0f)).r;
-    return depth > DepthEndpointEpsilon && depth < (1.0f - DepthEndpointEpsilon);
-}
-
-bool TouchesFirstPerson(float2 uv) {
-    float2 texel = ScreenData.zw;
-    return
-        IsFirstPersonPixel(uv) ||
-        IsFirstPersonPixel(uv + float2( texel.x * 1.5f, 0.0f)) ||
-        IsFirstPersonPixel(uv + float2(-texel.x * 1.5f, 0.0f)) ||
-        IsFirstPersonPixel(uv + float2(0.0f,  texel.y * 1.5f)) ||
-        IsFirstPersonPixel(uv + float2(0.0f, -texel.y * 1.5f));
+    // Reconstruct the bilinear footprint at texel centers so each color
+    // contributor uses depth from that same image position.
+    float2 fraction = frac(pixel);
+    float2 origin = floor(pixel);
+    float4 sum = 0.0f;
+    [loop] for (int i = 0; i < 4; ++i) {
+        float2 corner = float2(frac(float(i) * 0.5f) * 2.0f, floor(float(i) * 0.5f));
+        float2 blend = lerp(1.0f - fraction, fraction, corner);
+        float weight = blend.x * blend.y;
+        // Aligned taps have zero-weight neighbors. Their color and coverage
+        // are irrelevant, including on the outer diagonal of a full 4x4 cell.
+        [branch] if (weight == 0.0f) {
+            continue;
+        }
+        float2 sampleUv = (clamp(origin + corner, 0.0f, ScreenData.xy - 1.0f) + 0.5f) * ScreenData.zw;
+        if (!BloomViewmodelPixel(sampleUv)) {
+            sum += float4(SampleColor(sampleUv), 1.0f) * weight;
+        }
+    }
+    return sum;
 }
 
 float3 BrightExtract(float3 color) {
@@ -65,16 +71,22 @@ float3 AtmosphereExtract(float3 color) {
 }
 
 float4 Main(PixelInput input) : COLOR0 {
-    if (TouchesFirstPerson(input.uv)) {
-        return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float2 texel = ScreenData.zw;
+    float2 center = 0.0f;
+    [branch] if (FrameData.w > 0.5f) {
+        // Recover the source lattice from the actual output pixel index.
+        // Integer reduction ratios then keep aligned taps exactly aligned.
+        float2 cell = floor(input.uv * ExtractTarget.xy);
+        center = (cell + 0.5f) * ExtractTarget.zw - 0.5f;
+    }
+    float4 footprint = WorldTap(input.uv, center) * 0.36f;
+    [loop] for (int i = 0; i < 4; ++i) {
+        float2 corner = float2(frac(float(i) * 0.5f) * 2.0f, floor(float(i) * 0.5f));
+        float2 offset = (corner - 0.5f) * 3.0f;
+        footprint += WorldTap(input.uv + offset * texel, center + offset) * 0.16f;
     }
 
-    float2 texel = ScreenData.zw;
-    float3 color = SampleColor(input.uv) * 0.36f;
-    color += SampleColor(input.uv + float2( texel.x * 1.5f,  texel.y * 1.5f)) * 0.16f;
-    color += SampleColor(input.uv + float2(-texel.x * 1.5f,  texel.y * 1.5f)) * 0.16f;
-    color += SampleColor(input.uv + float2( texel.x * 1.5f, -texel.y * 1.5f)) * 0.16f;
-    color += SampleColor(input.uv + float2(-texel.x * 1.5f, -texel.y * 1.5f)) * 0.16f;
+    float3 color = footprint.rgb / max(footprint.a, 0.5f);
 
     float3 extracted = BrightExtract(color) + AtmosphereExtract(color);
     return float4(saturate(extracted), 1.0f);

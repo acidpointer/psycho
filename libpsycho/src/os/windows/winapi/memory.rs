@@ -1,6 +1,7 @@
 //! Virtual address-space queries, page protection, and allocation.
 
 use super::*;
+use windows::Win32::System::Memory::PAGE_READONLY;
 
 /// Wrapped WinAPI type MEMORY_BASIC_INFORMATION
 pub struct MemoryBasicInformation {
@@ -132,6 +133,46 @@ pub fn virtual_query(ptr: *mut c_void) -> WinapiResult<MemoryBasicInformation> {
     };
 
     Ok(memory_basic_info)
+}
+
+/// Check the page protections across a nonempty range without touching its bytes.
+/// The caller still needs to establish that any native object in the range
+/// has the expected layout and remains alive throughout its use.
+pub fn are_pages_readable(start: *const c_void, size: usize) -> bool {
+    let mut address = start as usize;
+    let Some(end) = address.checked_add(size) else {
+        return false;
+    };
+    if address == 0 || size == 0 {
+        return false;
+    }
+    while address < end {
+        let Ok(region) = virtual_query(address as *mut c_void) else {
+            return false;
+        };
+        if !region.is_accessible()
+            || !matches!(
+                PAGE_PROTECTION_FLAGS(region.protect.0 & 0xff),
+                PAGE_READONLY
+                    | PAGE_READWRITE
+                    | PAGE_WRITECOPY
+                    | PAGE_EXECUTE_READ
+                    | PAGE_EXECUTE_READWRITE
+                    | PAGE_EXECUTE_WRITECOPY
+            )
+        {
+            return false;
+        }
+        let base = region.base_address as usize;
+        let Some(next) = base.checked_add(region.region_size) else {
+            return false;
+        };
+        if base > address || next <= address {
+            return false;
+        }
+        address = next;
+    }
+    true
 }
 
 /// WinAPI: VirtualProtect(...)
@@ -364,4 +405,36 @@ pub fn virtual_alloc_rwx(size: usize) -> WinapiResult<*mut c_void> {
     }
 
     Ok(ptr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_admission_preserves_guard_pages_at_region_boundaries() {
+        struct Pages(*mut c_void);
+        impl Drop for Pages {
+            fn drop(&mut self) {
+                unsafe { virtual_release(self.0) }.expect("release test allocation");
+            }
+        }
+
+        let size = native_system_layout().page_size as usize;
+        let pages = Pages(unsafe { virtual_reserve_commit(None, 2 * size) });
+        assert!(!pages.0.is_null());
+        let second = pages.0.cast::<u8>().wrapping_add(size).cast::<c_void>();
+        let edge = second.cast::<u8>().wrapping_sub(1).cast::<c_void>();
+        unsafe { virtual_protect(second, PAGE_READONLY, size) }.expect("read-only page");
+        assert!(are_pages_readable(edge, 2));
+
+        unsafe { virtual_protect(second, PAGE_READWRITE | PAGE_GUARD, size) }
+            .expect("guarded page");
+        assert!(!are_pages_readable(edge, 2));
+        assert_ne!(
+            virtual_query(second).expect("guarded mapping").protect.0 & PAGE_GUARD.0,
+            0,
+            "read admission must leave the guard armed"
+        );
+    }
 }

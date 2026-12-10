@@ -331,6 +331,7 @@ pub(super) fn save_embedded_effect_config(doc: &mut DocumentMut, config: &Embedd
     doc["graphics"]["embedded_effects"]["blooming_hdr"]["debug_bloom"] = value(bloom.debug_bloom);
     doc["graphics"]["embedded_effects"]["blooming_hdr"]["atmosphere"] =
         value(bloom.atmosphere as f64);
+    doc["graphics"]["embedded_effects"]["blooming_hdr"]["multiscale"] = value(bloom.multiscale);
 
     save_color_grade_config(doc, &config.color_grade);
 

@@ -94,7 +94,12 @@ pub use nvse_bindings::root::{
 };
 
 // Native layout views for synchronous, engine-owned form observations.
-pub use nvse_bindings::root::{FormType, TESForm, TESObjectCELL};
+pub use nvse_bindings::root::{
+    BSExtraData, BaseExtraList, FormType, TESActorBase, TESActorBaseData_kFlags_CreatureImmobile,
+    TESActorBaseData_kFlags_CreatureInvulnerable, TESActorBaseData_kFlags_Essential,
+    TESActorBaseData_kFlags_PCLevelMult, TESActorBaseData_kFlags_Respawn, TESForm,
+    TESForm_kFormFlags_QuestItem, TESLevCharacter, TESLevCreature, TESObjectCELL,
+};
 
 // Public only so `nvse_command!` can name the exact bindgen ABI types when the
 // macro expands in another crate. Plugin code should continue using the safe

@@ -16,6 +16,10 @@ pub type GameHeapAllocFn = unsafe extern "thiscall" fn(*mut c_void, usize) -> *m
 pub type GameHeapReallocFn =
     unsafe extern "thiscall" fn(*mut c_void, *mut c_void, usize) -> *mut c_void;
 
+/// GameHeap::Reallocate overload at 0x00AA4200 with three trailing context arguments.
+pub type GameHeapReallocWithContextFn =
+    unsafe extern "thiscall" fn(*mut c_void, *mut c_void, usize, u32, u32, u32) -> *mut c_void;
+
 /// GameHeap::Msize (thiscall).
 pub type GameHeapMsizeFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void) -> usize;
 
@@ -56,11 +60,8 @@ pub type AIThreadJoinFn = unsafe extern "fastcall" fn(mgr: *mut c_void);
 
 // ---- Cell transition (engine bug fix) ----
 
-/// FUN_008774a0: orchestrates safe object destruction during cell transitions.
-pub type CellTransitionHandlerFn = unsafe extern "thiscall" fn(*mut c_void, u8);
-
-/// Havok world lock/unlock (fastcall, world ptr in ECX).
-pub type HkWorldLockFn = unsafe extern "fastcall" fn(*mut c_void);
+/// IOManager::Pause/Resume (manager pointer in ECX).
+pub type IoManagerPauseResumeFn = unsafe extern "fastcall" fn(*mut c_void);
 
 /// FUN_00448620: cancel stale queued tasks (thiscall, task_queue_mgr in ECX).
 pub type CancelStaleTasksFn = unsafe extern "thiscall" fn(*mut c_void, u8);
@@ -108,28 +109,8 @@ pub type SetTlsCleanupFlagFn = unsafe extern "C" fn(value: u8);
 /// 0x02 animations, 0x01 generic refcounted, 0x20 Havok wrappers.
 pub type ProcessDeferredDestructionFn = unsafe extern "C" fn(try_lock: u8);
 
-/// FUN_00ad88f0: drains a PPL Concurrency Runtime task group.
-pub type TaskGroupDrainFn = unsafe extern "fastcall" fn(task_group: *mut i32) -> u32;
-
-/// FUN_00ad8d10: waits for a PPL task group to complete after draining.
-pub type TaskGroupWaitFn = unsafe extern "fastcall" fn(task_group: *mut i32) -> u32;
-
-/// FUN_008324e0: stops or starts Havok physics simulation.
-///
-/// mode=0 stops simulation and drains all AI physics tasks (safe for PDD).
-/// mode=1 restarts simulation.
-pub type HavokStopStartFn = unsafe extern "C" fn(mode: u8) -> u8;
-
-/// FUN_00c459d0: flushes async operation queue (IO, audio streaming).
-///
-/// non_blocking=0 waits for all ops, non_blocking=1 skips if busy.
-pub type AsyncQueueFlushFn = unsafe extern "C" fn(non_blocking: u8);
-
-/// FUN_00c459d0: Havok garbage collect (hkMemorySystem::garbageCollect).
-/// force=true forces collection, force=0 is incremental.
-/// This operates on the Havok memory system, NOT the physics world lock.
-/// Safe to call from any thread without holding the Havok world lock.
-pub type HavokGcFn = unsafe extern "C" fn(force: u8);
+/// FalloutRadio::SetRadioEnabled takes and returns a C++ bool.
+pub type RadioSetEnabledFn = unsafe extern "C" fn(enabled: u8) -> u8;
 
 /// FUN_00703980: invalidates scene graph, forces SpeedTree draw list rebuild.
 pub type SceneGraphInvalidateFn = unsafe extern "stdcall" fn();
@@ -165,10 +146,6 @@ pub type OomStageExecFn =
 
 /// FUN_0040fc90: GetCurrentThreadId wrapper.
 pub type GetThreadIdFn = unsafe extern "C" fn() -> u32;
-
-/// FUN_00702360: returns true only during actual cell loading.
-/// Does NOT include console/menu/pause state (unlike LOADING_FLAG).
-pub type IsRealLoadingFn = unsafe extern "C" fn() -> bool;
 
 /// FUN_0044edb0: get main thread ID from TES object (fastcall, TES ptr in ECX).
 pub type GetMainThreadIdFn = unsafe extern "fastcall" fn(*mut c_void) -> u32;

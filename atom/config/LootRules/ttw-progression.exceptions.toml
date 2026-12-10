@@ -1,0 +1,17 @@
+# Protected Tale of Two Wastelands progression items.
+
+[[forms]]
+plugin = "BrokenSteel.esm"
+protected_items = [
+    0x009F95, # DLC03SuperMutantBlood
+]
+
+[[forms]]
+plugin = "FalloutNV.esm"
+protected_items = [
+    0x03997E, # OfficeID
+    0x0604DD, # Ear
+    0x0604DE, # Finger
+    0x070CD4, # MS18DonovansWrench
+    0x0CADE6, # MS05NukaColaDisk
+]

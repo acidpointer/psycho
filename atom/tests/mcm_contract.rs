@@ -8,6 +8,15 @@ use atom::config::AtomConfig;
 use serde_json::Value;
 
 #[test]
+fn encounter_interval_reads_fixed_ranges_and_rejects_reversed_bounds() {
+    let fixed = AtomConfig::from_ini("[Encounters]\niMinInterval=60\niMaxInterval=60\n")
+        .expect("a fixed interval is valid");
+    assert_eq!(fixed.encounters().interval_seconds(), (60, 60));
+    assert!(AtomConfig::from_ini("[Encounters]\niMinInterval=90\niMaxInterval=60\n").is_err());
+    assert!(AtomConfig::from_ini("[Encounters]\niMinInterval=0\niMaxInterval=60\n").is_err());
+}
+
+#[test]
 fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
     let document = load_mcm();
 
@@ -26,6 +35,9 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
     let third_person = defaults.third_person();
     let fov = defaults.fov();
     let encounters = defaults.encounters();
+    let loot = defaults.loot();
+    let custom_loot = loot.custom();
+    let (min_interval, max_interval) = encounters.interval_seconds();
     let mouse = input.mouse();
     let controller = input.controller();
     let expected = BTreeMap::from([
@@ -182,7 +194,10 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
             f64::from(input.summary_requested()),
         ),
         ("Encounters:bEnabled", f64::from(encounters.enabled())),
+        ("Encounters:iMaxInterval", f64::from(max_interval)),
+        ("Encounters:iMinInterval", f64::from(min_interval)),
         ("Encounters:iPace", f64::from(encounters.pace())),
+        ("Encounters:iSize", f64::from(encounters.size())),
         ("Encounters:iThreat", f64::from(encounters.threat())),
         ("FirstPerson:bEnabled", f64::from(first_person.enabled())),
         (
@@ -214,6 +229,51 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
         ("Fov:fScopeScissor", f64::from(fov.scope_scissor())),
         ("Fov:fNearDistance", f64::from(fov.near_distance())),
         ("Input:bEnabled", f64::from(input.enabled())),
+        ("Loot:bEnabled", f64::from(loot.enabled())),
+        ("Loot:bDirector", f64::from(loot.director_enabled())),
+        ("Loot:iPreset", f64::from(loot.preset() as u8)),
+        ("LootCustom:iAidLoss", f64::from(custom_loot.aid_loss.get())),
+        (
+            "LootCustom:iAmmoLoss",
+            f64::from(custom_loot.ammo_loss.get()),
+        ),
+        (
+            "LootCustom:iMiscLoss",
+            f64::from(custom_loot.misc_loss.get()),
+        ),
+        (
+            "LootCustom:iThrownLoss",
+            f64::from(custom_loot.thrown_loss.get()),
+        ),
+        ("LootCustom:iVariety", f64::from(custom_loot.variety.get())),
+        (
+            "LootCustom:iLockedFactor",
+            f64::from(custom_loot.locked_factor.get()),
+        ),
+        (
+            "LootCustom:iWorldFactor",
+            f64::from(custom_loot.world_factor.get()),
+        ),
+        (
+            "LootCustom:iCreatureFactor",
+            f64::from(custom_loot.creature_factor.get()),
+        ),
+        (
+            "LootCustom:iArmorCondition",
+            f64::from(custom_loot.armor_condition.get()),
+        ),
+        (
+            "LootCustom:iWeaponCondition",
+            f64::from(custom_loot.weapon_condition.get()),
+        ),
+        (
+            "LootCustom:iFloraLoss",
+            f64::from(custom_loot.flora_loss.get()),
+        ),
+        (
+            "LootCustom:iMineBreak",
+            f64::from(custom_loot.mine_break.get()),
+        ),
         ("Mouse:bInvertX", f64::from(mouse.invert_x())),
         ("Mouse:bInvertY", f64::from(mouse.invert_y())),
         (
@@ -308,6 +368,18 @@ fn shipped_mcm_uses_feature_categories_without_filler_rows() {
             &["Diagnostics:"][..],
         ),
         ("5", "Encounters", &[][..], &["Encounters:"][..]),
+        (
+            "6",
+            "Loot",
+            &[
+                "General",
+                "Custom Chances",
+                "Custom Sources",
+                "Custom Condition",
+                "Custom World",
+            ][..],
+            &["Loot:", "LootCustom:"][..],
+        ),
     ];
     assert_eq!(submenus.len(), expected.len());
 
@@ -353,7 +425,7 @@ fn shipped_mcm_uses_feature_categories_without_filler_rows() {
     }
 
     assert_eq!(submenus["1"]["active"], 1);
-    for submenu_id in ["2", "3", "4", "5"] {
+    for submenu_id in ["2", "3", "4", "5", "6"] {
         assert!(submenus[submenu_id].get("active").is_none());
     }
 
@@ -368,6 +440,20 @@ fn shipped_mcm_uses_feature_categories_without_filler_rows() {
         assert_eq!(option["scale"]["valueIncrement"], 1);
         assert_eq!(option["scale"]["valueMin"], 0);
         assert_eq!(option["scale"]["valueMax"], 75);
+    }
+    let loot = submenus["6"]["options"]
+        .as_object()
+        .expect("Loot options are an object");
+    assert_eq!(
+        loot["3"]["strings"],
+        serde_json::json!(["Hard", "Hardcore", "Custom"])
+    );
+    for option in loot.values().filter(|option| option["type"] == 2) {
+        assert_eq!(option["scale"]["suffix"], "%");
+        assert_eq!(option["scale"]["valueDecimal"], 0);
+        assert_eq!(option["scale"]["valueIncrement"], 1);
+        assert_eq!(option["scale"]["valueMin"], 0);
+        assert_eq!(option["scale"]["valueMax"], 100);
     }
 }
 

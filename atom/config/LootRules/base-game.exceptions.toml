@@ -1,0 +1,12 @@
+# Protected base-game items and the Classic Pack canteen.
+
+[[forms]]
+plugin = "FalloutNV.esm"
+protected_items = [
+    0x0284F9, # MS05NukaColaQtm
+    0x06835F, # MS17FinSheetMusicBook
+    0x0E2F6C, # NVNukaColaVictory
+    0x0E2F6D, # NVNukaColaQuartz
+    0x168A6C, # AcousticGuitar
+    0x1735D2, # PreordVaultCanteen, injected into FalloutNV.esm by Classic Pack
+]
