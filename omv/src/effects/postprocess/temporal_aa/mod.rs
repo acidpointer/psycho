@@ -975,7 +975,8 @@ fn bind_constants(
     device.set_pixel_shader_constant_f(REPROJECTION_REGISTER, &reprojection_constants)
 }
 
-fn raster_jitter_uv(rendered: CameraFrame, output: CameraFrame) -> [f32; 4] {
+/// Map an output-grid UV to the captured world raster's subpixel offset.
+pub(crate) fn raster_jitter_uv(rendered: CameraFrame, output: CameraFrame) -> [f32; 4] {
     [
         (rendered.frustum_left - output.frustum_left)
             / (rendered.frustum_right - rendered.frustum_left),

@@ -322,6 +322,29 @@ pub(crate) fn shadow_depth_camera(
     })
 }
 
+/// Return the depth offset for a world image that actually reached TAA output.
+/// The capture identity and epoch keep failed resolves and other views out.
+pub(crate) fn resolved_world_depth_jitter(depth: &backend::DepthFrame) -> [f32; 2] {
+    let Some(runtime) = WORLD_PIPELINE.try_lock() else {
+        return [0.0; 2];
+    };
+    let Some(camera) = runtime.temporal_projection_override else {
+        return [0.0; 2];
+    };
+    if !runtime.epoch.taa_resolved
+        || runtime.epoch.epoch != camera.epoch
+        || u64::from(camera.epoch) != depth.capture_epoch
+        || camera.target_surface != depth.world_projection.image.color_surface
+        || [camera.target.width, camera.target.height]
+            != depth.world_projection.image.sampled_extent
+    {
+        return [0.0; 2];
+    }
+    let [x, y, ..] =
+        crate::effects::temporal_aa::raster_jitter_uv(camera.rendered_camera, camera.output_camera);
+    [x, y]
+}
+
 pub(crate) unsafe fn begin_temporal_aa_jitter(
     device_ptr: *mut c_void,
     target_surface: usize,
@@ -677,6 +700,7 @@ struct EpochState {
     outcome: EpochOutcome,
     atmosphere_complete: bool,
     atmosphere_drew: bool,
+    taa_resolved: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -788,6 +812,7 @@ impl Default for EpochState {
             outcome: EpochOutcome::CompletedWithoutDraw,
             atmosphere_complete: false,
             atmosphere_drew: false,
+            taa_resolved: false,
         }
     }
 }
@@ -1128,6 +1153,7 @@ impl FnvWorldPipelineRuntime {
                 crate::render_state::apply_state_block(state_block),
             );
             result?;
+            self.epoch.taa_resolved = taa_resolved;
             drew |= taa_resolved;
         }
 
@@ -1326,6 +1352,7 @@ impl FnvWorldPipelineRuntime {
             outcome: EpochOutcome::Pending,
             atmosphere_complete: false,
             atmosphere_drew: false,
+            taa_resolved: false,
         };
         self.frame_index = self.frame_index.wrapping_add(1);
     }

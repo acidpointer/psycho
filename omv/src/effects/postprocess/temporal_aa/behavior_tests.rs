@@ -177,9 +177,9 @@ impl Harness {
                 sampled_depth_bits: 24,
                 image: DepthImageFrame {
                     color_surface: surface.as_raw() as usize,
-                    color_extent: [WIDTH, HEIGHT],
                     allocation_extent: [WIDTH, HEIGHT],
                     sampled_extent: [WIDTH, HEIGHT],
+                    viewport: [0, 0, WIDTH as u16, HEIGHT as u16],
                 },
                 ..Default::default()
             },

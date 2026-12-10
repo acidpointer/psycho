@@ -10,6 +10,9 @@ impl ScreenShaderRuntime {
         frame_inputs: &backend::FrameInputs,
     ) -> bool {
         self.prepared_motion_blur_frame = None;
+        if phase == ShaderPhase::ScenePostImageSpace {
+            self.dof_stage_admitted = false;
+        }
         let Some(phase_plan) = self
             .execution_plan
             .as_ref()
@@ -89,13 +92,16 @@ impl ScreenShaderRuntime {
                     }
                 }
                 Some(EmbeddedEffectKind::DepthOfField) => {
-                    if (self.depth_of_field.is_some() || depth_of_field::preparation_ready())
+                    if (self.depth_of_field.is_some()
+                        || (self.dof_creation.can_create(self.render_epoch)
+                            && depth_of_field::preparation_ready()))
                         && depth_of_field::should_draw(
                             frame_inputs,
                             self.settings.menu_config.embedded_effects.depth_of_field,
                             self.native_dof_active_this_frame,
                         )
                     {
+                        self.dof_stage_admitted = true;
                         predicted_stages += 1;
                     }
                 }
@@ -259,6 +265,11 @@ impl ScreenShaderRuntime {
             image.Width,
             image.Height,
         );
+        let dof_image = depth_of_field::DofImage {
+            origin: [image.X, image.Y],
+            extent: [image.Width, image.Height],
+            attachment_extent: [desc.Width, desc.Height],
+        };
         let image_desc = image_description(desc, &image);
         let desc = &image_desc;
         let ambient_occlusion_allowed =
@@ -468,19 +479,41 @@ impl ScreenShaderRuntime {
 
             if source.embedded_effect_kind() == Some(EmbeddedEffectKind::DepthOfField) {
                 let source_pass_count = source.pass_count.max(1);
+                let admitted = self.predicted_drawing_stages[phase_slot(phase)].is_none()
+                    || self.dof_stage_admitted;
+                if !admitted {
+                    if let Some(effect) = self.depth_of_field.as_mut() {
+                        effect.note_skipped(
+                            self.settings.menu_config.embedded_effects.depth_of_field,
+                            self.native_dof_active_this_frame,
+                        );
+                    }
+                    pass_index = pass_index.saturating_add(source_pass_count);
+                    continue;
+                }
                 let (output, output_location) =
                     color_graph.output(backbuffer, stages_remaining > 1);
                 let input = color_graph.input_texture();
                 // Profile skip behaves exactly like an effect with no work.
                 let drew = !crate::graphics_diagnostics::family_skipped(
                     crate::graphics_diagnostics::Family::DepthOfField,
-                ) && self.draw_depth_of_field_pipeline(
-                    device,
-                    &output,
-                    desc,
-                    frame_inputs,
-                    &input,
-                )?;
+                ) && self
+                    .draw_depth_of_field_pipeline(
+                        device,
+                        &output,
+                        desc,
+                        frame_inputs,
+                        &input,
+                        dof_image,
+                    )
+                    .or_else(|error| {
+                        // Earlier effects may already have written the ping-pong
+                        // chain. Commit that image before unwinding a failed draw.
+                        if let Err(fallback_error) = color_graph.finish(device, backbuffer) {
+                            log::warn!("[DOF] Could not restore phase color: {fallback_error}");
+                        }
+                        Err(error)
+                    })?;
                 color_graph.commit(output_location, drew);
                 if drew {
                     crate::graphics_diagnostics::note_family_draw(
@@ -489,13 +522,7 @@ impl ScreenShaderRuntime {
                 }
                 // A profile-skipped stage consumes its predicted slot so the last real
                 // stage still writes the engine target instead of a fallback commit.
-                if drew
-                    || crate::graphics_diagnostics::family_skipped(
-                        crate::graphics_diagnostics::Family::DepthOfField,
-                    )
-                {
-                    stages_remaining = stages_remaining.saturating_sub(1);
-                }
+                stages_remaining = stages_remaining.saturating_sub(1);
                 pass_index = pass_index.saturating_add(source_pass_count);
                 continue;
             }
@@ -909,6 +936,7 @@ impl ScreenShaderRuntime {
         desc: &D3DSURFACE_DESC,
         frame_inputs: &backend::FrameInputs,
         scene_color: &Texture9,
+        dof_image: depth_of_field::DofImage,
     ) -> Direct3DResult<bool> {
         let _span = crate::graphics_diagnostics::span(
             crate::graphics_diagnostics::Interval::DepthOfFieldPipeline,
@@ -921,19 +949,26 @@ impl ScreenShaderRuntime {
             }
             return Ok(false);
         }
-        if self.depth_of_field_creation_failed {
-            return Ok(false);
-        }
         if self.depth_of_field.is_none() {
+            if !self.dof_creation.can_create(self.render_epoch) {
+                return Ok(false);
+            }
             match depth_of_field::DepthOfFieldEffect::create(device) {
                 Ok(Some(effect)) => {
                     self.depth_of_field = Some(effect);
                     log::info!("[DOF] Engine-side pipeline initialized");
                 }
                 Ok(None) => return Ok(false),
-                Err(err) => {
-                    self.depth_of_field_creation_failed = true;
-                    return Err(err);
+                Err(depth_of_field::DofCreationError::Unsupported) => {
+                    self.dof_creation = DofCreationStatus::Unsupported;
+                    log::warn!("[DOF] Required shader or render-target capability unavailable");
+                    return Ok(false);
+                }
+                Err(depth_of_field::DofCreationError::Device(error)) => {
+                    self.dof_creation =
+                        DofCreationStatus::RetryAt(self.render_epoch.wrapping_add(60) as u8);
+                    log::warn!("[DOF] Device setup failed, will retry: {error}");
+                    return Ok(false);
                 }
             }
         }
@@ -942,6 +977,19 @@ impl ScreenShaderRuntime {
         let render_epoch = self.render_epoch;
         let Some(effect) = self.depth_of_field.as_mut() else {
             return Ok(false);
+        };
+        // SAFETY: DOF runs only in the serialized FNV scene-post callback.
+        // The current epoch records completion of native first-person drawing.
+        let viewmodel_focus = if frame_inputs.first_person_rendered
+            && frame_inputs.depth.provider == backend::DepthProvider::FalloutNewVegas
+        {
+            match unsafe { backend::fnv_first_person_aiming() } {
+                Some(true) => depth_of_field::ViewmodelFocus::Aiming,
+                Some(false) => depth_of_field::ViewmodelFocus::Unprotected,
+                None => depth_of_field::ViewmodelFocus::Protected,
+            }
+        } else {
+            depth_of_field::ViewmodelFocus::Unprotected
         };
         let _gpu = crate::graphics_diagnostics::gpu_span(
             device,
@@ -958,6 +1006,8 @@ impl ScreenShaderRuntime {
             timing.seconds,
             timing.continuous,
             native_dof_active,
+            viewmodel_focus,
+            dof_image,
         )
     }
 

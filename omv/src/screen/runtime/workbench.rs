@@ -221,7 +221,7 @@ impl ScreenShaderRuntime {
             .enabled
         {
             self.depth_of_field = None;
-            self.depth_of_field_creation_failed = false;
+            self.dof_creation = DofCreationStatus::Pending;
         }
         let motion_blur = self.settings.menu_config.embedded_effects.motion_blur;
         if !master_enabled

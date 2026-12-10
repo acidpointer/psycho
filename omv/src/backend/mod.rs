@@ -373,6 +373,15 @@ pub(crate) fn fnv_third_person_view() -> Option<bool> {
     fnv::third_person_view()
 }
 
+/// Read native ADS or scope state for viewmodel protection.
+///
+/// # Safety
+/// Call only in the serialized FNV scene-post callback after first-person
+/// rendering for the current frame.
+pub(crate) unsafe fn fnv_first_person_aiming() -> Option<bool> {
+    unsafe { fnv::first_person_aiming() }
+}
+
 pub(crate) fn sun_frame(depth_provider: DepthProvider) -> SunFrame {
     match depth_provider {
         DepthProvider::None => SunFrame::default(),
@@ -1094,10 +1103,12 @@ pub(crate) struct DepthProjectionFrame {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DepthImageFrame {
     pub(crate) color_surface: usize,
-    pub(crate) color_extent: [u32; 2],
     pub(crate) allocation_extent: [u32; 2],
-    /// Actual published texture extent, distinct from native depth backing.
+    /// Actual texture extent, equal to the paired color attachment extent.
     pub(crate) sampled_extent: [u32; 2],
+    /// Native raster rectangle in sampled texels. Zero extent means unknown.
+    /// Packed to retain the render owners' existing inline storage size.
+    pub(crate) viewport: [u16; 4],
 }
 
 impl DepthProjectionFrame {

@@ -952,6 +952,25 @@ fn persistence_menu_config(
     live
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DofCreationStatus {
+    #[default]
+    Pending,
+    Unsupported,
+    RetryAt(u8),
+}
+
+impl DofCreationStatus {
+    fn can_create(self, render_epoch: u32) -> bool {
+        match self {
+            Self::Pending => true,
+            Self::Unsupported => false,
+            // Compare within half the eight-bit wrap period for the 60-epoch delay.
+            Self::RetryAt(epoch) => (render_epoch as u8).wrapping_sub(epoch) < 128,
+        }
+    }
+}
+
 /// Global runtime owner first constructed and configured before DeferredInit.
 ///
 /// Its large render-only portion does not make its layout startup-neutral.
@@ -976,7 +995,7 @@ struct ScreenShaderRuntime {
     color_luts: luts::LutCatalog,
     sunshafts: Option<sunshafts::SunshaftsEffect>,
     depth_of_field: Option<depth_of_field::DepthOfFieldEffect>,
-    depth_of_field_creation_failed: bool,
+    dof_creation: DofCreationStatus,
     motion_blur: Option<motion_blur::MotionBlurEffect>,
     motion_blur_creation_failed: bool,
     motion_blur_temporal: motion_blur::MotionBlurTemporalState,
@@ -1024,6 +1043,7 @@ struct ScreenShaderRuntime {
     world_only_ao_info_logged: bool,
     applied_phases: AppliedShaderPhases,
     native_dof_active_this_frame: bool,
+    dof_stage_admitted: bool,
     /// Per-phase predicted drawing-stage count from phase admission. The
     /// color graph consumes it so a predicted rejection leaves the last
     /// drawing stage targeting the engine surface directly. `None` falls
@@ -1056,7 +1076,7 @@ impl Default for ScreenShaderRuntime {
             color_luts: luts::LutCatalog::default(),
             sunshafts: None,
             depth_of_field: None,
-            depth_of_field_creation_failed: false,
+            dof_creation: DofCreationStatus::Pending,
             motion_blur: None,
             motion_blur_creation_failed: false,
             motion_blur_temporal: motion_blur::MotionBlurTemporalState::default(),
@@ -1104,6 +1124,7 @@ impl Default for ScreenShaderRuntime {
             world_only_ao_info_logged: false,
             applied_phases: AppliedShaderPhases::default(),
             native_dof_active_this_frame: false,
+            dof_stage_admitted: false,
             predicted_drawing_stages: [None; 3],
         }
     }
@@ -1120,6 +1141,7 @@ impl ScreenShaderRuntime {
         self.world_color_source_target = 0;
         self.ambient_occlusion_after_world_applied = false;
         self.native_dof_active_this_frame = false;
+        self.dof_stage_admitted = false;
         self.first_person_motion_blur_target = 0;
         self.predicted_drawing_stages = [None; 3];
         // A token from an older epoch can never name a valid retry. Clear it
@@ -1615,7 +1637,7 @@ impl ScreenShaderRuntime {
         self.blooming_hdr = None;
         self.sunshafts = None;
         self.depth_of_field = None;
-        self.depth_of_field_creation_failed = false;
+        self.dof_creation = DofCreationStatus::Pending;
         self.motion_blur = None;
         self.motion_blur_creation_failed = false;
         self.motion_blur_temporal.reset();

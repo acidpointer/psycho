@@ -656,10 +656,6 @@ impl PhaseColorGraph {
             crate::graphics_diagnostics::Counter::PhaseFallbackCommit,
             1,
         );
-        crate::graphics_diagnostics::add(
-            crate::graphics_diagnostics::Counter::PhaseFallbackCommit,
-            1,
-        );
         target.write_to_engine(device, engine_target, self.image_rect.as_ref())
     }
 }

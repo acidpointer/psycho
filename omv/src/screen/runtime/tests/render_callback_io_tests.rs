@@ -1,5 +1,5 @@
 use super::{
-    PhaseColorLocation, ScreenShaderRuntime, next_phase_color_location,
+    DofCreationStatus, PhaseColorLocation, ScreenShaderRuntime, next_phase_color_location,
     present_services_required_for,
 };
 use crate::{backend, shaders};
@@ -172,11 +172,22 @@ fn rejected_depth_effects_exit_before_device_creation() {
     assert!(runtime.sunshafts.is_none());
 
     let applied = runtime
-        .draw_depth_of_field_pipeline(&device, &output_surface, &desc, &frame_inputs, &scene_color)
+        .draw_depth_of_field_pipeline(
+            &device,
+            &output_surface,
+            &desc,
+            &frame_inputs,
+            &scene_color,
+            crate::effects::depth_of_field::DofImage {
+                origin: [0; 2],
+                extent: [desc.Width, desc.Height],
+                attachment_extent: [desc.Width, desc.Height],
+            },
+        )
         .unwrap();
     assert!(!applied);
     assert!(runtime.depth_of_field.is_none());
-    assert!(!runtime.depth_of_field_creation_failed);
+    assert_eq!(runtime.dof_creation, DofCreationStatus::Pending);
 
     let applied = runtime
         .draw_motion_blur_pipeline(&device, &output_surface, &desc, &frame_inputs, &scene_color)

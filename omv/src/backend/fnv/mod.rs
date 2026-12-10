@@ -43,7 +43,7 @@ use libpsycho::os::windows::{
         D3DRS_ZWRITEENABLE, D3DSURFACE_DESC, D3DTEXF_NONE, Device9, Device9Ref,
         Direct3DError as WindowsError, Direct3DResult, PositionVertex, Surface9, Texture9,
     },
-    memory::validate_memory_range_for_epoch,
+    memory::{validate_memory_access, validate_memory_range_for_epoch},
     winapi::{HModule, get_module_handle_a, get_proc_address, load_library_a},
 };
 use parking_lot::Mutex;
@@ -120,6 +120,10 @@ const BSSHADERMANAGER_ALPHA_COVERAGE_MODE: usize = 0x011F94B8;
 const BSSHADERMANAGER_SHADOW_SCENE_NODE_ARRAY: usize = 0x011F91C8;
 const BSSHADERMANAGER_SHADOW_SCENE_NODE_COUNT: usize = 4;
 const PLAYER_CHARACTER_PTR: usize = 0x011DEA3C;
+const PLAYER_PROCESS_OFFSET: usize = 0x68;
+const PROCESS_IS_AIMING_VTABLE_OFFSET: usize = 0x404;
+const HUD_MAIN_MENU_PTR: usize = 0x011D96C0;
+const HUD_SCOPE_VISIBLE_OFFSET: usize = 0x1FC;
 const SKY_SINGLETON_PTR: usize = 0x011DEA20;
 const TIME_GLOBALS_BASE: usize = 0x011DE7B8;
 const TIME_GLOBALS_GAME_HOUR_OFFSET: usize = 0x0C;
@@ -625,6 +629,39 @@ pub(super) fn first_person_rendered() -> bool {
 
 pub(super) fn third_person_view() -> Option<bool> {
     unsafe { read_native_player_third_person_view() }
+}
+
+/// Read the native aiming or scoped-view state for the current render.
+///
+/// # Safety
+/// The caller must be inside the main scene's serialized post-image-space
+/// callback. The player, process and HUD are borrowed only during this call.
+pub(super) unsafe fn first_person_aiming() -> Option<bool> {
+    type ProcessIsAiming = unsafe extern "thiscall" fn(*mut u8) -> u8;
+
+    let hud = unsafe { read_ptr(HUD_MAIN_MENU_PTR)? };
+    if !hud.is_null() && unsafe { read_u8(hud as usize + HUD_SCOPE_VISIBLE_OFFSET)? } != 0 {
+        return Some(true);
+    }
+
+    let player = unsafe { read_ptr(PLAYER_CHARACTER_PTR)? };
+    if player.is_null() {
+        return None;
+    }
+    let process = unsafe { read_ptr(player as usize + PLAYER_PROCESS_OFFSET)? };
+    if process.is_null() {
+        return None;
+    }
+    let vtable = unsafe { read_ptr(process as usize)? };
+    if vtable.is_null() {
+        return None;
+    }
+    let target = unsafe { read_ptr(vtable as usize + PROCESS_IS_AIMING_VTABLE_OFFSET)? };
+    validate_memory_access(target.cast()).ok()?;
+    // SAFETY: 0x008BBC10 dispatches this live process slot with ECX = process,
+    // no stack arguments and its Boolean result in AL. No pointer is retained.
+    let is_aiming = unsafe { FnPtr::<ProcessIsAiming>::from_raw(target.cast()).ok()? };
+    Some(unsafe { (is_aiming.as_fn())(process) } != 0)
 }
 
 pub(super) fn world_camera_frame(width: u32, height: u32) -> Option<CameraFrame> {

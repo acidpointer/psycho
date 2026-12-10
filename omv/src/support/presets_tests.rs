@@ -79,7 +79,7 @@ fn built_in_preset_round_trips_through_strict_schema_one() {
     let text = builtin_text();
     let parsed = parse_preset(&text).expect("parse built-in preset");
     assert_eq!(parsed.metadata.id, DEFAULT_PRESET_ID);
-    assert_eq!(parsed.metadata.version, "1.6.0");
+    assert_eq!(parsed.metadata.version, "1.7.0");
     assert!(parsed.dependencies.lut.is_some());
     assert_eq!(
         parsed.payload_revision().unwrap(),

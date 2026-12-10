@@ -1,4 +1,7 @@
 sampler2D SourceTexture : register(s0);
+#if DOF_NEAR_LAYER
+sampler2D NearMask : register(s1);
+#endif
 
 float4 FilterData : register(c9);
 
@@ -17,7 +20,10 @@ void Accumulate(
 #if DOF_NEAR_LAYER
     float compatibility = 1.0f;
 #else
-    float compatibility = max(saturate(1.0f - abs(value.a - centerCoc) * 3.0f), 0.04f);
+    float difference = abs(value.a - centerCoc);
+    float floorWeight = saturate(2.0f - difference) * 0.04f;
+    float compatibility = max(saturate(1.0f - difference * 3.0f), floorWeight);
+    compatibility *= step(FilterData.w, value.a);
 #endif
     compatibility *= compatibility;
     float weight = baseWeight * compatibility;
@@ -31,6 +37,19 @@ float4 Main(PixelInput input) : COLOR0 {
     if (center.a <= 0.001f) {
         return center;
     }
+    // Local blur was already reconstructed by the prefilter. Limit the soft
+    // passes to the larger footprints that can benefit from aperture shaping.
+#if DOF_NEAR_LAYER
+    float radius = tex2Dlod(NearMask, float4(input.uv, 0.0f, 0.0f)).r * FilterData.z;
+#else
+    float radius = center.a * FilterData.z;
+#endif
+    float filterMix = smoothstep(2.0f, 4.0f, radius);
+    [branch]
+    if (filterMix <= 0.0f) {
+        return center;
+    }
+    offset *= saturate(radius / max(FilterData.z, 0.001f));
     float4 valueSum = center * 4.0f;
     float weightSum = 4.0f;
     Accumulate(input.uv + float2( offset.x, 0.0f), 1.0f, center.a, valueSum, weightSum);
@@ -51,7 +70,7 @@ float4 Main(PixelInput input) : COLOR0 {
 #endif
     float4 result = valueSum / max(weightSum, 0.0001f);
 #if !DOF_NEAR_LAYER
-        result.a = center.a;
+    result.a = center.a;
 #endif
-    return result;
+    return lerp(center, result, filterMix);
 }

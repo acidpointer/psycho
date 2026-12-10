@@ -266,7 +266,7 @@ enabled = true
 respect_vanilla_dof = true
 focus_mode = "auto"
 quality = "high"
-blur_style = "soft"
+blur_style = "round"
 manual_focus_distance = 2000.0
 focus_sample_radius = 0.055
 focus_cluster_tolerance = 0.18
@@ -275,18 +275,18 @@ focus_near_seconds = 0.12
 focus_far_seconds = 0.28
 # Smooth optical falloff widths. Larger values keep a wider area gradually in
 # focus; these controls do not create a hard sharp/blur boundary.
-focus_range = 0.55
-far_focus_range = 0.70
-near_strength = 0.35
-far_strength = 0.25
-near_radius_pixels = 10.0
-far_radius_pixels = 24.0
-first_person_strength = 0.2
-distant_blur_strength = 0.25
+focus_range = 10.18059
+far_focus_range = 0.7314683
+near_strength = 3.154982
+far_strength = 0.6359164
+near_radius_pixels = 4.238622
+far_radius_pixels = 15.59164
+first_person_strength = 0.3130381
+distant_blur_strength = 0.3148831
 distant_blur_start = 21551.82
-distant_blur_end = 55172.29
-sky_blur_strength = 0.05
-softness = 0.9517241
+distant_blur_end = 6291.923
+sky_blur_strength = 0.1385609
+softness = 0.0
 
 [graphics.embedded_effects.motion_blur]
 # Engine-owned depth-aware camera motion blur. In first person the world pass

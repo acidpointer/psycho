@@ -424,6 +424,41 @@ impl ResolvedDepthCapture {
     }
 }
 
+fn depth_image_viewport(
+    device: &Device9Ref<'_>,
+    color_surface: *mut c_void,
+    desc: &D3DSURFACE_DESC,
+) -> [u16; 4] {
+    let Ok(active) = device.render_target(0) else {
+        return [0; 4];
+    };
+    if active.as_raw().cast::<c_void>() != color_surface {
+        // The live viewport only describes the bound target.
+        return [0; 4];
+    }
+    let Ok(view) = device.viewport() else {
+        return [0; 4];
+    };
+    if view.Width == 0
+        || view.Height == 0
+        || view
+            .X
+            .checked_add(view.Width)
+            .is_none_or(|x| x > desc.Width)
+        || view
+            .Y
+            .checked_add(view.Height)
+            .is_none_or(|y| y > desc.Height)
+    {
+        return [0; 4];
+    }
+    let rect = [view.X, view.Y, view.Width, view.Height];
+    if rect.into_iter().any(|value| value > u16::MAX.into()) {
+        return [0; 4];
+    }
+    rect.map(|value| value as u16)
+}
+
 fn depth_projection_matches(left: DepthProjectionFrame, right: DepthProjectionFrame) -> bool {
     left.image == right.image
         && left.reversed_depth == right.reversed_depth
@@ -515,9 +550,9 @@ impl ExternalDepthResolve {
             sampled_depth_bits: sampled_depth_bits(desc.Format),
             image: DepthImageFrame {
                 color_surface: color_surface as usize,
-                color_extent: [color_desc.Width, color_desc.Height],
                 allocation_extent: [desc.Width, desc.Height],
                 sampled_extent: [color_desc.Width, color_desc.Height],
+                viewport: depth_image_viewport(&device, color_surface, &color_desc),
             },
         };
 
@@ -735,9 +770,9 @@ impl FnvDepthResolve {
             sampled_depth_bits: sampled_depth_bits(desc.Format),
             image: DepthImageFrame {
                 color_surface: color_surface as usize,
-                color_extent: [color_desc.Width, color_desc.Height],
                 allocation_extent: [desc.Width, desc.Height],
                 sampled_extent: [color_desc.Width, color_desc.Height],
+                viewport: depth_image_viewport(device, color_surface, &color_desc),
             },
         };
 
@@ -1091,7 +1126,7 @@ impl FnvDepthResolve {
         width: u32,
         height: u32,
     ) -> Option<u64> {
-        let copied_image_matches = self.temporal_image.color_extent == [width, height]
+        let copied_image_matches = self.temporal_image.sampled_extent == [width, height]
             && self.world_target.as_ref().is_some_and(|target| {
                 [target.width, target.height] == self.temporal_image.allocation_extent
             });

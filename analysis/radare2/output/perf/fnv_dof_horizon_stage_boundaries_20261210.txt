@@ -1,0 +1,306 @@
+Fallout New Vegas horizon review: native producer and image-space boundaries
+Executable: FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Tool: radare2 disassemble (offline)
+Evidence covers control flow and viewport selection. It does not identify the
+first pass containing the reported seam or the depth of any screenshot pixel.
+
+Main world caller A before native first person
+0x00870ad5      movzx ecx, byte [ebp - 9]
+0x00870ad9      push ecx
+; 1
+0x00870ada      push 1
+0x00870adc      movzx edx, byte [ebp - 0x11]
+0x00870ae0      push edx
+0x00870ae1      mov eax, dword [ebp - 0x10]
+0x00870ae4      push eax
+0x00870ae5      mov ecx, dword [ebp - 0x20]
+   ; 0x873200(-1, 0x0, -1, 0xff)
+0x00870ae8      call 0x873200
+0x00870aed      movzx ecx, byte [ebp - 0x11]
+0x00870af1      test ecx, ecx
+   ; unlikely
+0x00870af3      je 0x870b28
+0x00870af5      mov ecx, dword [ebp - 0x20]
+   ; 0x874c10(-1, 0x0, -1, 0xff)
+0x00870af8      call 0x874c10
+0x00870afd      push 0
+0x00870aff      movzx edx, byte [ebp - 0x12]
+0x00870b03      push edx
+0x00870b04      mov eax, dword [ebp - 0x1c]
+0x00870b07      push eax
+0x00870b08      mov ecx, dword [ebp - 0x20]
+   ; 0x874b50(-1, 0x0, -1, 0xff)
+0x00870b0b      call 0x874b50
+0x00870b10      mov ecx, dword [ebp - 0x1c]
+0x00870b13      push ecx
+0x00870b14      mov edx, dword [ebp - 0x10]
+0x00870b17      push edx
+0x00870b18      push 0
+
+Native first-person submission in caller A
+0x00870b1a      mov eax, dword [ebp - 0x18]
+0x00870b1d      push eax
+0x00870b1e      mov ecx, dword [ebp - 0x20]
+   ; 0x875110(-1, 0x0, -1, 0x0)
+0x00870b21      call 0x875110
+0x00870b26      jmp 0x870b48
+; 22
+0x00870b28      push 0x16
+0x00870b2a      push 0
+   ; 0x4ea970(-1, 0x0, -1, 0x0)
+0x00870b2c      call 0x4ea970
+0x00870b31      mov ecx, eax
+
+Main alternate world caller
+0x00870e05      movzx ecx, byte [ebp - 0xa]
+0x00870e09      push ecx
+0x00870e0a      push 0
+0x00870e0c      movzx edx, byte [ebp - 0x13]
+0x00870e10      push edx
+0x00870e11      mov eax, dword [ebp - 0x10]
+0x00870e14      push eax
+0x00870e15      mov ecx, dword [ebp - 0x78]
+   ; 0x873200(-1, 0x0, -1, 0xff)
+0x00870e18      call 0x873200
+0x00870e1d      movzx ecx, byte [ebp - 0x13]
+0x00870e21      test ecx, ecx
+   ; unlikely
+0x00870e23      je 0x870e3f
+0x00870e25      cmp dword [ebp - 0x10], 0
+   ; unlikely
+0x00870e29      je 0x870e3f
+
+Native first-person submission in alternate caller
+   ; 0x4ea970(0x0, 0x0, 0x0, 0x0)
+0x00870f57      call 0x4ea970
+0x00870f5c      mov ecx, eax
+   ; 0xba3130(0x0, 0x0, 0x0, 0x0)
+0x00870f5e      call 0xba3130
+0x00870f63      mov ecx, dword [ebp - 0x28]
+0x00870f66      push ecx
+0x00870f67      mov edx, dword [ebp - 0x10]
+0x00870f6a      push edx
+0x00870f6b      push 0
+0x00870f6d      mov eax, dword [ebp - 0x20]
+0x00870f70      push eax
+0x00870f71      mov ecx, dword [ebp - 0x78]
+   ; 0x875110(-1, 0x0, -1, -1)
+0x00870f74      call 0x875110
+0x00870f79      jmp 0x870f9b
+; 22
+0x00870f7b      push 0x16
+0x00870f7d      push 0
+   ; 0x4ea970(-1, 0x0, -1, -1)
+0x00870f7f      call 0x4ea970
+0x00870f84      mov ecx, eax
+   ; 0xba30f0(-1, 0x0, -1, -1)
+0x00870f86      call 0xba30f0
+
+Native first-person depth clear
+; '4'
+; 52
+0x008751ae      push 0x34
+0x008751b0      lea ecx, [ebp - 0x20]
+   ; 0x404eb0(0x0, 0x0, 0xffffffe0, 0x0)
+0x008751b3      call 0x404eb0
+0x008751b8      mov dword [ebp - 4], 0
+; 4
+0x008751bf      push 4
+0x008751c1      push 0
+0x008751c3      mov ecx, dword [ebp + 8]
+   ; 0x7148c0(0x0, 0x0, -1, 0x0)
+0x008751c6      call 0x7148c0
+; [0x11f9426:1]=0
+0x008751cb      movzx ecx, byte [0x11f9426]
+0x008751d2      test ecx, ecx
+   ; likely
+0x008751d4      je 0x875266
+   ; 0x43c4b0(0x0, 0x0, 0x0, 0x0)
+0x008751da      call 0x43c4b0
+0x008751df      mov dword [ebp - 0xc0], eax
+0x008751e5      mov edx, dword [ebp - 0xc0]
+0x008751eb      mov eax, dword [edx]
+0x008751ed      mov ecx, dword [ebp - 0xc0]
+0x008751f3      mov edx, dword [eax + 0xcc]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x008751f9      call edx
+0x008751fb      test eax, eax
+   ; unlikely
+0x008751fd      je 0x875247
+
+Native ProcessImageSpaceShaders calls RenderEndOfFrameEffects
+0x00b55ac0      mov edx, dword [esp + 4]
+0x00b55ac4      push esi
+0x00b55ac5      lea eax, [esp + 0x10]
+0x00b55ac9      push eax
+0x00b55aca      lea ecx, [esp + 0x10]
+0x00b55ace      push ecx
+; [0x11f91ac:4]=0
+0x00b55acf      mov ecx, dword [0x11f91ac]
+0x00b55ad5      push edx
+   ; 0xb97900(0xc, 0x0, 0x0, -1)
+0x00b55ad6      call 0xb97900
+0x00b55adb      xor esi, esi
+0x00b55add      lea ecx, [ecx]
+; [0x11f9508:4]=0
+0x00b55ae0      mov eax, dword [0x11f9508]
+0x00b55ae5      mov ecx, dword [eax + 0x8b8]
+0x00b55aeb      mov edx, dword [ecx]
+0x00b55aed      mov eax, dword [edx + 0xdc]
+0x00b55af3      push 0
+0x00b55af5      push esi
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00b55af6      call eax
+0x00b55af8      inc esi
+; 8
+0x00b55af9      cmp esi, 8
+   ; likely
+0x00b55afc      jl 0xb55ae0
+0x00b55afe      pop esi
+0x00b55aff      ret
+0x00b55b00      push edi
+
+ImageSpaceShader selects main target rectangle
+0x00c03d80      push 0xffffffffffffffff
+0x00c03d82      push 0xf2d5f0
+0x00c03d87      mov eax, dword fs:[0]
+0x00c03d8d      push eax
+0x00c03d8e      sub esp, 0x28
+0x00c03d91      push ebx
+0x00c03d92      push ebp
+0x00c03d93      push esi
+0x00c03d94      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00c03d95      mov eax, dword [0x11c16bc]
+0x00c03d9a      xor eax, esp
+0x00c03d9c      push eax
+0x00c03d9d      lea eax, [esp + 0x3c]
+0x00c03da1      mov dword fs:[0], eax
+0x00c03da7      mov esi, ecx
+0x00c03da9      mov eax, dword [esp + 0x54]
+0x00c03dad      test eax, eax
+   ; unlikely
+0x00c03daf      je 0xc03db9
+0x00c03db1      mov ebp, eax
+0x00c03db3      mov dword [esp + 0x54], ebp
+0x00c03db7      jmp 0xc03dc5
+; [0x1202410:4]=0
+0x00c03db9      mov dword [esp + 0x54], 0x1202410
+0x00c03dc1      mov ebp, dword [esp + 0x54]
+0x00c03dc5      mov eax, dword [esi + 0x2c]
+0x00c03dc8      mov ecx, dword [eax]
+   ; 0xba3770(-1, 0x0, -1, 0x0)
+0x00c03dca      call 0xba3770
+0x00c03dcf      mov edi, eax
+0x00c03dd1      mov dword [esp + 0x18], edi
+0x00c03dd5      test edi, edi
+   ; unlikely
+0x00c03dd7      je 0xc03de3
+0x00c03dd9      lea eax, [edi + 4]
+0x00c03ddc      push eax
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x3, 0x0, -1, 0x0)
+0x00c03ddd      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00c03de3      mov eax, dword [esp + 0x4c]
+0x00c03de7      add esi, 0xffffff94
+0x00c03dea      mov dword [eax + 0xc0], esi
+0x00c03df0      mov edx, dword [esi]
+0x00c03df2      push eax
+0x00c03df3      mov eax, dword [edx + 0x50]
+0x00c03df6      mov ecx, esi
+0x00c03df8      mov dword [esp + 0x48], 0
+   ; 0xffffffff(-1, 0x0, 0xffffff94, -1)
+0x00c03e00      call eax
+0x00c03e02      mov edx, dword [esi]
+0x00c03e04      mov eax, dword [edx + 0x148]
+0x00c03e0a      push ebp
+0x00c03e0b      mov ecx, esi
+   ; 0xffffffff(-1, 0x0, 0xffffff94, -1)
+0x00c03e0d      call eax
+0x00c03e0f      mov ecx, esi
+   ; 0xc03c80(-1, 0x0, 0xffffff94, -1)
+0x00c03e11      call 0xc03c80
+0x00c03e16      fldz
+0x00c03e18      mov ebx, dword [ebp + 0x28]
+0x00c03e1b      fst dword [esp + 0x1c]
+0x00c03e1f      fst dword [esp + 0x20]
+0x00c03e23      fst dword [esp + 0x24]
+0x00c03e27      fstp dword [esp + 0x28]
+0x00c03e2b      test edi, edi
+   ; likely
+0x00c03e2d      jne 0xc03e96
+; [0x11f9426:1]=0
+0x00c03e2f      cmp byte [0x11f9426], 0
+   ; likely
+0x00c03e36      je 0xc03e96
+; [0x11f9508:4]=0
+0x00c03e38      mov ecx, dword [0x11f9508]
+0x00c03e3e      mov edx, dword [ecx]
+0x00c03e40      mov edx, dword [edx + 0xb4]
+0x00c03e46      lea eax, [esp + 0x1c]
+0x00c03e4a      push eax
+
+ImageSpaceShader selects default-target letterbox rectangle
+0x00c03ee9      test edi, edi
+   ; unlikely
+0x00c03eeb      jne 0xc03f25
+; [0x11f9426:1]=0
+0x00c03eed      cmp byte [0x11f9426], 0
+   ; likely
+0x00c03ef4      je 0xc03f25
+0x00c03ef6      mov edx, dword [ecx]
+0x00c03ef8      mov eax, dword [edx + 0xc8]
+0x00c03efe      mov ebx, ecx
+   ; 0xffffffff(-1, 0x0, 0x0, -1)
+0x00c03f00      call eax
+0x00c03f02      mov edx, dword [ebx]
+0x00c03f04      mov edx, dword [edx + 0xcc]
+0x00c03f0a      mov ecx, ebx
+0x00c03f0c      mov dword [esp + 0x14], eax
+   ; 0xffffffff(-1, 0x0, 0x0, -1)
+0x00c03f10      call edx
+0x00c03f12      mov ecx, dword [esp + 0x14]
+0x00c03f16      cmp ecx, eax
+; [0x11f4748:4]=0
+0x00c03f18      mov ecx, dword [0x11f4748]
+   ; unlikely
+0x00c03f1e      jne 0xc03f25
+0x00c03f20      mov ebp, 0x11ad840
+0x00c03f25      mov eax, dword [ecx + 0x200]
+; 1
+0x00c03f2b      cmp eax, 1
+   ; unlikely
+0x00c03f2e      je 0xc03f35
+; 2
+0x00c03f30      cmp eax, 2
+   ; likely
+0x00c03f33      jne 0xc03f49
+0x00c03f35      cmp byte [ecx + 0x208], 1
+   ; likely
+0x00c03f3c      jne 0xc03f49
+0x00c03f3e      mov eax, dword [ecx]
+0x00c03f40      mov edx, dword [eax + 0x190]
+0x00c03f46      push ebp
+   ; 0xffffffff(-1, 0x0, 0x0, -1)
+0x00c03f47      call edx
+0x00c03f49      mov eax, dword [esi]
+0x00c03f4b      mov edx, dword [eax + 0xf4]
+; 758
+0x00c03f51      push 0x2f6
+0x00c03f56      mov ecx, esi
+   ; 0xffffffff(-1, 0x0, 0x0, -1)
+0x00c03f58      call edx
+0x00c03f5a      mov eax, dword [esp + 0x4c]
+0x00c03f5e      push 0
+0x00c03f60      push 0
+; 1
+0x00c03f62      push 1
+; 758
+0x00c03f64      push 0x2f6
+0x00c03f69      push eax
+0x00c03f6a      lea ecx, [esp + 0x40]
+0x00c03f6e      push ecx
+   ; 0xba8ec0(-1, 0x0, 0x14, -1)
+0x00c03f6f      call 0xba8ec0

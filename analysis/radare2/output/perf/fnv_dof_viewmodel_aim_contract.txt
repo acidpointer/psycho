@@ -1,0 +1,74 @@
+Fallout: New Vegas 1.4.0.525, PE32 x86, image base 0x00400000
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+r2mcp disassemble 0x008BBC10, 24 instructions
+0x008bbc10      push ebp
+0x008bbc11      mov ebp, esp
+0x008bbc13      push ecx
+0x008bbc14      mov dword [ebp - 4], ecx
+0x008bbc17      mov eax, dword [ebp - 4]
+0x008bbc1a      cmp dword [eax + 0x68], 0
+   ; unlikely
+0x008bbc1e      je 0x8bbc38
+0x008bbc20      mov ecx, dword [ebp - 4]
+0x008bbc23      mov edx, dword [ecx + 0x68]
+0x008bbc26      mov eax, dword [ebp - 4]
+0x008bbc29      mov ecx, dword [eax + 0x68]
+0x008bbc2c      mov edx, dword [edx]
+0x008bbc2e      mov eax, dword [edx + 0x404]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x008bbc34      call eax
+0x008bbc36      jmp 0x8bbc3a
+0x008bbc38      xor al, al
+0x008bbc3a      mov esp, ebp
+0x008bbc3c      pop ebp
+0x008bbc3d      ret
+0x008bbc3e      int3
+0x008bbc3f      int3
+0x008bbc40      push ebp
+0x008bbc41      mov ebp, esp
+0x008bbc43      push 0xffffffffffffffff
+
+
+r2mcp disassemble 0x0077F3C0, 31 instructions
+0x0077f3c0      push ebp
+0x0077f3c1      mov ebp, esp
+; [0x11d96c0:4]=0
+0x0077f3c3      cmp dword [0x11d96c0], 0
+   ; likely
+0x0077f3ca      je 0x77f41d
+0x0077f3cc      mov ecx, 0x11d9770
+   ; 0x559450(0x0, 0x0, 0x11d9770, 0x0)
+0x0077f3d1      call 0x559450
+0x0077f3d6      test eax, eax
+   ; likely
+0x0077f3d8      je 0x77f41d
+0x0077f3da      push 0
+0x0077f3dc      mov ecx, 0x11d9770
+   ; 0x559450(0x0, 0x0, 0x11d9770, 0x0)
+0x0077f3e1      call 0x559450
+0x0077f3e6      mov ecx, eax
+   ; 0x45bc00(0x0, 0x0, 0x0, 0x0)
+0x0077f3e8      call 0x45bc00
+0x0077f3ed      test eax, eax
+   ; likely
+0x0077f3ef      je 0x77f41d
+; [0x11d96c0:4]=0
+0x0077f3f1      mov eax, dword [0x11d96c0]
+0x0077f3f6      mov cl, byte [ebp + 8]
+0x0077f3f9      mov byte [eax + 0x1fc], cl
+0x0077f3ff      movzx edx, byte [ebp + 8]
+0x0077f403      test edx, edx
+0x0077f405      sete al
+0x0077f408      movzx ecx, al
+0x0077f40b      push ecx
+0x0077f40c      mov ecx, 0x11d9770
+   ; 0x559450(0x0, 0x0, 0x11d9770, 0xff)
+0x0077f411      call 0x559450
+0x0077f416      mov ecx, eax
+   ; 0x450f90(0x0, 0x0, 0x0, 0xff)
+0x0077f418      call 0x450f90
+0x0077f41d      pop ebp
+0x0077f41e      ret
+0x0077f41f      int3
+0x0077f420      push ebp

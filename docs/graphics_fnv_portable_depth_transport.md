@@ -373,12 +373,14 @@ RESZ/NvAPI copies use this same crop when backing is larger; this case requires
 one additional snapshot after the legacy physical copy. Equal-sized aliases
 retain their existing route.
 
-`DepthImageFrame` separates native color identity/extent, depth allocation
-extent and the actual sampled extent. Exact capture-cache matching includes
-this domain. Temporal admission validates the color domain independently of
-the larger native backing. A legacy cropped copy retains its last successful
-image domain with the persistent copy target, allowing next-epoch temporal
-preparation without treating expired pixels as current.
+`DepthImageFrame` separates native color identity, depth allocation extent,
+sampled color extent, and the native raster rectangle in sampled texels.
+The capture records the live viewport only when the paired color target is
+bound. DOF maps its image-local coordinates through that rectangle. Exact
+capture-cache matching includes this domain. Temporal admission validates the
+color domain independently of the larger native backing. A legacy cropped
+copy retains its last successful image domain with the persistent copy target.
+This allows next-epoch temporal preparation without using expired pixels.
 
 The executable GPU regression uses the reported 1920x1080 color and
 1920x1200 depth contract. It writes the final 60 color rows through D3D9 depth

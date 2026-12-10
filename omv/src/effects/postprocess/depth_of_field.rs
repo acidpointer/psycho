@@ -3,16 +3,16 @@
 //! The effect derives a signed full-resolution circle of confusion (CoC),
 //! downsamples color, builds a conservative near-field mask, gathers near/far
 //! blur at half resolution, optionally softens those layers, and composites
-//! them over the engine target. The two 1x1 focus targets carry the lens
-//! position, locked and pending subjects, and transition time. History belongs
+//! them over the engine target. Each 2x1 focus target carries lens position and
+//! velocity in one texel and subject tracking in the other. History belongs
 //! to consecutive successful auto-focus frames in the same camera context.
 //!
 //! One all-state transaction outside this module restores Fallout New Vegas
 //! state. Inside the transaction this module binds only samplers s0-s4, uploads
 //! frame/projection constants once, changes only target-dependent constants per
-//! pass, and uses a three-vertex full-screen triangle. Render-target changes
-//! unbind every sampler the pipeline can use so D3D9 never sees a texture bound
-//! for reading and writing simultaneously.
+//! pass, and uses a three-vertex full-screen triangle. Entry clears inherited
+//! sampler bindings. Soft ping-pong clears its source before reusing it as an
+//! output.
 
 use std::{
     sync::{
@@ -25,18 +25,20 @@ use std::{
 use anyhow::Result;
 use libpsycho::os::windows::directx9::{
     D3DCULL_NONE, D3DFMT_A16B16G16R16F, D3DFMT_G16R16F, D3DFMT_R16F, D3DFORMAT, D3DPT_TRIANGLELIST,
-    D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_CULLMODE,
+    D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_CLIPPLANEENABLE, D3DRS_COLORWRITEENABLE,
+    D3DRS_CULLMODE, D3DRS_FOGENABLE, D3DRS_MULTISAMPLEANTIALIAS, D3DRS_MULTISAMPLEMASK,
     D3DRS_SCISSORTESTENABLE, D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE, D3DRS_ZENABLE,
-    D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER,
-    D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE, D3DSURFACE_DESC, D3DTA_TEXTURE, D3DTADDRESS_CLAMP,
-    D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1,
-    D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVIEWPORT9, Device9Ref, Direct3DResult,
-    PixelShader9, ScreenVertex, Surface9, Texture9, direct3d_failure,
+    D3DRS_ZWRITEENABLE, D3DRTYPE_TEXTURE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER,
+    D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE, D3DSURFACE_DESC, D3DTA_TEXTURE,
+    D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DTOP_SELECTARG1,
+    D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DUSAGE_RENDERTARGET,
+    D3DVIEWPORT9, Device9Ref, Direct3DError, Direct3DResult, PixelShader9, ScreenVertex, Surface9,
+    Texture9, direct3d_failure,
 };
 use parking_lot::Mutex;
 
 use crate::{
-    backend::{CameraFrame, DepthProvider, DepthTexture, FrameInputs},
+    backend::{CameraFrame, DepthImageFrame, DepthProvider, DepthTexture, FrameInputs},
     config::{DepthOfFieldConfig, DofBlurStyle, DofFocusMode, DofQuality},
     shaders,
 };
@@ -44,7 +46,13 @@ use crate::{
 const COLOR_WRITE_ALL: u32 = 0x0F;
 const HALF_SCALE: u32 = 2;
 const NEAR_TILE_SIZE: u32 = 8;
+const FOCUS_WIDTH: u32 = 2;
+const REFERENCE_HEIGHT: f32 = 1080.0;
+const SUBJECT_CONFIRM_SECONDS: f32 = 0.12;
 const RESUME_SECONDS: f32 = 0.15;
+// Cap the radius contribution of the sky control at the reported usable
+// setting. Higher strengths increase its opacity contribution only.
+const SKY_RADIUS_LIMIT: f32 = 0.6;
 
 const FOCUS_SHADER: &[u8] = include_bytes!("../../../shaders/embedded/dof_focus.hlsl");
 const COC_SHADER: &[u8] = include_bytes!("../../../shaders/embedded/dof_coc.hlsl");
@@ -65,7 +73,7 @@ static BYTECODE: LazyLock<Mutex<Option<DofBytecode>>> = LazyLock::new(|| Mutex::
 struct DofBytecode {
     focus: Vec<u32>,
     coc: Vec<u32>,
-    prefilter: Vec<u32>,
+    prefilter: LayerBytecode,
     near_tile: Vec<u32>,
     dilate: Vec<u32>,
     near_smooth: Vec<u32>,
@@ -76,19 +84,48 @@ struct DofBytecode {
 }
 
 struct GatherBytecode {
-    round: QualityBytecode,
-    soft: QualityBytecode,
+    round: QualityVariants<LayerBytecode>,
+    soft: QualityVariants<LayerBytecode>,
 }
 
 struct SoftFilterBytecode {
-    far: QualityBytecode,
-    near: QualityBytecode,
+    far: QualityVariants<Vec<u32>>,
+    near: QualityVariants<Vec<u32>>,
 }
 
-struct QualityBytecode {
-    balanced: Vec<u32>,
-    high: Vec<u32>,
-    ultra: Vec<u32>,
+#[derive(Default)]
+struct QualityVariants<T> {
+    balanced: T,
+    high: T,
+    ultra: T,
+}
+
+// Keep the extra bytecode and shader objects out of the existing inline
+// compile-worker and screen-runtime owners. Both variants are created together.
+struct LayerBytecode(Vec<Vec<u32>>);
+struct LayerShaders(Box<[Option<PixelShader9>; 2]>);
+
+impl LayerBytecode {
+    fn compile(label: &str, source: &[u8]) -> Result<Self> {
+        let layer_aware = layer_aware_source(source);
+        Ok(Self(vec![
+            load_or_compile_shader(label, source)?,
+            load_or_compile_shader(&format!("{label}:layers"), &layer_aware)?,
+        ]))
+    }
+}
+
+impl LayerShaders {
+    fn create(device: &Device9Ref<'_>, bytecode: &LayerBytecode) -> Direct3DResult<Self> {
+        Ok(Self(Box::new([
+            Some(device.create_pixel_shader(&bytecode.0[0])?),
+            Some(device.create_pixel_shader(&bytecode.0[1])?),
+        ])))
+    }
+
+    fn shader(&self, layer_aware: bool) -> Option<&PixelShader9> {
+        self.0[usize::from(layer_aware)].as_ref()
+    }
 }
 
 struct ComposeBytecode {
@@ -101,7 +138,7 @@ impl DofBytecode {
         Ok(Self {
             focus: load_or_compile_shader("dof_focus.hlsl", FOCUS_SHADER)?,
             coc: load_or_compile_shader("dof_coc.hlsl", COC_SHADER)?,
-            prefilter: load_or_compile_shader("dof_prefilter.hlsl", PREFILTER_SHADER)?,
+            prefilter: LayerBytecode::compile("dof_prefilter.hlsl", PREFILTER_SHADER)?,
             near_tile: load_or_compile_shader("dof_near_tile.hlsl", NEAR_TILE_SHADER)?,
             dilate: load_or_compile_shader("dof_near_dilate.hlsl", DILATE_SHADER)?,
             near_smooth: load_or_compile_shader("dof_near_smooth.hlsl", NEAR_SMOOTH_SHADER)?,
@@ -116,8 +153,8 @@ impl DofBytecode {
 impl SoftFilterBytecode {
     fn compile() -> Result<Self> {
         Ok(Self {
-            far: QualityBytecode::compile_soft_filter(false)?,
-            near: QualityBytecode::compile_soft_filter(true)?,
+            far: QualityVariants::compile_soft_filter(false)?,
+            near: QualityVariants::compile_soft_filter(true)?,
         })
     }
 }
@@ -134,13 +171,13 @@ impl ComposeBytecode {
 impl GatherBytecode {
     fn compile(source_name: &str, source: &[u8]) -> Result<Self> {
         Ok(Self {
-            round: QualityBytecode::compile_gather(source_name, source, false)?,
-            soft: QualityBytecode::compile_gather(source_name, source, true)?,
+            round: QualityVariants::compile_gather(source_name, source, false)?,
+            soft: QualityVariants::compile_gather(source_name, source, true)?,
         })
     }
 }
 
-impl QualityBytecode {
+impl QualityVariants<LayerBytecode> {
     fn compile_gather(source_name: &str, source: &[u8], soft: bool) -> Result<Self> {
         Ok(Self {
             balanced: compile_gather_bytecode(source_name, source, 12, soft)?,
@@ -148,7 +185,9 @@ impl QualityBytecode {
             ultra: compile_gather_bytecode(source_name, source, 36, soft)?,
         })
     }
+}
 
+impl QualityVariants<Vec<u32>> {
     fn compile_soft_filter(near: bool) -> Result<Self> {
         Ok(Self {
             balanced: compile_soft_filter_bytecode("balanced", 5, near)?,
@@ -196,7 +235,7 @@ pub(crate) fn preparation_ready() -> bool {
 pub(crate) struct DepthOfFieldEffect {
     focus_shader: PixelShader9,
     coc_shader: PixelShader9,
-    prefilter_shader: PixelShader9,
+    prefilter_shaders: LayerShaders,
     near_tile_shader: PixelShader9,
     dilate_shader: PixelShader9,
     near_smooth_shader: PixelShader9,
@@ -220,6 +259,56 @@ enum DofTargetStatus {
     Allocated(Box<FocusHistory>),
 }
 
+/// Viewmodel coverage policy and confirmed aiming state for the scene-post draw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewmodelFocus {
+    Unprotected,
+    Protected,
+    Aiming,
+}
+
+/// Image-local color rectangle within the native scene attachment.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct DofImage {
+    pub(crate) origin: [u32; 2],
+    pub(crate) extent: [u32; 2],
+    pub(crate) attachment_extent: [u32; 2],
+}
+
+struct DofDepthMap {
+    uv: [f32; 4],
+    bounds: [f32; 4],
+    lattice: [f32; 4],
+    extent: [u32; 2],
+}
+
+impl DofDepthMap {
+    fn from_image(image: DepthImageFrame) -> Option<Self> {
+        let [x, y, width, height] = image.viewport.map(u32::from);
+        let [texture_width, texture_height] = image.sampled_extent;
+        if width == 0 || height == 0 || x + width > texture_width || y + height > texture_height {
+            return None;
+        }
+        let [w, h] = image.sampled_extent.map(|size| size as f32);
+        Some(Self {
+            uv: [
+                width as f32 / w,
+                height as f32 / h,
+                x as f32 / w,
+                y as f32 / h,
+            ],
+            bounds: [
+                (x as f32 + 0.5) / w,
+                (y as f32 + 0.5) / h,
+                ((x + width) as f32 - 0.5) / w,
+                ((y + height) as f32 - 0.5) / h,
+            ],
+            lattice: [w, h, w.recip(), h.recip()],
+            extent: [width, height],
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FocusHistory {
     render_epoch: u32,
@@ -227,31 +316,44 @@ struct FocusHistory {
     view: Option<bool>,
     reversed_depth: Option<bool>,
     camera: CameraFrame,
+    pan_hold_seconds: f32,
+    image: DofImage,
+    source_viewport: [u16; 4],
+    source_extent: [u32; 2],
+    aiming: bool,
 }
 
 impl FocusHistory {
-    fn new(render_epoch: u32, inputs: &FrameInputs) -> Self {
+    fn new(render_epoch: u32, inputs: &FrameInputs, image: DofImage, aiming: bool) -> Self {
         Self {
             render_epoch,
             provider: inputs.depth.provider,
             view: inputs.third_person_view,
             reversed_depth: inputs.depth.world_projection.reversed_depth,
             camera: inputs.depth.world_projection.camera,
+            pan_hold_seconds: 0.0,
+            image,
+            source_viewport: inputs.depth.world_projection.image.viewport,
+            source_extent: inputs.depth.world_projection.image.sampled_extent,
+            aiming,
         }
     }
 
-    fn follows(self, previous: Self) -> bool {
+    fn continuous_alignment(self, previous: Self) -> Option<f32> {
         if self.render_epoch != previous.render_epoch.wrapping_add(1)
             || self.provider != previous.provider
             || self.view != previous.view
             || self.reversed_depth != previous.reversed_depth
+            || self.image != previous.image
+            || self.source_viewport != previous.source_viewport
+            || self.source_extent != previous.source_extent
         {
-            return false;
+            return None;
         }
         let current = self.camera.world_transform;
         let prior = previous.camera.world_transform;
         if !current.available || !prior.available {
-            return current.available == prior.available;
+            return (current.available == prior.available).then_some(1.0);
         }
 
         // Match the large rotation/translation cut limits in scene motion blur.
@@ -263,7 +365,42 @@ impl FocusHistory {
             .sum::<f32>();
         let max_displacement =
             (self.camera.far_z.min(previous.camera.far_z) * 0.25).min(4096.0) * prior.scale;
-        alignment >= 0.5 && displacement_squared <= max_displacement * max_displacement
+        (alignment >= 0.5 && displacement_squared <= max_displacement * max_displacement)
+            .then_some(alignment.min(1.0))
+    }
+
+    fn finder_changed(self, previous: Self) -> bool {
+        let spans = |camera: CameraFrame| {
+            [
+                camera.frustum_right - camera.frustum_left,
+                camera.frustum_top - camera.frustum_bottom,
+            ]
+        };
+        self.aiming != previous.aiming
+            || spans(self.camera)
+                .into_iter()
+                .zip(spans(previous.camera))
+                .any(|(a, b)| (a - b).abs() > a.abs().max(b.abs()) * (8.0 * f32::EPSILON))
+    }
+
+    fn hold_during_pan(&mut self, previous: Self, alignment: f32, seconds: f32, radius: f32) {
+        let frustum_height = self.camera.frustum_top - self.camera.frustum_bottom;
+        if radius <= 0.0 || !frustum_height.is_finite() || frustum_height <= 0.0 {
+            return;
+        }
+        // Convert the angle between the captured camera forwards to image
+        // height units. Hold when a subject can cross the entire finder faster
+        // than it can be confirmed. Use the same interval to settle after a pan.
+        let tangent = (1.0 - alignment * alignment).sqrt() / alignment;
+        // Very small finders should keep tracking through ordinary camera sway.
+        // Use at least the established central region of the default finder.
+        let finder_width = 2.0 * radius.max(0.055 * 0.10);
+        self.pan_hold_seconds =
+            if tangent * SUBJECT_CONFIRM_SECONDS > frustum_height * finder_width * seconds {
+                SUBJECT_CONFIRM_SECONDS
+            } else {
+                (previous.pan_hold_seconds - seconds).max(0.0)
+            };
     }
 }
 
@@ -274,11 +411,26 @@ pub(crate) fn should_draw(
     native_dof_active: bool,
 ) -> bool {
     let settings = DofSettings::from_config(config);
+    let [_, _, source_width, source_height] = frame_inputs.depth.world_projection.image.viewport;
     !(settings.respect_vanilla_dof && native_dof_active)
         && frame_inputs.depth.texture.is_some()
         && frame_inputs.depth.world_projection.camera.available
         && frame_inputs.depth.world_projection.reversed_depth.is_some()
+        && source_width != 0
+        && source_height != 0
         && (settings.near_enabled() || settings.far_enabled())
+}
+
+#[derive(Debug)]
+pub(crate) enum DofCreationError {
+    Unsupported,
+    Device(Direct3DError),
+}
+
+impl From<Direct3DError> for DofCreationError {
+    fn from(error: Direct3DError) -> Self {
+        Self::Device(error)
+    }
 }
 
 impl DepthOfFieldEffect {
@@ -286,37 +438,39 @@ impl DepthOfFieldEffect {
     ///
     /// `Ok(None)` means preparation is still in progress; callers may retry on
     /// a later Present without treating it as a device failure.
-    pub(crate) fn create(device: &Device9Ref<'_>) -> Direct3DResult<Option<Self>> {
+    pub(crate) fn create(device: &Device9Ref<'_>) -> Result<Option<Self>, DofCreationError> {
         start_compile_worker();
         if COMPILE_FAILED.load(Ordering::Acquire) {
-            return Err(direct3d_failure());
+            return Err(DofCreationError::Unsupported);
         }
-        let bytecode = BYTECODE.lock();
+        let Some(bytecode) = BYTECODE.try_lock() else {
+            return Ok(None);
+        };
         let Some(bytecode) = bytecode.as_ref() else {
             return Ok(None);
         };
-        let direct3d = device.direct3d()?;
-        direct3d.check_default_render_target_texture_support(D3DFMT_A16B16G16R16F)?;
-        let scalar_format = if direct3d
-            .check_default_render_target_texture_support(D3DFMT_R16F)
-            .is_ok()
-        {
-            D3DFMT_R16F
-        } else {
-            direct3d.check_default_render_target_texture_support(D3DFMT_G16R16F)?;
-            D3DFMT_G16R16F
-        };
+        if !device.supports_linearly_filtered_render_target_texture(D3DFMT_A16B16G16R16F)? {
+            return Err(DofCreationError::Unsupported);
+        }
+        let scalar_format =
+            if device.supports_linearly_filtered_render_target_texture(D3DFMT_R16F)? {
+                D3DFMT_R16F
+            } else if device.supports_linearly_filtered_render_target_texture(D3DFMT_G16R16F)? {
+                D3DFMT_G16R16F
+            } else {
+                D3DFMT_A16B16G16R16F
+            };
 
         Ok(Some(Self {
             focus_shader: device.create_pixel_shader(&bytecode.focus)?,
             coc_shader: device.create_pixel_shader(&bytecode.coc)?,
-            prefilter_shader: device.create_pixel_shader(&bytecode.prefilter)?,
+            prefilter_shaders: LayerShaders::create(device, &bytecode.prefilter)?,
             near_tile_shader: device.create_pixel_shader(&bytecode.near_tile)?,
             dilate_shader: device.create_pixel_shader(&bytecode.dilate)?,
             near_smooth_shader: device.create_pixel_shader(&bytecode.near_smooth)?,
-            far_gather_shaders: GatherShaders::create(device, &bytecode.far_gather)?,
-            near_gather_shaders: GatherShaders::create(device, &bytecode.near_gather)?,
-            soft_filter_shaders: SoftFilterShaders::create(device, &bytecode.soft_filter)?,
+            far_gather_shaders: GatherShaders::default(),
+            near_gather_shaders: GatherShaders::default(),
+            soft_filter_shaders: SoftFilterShaders::default(),
             compose_shaders: ComposeShaders::create(device, &bytecode.compose)?,
             scalar_format,
             targets: None,
@@ -341,28 +495,48 @@ impl DepthOfFieldEffect {
         frame_seconds: f32,
         timing_continuous: bool,
         native_dof_active: bool,
+        viewmodel_focus: ViewmodelFocus,
+        image: DofImage,
     ) -> Direct3DResult<bool> {
         let settings = DofSettings::from_config(config);
+        let protect_viewmodel = viewmodel_focus != ViewmodelFocus::Unprotected;
         if settings.respect_vanilla_dof && native_dof_active {
             self.note_skipped(config, native_dof_active);
             return Ok(false);
         }
-        if frame_inputs.depth.texture.is_none()
-            || !frame_inputs.depth.world_projection.camera.available
-            || frame_inputs.depth.world_projection.reversed_depth.is_none()
+        let depth = frame_inputs.depth;
+        let viewmodel = depth.first_person_projection;
+        let Some(mut world_map) = DofDepthMap::from_image(depth.world_projection.image) else {
+            self.focus_history_valid = false;
+            return Ok(false);
+        };
+        let jitter = if crate::fnv_world_pipeline::needs_temporal_aa() {
+            crate::fnv_world_pipeline::resolved_world_depth_jitter(&depth)
+        } else {
+            [0.0; 2]
+        };
+        world_map.uv[2] -= jitter[0];
+        world_map.uv[3] -= jitter[1];
+        let viewmodel_uv = if depth.first_person_texture.is_some()
+            && viewmodel.reversed_depth.is_some()
+            && frame_inputs.first_person_rendered
+        {
+            DofDepthMap::from_image(viewmodel.image).map(|mapping| mapping.uv)
+        } else {
+            None
+        };
+        // Once the viewmodel is in scene color, world depth alone cannot
+        // identify its pixels. Reject this frame if the protection input missed.
+        if depth.texture.is_none()
+            || !depth.world_projection.camera.available
+            || depth.world_projection.reversed_depth.is_none()
+            || (protect_viewmodel && viewmodel_uv.is_none())
         {
             self.focus_history_valid = false;
             return Ok(false);
         }
 
         let frame_seconds = finite(frame_seconds, 1.0 / 60.0).clamp(1.0 / 240.0, 0.1);
-        if settings.respect_vanilla_dof {
-            let alpha = 1.0 - (-frame_seconds / RESUME_SECONDS).exp();
-            self.resume_mix += (1.0 - self.resume_mix) * alpha;
-        } else {
-            self.resume_mix = 1.0;
-        }
-
         let near_enabled = settings.near_enabled();
         let far_enabled = settings.far_enabled();
         if !near_enabled && !far_enabled {
@@ -370,8 +544,61 @@ impl DepthOfFieldEffect {
             return Ok(false);
         }
         let soft_filter = settings.blur_style == DofBlurStyle::Soft && settings.softness > 0.001;
-        let current_focus = FocusHistory::new(render_epoch, frame_inputs);
-        self.ensure_targets(device, desc, current_focus)?;
+        let radius_scale = desc.Height as f32 / REFERENCE_HEIGHT;
+        let soft_near =
+            near_enabled && soft_filter && settings.maximum_near_radius(radius_scale) > 2.0;
+        let soft_far =
+            far_enabled && soft_filter && settings.maximum_far_radius(radius_scale) > 2.0;
+        let aiming = viewmodel_focus == ViewmodelFocus::Aiming;
+        let mut current_focus = FocusHistory::new(render_epoch, frame_inputs, image, aiming);
+        let layer_aware = settings.focus_mode == DofFocusMode::Auto;
+        // A captured viewmodel uses paired prefiltering in both hip-fire and
+        // ADS, so toggling its exclusion cannot switch the world filter.
+        let paired_prefilter = layer_aware || viewmodel_uv.is_some();
+        let profile = near_enabled as u32
+            | ((far_enabled as u32) << 1)
+            | ((layer_aware as u32) << 2)
+            | ((settings.quality.index() as u32) << 3)
+            | ((settings.blur_style.index() as u32) << 5)
+            | ((soft_near as u32) << 6)
+            | ((soft_far as u32) << 7);
+        if matches!(self.target_status, DofTargetStatus::Failed((failed, retry_at))
+            if failed == profile && (render_epoch.wrapping_sub(retry_at) as i32) < 0)
+        {
+            return Ok(false);
+        }
+        match self.prepare_profile(
+            device,
+            settings,
+            layer_aware,
+            near_enabled,
+            far_enabled,
+            soft_near,
+            soft_far,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.focus_history_valid = false;
+                return Ok(false);
+            }
+            Err(error) => {
+                self.focus_history_valid = false;
+                self.target_status =
+                    DofTargetStatus::Failed((profile, render_epoch.wrapping_add(60)));
+                log::warn!("[DOF] Selected shader profile is unavailable: {error}");
+                return Ok(false);
+            }
+        }
+
+        self.ensure_targets(
+            device,
+            desc,
+            current_focus,
+            near_enabled,
+            far_enabled,
+            layer_aware,
+            profile,
+        )?;
         let Some(targets) = self.targets.as_ref() else {
             return Ok(false);
         };
@@ -380,10 +607,45 @@ impl DepthOfFieldEffect {
         };
 
         let auto_focus = settings.focus_mode == DofFocusMode::Auto;
-        let history_valid = std::mem::take(&mut self.focus_history_valid)
-            && auto_focus
-            && timing_continuous
-            && current_focus.follows(**previous_camera);
+        let alignment =
+            if std::mem::take(&mut self.focus_history_valid) && auto_focus && timing_continuous {
+                current_focus.continuous_alignment(**previous_camera)
+            } else {
+                None
+            };
+        let history_valid = alignment.is_some();
+        if current_focus.view == Some(false)
+            && !aiming
+            && let Some(alignment) = alignment
+        {
+            current_focus.hold_during_pan(
+                **previous_camera,
+                alignment,
+                frame_seconds,
+                settings.focus_sample_radius,
+            );
+        }
+        // Use the established wider inner radius horizontally in third person
+        // and limit aimed sampling to that radius around the viewport center.
+        let focus_view = [
+            if current_focus.view == Some(true) {
+                0.45
+            } else {
+                0.10
+            },
+            if aiming { 0.45 } else { 1.0 },
+            SUBJECT_CONFIRM_SECONDS,
+            (current_focus.pan_hold_seconds > 0.0) as u8 as f32,
+        ];
+        if auto_focus && !history_valid {
+            self.resume_mix = 0.0;
+        }
+        if auto_focus || settings.respect_vanilla_dof {
+            let alpha = 1.0 - (-frame_seconds / RESUME_SECONDS).exp();
+            self.resume_mix += (1.0 - self.resume_mix) * alpha;
+        } else {
+            self.resume_mix = 1.0;
+        }
         bind_pipeline_state(device)?;
         bind_frame_constants(
             device,
@@ -393,19 +655,39 @@ impl DepthOfFieldEffect {
             frame_seconds,
             self.resume_mix,
             history_valid,
+            protect_viewmodel,
+            focus_view,
+            &world_map,
+            viewmodel_uv,
+            jitter != [0.0; 2] || world_map.extent != image.extent,
+            history_valid && current_focus.finder_changed(**previous_camera),
         )?;
 
         let previous_focus_is_a = self.focus_a_is_current;
-        let (previous_focus, next_focus) = targets.focus_pair(previous_focus_is_a);
-        draw_focus(
+        let next_focus = if auto_focus {
+            let (previous, next) = targets
+                .focus_pair(previous_focus_is_a)
+                .ok_or_else(direct3d_failure)?;
+            draw_focus(
+                device,
+                &self.focus_shader,
+                &next.surface,
+                previous,
+                frame_inputs,
+            )?;
+            Some(&next.texture)
+        } else {
+            None
+        };
+        targets.draw_coc(device, &self.coc_shader, frame_inputs, next_focus)?;
+        targets.draw_prefilter(
             device,
-            &self.focus_shader,
-            &next_focus.surface,
-            previous_focus,
-            frame_inputs,
+            self.prefilter_shaders
+                .shader(paired_prefilter)
+                .ok_or_else(direct3d_failure)?,
+            scene_color,
+            paired_prefilter,
         )?;
-        targets.draw_coc(device, &self.coc_shader, frame_inputs, &next_focus.texture)?;
-        targets.draw_prefilter(device, &self.prefilter_shader, scene_color)?;
         if near_enabled {
             targets.draw_near_mask(
                 device,
@@ -420,24 +702,29 @@ impl DepthOfFieldEffect {
             targets.draw_far_gather(
                 device,
                 self.far_gather_shaders
-                    .shader(settings.quality, settings.blur_style),
+                    .shader(settings.quality, settings.blur_style, layer_aware)
+                    .ok_or_else(direct3d_failure)?,
+                layer_aware,
             )?;
         }
         if near_enabled {
             targets.draw_near_gather(
                 device,
                 self.near_gather_shaders
-                    .shader(settings.quality, settings.blur_style),
+                    .shader(settings.quality, settings.blur_style, layer_aware)
+                    .ok_or_else(direct3d_failure)?,
+                scene_color,
             )?;
         }
-        if soft_filter {
+        if soft_near || soft_far {
             targets.draw_soft_layers(
                 device,
                 &self.soft_filter_shaders,
                 desc,
                 settings,
-                far_enabled,
-                near_enabled,
+                soft_far,
+                soft_near,
+                layer_aware,
             )?;
         }
         targets.draw_compose(
@@ -446,11 +733,64 @@ impl DepthOfFieldEffect {
             backbuffer,
             desc,
             scene_color,
+            layer_aware,
         )?;
-        self.focus_a_is_current = !previous_focus_is_a;
         if auto_focus {
+            self.focus_a_is_current = !previous_focus_is_a;
             **previous_camera = current_focus;
             self.focus_history_valid = true;
+        }
+        Ok(true)
+    }
+
+    fn prepare_profile(
+        &mut self,
+        device: &Device9Ref<'_>,
+        settings: DofSettings,
+        layer_aware: bool,
+        near: bool,
+        far: bool,
+        soft_near: bool,
+        soft_far: bool,
+    ) -> Direct3DResult<bool> {
+        let quality = settings.quality;
+        let style = settings.blur_style;
+        let needs_near = near
+            && self
+                .near_gather_shaders
+                .shader(quality, style, layer_aware)
+                .is_none();
+        let needs_far = far
+            && self
+                .far_gather_shaders
+                .shader(quality, style, layer_aware)
+                .is_none();
+        let needs_soft_near = soft_near && self.soft_filter_shaders.shader(quality, true).is_none();
+        let needs_soft_far = soft_far && self.soft_filter_shaders.shader(quality, false).is_none();
+        if !(needs_near || needs_far || needs_soft_near || needs_soft_far) {
+            return Ok(true);
+        }
+        let Some(code) = BYTECODE.try_lock() else {
+            return Ok(false);
+        };
+        let Some(code) = code.as_ref() else {
+            return Ok(false);
+        };
+        if needs_near {
+            self.near_gather_shaders
+                .prepare(device, &code.near_gather, settings, layer_aware)?;
+        }
+        if needs_far {
+            self.far_gather_shaders
+                .prepare(device, &code.far_gather, settings, layer_aware)?;
+        }
+        if needs_soft_near {
+            *self.soft_filter_shaders.near.for_quality_mut(quality) =
+                Some(device.create_pixel_shader(code.soft_filter.near.for_quality(quality))?);
+        }
+        if needs_soft_far {
+            *self.soft_filter_shaders.far.for_quality_mut(quality) =
+                Some(device.create_pixel_shader(code.soft_filter.far.for_quality(quality))?);
         }
         Ok(true)
     }
@@ -468,19 +808,28 @@ impl DepthOfFieldEffect {
         device: &Device9Ref<'_>,
         desc: &D3DSURFACE_DESC,
         current_focus: FocusHistory,
+        near: bool,
+        far: bool,
+        auto: bool,
+        profile: u32,
     ) -> Direct3DResult<()> {
-        let size = (desc.Width, desc.Height);
         let needs_targets = self
             .targets
             .as_ref()
-            .is_none_or(|targets| !targets.matches(desc.Width, desc.Height, self.scalar_format));
+            .is_none_or(|targets| !targets.matches(desc.Width, desc.Height, near, far, auto));
 
         if needs_targets {
             self.focus_history_valid = false;
-            if matches!(self.target_status, DofTargetStatus::Failed(failed) if failed == size) {
-                return Ok(());
-            }
-            match DofTargets::create(device, desc.Width, desc.Height, self.scalar_format) {
+            self.targets = None;
+            match DofTargets::create(
+                device,
+                desc.Width,
+                desc.Height,
+                self.scalar_format,
+                near,
+                far,
+                auto,
+            ) {
                 Ok(targets) => {
                     self.targets = Some(targets);
                     self.target_status = DofTargetStatus::Allocated(Box::new(current_focus));
@@ -494,10 +843,16 @@ impl DepthOfFieldEffect {
                 }
                 Err(err) => {
                     self.targets = None;
-                    self.target_status = DofTargetStatus::Failed(size);
-                    return Err(err);
+                    self.target_status = DofTargetStatus::Failed((
+                        profile,
+                        current_focus.render_epoch.wrapping_add(60),
+                    ));
+                    log::warn!("[DOF] Intermediate targets unavailable: {err}");
+                    return Ok(());
                 }
             }
+        } else if !matches!(self.target_status, DofTargetStatus::Allocated(_)) {
+            self.target_status = DofTargetStatus::Allocated(Box::new(current_focus));
         }
 
         self.targets
@@ -507,69 +862,78 @@ impl DepthOfFieldEffect {
     }
 }
 
+#[derive(Default)]
 struct GatherShaders {
-    round: QualityShaders,
-    soft: QualityShaders,
-}
-
-struct QualityShaders {
-    balanced: PixelShader9,
-    high: PixelShader9,
-    ultra: PixelShader9,
+    round: QualityVariants<Option<LayerShaders>>,
+    soft: QualityVariants<Option<LayerShaders>>,
 }
 
 impl GatherShaders {
-    fn create(device: &Device9Ref<'_>, bytecode: &GatherBytecode) -> Direct3DResult<Self> {
-        Ok(Self {
-            round: QualityShaders::create(device, &bytecode.round)?,
-            soft: QualityShaders::create(device, &bytecode.soft)?,
-        })
+    fn prepare(
+        &mut self,
+        device: &Device9Ref<'_>,
+        bytecode: &GatherBytecode,
+        settings: DofSettings,
+        layer_aware: bool,
+    ) -> Direct3DResult<()> {
+        let (shaders, variants) = match settings.blur_style {
+            DofBlurStyle::Round => (&mut self.round, &bytecode.round),
+            DofBlurStyle::Soft => (&mut self.soft, &bytecode.soft),
+        };
+        let slot = shaders
+            .for_quality_mut(settings.quality)
+            .get_or_insert_with(|| LayerShaders(Box::new([None, None])));
+        let index = usize::from(layer_aware);
+        if slot.0[index].is_none() {
+            slot.0[index] =
+                Some(device.create_pixel_shader(&variants.for_quality(settings.quality).0[index])?);
+        }
+        Ok(())
     }
 
-    fn shader(&self, quality: DofQuality, style: DofBlurStyle) -> &PixelShader9 {
+    fn shader(
+        &self,
+        quality: DofQuality,
+        style: DofBlurStyle,
+        layer_aware: bool,
+    ) -> Option<&PixelShader9> {
         match style {
-            DofBlurStyle::Round => self.round.shader(quality),
-            DofBlurStyle::Soft => self.soft.shader(quality),
+            DofBlurStyle::Round => self.round.for_quality(quality),
+            DofBlurStyle::Soft => self.soft.for_quality(quality),
         }
+        .as_ref()?
+        .shader(layer_aware)
     }
 }
 
+#[derive(Default)]
 struct SoftFilterShaders {
-    far: QualityShaders,
-    near: QualityShaders,
+    far: QualityVariants<Option<PixelShader9>>,
+    near: QualityVariants<Option<PixelShader9>>,
 }
 
 impl SoftFilterShaders {
-    fn create(device: &Device9Ref<'_>, bytecode: &SoftFilterBytecode) -> Direct3DResult<Self> {
-        Ok(Self {
-            far: QualityShaders::create(device, &bytecode.far)?,
-            near: QualityShaders::create(device, &bytecode.near)?,
-        })
-    }
-
-    fn shader(&self, quality: DofQuality, near: bool) -> &PixelShader9 {
-        if near {
-            self.near.shader(quality)
-        } else {
-            self.far.shader(quality)
-        }
+    fn shader(&self, quality: DofQuality, near: bool) -> Option<&PixelShader9> {
+        if near { &self.near } else { &self.far }
+            .for_quality(quality)
+            .as_ref()
     }
 }
 
-impl QualityShaders {
-    fn create(device: &Device9Ref<'_>, bytecode: &QualityBytecode) -> Direct3DResult<Self> {
-        Ok(Self {
-            balanced: device.create_pixel_shader(&bytecode.balanced)?,
-            high: device.create_pixel_shader(&bytecode.high)?,
-            ultra: device.create_pixel_shader(&bytecode.ultra)?,
-        })
-    }
-
-    fn shader(&self, quality: DofQuality) -> &PixelShader9 {
+impl<T> QualityVariants<T> {
+    fn for_quality(&self, quality: DofQuality) -> &T {
         match quality {
             DofQuality::Balanced => &self.balanced,
             DofQuality::High => &self.high,
             DofQuality::Ultra => &self.ultra,
+        }
+    }
+
+    fn for_quality_mut(&mut self, quality: DofQuality) -> &mut T {
+        match quality {
+            DofQuality::Balanced => &mut self.balanced,
+            DofQuality::High => &mut self.high,
+            DofQuality::Ultra => &mut self.ultra,
         }
     }
 }
@@ -623,35 +987,73 @@ struct DofSettings {
 
 impl DofSettings {
     fn from_config(config: DepthOfFieldConfig) -> Self {
+        let defaults = DepthOfFieldConfig::default();
         let distant_blur_start =
-            finite(config.distant_blur_start, 21_551.82).clamp(0.1, 2_000_000.0);
-        let distant_blur_end =
-            finite(config.distant_blur_end, 55_172.29).clamp(distant_blur_start + 0.1, 4_000_000.0);
+            finite(config.distant_blur_start, defaults.distant_blur_start).clamp(0.1, 2_000_000.0);
+        let distant_blur_end = finite(config.distant_blur_end, defaults.distant_blur_end)
+            .clamp(distant_blur_start + 0.1, 4_000_000.0);
         Self {
             respect_vanilla_dof: config.respect_vanilla_dof,
             focus_mode: config.focus_mode,
             quality: config.quality,
             blur_style: config.blur_style,
-            manual_focus_distance: finite(config.manual_focus_distance, 2_000.0)
-                .clamp(0.1, 2_000_000.0),
-            focus_sample_radius: finite(config.focus_sample_radius, 0.055).clamp(0.0, 0.5),
-            focus_cluster_tolerance: finite(config.focus_cluster_tolerance, 0.18).clamp(0.001, 4.0),
-            focus_deadband: finite(config.focus_deadband, 0.025).clamp(0.0, 1.0),
-            focus_near_seconds: finite(config.focus_near_seconds, 0.12).clamp(0.001, 10.0),
-            focus_far_seconds: finite(config.focus_far_seconds, 0.28).clamp(0.001, 10.0),
-            focus_range: finite(config.focus_range, 0.55).clamp(0.001, 16.0),
-            far_focus_range: finite(config.far_focus_range, 0.70).clamp(0.001, 16.0),
-            near_strength: finite(config.near_strength, 0.35).clamp(0.0, 8.0),
-            far_strength: finite(config.far_strength, 0.35).clamp(0.0, 8.0),
-            near_radius_pixels: finite(config.near_radius_pixels, 10.0).clamp(0.0, 256.0),
-            far_radius_pixels: finite(config.far_radius_pixels, 48.0).clamp(0.0, 512.0),
-            first_person_strength: finite(config.first_person_strength, 0.2).clamp(0.0, 4.0),
-            distant_blur_strength: finite(config.distant_blur_strength, 0.6413795).clamp(0.0, 8.0),
+            manual_focus_distance: finite(
+                config.manual_focus_distance,
+                defaults.manual_focus_distance,
+            )
+            .clamp(0.1, 2_000_000.0),
+            focus_sample_radius: finite(config.focus_sample_radius, defaults.focus_sample_radius)
+                .clamp(0.0, 0.5),
+            focus_cluster_tolerance: finite(
+                config.focus_cluster_tolerance,
+                defaults.focus_cluster_tolerance,
+            )
+            .clamp(0.001, 4.0),
+            focus_deadband: finite(config.focus_deadband, defaults.focus_deadband).clamp(0.0, 1.0),
+            focus_near_seconds: finite(config.focus_near_seconds, defaults.focus_near_seconds)
+                .clamp(0.001, 10.0),
+            focus_far_seconds: finite(config.focus_far_seconds, defaults.focus_far_seconds)
+                .clamp(0.001, 10.0),
+            focus_range: finite(config.focus_range, defaults.focus_range).clamp(0.001, 16.0),
+            far_focus_range: finite(config.far_focus_range, defaults.far_focus_range)
+                .clamp(0.001, 16.0),
+            near_strength: finite(config.near_strength, defaults.near_strength).clamp(0.0, 8.0),
+            far_strength: finite(config.far_strength, defaults.far_strength).clamp(0.0, 8.0),
+            near_radius_pixels: finite(config.near_radius_pixels, defaults.near_radius_pixels)
+                .clamp(0.0, 256.0),
+            far_radius_pixels: finite(config.far_radius_pixels, defaults.far_radius_pixels)
+                .clamp(0.0, 512.0),
+            first_person_strength: finite(
+                config.first_person_strength,
+                defaults.first_person_strength,
+            )
+            .clamp(0.0, 4.0),
+            distant_blur_strength: finite(
+                config.distant_blur_strength,
+                defaults.distant_blur_strength,
+            )
+            .clamp(0.0, 8.0),
             distant_blur_start,
             distant_blur_end,
-            sky_blur_strength: finite(config.sky_blur_strength, 0.125).clamp(0.0, 1.0),
-            softness: finite(config.softness, 0.9517241).clamp(0.0, 1.0),
+            sky_blur_strength: finite(config.sky_blur_strength, defaults.sky_blur_strength)
+                .clamp(0.0, 1.0),
+            softness: finite(config.softness, defaults.softness).clamp(0.0, 1.0),
         }
+    }
+
+    fn maximum_near_radius(self, scale: f32) -> f32 {
+        self.near_radius_pixels
+            * scale
+            * (self.near_strength * self.first_person_strength.max(1.0)).min(1.0)
+    }
+
+    fn maximum_far_radius(self, scale: f32) -> f32 {
+        self.far_radius_pixels
+            * scale
+            * (self.far_strength * self.first_person_strength.max(1.0))
+                .max(self.distant_blur_strength)
+                .max(self.sky_blur_strength.min(SKY_RADIUS_LIMIT))
+                .min(1.0)
     }
 
     fn near_enabled(self) -> bool {
@@ -677,13 +1079,13 @@ fn draw_focus(
     previous_focus: &Texture9,
     frame_inputs: &FrameInputs,
 ) -> Direct3DResult<()> {
-    bind_target(device, output, 1, 1)?;
+    bind_target(device, output, FOCUS_WIDTH, 1)?;
     device.set_texture(0, previous_focus)?;
     bind_depth_texture(device, 1, &frame_inputs.depth.texture)?;
+    set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
     set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
-    bind_target_constants(device, 1, 1)?;
     device.set_pixel_shader(shader)?;
-    draw_quad(device, 1, 1)
+    draw_quad(device, FOCUS_WIDTH, 1)
 }
 
 fn load_or_compile_shader(source_name: &str, source: &[u8]) -> Result<Vec<u32>> {
@@ -707,15 +1109,21 @@ fn compile_gather_bytecode(
     source: &[u8],
     tap_count: u32,
     soft: bool,
-) -> Result<Vec<u32>> {
+) -> Result<LayerBytecode> {
     let variant = gather_shader_source(source, tap_count, soft);
-    load_or_compile_shader(
+    LayerBytecode::compile(
         &format!(
             "{source_name}:{tap_count}:{}",
             if soft { "soft" } else { "round" }
         ),
         &variant,
     )
+}
+
+fn layer_aware_source(source: &[u8]) -> Vec<u8> {
+    let mut variant = b"#define DOF_LAYER_AWARE 1\n".to_vec();
+    variant.extend_from_slice(source);
+    variant
 }
 
 fn compile_soft_filter_bytecode(label: &str, tap_count: u32, near: bool) -> Result<Vec<u32>> {
@@ -765,382 +1173,16 @@ fn compose_shader_source(high_quality_upsample: bool) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod shader_compile_tests {
-    use super::{
-        COC_SHADER, DILATE_SHADER, FAR_GATHER_SHADER, FOCUS_SHADER, NEAR_GATHER_SHADER,
-        NEAR_SMOOTH_SHADER, NEAR_TILE_SHADER, PREFILTER_SHADER, compose_shader_source,
-        gather_shader_source, soft_filter_shader_source,
-    };
-
-    fn bilinear_sample(image: &[[f32; 5]; 4], x: f32, y: f32) -> f32 {
-        let x = x.clamp(0.0, 4.0);
-        let y = y.clamp(0.0, 3.0);
-        let x0 = x.floor() as usize;
-        let y0 = y.floor() as usize;
-        let x1 = (x0 + 1).min(4);
-        let y1 = (y0 + 1).min(3);
-        let fx = x - x0 as f32;
-        let fy = y - y0 as f32;
-        let top = image[y0][x0] + (image[y0][x1] - image[y0][x0]) * fx;
-        let bottom = image[y1][x0] + (image[y1][x1] - image[y1][x0]) * fx;
-        top + (bottom - top) * fy
-    }
-
-    fn collapsed_axis(coordinate: f32) -> [(f32, f32); 2] {
-        let base = coordinate.floor();
-        let phase = (coordinate - base).clamp(0.0, 1.0);
-        let low_weight = 0.75 - phase * 0.5;
-        let high_weight = 0.25 + phase * 0.5;
-        [
-            (base - 1.0 + (0.5 - phase * 0.25) / low_weight, low_weight),
-            (base + 1.0 + (phase * 0.25) / high_weight, high_weight),
-        ]
-    }
-
-    fn original_near_kernel(image: &[[f32; 5]; 4], x: f32, y: f32) -> f32 {
-        let weights = [0.25, 0.5, 0.25];
-        let mut result = 0.0;
-        for (row, y_weight) in weights.into_iter().enumerate() {
-            for (column, x_weight) in weights.into_iter().enumerate() {
-                result += bilinear_sample(image, x + column as f32 - 1.0, y + row as f32 - 1.0)
-                    * x_weight
-                    * y_weight;
-            }
-        }
-        result
-    }
-
-    fn collapsed_near_kernel(image: &[[f32; 5]; 4], x: f32, y: f32) -> f32 {
-        let mut result = 0.0;
-        for (sample_y, y_weight) in collapsed_axis(y) {
-            for (sample_x, x_weight) in collapsed_axis(x) {
-                result += bilinear_sample(image, sample_x, sample_y) * x_weight * y_weight;
-            }
-        }
-        result
-    }
-
-    fn shader_metrics(name: &str, source: &[u8]) -> (usize, usize) {
-        const COMMENT: u16 = 0xfffe;
-        const END: u16 = 0xffff;
-        const TEXLD: u16 = 66;
-        const TEXLDD: u16 = 93;
-        const TEXLDL: u16 = 95;
-        let bytecode = crate::shaders::compile_hlsl_source_target(name, source, "ps_3_0")
-            .expect("DOF shader bytecode");
-        assert_eq!(bytecode[0], 0xffff_0300);
-        let mut instructions = 0;
-        let mut textures = 0;
-        let mut offset = 1usize;
-        while offset < bytecode.len() {
-            let token = bytecode[offset];
-            let opcode = token as u16;
-            if opcode == END {
-                return (instructions, textures);
-            }
-            if opcode == COMMENT {
-                offset += 1 + ((token >> 16) & 0x7fff) as usize;
-                continue;
-            }
-            instructions += 1;
-            textures += usize::from(matches!(opcode, TEXLD | TEXLDD | TEXLDL));
-            offset += 1 + ((token >> 24) & 0x0f) as usize;
-        }
-        panic!("DOF shader bytecode has no END token");
-    }
-
-    #[test]
-    fn all_depth_of_field_shader_variants_compile() {
-        for (name, source) in [
-            ("dof_focus.hlsl", FOCUS_SHADER),
-            ("dof_coc.hlsl", COC_SHADER),
-            ("dof_prefilter.hlsl", PREFILTER_SHADER),
-            ("dof_near_tile.hlsl", NEAR_TILE_SHADER),
-            ("dof_near_dilate.hlsl", DILATE_SHADER),
-            ("dof_near_smooth.hlsl", NEAR_SMOOTH_SHADER),
-        ] {
-            crate::shaders::assert_hlsl_compiles(name, source, "ps_3_0");
-        }
-
-        for (name, source, work) in [
-            (
-                "dof_far_gather.hlsl",
-                FAR_GATHER_SHADER,
-                [(280, 227, 26), (500, 420, 50), (715, 612, 74)],
-            ),
-            (
-                "dof_near_gather.hlsl",
-                NEAR_GATHER_SHADER,
-                [(250, 196, 27), (420, 341, 51), (600, 496, 75)],
-            ),
-        ] {
-            for (tap_count, (round_budget, soft_budget, texture_budget)) in
-                [12, 24, 36].into_iter().zip(work)
-            {
-                for (soft, budget) in [(false, round_budget), (true, soft_budget)] {
-                    let variant = gather_shader_source(source, tap_count, soft);
-                    let (instructions, textures) = shader_metrics(name, &variant);
-                    assert!(
-                        instructions <= budget,
-                        "{name} ({tap_count}, soft={soft}): {instructions} instructions, limit {budget}"
-                    );
-                    assert_eq!(
-                        textures, texture_budget,
-                        "{name} ({tap_count}, soft={soft}) texture work"
-                    );
-                }
-            }
-        }
-
-        for tap_count in [5, 9, 13] {
-            for near in [false, true] {
-                let variant = soft_filter_shader_source(tap_count, near);
-                crate::shaders::assert_hlsl_compiles(
-                    &format!(
-                        "dof_soft_filter.hlsl:{tap_count}:{}",
-                        if near { "near" } else { "far" }
-                    ),
-                    &variant,
-                    "ps_3_0",
-                );
-            }
-        }
-
-        for high_quality in [false, true] {
-            let variant = compose_shader_source(high_quality);
-            crate::shaders::assert_hlsl_compiles(
-                if high_quality {
-                    "dof_compose.hlsl:high"
-                } else {
-                    "dof_compose.hlsl:balanced"
-                },
-                &variant,
-                "ps_3_0",
-            );
-        }
-    }
-
-    #[test]
-    fn four_sample_near_upsample_matches_the_original_nine_sample_kernel() {
-        let image = [
-            [0.0, 0.1, 0.8, 0.3, 1.0],
-            [0.9, 0.2, 0.4, 0.7, 0.1],
-            [0.3, 1.0, 0.0, 0.6, 0.5],
-            [0.8, 0.4, 0.9, 0.2, 0.7],
-        ];
-        for y in [-0.25, 0.0, 0.25, 0.75, 1.5, 2.25, 3.0, 3.25] {
-            for x in [-0.25, 0.0, 0.25, 0.75, 1.5, 2.25, 3.75, 4.0, 4.25] {
-                let original = original_near_kernel(&image, x, y);
-                let collapsed = collapsed_near_kernel(&image, x, y);
-                assert!(
-                    (original - collapsed).abs() <= 1.0e-5,
-                    "kernel mismatch at ({x}, {y}): original={original}, collapsed={collapsed}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn gathers_preserve_near_far_and_border_pixels_at_each_quality() {
-        use super::*;
-        use crate::backend::{CameraFrame, DepthFrame, DepthProjectionFrame};
-        use libpsycho::os::windows::{
-            directx9::{D3DDEVTYPE_HAL, create_direct3d9},
-            winapi::get_desktop_window,
-        };
-
-        let width = 159;
-        let height = 107;
-        let owner = create_direct3d9()
-            .unwrap()
-            .create_windowed_device(get_desktop_window().unwrap(), width, height, D3DDEVTYPE_HAL)
-            .unwrap();
-        let device = owner.as_ref();
-        let source = device
-            .create_dynamic_rgba32f_texture(width, height)
-            .unwrap();
-        let depth = device
-            .create_dynamic_rgba32f_texture(width, height)
-            .unwrap();
-        let mut color_pixels = Vec::new();
-        let mut depth_pixels = Vec::new();
-        let camera = CameraFrame {
-            near_z: 5.0,
-            far_z: 200_000.0,
-            available: true,
-            ..Default::default()
-        };
-        for y in 0..height {
-            for x in 0..width {
-                color_pixels.push([
-                    (x % 9) as f32 / 8.0,
-                    (y % 7) as f32 / 6.0,
-                    ((x + 3 * y) % 11) as f32 / 10.0,
-                    0.625,
-                ]);
-                let view_depth = match (x / 12 + y / 19) % 5 {
-                    0 => 250.0,
-                    1 => 420.0,
-                    2 => 800.0,
-                    3 => 1500.0,
-                    _ => 20_000.0,
-                };
-                let raw = (camera.near_z * camera.far_z / view_depth - camera.near_z)
-                    / (camera.far_z - camera.near_z);
-                depth_pixels.push([raw; 4]);
-            }
-        }
-        source.write_discard(&color_pixels).unwrap();
-        depth.write_discard(&depth_pixels).unwrap();
-        let inputs = FrameInputs {
-            camera,
-            depth: DepthFrame {
-                texture: DepthTexture::new(depth.texture().as_raw_base_texture()),
-                world_projection: DepthProjectionFrame {
-                    camera,
-                    reversed_depth: Some(true),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let output = EffectTarget::create(&device, width, height, D3DFMT_A16B16G16R16F).unwrap();
-        let desc = output.surface.desc().unwrap();
-        let staging = device
-            .create_system_memory_surface(width, height, desc.Format)
-            .unwrap();
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut effect = loop {
-            if let Some(effect) = DepthOfFieldEffect::create(&device).unwrap() {
-                break effect;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "DOF compilation timed out"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-
-        let mut config = DepthOfFieldConfig {
-            focus_mode: DofFocusMode::Manual,
-            respect_vanilla_dof: false,
-            manual_focus_distance: 800.0,
-            near_radius_pixels: 180.0,
-            far_radius_pixels: 220.0,
-            ..Default::default()
-        };
-        // Red-channel probes captured from the previous shipped gather shaders.
-        // The four probes cover near blur, focus, far blur, and an odd-size border.
-        for (quality, style, expected) in [
-            (
-                DofQuality::Balanced,
-                DofBlurStyle::Round,
-                [0.2020, 0.8628, 0.2539, 0.6201],
-            ),
-            (
-                DofQuality::Balanced,
-                DofBlurStyle::Soft,
-                [0.2395, 0.8589, 0.2727, 0.6216],
-            ),
-            (
-                DofQuality::High,
-                DofBlurStyle::Round,
-                [0.2207, 0.8623, 0.2634, 0.6182],
-            ),
-            (
-                DofQuality::High,
-                DofBlurStyle::Soft,
-                [0.2566, 0.8594, 0.2854, 0.6201],
-            ),
-            (
-                DofQuality::Ultra,
-                DofBlurStyle::Round,
-                [0.2268, 0.8623, 0.2639, 0.6177],
-            ),
-            (
-                DofQuality::Ultra,
-                DofBlurStyle::Soft,
-                [0.2537, 0.8608, 0.2844, 0.6191],
-            ),
-        ] {
-            config.quality = quality;
-            config.blur_style = style;
-            device.begin_scene().unwrap();
-            let drew = effect
-                .draw(
-                    &device,
-                    &output.surface,
-                    &desc,
-                    &inputs,
-                    config,
-                    source.texture(),
-                    1,
-                    1.0 / 60.0,
-                    false,
-                    false,
-                )
-                .unwrap();
-            assert!(drew);
-            device.end_scene().unwrap();
-            device
-                .copy_render_target_data(&output.surface, &staging)
-                .unwrap();
-            let pixels = staging.read_rgba16f().unwrap();
-            assert!(
-                pixels
-                    .iter()
-                    .all(|p| p[3] == 0.625 && p.iter().all(|v| v.is_finite()))
-            );
-            for ((x, y), reference) in [(1, 3), (25, 17), (38, 8), (158, 105)]
-                .into_iter()
-                .zip(expected)
-            {
-                let actual = pixels[y * width as usize + x][0];
-                assert!(
-                    (actual - reference).abs() <= 0.002,
-                    "{quality:?} {style:?} {x},{y}: {actual} vs {reference}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn optimized_dof_variants_stay_within_production_work_budgets() {
-        for (name, source, instruction_budget, texture_budget) in [
-            ("dof_focus.hlsl", FOCUS_SHADER.to_vec(), 420, 10),
-            ("dof_coc.hlsl", COC_SHADER.to_vec(), 180, 3),
-            (
-                "dof_soft_filter:ultra:far",
-                soft_filter_shader_source(13, false),
-                2048,
-                14,
-            ),
-            (
-                "dof_soft_filter:ultra:near",
-                soft_filter_shader_source(13, true),
-                2048,
-                14,
-            ),
-            ("dof_compose:high", compose_shader_source(true), 2048, 20),
-        ] {
-            let (instructions, textures) = shader_metrics(name, &source);
-            assert!(
-                instructions <= instruction_budget,
-                "{name} grew to {instructions} instructions, limit {instruction_budget}"
-            );
-            assert!(
-                textures <= texture_budget,
-                "{name} grew to {textures} texture operations"
-            );
-        }
-    }
-}
+#[path = "depth_of_field/shader_compile_tests.rs"]
+mod shader_compile_tests;
 
 fn bind_pipeline_state(device: &Device9Ref<'_>) -> Direct3DResult<()> {
+    for sampler in 0..=4 {
+        crate::render_state::clear_sampler(device, sampler)?;
+    }
     device.clear_vertex_shader()?;
     device.set_fvf(ScreenVertex::FVF)?;
+    device.set_stream_source_frequency(0, 1)?;
     device.set_render_state(D3DRS_CULLMODE, D3DCULL_NONE.0 as u32)?;
     device.set_render_state(D3DRS_ALPHABLENDENABLE, 0)?;
     device.set_render_state(D3DRS_ALPHATESTENABLE, 0)?;
@@ -1150,6 +1192,10 @@ fn bind_pipeline_state(device: &Device9Ref<'_>) -> Direct3DResult<()> {
     device.set_render_state(D3DRS_SCISSORTESTENABLE, 0)?;
     device.set_render_state(D3DRS_SRGBWRITEENABLE, 0)?;
     device.set_render_state(D3DRS_COLORWRITEENABLE, COLOR_WRITE_ALL)?;
+    device.set_render_state(D3DRS_FOGENABLE, 0)?;
+    device.set_render_state(D3DRS_CLIPPLANEENABLE, 0)?;
+    device.set_render_state(D3DRS_MULTISAMPLEANTIALIAS, 0)?;
+    device.set_render_state(D3DRS_MULTISAMPLEMASK, u32::MAX)?;
     for sampler in 0..=4 {
         device.set_sampler_state(sampler, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP.0 as u32)?;
         device.set_sampler_state(sampler, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP.0 as u32)?;
@@ -1170,11 +1216,8 @@ fn bind_target(
     width: u32,
     height: u32,
 ) -> Direct3DResult<()> {
-    // s0-s4 are the complete DOF sampler ABI. Clearing only this proven set
-    // prevents read/write aliasing without ten redundant COM calls per pass.
-    for sampler in 0..=4 {
-        crate::render_state::clear_sampler(device, sampler)?;
-    }
+    // The initial bind clears inherited samplers. Only the soft-filter
+    // ping-pong reuses a target previously bound for sampling in this draw.
     device.set_render_target(0, surface)?;
     device.set_viewport(&D3DVIEWPORT9 {
         X: 0,
@@ -1203,6 +1246,15 @@ fn set_sampler_filter(device: &Device9Ref<'_>, sampler: u32, filter: u32) -> Dir
     device.set_sampler_state(sampler, D3DSAMP_MAGFILTER, filter)
 }
 
+fn layer_filter(layer_aware: bool) -> u32 {
+    if layer_aware {
+        D3DTEXF_POINT
+    } else {
+        D3DTEXF_LINEAR
+    }
+    .0 as u32
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bind_frame_constants(
     device: &Device9Ref<'_>,
@@ -1212,12 +1264,19 @@ fn bind_frame_constants(
     frame_seconds: f32,
     resume_mix: f32,
     focus_history_valid: bool,
+    protect_viewmodel: bool,
+    focus_view: [f32; 4],
+    world_map: &DofDepthMap,
+    viewmodel_uv: Option<[f32; 4]>,
+    world_color_footprint: bool,
+    reset_candidate: bool,
 ) -> Direct3DResult<()> {
     let world = frame_inputs.depth.world_projection;
     let first_person = frame_inputs.depth.first_person_projection;
     let world_camera = world.camera;
     let first_person_camera = first_person.camera;
-    let radius_scale = desc.Height as f32 / 1080.0;
+    let radius_scale = desc.Height as f32 / REFERENCE_HEIGHT;
+    let layer_aware = settings.focus_mode == DofFocusMode::Auto;
 
     device.set_pixel_shader_constant_f(
         0,
@@ -1229,7 +1288,7 @@ fn bind_frame_constants(
                 1.0 / desc.Height.max(1) as f32,
             ],
             [
-                0.0,
+                layer_aware as u8 as f32,
                 frame_seconds,
                 resume_mix,
                 focus_history_valid as u8 as f32,
@@ -1237,11 +1296,15 @@ fn bind_frame_constants(
             [
                 world_camera.near_z,
                 world_camera.far_z,
-                world_camera.aspect_ratio,
-                frame_inputs.depth.is_available() as u8 as f32,
+                // CoC opacity is authored at the same reference resolution
+                // as the configured radii. c6 holds the actual filter radii.
+                settings.near_radius_pixels,
+                settings.far_radius_pixels,
             ],
             [
-                settings.manual_focus_distance,
+                settings
+                    .manual_focus_distance
+                    .clamp(world_camera.near_z.max(0.01), world_camera.far_z.max(1.0)),
                 settings.focus_sample_radius,
                 settings.focus_cluster_tolerance,
                 settings.focus_deadband,
@@ -1259,15 +1322,23 @@ fn bind_frame_constants(
                 settings.distant_blur_strength,
             ],
             [
-                settings.near_radius_pixels * radius_scale,
-                settings.far_radius_pixels * radius_scale,
+                if settings.near_enabled() {
+                    settings.near_radius_pixels * radius_scale
+                } else {
+                    0.0
+                },
+                if settings.far_enabled() {
+                    settings.far_radius_pixels * radius_scale
+                } else {
+                    0.0
+                },
                 settings.softness,
                 settings.sky_blur_strength,
             ],
             [
                 settings.distant_blur_start,
                 settings.distant_blur_end,
-                (settings.blur_style == DofBlurStyle::Soft) as u8 as f32,
+                settings.sky_blur_strength.min(SKY_RADIUS_LIMIT),
                 settings.far_focus_range,
             ],
         ],
@@ -1278,28 +1349,26 @@ fn bind_frame_constants(
             [
                 world.reversed_depth_f32(),
                 first_person.reversed_depth_f32(),
-                world_camera.available_f32(),
+                0.5 / world.sampled_depth_levels(),
                 first_person_camera.available_f32(),
             ],
-            [
-                world_camera.frustum_left,
-                world_camera.frustum_right,
-                world_camera.frustum_bottom,
-                world_camera.frustum_top,
-            ],
+            focus_view,
             [
                 first_person_camera.near_z,
                 first_person_camera.far_z,
-                first_person_camera.aspect_ratio,
-                (frame_inputs.depth.first_person_texture.is_some()
-                    && first_person.reversed_depth.is_some()) as u8 as f32,
+                protect_viewmodel as u8 as f32,
+                viewmodel_uv.is_some() as u8 as f32,
             ],
+            viewmodel_uv.unwrap_or_default(),
+            world_map.uv,
             [
-                first_person_camera.frustum_left,
-                first_person_camera.frustum_right,
-                first_person_camera.frustum_bottom,
-                first_person_camera.frustum_top,
+                reset_candidate as u8 as f32,
+                0.5 / first_person.sampled_depth_levels(),
+                world_color_footprint as u8 as f32,
+                0.0,
             ],
+            world_map.bounds,
+            world_map.lattice,
         ],
     )
 }
@@ -1338,18 +1407,18 @@ struct DofTargets {
     half_height: u32,
     half_inv_width: f32,
     half_inv_height: f32,
-    scalar_format: D3DFORMAT,
+    layers: u32,
     full_coc: EffectTarget,
     prefilter: EffectTarget,
-    far: EffectTarget,
-    near: EffectTarget,
-    near_tile_rows: SizedTarget,
-    near_tile: SizedTarget,
-    near_tile_temp: SizedTarget,
-    near_tile_expanded: SizedTarget,
-    near_coc: EffectTarget,
-    focus_a: EffectTarget,
-    focus_b: EffectTarget,
+    far: Option<EffectTarget>,
+    near: Option<EffectTarget>,
+    near_tile_rows: Option<SizedTarget>,
+    near_tile: Option<SizedTarget>,
+    near_tile_temp: Option<SizedTarget>,
+    near_tile_expanded: Option<SizedTarget>,
+    near_coc: Option<EffectTarget>,
+    focus_a: Option<EffectTarget>,
+    focus_b: Option<EffectTarget>,
 }
 
 impl DofTargets {
@@ -1358,11 +1427,31 @@ impl DofTargets {
         full_width: u32,
         full_height: u32,
         scalar_format: D3DFORMAT,
+        near: bool,
+        far: bool,
+        auto: bool,
     ) -> Direct3DResult<Self> {
         let half_width = full_width.div_ceil(HALF_SCALE).max(1);
         let half_height = full_height.div_ceil(HALF_SCALE).max(1);
         let tile_width = full_width.div_ceil(NEAR_TILE_SIZE).max(1);
         let tile_height = full_height.div_ceil(NEAR_TILE_SIZE).max(1);
+        // Red preserves the signed radius read by the gathers. Green carries
+        // far opacity, so distant blur and optical coverage can compose separately.
+        let creation = device.creation_parameters()?;
+        let direct3d = device.direct3d()?;
+        let mode = direct3d.adapter_display_mode(creation.adapter_ordinal)?;
+        let full_coc_format = if direct3d.supports_device_format(
+            creation.adapter_ordinal,
+            creation.device_type,
+            mode.Format,
+            D3DUSAGE_RENDERTARGET as u32,
+            D3DRTYPE_TEXTURE,
+            D3DFMT_G16R16F,
+        )? {
+            D3DFMT_G16R16F
+        } else {
+            D3DFMT_A16B16G16R16F
+        };
         Ok(Self {
             full_width,
             full_height,
@@ -1370,30 +1459,46 @@ impl DofTargets {
             half_height,
             half_inv_width: 1.0 / half_width as f32,
             half_inv_height: 1.0 / half_height as f32,
-            scalar_format,
-            full_coc: EffectTarget::create(device, full_width, full_height, scalar_format)?,
+            layers: near as u32 | ((far as u32) << 1) | ((auto as u32) << 2),
+            full_coc: EffectTarget::create(device, full_width, full_height, full_coc_format)?,
             prefilter: EffectTarget::create(device, half_width, half_height, D3DFMT_A16B16G16R16F)?,
-            far: EffectTarget::create(device, half_width, half_height, D3DFMT_A16B16G16R16F)?,
-            near: EffectTarget::create(device, half_width, half_height, D3DFMT_A16B16G16R16F)?,
-            near_tile_rows: SizedTarget::create(device, tile_width, full_height, scalar_format)?,
-            near_tile: SizedTarget::create(device, tile_width, tile_height, scalar_format)?,
-            near_tile_temp: SizedTarget::create(device, tile_width, tile_height, scalar_format)?,
-            near_tile_expanded: SizedTarget::create(
-                device,
-                tile_width,
-                tile_height,
-                scalar_format,
-            )?,
-            near_coc: EffectTarget::create(device, half_width, half_height, scalar_format)?,
-            focus_a: EffectTarget::create(device, 1, 1, D3DFMT_A16B16G16R16F)?,
-            focus_b: EffectTarget::create(device, 1, 1, D3DFMT_A16B16G16R16F)?,
+            far: far
+                .then(|| {
+                    EffectTarget::create(device, half_width, half_height, D3DFMT_A16B16G16R16F)
+                })
+                .transpose()?,
+            near: near
+                .then(|| {
+                    EffectTarget::create(device, half_width, half_height, D3DFMT_A16B16G16R16F)
+                })
+                .transpose()?,
+            near_tile_rows: near
+                .then(|| SizedTarget::create(device, tile_width, full_height, scalar_format))
+                .transpose()?,
+            near_tile: near
+                .then(|| SizedTarget::create(device, tile_width, tile_height, scalar_format))
+                .transpose()?,
+            near_tile_temp: near
+                .then(|| SizedTarget::create(device, tile_width, tile_height, scalar_format))
+                .transpose()?,
+            near_tile_expanded: near
+                .then(|| SizedTarget::create(device, tile_width, tile_height, scalar_format))
+                .transpose()?,
+            near_coc: near
+                .then(|| EffectTarget::create(device, half_width, half_height, scalar_format))
+                .transpose()?,
+            focus_a: auto
+                .then(|| EffectTarget::create(device, FOCUS_WIDTH, 1, D3DFMT_A16B16G16R16F))
+                .transpose()?,
+            focus_b: auto
+                .then(|| EffectTarget::create(device, FOCUS_WIDTH, 1, D3DFMT_A16B16G16R16F))
+                .transpose()?,
         })
     }
 
-    fn matches(&self, width: u32, height: u32, scalar_format: D3DFORMAT) -> bool {
-        self.full_width == width
-            && self.full_height == height
-            && self.scalar_format == scalar_format
+    fn matches(&self, width: u32, height: u32, near: bool, far: bool, auto: bool) -> bool {
+        let layers = near as u32 | ((far as u32) << 1) | ((auto as u32) << 2);
+        self.full_width == width && self.full_height == height && self.layers == layers
     }
 
     fn draw_coc(
@@ -1401,7 +1506,7 @@ impl DofTargets {
         device: &Device9Ref<'_>,
         shader: &PixelShader9,
         frame_inputs: &FrameInputs,
-        focus_texture: &Texture9,
+        focus_texture: Option<&Texture9>,
     ) -> Direct3DResult<()> {
         bind_target(
             device,
@@ -1411,7 +1516,9 @@ impl DofTargets {
         )?;
         bind_depth_texture(device, 0, &frame_inputs.depth.texture)?;
         bind_depth_texture(device, 1, &frame_inputs.depth.first_person_texture)?;
-        device.set_texture(2, focus_texture)?;
+        if let Some(focus_texture) = focus_texture {
+            device.set_texture(2, focus_texture)?;
+        }
         set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
         set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
         set_sampler_filter(device, 2, D3DTEXF_POINT.0 as u32)?;
@@ -1425,6 +1532,7 @@ impl DofTargets {
         device: &Device9Ref<'_>,
         shader: &PixelShader9,
         scene_color: &Texture9,
+        layer_aware: bool,
     ) -> Direct3DResult<()> {
         bind_target(
             device,
@@ -1434,7 +1542,7 @@ impl DofTargets {
         )?;
         device.set_texture(0, scene_color)?;
         device.set_texture(1, &self.full_coc.texture)?;
-        set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
+        set_sampler_filter(device, 0, layer_filter(layer_aware))?;
         set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
         bind_target_constants(device, self.half_width, self.half_height)?;
         device.set_pixel_shader(shader)?;
@@ -1450,105 +1558,103 @@ impl DofTargets {
         desc: &D3DSURFACE_DESC,
         settings: DofSettings,
     ) -> Direct3DResult<()> {
-        let radius_scale = desc.Height as f32 / 1080.0;
+        let near_tile_rows = self.near_tile_rows.as_ref().ok_or_else(direct3d_failure)?;
+        let near_tile = self.near_tile.as_ref().ok_or_else(direct3d_failure)?;
+        let near_tile_temp = self.near_tile_temp.as_ref().ok_or_else(direct3d_failure)?;
+        let near_tile_expanded = self
+            .near_tile_expanded
+            .as_ref()
+            .ok_or_else(direct3d_failure)?;
+        let near_coc = self.near_coc.as_ref().ok_or_else(direct3d_failure)?;
+        let radius_scale = desc.Height as f32 / REFERENCE_HEIGHT;
         let radius = settings.near_radius_pixels * radius_scale;
 
-        bind_target(
-            device,
-            &self.near_tile_rows.surface,
-            self.near_tile_rows.width,
-            self.near_tile_rows.height,
-        )?;
+        let maximum = settings.maximum_near_radius(radius_scale);
+        let dilate = settings.focus_mode == DofFocusMode::Manual || maximum > 2.0;
+        let reach = (maximum / NEAR_TILE_SIZE as f32).ceil() + 1.0;
+        if dilate {
+            bind_target(
+                device,
+                &near_tile_rows.surface,
+                near_tile_rows.width,
+                near_tile_rows.height,
+            )?;
+            device.set_texture(0, &self.full_coc.texture)?;
+            set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
+            device.set_pixel_shader_constant_f(
+                9,
+                &[[
+                    1.0 / desc.Width.max(1) as f32,
+                    1.0 / desc.Height.max(1) as f32,
+                    near_tile_rows.width as f32,
+                    near_tile_rows.height as f32,
+                ]],
+            )?;
+            device.set_pixel_shader_constant_f(10, &[[1.0, 0.0, 0.0, 0.0]])?;
+            device.set_pixel_shader(tile_shader)?;
+            draw_quad(device, near_tile_rows.width, near_tile_rows.height)?;
+
+            bind_target(
+                device,
+                &near_tile.surface,
+                near_tile.width,
+                near_tile.height,
+            )?;
+            device.set_texture(0, &near_tile_rows.texture)?;
+            set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
+            device.set_pixel_shader_constant_f(
+                9,
+                &[[
+                    near_tile_rows.inv_width,
+                    near_tile_rows.inv_height,
+                    near_tile.width as f32,
+                    near_tile.height as f32,
+                ]],
+            )?;
+            device.set_pixel_shader_constant_f(10, &[[0.0, 0.0, 0.0, 0.0]])?;
+            device.set_pixel_shader(tile_shader)?;
+            draw_quad(device, near_tile.width, near_tile.height)?;
+
+            bind_target(
+                device,
+                &near_tile_temp.surface,
+                near_tile_temp.width,
+                near_tile_temp.height,
+            )?;
+            device.set_texture(0, &near_tile.texture)?;
+            set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
+            device.set_pixel_shader_constant_f(9, &[[near_tile.inv_width, 0.0, radius, reach]])?;
+            device.set_pixel_shader(dilate_shader)?;
+            draw_quad(device, near_tile_temp.width, near_tile_temp.height)?;
+
+            bind_target(
+                device,
+                &near_tile_expanded.surface,
+                near_tile_expanded.width,
+                near_tile_expanded.height,
+            )?;
+            device.set_texture(0, &near_tile_temp.texture)?;
+            set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
+            device.set_pixel_shader_constant_f(9, &[[0.0, near_tile.inv_height, radius, reach]])?;
+            device.set_pixel_shader(dilate_shader)?;
+            draw_quad(device, near_tile_expanded.width, near_tile_expanded.height)?;
+        }
+        bind_target(device, &near_coc.surface, self.half_width, self.half_height)?;
         device.set_texture(0, &self.full_coc.texture)?;
+        if dilate {
+            device.set_texture(1, &near_tile_expanded.texture)?;
+        }
         set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
+        set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
         device.set_pixel_shader_constant_f(
             9,
             &[[
-                1.0 / desc.Width.max(1) as f32,
-                1.0 / desc.Height.max(1) as f32,
-                self.near_tile_rows.width as f32,
-                self.near_tile_rows.height as f32,
+                near_tile.inv_width,
+                near_tile.inv_height,
+                dilate as u8 as f32,
+                0.0,
             ]],
         )?;
-        device.set_pixel_shader_constant_f(10, &[[1.0, 0.0, 0.0, 0.0]])?;
-        device.set_pixel_shader(tile_shader)?;
-        draw_quad(
-            device,
-            self.near_tile_rows.width,
-            self.near_tile_rows.height,
-        )?;
-
-        bind_target(
-            device,
-            &self.near_tile.surface,
-            self.near_tile.width,
-            self.near_tile.height,
-        )?;
-        device.set_texture(0, &self.near_tile_rows.texture)?;
-        set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
-        device.set_pixel_shader_constant_f(
-            9,
-            &[[
-                self.near_tile_rows.inv_width,
-                self.near_tile_rows.inv_height,
-                self.near_tile.width as f32,
-                self.near_tile.height as f32,
-            ]],
-        )?;
-        device.set_pixel_shader_constant_f(10, &[[0.0, 0.0, 0.0, 0.0]])?;
-        device.set_pixel_shader(tile_shader)?;
-        draw_quad(device, self.near_tile.width, self.near_tile.height)?;
-
-        bind_target(
-            device,
-            &self.near_tile_temp.surface,
-            self.near_tile_temp.width,
-            self.near_tile_temp.height,
-        )?;
-        device.set_texture(0, &self.near_tile.texture)?;
-        set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
-        device.set_pixel_shader_constant_f(
-            9,
-            &[[radius / desc.Width.max(1) as f32, 0.0, 1.0, 0.0]],
-        )?;
-        device.set_pixel_shader_constant_f(10, &[[0.0, self.near_tile.inv_height, 0.0, 0.0]])?;
-        device.set_pixel_shader(dilate_shader)?;
-        draw_quad(
-            device,
-            self.near_tile_temp.width,
-            self.near_tile_temp.height,
-        )?;
-
-        bind_target(
-            device,
-            &self.near_tile_expanded.surface,
-            self.near_tile_expanded.width,
-            self.near_tile_expanded.height,
-        )?;
-        device.set_texture(0, &self.near_tile_temp.texture)?;
-        set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
-        device.set_pixel_shader_constant_f(
-            9,
-            &[[0.0, radius / desc.Height.max(1) as f32, 1.0, 0.0]],
-        )?;
-        device.set_pixel_shader_constant_f(10, &[[self.near_tile.inv_width, 0.0, 0.0, 0.0]])?;
-        device.set_pixel_shader(dilate_shader)?;
-        draw_quad(
-            device,
-            self.near_tile_expanded.width,
-            self.near_tile_expanded.height,
-        )?;
-
-        bind_target(
-            device,
-            &self.near_coc.surface,
-            self.half_width,
-            self.half_height,
-        )?;
-        device.set_texture(0, &self.full_coc.texture)?;
-        device.set_texture(1, &self.near_tile_expanded.texture)?;
-        set_sampler_filter(device, 0, D3DTEXF_POINT.0 as u32)?;
-        set_sampler_filter(device, 1, D3DTEXF_LINEAR.0 as u32)?;
         device.set_pixel_shader(smooth_shader)?;
         draw_quad(device, self.half_width, self.half_height)
     }
@@ -1557,12 +1663,16 @@ impl DofTargets {
         &self,
         device: &Device9Ref<'_>,
         shader: &PixelShader9,
+        layer_aware: bool,
     ) -> Direct3DResult<()> {
-        bind_target(device, &self.far.surface, self.half_width, self.half_height)?;
+        let far = self.far.as_ref().ok_or_else(direct3d_failure)?;
+        bind_target(device, &far.surface, self.half_width, self.half_height)?;
         device.set_texture(0, &self.prefilter.texture)?;
-        device.set_texture(1, &self.full_coc.texture)?;
-        set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
-        set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
+        set_sampler_filter(device, 0, layer_filter(layer_aware))?;
+        if !layer_aware {
+            device.set_texture(1, &self.full_coc.texture)?;
+            set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
+        }
         bind_target_constants(device, self.half_width, self.half_height)?;
         device.set_pixel_shader(shader)?;
         draw_quad(device, self.half_width, self.half_height)
@@ -1572,19 +1682,19 @@ impl DofTargets {
         &self,
         device: &Device9Ref<'_>,
         shader: &PixelShader9,
+        scene_color: &Texture9,
     ) -> Direct3DResult<()> {
-        bind_target(
-            device,
-            &self.near.surface,
-            self.half_width,
-            self.half_height,
-        )?;
+        let near = self.near.as_ref().ok_or_else(direct3d_failure)?;
+        let near_coc = self.near_coc.as_ref().ok_or_else(direct3d_failure)?;
+        bind_target(device, &near.surface, self.half_width, self.half_height)?;
         device.set_texture(0, &self.prefilter.texture)?;
-        device.set_texture(1, &self.near_coc.texture)?;
+        device.set_texture(1, &near_coc.texture)?;
         device.set_texture(2, &self.full_coc.texture)?;
         set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
         set_sampler_filter(device, 1, D3DTEXF_LINEAR.0 as u32)?;
         set_sampler_filter(device, 2, D3DTEXF_POINT.0 as u32)?;
+        device.set_texture(3, scene_color)?;
+        set_sampler_filter(device, 3, D3DTEXF_POINT.0 as u32)?;
         bind_target_constants(device, self.half_width, self.half_height)?;
         device.set_pixel_shader(shader)?;
         draw_quad(device, self.half_width, self.half_height)
@@ -1599,35 +1709,42 @@ impl DofTargets {
         settings: DofSettings,
         far_enabled: bool,
         near_enabled: bool,
+        layer_aware: bool,
     ) -> Direct3DResult<()> {
-        let radius_scale = desc.Height as f32 / 1080.0;
+        let radius_scale = desc.Height as f32 / REFERENCE_HEIGHT;
         let gather_taps: f32 = match settings.quality {
             DofQuality::Balanced => 12.0,
             DofQuality::High => 24.0,
             DofQuality::Ultra => 36.0,
         };
-        if far_enabled {
+        if let Some(far) = self.far.as_ref().filter(|_| far_enabled) {
             self.draw_soft_layer_pair(
                 device,
-                filter_shaders.shader(settings.quality, false),
-                &self.far.texture,
-                &self.far.surface,
+                filter_shaders
+                    .shader(settings.quality, false)
+                    .ok_or_else(direct3d_failure)?,
+                &far.texture,
+                &far.surface,
                 settings.softness,
                 settings.far_radius_pixels * radius_scale,
                 gather_taps,
-                false,
+                layer_aware,
+                None,
             )?;
         }
-        if near_enabled {
+        if let Some(near) = self.near.as_ref().filter(|_| near_enabled) {
             self.draw_soft_layer_pair(
                 device,
-                filter_shaders.shader(settings.quality, true),
-                &self.near.texture,
-                &self.near.surface,
+                filter_shaders
+                    .shader(settings.quality, true)
+                    .ok_or_else(direct3d_failure)?,
+                &near.texture,
+                &near.surface,
                 settings.softness,
                 settings.near_radius_pixels * radius_scale,
                 gather_taps,
-                true,
+                false,
+                self.near_coc.as_ref().map(|mask| &mask.texture),
             )?;
         }
         Ok(())
@@ -1643,13 +1760,16 @@ impl DofTargets {
         softness: f32,
         radius_pixels: f32,
         gather_taps: f32,
-        near_layer: bool,
+        reject_invalid_far: bool,
+        near_mask: Option<&Texture9>,
     ) -> Direct3DResult<()> {
         let sample_spacing = radius_pixels.max(0.0) * 0.5 / gather_taps.sqrt();
         let first_spread =
             (0.5 + softness * 0.5 + sample_spacing * (0.15 + softness * 0.25)).clamp(0.5, 64.0);
         let second_spread =
             (0.5 + softness * 0.9 + sample_spacing * (0.2 + softness * 0.4)).clamp(0.5, 64.0);
+        let minimum_coc = if reject_invalid_far { 0.0001 } else { -1.0 };
+        let filter_data = [radius_pixels, minimum_coc];
 
         self.draw_soft_layer_pass(
             device,
@@ -1657,7 +1777,8 @@ impl DofTargets {
             source,
             &self.prefilter.surface,
             first_spread,
-            near_layer,
+            filter_data,
+            near_mask,
         )?;
         self.draw_soft_layer_pass(
             device,
@@ -1665,7 +1786,8 @@ impl DofTargets {
             &self.prefilter.texture,
             output,
             second_spread,
-            near_layer,
+            filter_data,
+            near_mask,
         )
     }
 
@@ -1676,18 +1798,24 @@ impl DofTargets {
         source: &Texture9,
         output: &Surface9,
         spread: f32,
-        near_layer: bool,
+        filter_data: [f32; 2],
+        near_mask: Option<&Texture9>,
     ) -> Direct3DResult<()> {
+        crate::render_state::clear_sampler(device, 0)?;
         bind_target(device, output, self.half_width, self.half_height)?;
         device.set_texture(0, source)?;
-        set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
+        if let Some(mask) = near_mask {
+            device.set_texture(1, mask)?;
+            set_sampler_filter(device, 1, D3DTEXF_POINT.0 as u32)?;
+        }
+        set_sampler_filter(device, 0, layer_filter(filter_data[1] > 0.0))?;
         device.set_pixel_shader_constant_f(
             9,
             &[[
                 self.half_inv_width * spread,
                 self.half_inv_height * spread,
-                near_layer as u8 as f32,
-                0.0,
+                filter_data[0],
+                filter_data[1],
             ]],
         )?;
         device.set_pixel_shader(shader)?;
@@ -1701,15 +1829,22 @@ impl DofTargets {
         backbuffer: &Surface9,
         desc: &D3DSURFACE_DESC,
         scene_color: &Texture9,
+        layer_aware: bool,
     ) -> Direct3DResult<()> {
         bind_target(device, backbuffer, desc.Width, desc.Height)?;
         device.set_texture(0, scene_color)?;
-        device.set_texture(1, &self.far.texture)?;
-        device.set_texture(2, &self.near.texture)?;
+        if let Some(far) = &self.far {
+            device.set_texture(1, &far.texture)?;
+        }
+        if let Some(near) = &self.near {
+            device.set_texture(2, &near.texture)?;
+        }
         device.set_texture(3, &self.full_coc.texture)?;
-        device.set_texture(4, &self.near_coc.texture)?;
+        if let Some(mask) = &self.near_coc {
+            device.set_texture(4, &mask.texture)?;
+        }
         set_sampler_filter(device, 0, D3DTEXF_LINEAR.0 as u32)?;
-        set_sampler_filter(device, 1, D3DTEXF_LINEAR.0 as u32)?;
+        set_sampler_filter(device, 1, layer_filter(layer_aware))?;
         set_sampler_filter(device, 2, D3DTEXF_LINEAR.0 as u32)?;
         set_sampler_filter(device, 3, D3DTEXF_POINT.0 as u32)?;
         set_sampler_filter(device, 4, D3DTEXF_LINEAR.0 as u32)?;
@@ -1727,12 +1862,14 @@ impl DofTargets {
         draw_quad(device, desc.Width, desc.Height)
     }
 
-    fn focus_pair(&self, current_is_a: bool) -> (&Texture9, &EffectTarget) {
-        if current_is_a {
-            (&self.focus_a.texture, &self.focus_b)
+    fn focus_pair(&self, current_is_a: bool) -> Option<(&Texture9, &EffectTarget)> {
+        let a = self.focus_a.as_ref()?;
+        let b = self.focus_b.as_ref()?;
+        Some(if current_is_a {
+            (&a.texture, b)
         } else {
-            (&self.focus_b.texture, &self.focus_a)
-        }
+            (&b.texture, a)
+        })
     }
 }
 

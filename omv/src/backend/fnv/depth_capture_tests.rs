@@ -52,9 +52,9 @@ fn capture(texture_ptr: usize, frame_epoch: u64, width: u32, height: u32) -> Res
             source_surface: texture_ptr,
             image: crate::backend::DepthImageFrame {
                 color_surface: texture_ptr,
-                color_extent: [width, height],
                 allocation_extent: [width, height],
                 sampled_extent: [width, height],
+                viewport: [0, 0, width as u16, height as u16],
             },
             ..DepthProjectionFrame::default()
         },
