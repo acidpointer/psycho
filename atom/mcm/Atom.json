@@ -418,23 +418,41 @@
         },
         "4": {
           "type": 2.5,
-          "title": "Weapon Motion",
-          "mouse": "Weapon inertia",
+          "title": "Recoil",
+          "mouse": "Weapon kick strength",
           "enable": 1,
           "scale": {
             "valueDecimal": 2,
             "valueIncrement": 0.05,
             "valueMin": 0.0,
-            "valueMax": 1.0
+            "valueMax": 2.0
           },
           "vars": [
             {
-              "configINI": "FirstPerson:fWeaponMotion",
-              "default": 0.65
+              "configINI": "FirstPerson:fRecoilMotion",
+              "default": 1.0
             }
           ]
         },
         "5": {
+          "type": 2.5,
+          "title": "Hit Reaction",
+          "mouse": "Damage jolt",
+          "enable": 1,
+          "scale": {
+            "valueDecimal": 2,
+            "valueIncrement": 0.05,
+            "valueMin": 0.0,
+            "valueMax": 2.0
+          },
+          "vars": [
+            {
+              "configINI": "FirstPerson:fHitMotion",
+              "default": 1.0
+            }
+          ]
+        },
+        "6": {
           "type": 2.5,
           "title": "Land Motion",
           "mouse": "Head landing strength",
@@ -452,7 +470,7 @@
             }
           ]
         },
-        "6": {
+        "7": {
           "type": 2.5,
           "title": "Aim Motion",
           "mouse": "ADS inertia fraction",
@@ -470,12 +488,12 @@
             }
           ]
         },
-        "7": {
+        "8": {
           "type": 0,
           "title": "Third Person",
           "enable": 1
         },
-        "8": {
+        "9": {
           "type": 4,
           "title": "Enable Follow",
           "mouse": "Smooth follow",
@@ -487,7 +505,7 @@
             }
           ]
         },
-        "9": {
+        "10": {
           "type": 2.5,
           "title": "Follow Speed",
           "mouse": "Follow response",
@@ -505,7 +523,7 @@
             }
           ]
         },
-        "10": {
+        "11": {
           "type": 2.5,
           "title": "Soft Zone",
           "mouse": "Center tolerance",
@@ -523,7 +541,7 @@
             }
           ]
         },
-        "11": {
+        "12": {
           "type": 2.5,
           "title": "Look Ahead",
           "mouse": "Movement lead",
@@ -541,12 +559,12 @@
             }
           ]
         },
-        "12": {
+        "13": {
           "type": 0,
           "title": "Third Orbit",
           "enable": 1
         },
-        "13": {
+        "14": {
           "type": 4,
           "title": "Auto Center",
           "mouse": "Movement recenter",
@@ -558,7 +576,7 @@
             }
           ]
         },
-        "14": {
+        "15": {
           "type": 2.5,
           "title": "Center Delay",
           "mouse": "Idle delay",
@@ -576,7 +594,7 @@
             }
           ]
         },
-        "15": {
+        "16": {
           "type": 2.5,
           "title": "Center Speed",
           "mouse": "Recenter speed",
@@ -594,7 +612,7 @@
             }
           ]
         },
-        "16": {
+        "17": {
           "type": 2.5,
           "title": "Zoom Step",
           "mouse": "Scroll distance",
@@ -612,7 +630,7 @@
             }
           ]
         },
-        "17": {
+        "18": {
           "type": 4,
           "title": "Enable Framing",
           "mouse": "Custom position",
@@ -624,7 +642,7 @@
             }
           ]
         },
-        "18": {
+        "19": {
           "type": 2.5,
           "title": "Min Distance",
           "mouse": "Closest distance",
@@ -642,7 +660,7 @@
             }
           ]
         },
-        "19": {
+        "20": {
           "type": 2.5,
           "title": "Max Distance",
           "mouse": "Farthest distance",
@@ -660,7 +678,7 @@
             }
           ]
         },
-        "20": {
+        "21": {
           "type": 2.5,
           "title": "Start Distance",
           "mouse": "Initial distance",
@@ -678,7 +696,7 @@
             }
           ]
         },
-        "21": {
+        "22": {
           "type": 2.5,
           "title": "Side Offset",
           "mouse": "Horizontal position",
@@ -696,7 +714,7 @@
             }
           ]
         },
-        "22": {
+        "23": {
           "type": 2.5,
           "title": "Height Offset",
           "mouse": "Vertical position",
@@ -714,7 +732,50 @@
             }
           ]
         },
-        "23": {
+        "24": {
+          "type": 2.5,
+          "title": "Aim Zoom",
+          "mouse": "Aim dolly",
+          "enable": 1,
+          "scale": {
+            "valueDecimal": 2,
+            "valueIncrement": 0.05,
+            "valueMin": 0.0,
+            "valueMax": 0.6
+          },
+          "vars": [
+            {
+              "configINI": "Camera:fAimZoom",
+              "default": 0.3
+            }
+          ]
+        },
+        "25": {
+          "type": 1,
+          "title": "Shoulder Key",
+          "mouse": "Swap shoulder",
+          "enable": 1,
+          "strings": [
+            "Off",
+            "Middle Mouse",
+            "Mouse 4",
+            "Mouse 5",
+            "Q",
+            "X",
+            "C",
+            "Z",
+            "B",
+            "G",
+            "H"
+          ],
+          "vars": [
+            {
+              "configINI": "Camera:iShoulderKey",
+              "default": 0
+            }
+          ]
+        },
+        "26": {
           "type": 4,
           "title": "Enable Motion",
           "mouse": "Third person bob",
@@ -726,7 +787,7 @@
             }
           ]
         },
-        "24": {
+        "27": {
           "type": 2.5,
           "title": "Motion Strength",
           "mouse": "Movement intensity",
@@ -744,7 +805,7 @@
             }
           ]
         },
-        "25": {
+        "28": {
           "type": 2.5,
           "title": "Land Motion",
           "mouse": "Landing intensity",
@@ -762,12 +823,30 @@
             }
           ]
         },
-        "26": {
+        "29": {
+          "type": 2.5,
+          "title": "Hit Reaction",
+          "mouse": "Damage jolt",
+          "enable": 1,
+          "scale": {
+            "valueDecimal": 2,
+            "valueIncrement": 0.05,
+            "valueMin": 0.0,
+            "valueMax": 2.0
+          },
+          "vars": [
+            {
+              "configINI": "Camera:fHitMotion",
+              "default": 1.0
+            }
+          ]
+        },
+        "30": {
           "type": 0,
           "title": "Third Movement",
           "enable": 1
         },
-        "27": {
+        "31": {
           "type": 4,
           "title": "360 Movement",
           "mouse": "Camera relative",
@@ -779,7 +858,7 @@
             }
           ]
         },
-        "28": {
+        "32": {
           "type": 2.5,
           "title": "Turn Speed",
           "mouse": "Actor turn speed",
@@ -797,7 +876,7 @@
             }
           ]
         },
-        "29": {
+        "33": {
           "type": 4,
           "title": "Drawn 360",
           "mouse": "Weapons drawn",
@@ -809,12 +888,12 @@
             }
           ]
         },
-        "30": {
+        "34": {
           "type": 0,
           "title": "Field of View",
           "enable": 1
         },
-        "31": {
+        "35": {
           "type": 2.5,
           "title": "First Person FOV",
           "mouse": "0 uses native",
@@ -833,7 +912,7 @@
             }
           ]
         },
-        "32": {
+        "36": {
           "type": 2.5,
           "title": "Third Person FOV",
           "mouse": "0 uses native",
@@ -852,7 +931,7 @@
             }
           ]
         },
-        "33": {
+        "37": {
           "type": 2.5,
           "title": "Viewmodel FOV",
           "mouse": "0 follows first",
@@ -871,7 +950,7 @@
             }
           ]
         },
-        "34": {
+        "38": {
           "type": 2.5,
           "title": "Pip-Boy FOV",
           "mouse": "0 uses native",
@@ -890,7 +969,7 @@
             }
           ]
         },
-        "35": {
+        "39": {
           "type": 2.5,
           "title": "Terminal FOV",
           "mouse": "Screen texture scale",
@@ -908,7 +987,7 @@
             }
           ]
         },
-        "36": {
+        "40": {
           "type": 2.5,
           "title": "Iron Sight Speed",
           "mouse": "Transition seconds",
@@ -927,7 +1006,7 @@
             }
           ]
         },
-        "37": {
+        "41": {
           "type": 2.5,
           "title": "Dialog Zoom In",
           "mouse": "Zoom-in seconds",
@@ -946,7 +1025,7 @@
             }
           ]
         },
-        "38": {
+        "42": {
           "type": 2.5,
           "title": "Dialog Zoom Out",
           "mouse": "Zoom-out seconds",
@@ -965,7 +1044,7 @@
             }
           ]
         },
-        "39": {
+        "43": {
           "type": 2.5,
           "title": "Dialog Delay",
           "mouse": "Speech delay seconds",
@@ -984,7 +1063,7 @@
             }
           ]
         },
-        "40": {
+        "44": {
           "type": 2.5,
           "title": "Scope Scissor",
           "mouse": "0 uses native",
@@ -1002,7 +1081,7 @@
             }
           ]
         },
-        "41": {
+        "45": {
           "type": 2.5,
           "title": "Near Distance",
           "mouse": "0 uses native",
@@ -1020,7 +1099,7 @@
             }
           ]
         },
-        "42": {
+        "46": {
           "type": 2.5,
           "title": "Iron Sight FOV",
           "mouse": "0 uses native",

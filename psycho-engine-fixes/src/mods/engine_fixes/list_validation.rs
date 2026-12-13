@@ -119,29 +119,55 @@ impl fmt::Display for MemoryFailure {
 
 #[derive(Clone, Copy)]
 struct CachedRegion {
-    start: usize,
     end: usize,
     access: Access,
     region: Region,
 }
 
 impl CachedRegion {
-    fn contains(self, address: usize, access: Access) -> bool {
-        self.access == access && address >= self.start && address < self.end
+    fn contains(&self, address: usize, access: Access) -> bool {
+        self.access == access && address >= self.region.base && address < self.end
     }
 }
 
-/// One uninterrupted walk's mapping cache; never shared or retained globally.
-/// Four entries cover the alternating node/entry/form mappings without a
-/// per-item OS query. Eviction affects cost only, never admission or capacity.
-#[derive(Default)]
-pub(super) struct RegionReader {
-    current: Option<CachedRegion>,
-    previous: [Option<CachedRegion>; 3],
-    region: Option<Region>,
+/// One uninterrupted walk's capabilities. Keep the existing four-region
+/// budget outside inventory. Save lists also alternate between form vtables,
+/// extend nodes, extra headers and extra links in separate mappings.
+pub(super) type RegionReader = WalkReader<4>;
+pub(super) type InventoryReader = WalkReader<8>;
+
+/// Move only indices on a hit. No mapping or payload survives the walk.
+/// The last admitted region also supplies the exact copy failure evidence.
+pub(super) struct WalkReader<const SLOTS: usize> {
+    slots: [Option<CachedRegion>; SLOTS],
+    order: [usize; SLOTS],
 }
 
-impl RegionReader {
+impl<const SLOTS: usize> Default for WalkReader<SLOTS> {
+    fn default() -> Self {
+        const { assert!(SLOTS > 0) };
+        Self {
+            slots: [None; SLOTS],
+            order: std::array::from_fn(|index| index),
+        }
+    }
+}
+
+impl<const SLOTS: usize> WalkReader<SLOTS> {
+    fn last_region(&self) -> Option<Region> {
+        self.slots[self.order[0]].map(|cached| cached.region)
+    }
+
+    #[inline]
+    fn promote(&mut self, index: usize) -> usize {
+        let slot = self.order[index];
+        if index != 0 {
+            self.order.copy_within(..index, 1);
+            self.order[0] = slot;
+        }
+        slot
+    }
+
     /// Retain predicates that require a span to fit inside one queried region.
     /// Ordinary structural copies may span adjacent accessible regions instead.
     pub fn within_single_region(
@@ -151,7 +177,7 @@ impl RegionReader {
         access: Access,
     ) -> Result<bool, MemoryFailure> {
         self.range(address, length, access)?;
-        Ok(self.region.is_some_and(|region| {
+        Ok(self.last_region().is_some_and(|region| {
             address >= region.base
                 && address.checked_add(length).is_some_and(|end| {
                     region
@@ -186,23 +212,12 @@ impl RegionReader {
         }
         let mut current = address;
         while current < end {
-            if let Some(cached) = self
-                .current
-                .filter(|cached| cached.contains(current, access))
-            {
-                self.region = Some(cached.region);
-                current = end.min(cached.end);
-                continue;
-            }
-            if let Some(index) = self
-                .previous
-                .iter()
-                .position(|cached| cached.is_some_and(|cached| cached.contains(current, access)))
-            {
-                let promoted = self.previous[index];
-                self.previous.copy_within(0..index, 1);
-                self.previous[0] = self.current;
-                self.current = promoted;
+            if let Some((index, limit)) = self.order.iter().enumerate().find_map(|(i, &slot)| {
+                let cached = self.slots[slot].as_ref()?;
+                cached.contains(current, access).then_some((i, cached.end))
+            }) {
+                self.promote(index);
+                current = end.min(limit);
                 continue;
             }
             let info = virtual_query(current as *mut c_void)
@@ -229,17 +244,12 @@ impl RegionReader {
             if let Some(kind) = kind {
                 return Err(failure(kind, current, region, None));
             }
-            if self.current.is_some() {
-                self.previous.rotate_right(1);
-                self.previous[0] = self.current;
-            }
-            self.current = Some(CachedRegion {
-                start,
+            let slot = self.promote(SLOTS - 1);
+            self.slots[slot] = Some(CachedRegion {
                 end: region_end,
                 access,
                 region: Region::from(&info),
             });
-            self.region = region;
             current = end.min(region_end);
         }
         Ok(())
@@ -259,7 +269,7 @@ impl RegionReader {
             address,
             length: N,
             failed_at: address,
-            region: self.region,
+            region: self.last_region(),
             error: Some(error.into()),
         })?;
         Ok(bytes)

@@ -7,25 +7,6 @@
 
 use libc::c_void;
 
-// ---- Game heap vtable signatures ----
-
-/// GameHeap::Allocate (thiscall, this = heap singleton).
-pub type GameHeapAllocFn = unsafe extern "thiscall" fn(*mut c_void, usize) -> *mut c_void;
-
-/// GameHeap::Reallocate (thiscall).
-pub type GameHeapReallocFn =
-    unsafe extern "thiscall" fn(*mut c_void, *mut c_void, usize) -> *mut c_void;
-
-/// GameHeap::Reallocate overload at 0x00AA4200 with three trailing context arguments.
-pub type GameHeapReallocWithContextFn =
-    unsafe extern "thiscall" fn(*mut c_void, *mut c_void, usize, u32, u32, u32) -> *mut c_void;
-
-/// GameHeap::Msize (thiscall).
-pub type GameHeapMsizeFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void) -> usize;
-
-/// GameHeap::Free (thiscall).
-pub type GameHeapFreeFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void);
-
 // ---- Main loop / frame hooks ----
 
 /// FUN_008705d0: post-render maintenance, called at main loop line 486.

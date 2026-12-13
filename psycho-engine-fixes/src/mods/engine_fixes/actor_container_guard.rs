@@ -24,6 +24,15 @@
 //! corruption must reject the whole load transaction instead. The live check
 //! proves the dynamic actor base through allocator metadata and the loaded-form
 //! registry before reading its embedded container head.
+//!
+//! Every allocator mode classifies all GameHeap providers: gheap in mode 2,
+//! the mimalloc heap in mode 3, and SBM, Default, File, Static and the CRT
+//! heap in modes 0 and 1. If a
+//! native-mode GameHeap entry is redirected, an unclassified pointer may be a
+//! live object of an unknown provider. Only then are its fields read through a
+//! fault-contained snapshot of committed, accessible, non-guard pages; all
+//! structural, registry and aliasing checks still apply, and unreadable
+//! storage is still rejected.
 
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -37,7 +46,11 @@ use libpsycho::{
     },
 };
 
-use super::{container_ownership, statics};
+use super::{
+    container_ownership,
+    list_validation::{Access, RegionReader},
+    statics,
+};
 use crate::mods::heap_replacer::{
     AllocatorMode,
     allocation_state::{self, AllocationState},
@@ -213,7 +226,7 @@ unsafe fn corrupt_dynamic_container(
         head_data,
         head_next,
         MAX_CONTAINER_ITEMS,
-        allocation_state::read_allocation_words,
+        read_guard_words,
         valid_runtime_form,
     )
     .and_then(|()| {
@@ -245,7 +258,7 @@ pub(super) fn validate_live_actor_container(
 ) -> Result<(), LiveActorContainerError> {
     validate_live_actor_container_with(
         actor as usize,
-        allocation_state::read_allocation_words,
+        read_guard_words,
         |ref_id| {
             let resolve = unsafe {
                 FnPtr::<LoadedFormResolverFn>::from_address_unchecked(LOADED_FORM_RESOLVER_ADDR)
@@ -258,7 +271,7 @@ pub(super) fn validate_live_actor_container(
                 head_data,
                 head_next,
                 MAX_CONTAINER_ITEMS,
-                allocation_state::read_allocation_words,
+                read_guard_words,
                 valid_runtime_form,
             )
         },
@@ -461,6 +474,52 @@ fn read_allocation_fields(
     })
 }
 
+/// Read fields through the active allocator's ownership proof.
+///
+/// A snapshot from [`read_foreign_words`] proves readability, not allocation
+/// identity, so it is used only when classified owners are not exhaustive.
+fn read_guard_words(
+    ptr: usize,
+    minimum_size: usize,
+    offsets: &[usize],
+    output: &mut [usize],
+) -> Result<(), AllocationState> {
+    match allocation_state::read_allocation_words(ptr, minimum_size, offsets, output) {
+        Err(AllocationState::Unowned) if !allocation_state::ownership_is_exhaustive() => {
+            read_foreign_words(ptr, minimum_size, offsets, output).ok_or(AllocationState::Unowned)
+        }
+        result => result,
+    }
+}
+
+/// Snapshot words of storage owned by an unclassified provider.
+///
+/// The whole minimum span must be committed, accessible and free of guard
+/// pages before any byte is copied; copies are fault-contained. Output is
+/// unspecified on `None`.
+fn read_foreign_words(
+    ptr: usize,
+    minimum_size: usize,
+    offsets: &[usize],
+    output: &mut [usize],
+) -> Option<()> {
+    if offsets.len() != output.len() {
+        return None;
+    }
+    let mut reader = RegionReader::default();
+    reader.range(ptr, minimum_size, Access::Read).ok()?;
+    for (offset, slot) in offsets.iter().zip(output) {
+        if offset.checked_add(ENGINE_WORD_SIZE)? > minimum_size {
+            return None;
+        }
+        let bytes = reader
+            .copy::<ENGINE_WORD_SIZE>(ptr.checked_add(*offset)?, Access::Read)
+            .ok()?;
+        *slot = u32::from_le_bytes(bytes) as usize;
+    }
+    Some(())
+}
+
 unsafe fn detach_container_head(actor: *mut c_void) {
     let head = unsafe {
         actor
@@ -486,7 +545,7 @@ unsafe fn read_owned_actor_word(actor: usize, offset: usize) -> Option<usize> {
 }
 
 fn valid_runtime_form(form: usize) -> bool {
-    valid_registered_form(form, allocation_state::read_allocation_words, |ref_id| {
+    valid_registered_form(form, read_guard_words, |ref_id| {
         let resolve = unsafe {
             FnPtr::<LoadedFormResolverFn>::from_address_unchecked(LOADED_FORM_RESOLVER_ADDR)
         }
@@ -603,7 +662,7 @@ mod tests {
                     if !matches!(
                         state,
                         AllocationState::Live { usable_size, .. }
-                            | AllocationState::PlausibleVanillaPool { usable_size }
+                            | AllocationState::Plausible { usable_size, .. }
                             if usable_size >= minimum
                     ) || offsets.len() != output.len()
                     {
@@ -866,6 +925,59 @@ mod tests {
     }
 
     #[test]
+    fn foreign_words_require_readable_non_guard_storage() {
+        use libpsycho::os::windows::winapi::{
+            native_system_layout, virtual_query, virtual_release, virtual_reserve_commit,
+            with_virtual_protect,
+        };
+
+        let size = native_system_layout().page_size as usize;
+        // SAFETY: The test exclusively owns this page until release below.
+        let page = unsafe { virtual_reserve_commit(None, size) };
+        assert!(!page.is_null());
+        let base = page as usize;
+        unsafe {
+            ptr::write_unaligned((base + FORM_COUNT_FORM_OFFSET) as *mut u32, 0x1234_5678);
+            ptr::write_unaligned((base + FORM_COUNT_EXTRA_OFFSET) as *mut u32, 0x9ABC_DEF0);
+        }
+        let offsets = [FORM_COUNT_FORM_OFFSET, FORM_COUNT_EXTRA_OFFSET];
+        let mut output = [0usize; 2];
+        assert_eq!(
+            read_foreign_words(base, FORM_COUNT_SIZE, &offsets, &mut output),
+            Some(())
+        );
+        assert_eq!(output, [0x1234_5678, 0x9ABC_DEF0]);
+        // Fields must lie inside the admitted minimum span.
+        assert_eq!(
+            read_foreign_words(base, FORM_COUNT_SIZE, &[FORM_COUNT_SIZE], &mut [0]),
+            None
+        );
+        // A span reaching past committed storage is rejected before copying.
+        assert_eq!(
+            read_foreign_words(base + size - 4, FORM_COUNT_SIZE, &[0], &mut [0]),
+            None
+        );
+
+        let mut protection = virtual_query(page).expect("query page").protect;
+        for (flags, name) in [(0x01, "no access"), (0x104, "guard")] {
+            protection.0 = flags;
+            // SAFETY: The test owns the page; the wrapper restores protection.
+            unsafe {
+                with_virtual_protect(page, protection, size, || {
+                    assert_eq!(
+                        read_foreign_words(base, FORM_COUNT_SIZE, &offsets, &mut output),
+                        None,
+                        "{name} page must be rejected",
+                    );
+                    assert_eq!(virtual_query(page).expect("query").protect.0, flags);
+                })
+            }
+            .expect("scope page protection");
+        }
+        unsafe { virtual_release(page) }.expect("release test page");
+    }
+
+    #[test]
     fn runtime_form_filter_is_exactly_ff_prefixed() {
         assert!(is_dynamic_form_id(0xFF00_0000));
         assert!(is_dynamic_form_id(0xFFFF_FFFF));
@@ -950,14 +1062,16 @@ mod tests {
         for ptr in [0x1000, 0x1100] {
             fake.allocations.insert(
                 ptr,
-                AllocationState::PlausibleVanillaPool {
+                AllocationState::Plausible {
+                    tier: AllocationTier::VanillaPool,
                     usable_size: FORM_COUNT_SIZE,
                 },
             );
         }
         fake.allocations.insert(
             0x2000,
-            AllocationState::PlausibleVanillaPool {
+            AllocationState::Plausible {
+                tier: AllocationTier::VanillaPool,
                 usable_size: LIST_NODE_SIZE,
             },
         );
@@ -971,14 +1085,16 @@ mod tests {
         fake.form_count(0x1000, 0x9000, 0);
         fake.allocations.insert(
             0x1000,
-            AllocationState::PlausibleVanillaPool {
+            AllocationState::Plausible {
+                tier: AllocationTier::VanillaPool,
                 usable_size: FORM_COUNT_SIZE,
             },
         );
         fake.node(0x2000, 0, 0);
         fake.allocations.insert(
             0x2000,
-            AllocationState::PlausibleVanillaPool {
+            AllocationState::Plausible {
+                tier: AllocationTier::VanillaPool,
                 usable_size: LIST_NODE_SIZE,
             },
         );

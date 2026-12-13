@@ -319,7 +319,7 @@ unsafe extern "thiscall" fn count_detour(
         telemetry::record_projectile_count(count);
     }
     if count != 0 && unsafe { native::source_kind(source) } == SourceKind::Player {
-        crate::camera::publish_player_shot();
+        crate::camera::publish_player_shot(count);
     }
     count
 }

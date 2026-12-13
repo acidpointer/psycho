@@ -26,21 +26,27 @@ mod diagnostics;
 mod follow;
 mod fov;
 mod fov_hooks;
+mod handling;
+mod hit;
 mod hooks;
 mod motion;
 mod movement;
 mod native;
 mod pose;
+mod spring;
 mod state;
 mod third_person_config;
+mod weapon_profile;
 
 pub mod third_person;
 
 pub use config::{FirstPersonConfig, FirstPersonConfigError};
 pub use fov::{CameraFovConfig, CameraFovConfigError};
-pub use motion::{GeneratedMotion, LocomotionState, MotionGenerator, MotionInput};
+pub use hit::{HitCursor, HitImpulse, HitMailbox, HitSample};
+pub use motion::{GeneratedMotion, LocomotionState, MotionGenerator, MotionInput, WeaponAction};
 pub use pose::{CameraPose, CameraTransform, compose_transform};
 pub use state::CameraMotionFrame;
+pub use weapon_profile::{HandlingState, WeaponProfile, WeaponTraits};
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -57,6 +63,7 @@ static FRAMES: FrameStore = FrameStore::new();
 static MOTION: MotionStateCell = MotionStateCell::new();
 static RESET_GENERATION: AtomicU32 = AtomicU32::new(0);
 static PLAYER_SHOT_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+static PLAYER_SHOT_PROJECTILES: AtomicU32 = AtomicU32::new(1);
 static RENDER_TOKEN: RenderTokenStore = RenderTokenStore::new();
 static EXTERNAL_OWNER: AtomicU32 = AtomicU32::new(0);
 static PLAYER_CONTROLS: OnceLock<PlayerControlsReader> = OnceLock::new();
@@ -209,12 +216,25 @@ pub(crate) fn publish_fov_config(config: CameraFovConfig) {
 
 /// Publish one authoritative player ranged-fire event for camera presentation.
 ///
-/// The sequence carries no engine pointer or gameplay value. The first-person
-/// update owner consumes only a sequence change observed during its current
-/// ownership epoch, so shots fired in third person or across a lifecycle reset
-/// cannot leak into a later first-person frame.
-pub(crate) fn publish_player_shot() {
+/// `projectiles` is the effective count returned by `GetNumProjectiles` for
+/// this shot. The event carries no engine pointer. Camera owners consume only
+/// sequence changes observed during their current ownership epoch, so shots
+/// fired in another view or across a lifecycle reset cannot leak into a later
+/// frame. The count is stored before the sequence release, so a consumer that
+/// observes the new sequence also observes this or a later count.
+pub(crate) fn publish_player_shot(projectiles: u8) {
+    PLAYER_SHOT_PROJECTILES.store(u32::from(projectiles.max(1)), Ordering::Relaxed);
     PLAYER_SHOT_SEQUENCE.fetch_add(1, Ordering::Release);
+}
+
+/// Effective projectile count of the most recent player shot.
+pub(crate) fn latest_shot_projectiles() -> u8 {
+    u8::try_from(PLAYER_SHOT_PROJECTILES.load(Ordering::Relaxed)).unwrap_or(u8::MAX)
+}
+
+/// Current player-shot sequence.
+pub(crate) fn player_shot_sequence() -> u32 {
+    PLAYER_SHOT_SEQUENCE.load(Ordering::Acquire)
 }
 
 /// Install the shared camera-update entry required by both camera systems.
@@ -226,6 +246,23 @@ pub(crate) fn install_shared_update_entry(
     Ok(SharedCameraHookStatus {
         update_entry: hooks::install_update_entry()?,
     })
+}
+
+/// Admit the native weapon-handling reader used by both camera profiles.
+///
+/// Failure keeps base weapon weight and an unimpaired character; every other
+/// camera capability is unaffected.
+pub(crate) fn admit_weapon_handling() -> bool {
+    handling::admit()
+}
+
+/// Chain the player's health-damage slot for camera hit reactions.
+///
+/// Independent capability: failure leaves both cameras without hit reactions
+/// and changes nothing else. Returns the captured predecessor address.
+pub(crate) fn install_hit_reaction()
+-> Result<usize, libpsycho::os::windows::hook::pointer::PointerSlotHookError> {
+    hit::install()
 }
 
 /// Install native FOV base ownership independently of camera motion.
@@ -453,8 +490,16 @@ pub(super) unsafe fn sample_after_update(
         }
     };
     let generation = RESET_GENERATION.load(Ordering::Acquire);
-    let shot_sequence = PLAYER_SHOT_SEQUENCE.load(Ordering::Acquire);
-    let Some(advance) = MOTION.advance(sample, config, generation, shot_sequence) else {
+    let shot_sequence = player_shot_sequence();
+    let projectiles = latest_shot_projectiles();
+    let Some(advance) = MOTION.advance(
+        sample,
+        config,
+        generation,
+        shot_sequence,
+        projectiles,
+        hit::latest_mailbox(),
+    ) else {
         diagnostics::mark_motion_busy();
         clear_state();
         return;

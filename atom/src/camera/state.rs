@@ -13,8 +13,9 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use super::hit::{HitCursor, HitMailbox};
 use super::native::NativeUpdateSample;
-use super::{CameraPose, FirstPersonConfig, LocomotionState, MotionGenerator, MotionInput};
+use super::{CameraPose, FirstPersonConfig, LocomotionState, MotionGenerator};
 
 const FRAME_WORDS: usize = 14;
 const FLAG_VALID: u32 = 1;
@@ -204,11 +205,20 @@ impl MotionStateCell {
         config: FirstPersonConfig,
         reset_generation: u32,
         shot_sequence: u32,
+        projectiles: u8,
+        hits: HitMailbox,
     ) -> Option<MotionAdvance> {
         let lease = self.try_borrow()?;
         // SAFETY: `lease` owns the only mutable access until it is dropped.
         let state = unsafe { &mut *self.state.get() };
-        let frame = state.advance(sample, config, reset_generation, shot_sequence);
+        let frame = state.advance(
+            sample,
+            config,
+            reset_generation,
+            shot_sequence,
+            projectiles,
+            hits,
+        );
         drop(lease);
         Some(frame)
     }
@@ -237,6 +247,7 @@ struct MotionState {
     input_frame_id: u32,
     reset_generation: u32,
     shot_sequence: u32,
+    hits: HitCursor,
     cell: usize,
     previous_angles: [f32; 2],
     acquired: bool,
@@ -250,6 +261,7 @@ impl MotionState {
             input_frame_id: 0,
             reset_generation: 0,
             shot_sequence: 0,
+            hits: HitCursor::new(),
             cell: 0,
             previous_angles: [0.0; 2],
             acquired: false,
@@ -262,6 +274,8 @@ impl MotionState {
         config: FirstPersonConfig,
         reset_generation: u32,
         shot_sequence: u32,
+        projectiles: u8,
+        hits: HitMailbox,
     ) -> MotionAdvance {
         let ownership_changed =
             !self.acquired || self.reset_generation != reset_generation || self.cell != sample.cell;
@@ -279,6 +293,9 @@ impl MotionState {
             self.generator.reset();
             self.reset_generation = reset_generation;
             self.shot_sequence = shot_sequence;
+            // Damage taken before this ownership epoch is history.
+            self.hits.reset();
+            let _ = self.hits.observe(hits);
             self.cell = sample.cell;
             self.previous_angles = sample.logical_angles;
             self.acquired = true;
@@ -297,23 +314,23 @@ impl MotionState {
             wrapped_angle_delta(sample.logical_angles[1], self.previous_angles[1]),
         ];
         self.previous_angles = sample.logical_angles;
-        if shot_sequence != self.shot_sequence {
-            // The authoritative fire routine may run after an earlier
-            // UpdateCamera caller in this same Input epoch. A duplicate leaves
-            // the sequence pending; the next advancing first-person sample
-            // consumes the whole burst as one bounded presentation impulse.
-            self.generator.trigger_shot_impulse();
-        }
+        // The authoritative fire routine may run after an earlier
+        // UpdateCamera caller in this same Input epoch. A duplicate leaves the
+        // sequence pending; the next advancing first-person sample consumes
+        // every shot since the last one. The generator bounds the burst.
+        let shots = shot_sequence.wrapping_sub(self.shot_sequence);
         self.shot_sequence = shot_sequence;
-        let motion = MotionInput::new(
-            sample.motion.delta_seconds(),
-            sample.motion.relative_velocity(),
-            sample.motion.locomotion(),
-            sample.motion.directional_locomotion(),
-            look_delta,
-            sample.motion.aiming(),
-            sample.motion.authored_animation(),
-        );
+        // Hits follow the same rule as shots: a duplicate caller leaves them
+        // pending and the next advancing sample presents all of them.
+        let hit = self
+            .hits
+            .observe(hits)
+            .and_then(|sample_hit| sample_hit.impulse(sample.motion.view_yaw()));
+        let motion = sample
+            .motion
+            .with_look_delta(look_delta)
+            .with_shots(u8::try_from(shots).unwrap_or(u8::MAX), projectiles)
+            .with_hit(hit);
         let generated = self.generator.update(motion, config);
         // The head rotation is a world render layer, just like third-person
         // gait rotation. The close-up weapon camera uses a different projection
@@ -358,11 +375,14 @@ fn wrapped_angle_delta(current: f32, previous: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{MotionAdvance, MotionState, wrapped_angle_delta};
+    use crate::camera::HitMailbox;
     use crate::camera::native::NativeUpdateSample;
-    use crate::camera::{FirstPersonConfig, LocomotionState, MotionInput};
+    use crate::camera::{
+        FirstPersonConfig, LocomotionState, MotionInput, WeaponAction, WeaponProfile, WeaponTraits,
+    };
 
     fn config() -> FirstPersonConfig {
-        FirstPersonConfig::from_ini("[FirstPerson]\nbEnabled=1\nfCameraMotion=1\nfWeaponMotion=1\n")
+        FirstPersonConfig::from_ini("[FirstPerson]\nbEnabled=1\nfCameraMotion=1\n")
             .expect("valid first-person test config")
     }
 
@@ -371,15 +391,19 @@ mod tests {
             input_frame_id,
             cell: 0x10000,
             logical_angles: [0.0; 2],
+            // Stationary, so a non-identity pose can only come from a shot.
             motion: MotionInput::new(
                 1.0 / 60.0,
-                [120.0, 0.0, 0.0],
+                [0.0; 3],
                 LocomotionState::Grounded,
-                true,
+                false,
                 [0.0; 2],
                 false,
-                false,
-            ),
+                WeaponAction::Combat,
+            )
+            .with_weapon(WeaponProfile::from_traits(WeaponTraits::new(
+                8.0, true, true, false,
+            ))),
         }
     }
 
@@ -393,40 +417,40 @@ mod tests {
     #[test]
     fn multiple_update_camera_callers_advance_motion_once_per_input_frame() {
         let mut state = MotionState::new();
-        let first = state.advance(sample(41), config(), 0, 0);
+        let first = state.advance(sample(41), config(), 0, 0, 1, HitMailbox::default());
         assert!(matches!(first, MotionAdvance::Published(frame) if frame.epoch() == 1));
 
-        let duplicate = state.advance(sample(41), config(), 0, 0);
+        let duplicate = state.advance(sample(41), config(), 0, 0, 1, HitMailbox::default());
         assert!(matches!(duplicate, MotionAdvance::Duplicate));
 
-        let next = state.advance(sample(42), config(), 0, 0);
+        let next = state.advance(sample(42), config(), 0, 0, 1, HitMailbox::default());
         assert!(matches!(next, MotionAdvance::Published(frame) if frame.epoch() == 2));
     }
 
     #[test]
     fn ownership_reset_reacquires_even_with_the_same_input_frame() {
         let mut state = MotionState::new();
-        let first = state.advance(sample(7), config(), 0, 0);
+        let first = state.advance(sample(7), config(), 0, 0, 1, HitMailbox::default());
         assert!(matches!(first, MotionAdvance::Published(frame) if frame.epoch() == 1));
 
-        let reacquired = state.advance(sample(7), config(), 1, 1);
+        let reacquired = state.advance(sample(7), config(), 1, 1, 1, HitMailbox::default());
         assert!(matches!(reacquired, MotionAdvance::Published(frame) if frame.epoch() == 2));
     }
 
     #[test]
     fn shot_events_wait_for_an_advancing_frame_and_do_not_cross_reacquisition() {
         let mut state = MotionState::new();
-        let _ = state.advance(sample(11), config(), 0, 4);
+        let _ = state.advance(sample(11), config(), 0, 4, 1, HitMailbox::default());
 
-        let duplicate = state.advance(sample(11), config(), 0, 5);
+        let duplicate = state.advance(sample(11), config(), 0, 5, 1, HitMailbox::default());
         assert!(matches!(duplicate, MotionAdvance::Duplicate));
 
-        let fired = state.advance(sample(12), config(), 0, 5);
+        let fired = state.advance(sample(12), config(), 0, 5, 1, HitMailbox::default());
         assert!(
             matches!(fired, MotionAdvance::Published(frame) if !frame.world_pose().is_identity())
         );
 
-        let reacquired = state.advance(sample(13), config(), 1, 6);
+        let reacquired = state.advance(sample(13), config(), 1, 6, 1, HitMailbox::default());
         assert!(
             matches!(reacquired, MotionAdvance::Published(frame) if frame.world_pose().is_identity())
         );

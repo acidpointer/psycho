@@ -36,6 +36,7 @@ For task routing and authority chains, see
 | [`gheap_large_modlist_compatibility.md`](gheap_large_modlist_compatibility.md) | Gheap large-modlist compatibility contract | reference |
 | [`gheap_decomp_audit_and_fix_plan.md`](gheap_decomp_audit_and_fix_plan.md) | Gheap decompilation audit and fix plan | plan/research |
 | [`fnv_launch_to_menu_performance_plan.md`](fnv_launch_to_menu_performance_plan.md) | Fallout: New Vegas launch-to-menu performance research and fix plan | plan/research |
+| [`fnv_parallel_texture_loading_plan.md`](fnv_parallel_texture_loading_plan.md) | Fallout: New Vegas parallel texture loading research and fix plan | plan/research |
 | [`save_integrity.md`](save_integrity.md) | Save integrity boundary | contract |
 | [`zlib_stream_ownership.md`](zlib_stream_ownership.md) | FNV zlib replacement: ownership, correctness, and performance contract | contract |
 | [`havok_entity_batch_engine_contract.md`](havok_entity_batch_engine_contract.md) | Havok sparse entity consumption contract | contract |
@@ -55,6 +56,7 @@ For task routing and authority chains, see
 | [`fnv_actor_input_contract.md`](fnv_actor_input_contract.md) | Fallout: New Vegas actor input contract | contract |
 | [`libpsycho_hardware_detection.md`](libpsycho_hardware_detection.md) | libpsycho hardware detection | reference |
 | [`fnv_runtime_visibility_injection_research.md`](fnv_runtime_visibility_injection_research.md) | Runtime visibility injection for unoptimized locations | plan/research |
+| [`fnv_mt_rendering.md`](fnv_mt_rendering.md) | Forced multithreaded scene culling and render-hook obligations | contract |
 | [`fnv_runtime_occlusion_plane_implementation_plan.md`](fnv_runtime_occlusion_plane_implementation_plan.md) | Runtime occlusion-plane injection, stability investigation and repair plan | plan/research |
 
 ## OMV graphics

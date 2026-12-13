@@ -18,6 +18,7 @@ use libpsycho::os::windows::winapi::{self, BorrowedHandle, WaitResult};
 
 use super::super::types;
 use super::addr;
+use crate::mods::heap_replacer::game_heap::HEAP_SINGLETON;
 
 static IO_BARRIER_LAYOUT_FAILURES: AtomicU32 = AtomicU32::new(0);
 static IO_BARRIER_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
@@ -314,7 +315,7 @@ pub unsafe fn release_bstask_sems_if_owned() -> bool {
 /// # Safety
 /// Calls game code.
 pub unsafe fn run_single_oom_stage(stage: i32) -> (i32, bool) {
-    let heap_singleton = addr::HEAP_SINGLETON as *mut c_void;
+    let heap_singleton = HEAP_SINGLETON as *mut c_void;
     let primary_heap = unsafe {
         let p = (heap_singleton as *const u8).add(addr::HEAP_PRIMARY_OFFSET) as *const *mut c_void;
         *p
@@ -339,7 +340,7 @@ pub unsafe fn run_single_oom_stage(stage: i32) -> (i32, bool) {
 /// and paired pre/post scene ownership. The caller must preserve those
 /// conditions for the complete retry sequence.
 unsafe fn run_original_oom_stage(stage: i32) -> i32 {
-    let heap_singleton = addr::HEAP_SINGLETON as *mut c_void;
+    let heap_singleton = HEAP_SINGLETON as *mut c_void;
     let primary_heap = unsafe {
         *((heap_singleton as *const u8).add(addr::HEAP_PRIMARY_OFFSET) as *const *mut c_void)
     };

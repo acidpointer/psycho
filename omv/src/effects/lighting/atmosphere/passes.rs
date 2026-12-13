@@ -222,7 +222,7 @@ pub(super) fn draw_shaft_radial(
             [
                 light.projection.uv[0],
                 light.projection.uv[1],
-                light.projection.edge_fade,
+                light.projection.projection_fade,
                 settings.shaft_strength,
             ],
         ],

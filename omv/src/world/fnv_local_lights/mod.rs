@@ -72,6 +72,37 @@ const WORLD_LIGHT_TAIL_ADDR: usize = 0x0087_1A50;
 const SHADOW_SCENE_MANAGER_GETTER_ADDR: usize = 0x0045_0B80;
 const RENDER_LOCAL_SHADOW_CALL_ADDR: usize = 0x00B5_B9DC;
 const WORLD_LIGHT_EPOCH_PROLOGUE: &[u8] = &[0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x9C, 0x00, 0x00, 0x00];
+/// `MTRenderingSystem` singleton, as returned by its getter at `0x004EA970`.
+const MT_RENDERING_SYSTEM_ADDR: usize = 0x0120_0088;
+const MT_RENDERING_GETTER_ADDR: usize = 0x004E_A970;
+const MT_RENDERING_GETTER: &[u8] = &[0x55, 0x8B, 0xEC, 0xB8, 0x88, 0x00, 0x20, 0x01, 0x5D, 0xC3];
+/// `MTRenderingSystem::SetThreadStage`, thiscall(system, thread, stage), RET 8.
+const MT_SET_THREAD_STAGE_ADDR: usize = 0x00BA_30F0;
+const MT_SET_THREAD_STAGE: &[u8] = &[
+    0x80, 0x3D, 0xB4, 0x94, 0x1F, 0x01, 0x00, 0x74, 0x27, 0x8B, 0x44, 0x24, 0x04, 0x83, 0xF8, 0x02,
+    0x7D, 0x1E, 0x56, 0x8D, 0x44, 0x40, 0x06, 0x8D, 0x34, 0x81, 0x8B, 0x4E, 0x04, 0x6A, 0x00, 0x6A,
+    0x01, 0x51, 0xFF, 0x15, 0xB4, 0xF1, 0xFD, 0x00, 0x56, 0xFF, 0x15, 0xC0, 0xF1, 0xFD, 0x00, 0x5E,
+    0xC2, 0x08, 0x00,
+];
+/// `MTRenderingSystem::WaitOnThreadStage`, thiscall(system, thread, stage), RET 8.
+const MT_WAIT_ON_THREAD_STAGE_ADDR: usize = 0x00BA_3130;
+const MT_WAIT_ON_THREAD_STAGE: &[u8] = &[
+    0x80, 0x3D, 0xB4, 0x94, 0x1F, 0x01, 0x00, 0x57, 0x8B, 0xF9, 0x74, 0x44, 0x56, 0x8B, 0x74, 0x24,
+    0x0C, 0x8B, 0x44, 0xB7, 0x0C, 0x3B, 0x44, 0x24, 0x10, 0x7D, 0x34, 0x53, 0x8D, 0x4C, 0x76, 0x06,
+    0x55, 0x8B, 0x2D, 0xC8, 0xF1, 0xFD, 0x00, 0x8D, 0x1C, 0x8F, 0x8D, 0x9B, 0x00, 0x00, 0x00, 0x00,
+    0x8B, 0x53, 0x04, 0x6A, 0xFF, 0x52, 0xFF, 0xD5, 0x53, 0xFF, 0x15, 0xC4, 0xF1, 0xFD, 0x00, 0xFF,
+    0x44, 0xB7, 0x0C, 0x8B, 0x44, 0xB7, 0x0C, 0x3B, 0x44, 0x24, 0x18, 0x7C, 0xE3, 0x5D, 0x5B, 0x5E,
+    0x5F, 0xC2, 0x08, 0x00,
+];
+/// Length of the shared first instruction of both stage functions,
+/// `cmp byte [0x011F94B4], 0`. Psycho's stage ledger owns that entry with an
+/// inline hook and keeps the native semantics, so admission proves identity
+/// from the unchanged bodies that follow it.
+const MT_STAGE_ENTRY_LEN: usize = 7;
+/// Worker stages the native prefix issues on every path (`0x00871951`,
+/// `0x008719B4`). The render-task worker counts signals, so a bypass that
+/// omits them would deadlock the frame when `bMTRendering` is on.
+const NATIVE_SHADOW_STAGES: std::ops::Range<i32> = 0x11..0x15;
 /// Maximum ranked scalar-light candidates available to Atmosphere.
 pub(crate) const LOCAL_LIGHT_CAPACITY: usize = 32;
 const TERRAIN_LIGHT_CAPACITY: usize = 64;
@@ -857,11 +888,31 @@ pub(crate) fn install_hooks() {
     // Observation is cooperative because each caller invokes its captured
     // predecessor. Skipping the common native prefix is exclusive, so it is
     // admitted only while the implementation still matches the proven bytes.
+    // The bypass must also reissue the prefix's worker stages; the stage
+    // functions are checked past their entry instruction (MT_STAGE_ENTRY_LEN).
     let replacement_ready = validate_exact_hook_entry(
         WORLD_LIGHT_EPOCH_ADDR,
         WORLD_LIGHT_EPOCH_PROLOGUE,
         "native shadow replacement prefix",
-    );
+    ) && [
+        (
+            MT_RENDERING_GETTER_ADDR,
+            MT_RENDERING_GETTER,
+            "render-task system",
+        ),
+        (
+            MT_SET_THREAD_STAGE_ADDR + MT_STAGE_ENTRY_LEN,
+            &MT_SET_THREAD_STAGE[MT_STAGE_ENTRY_LEN..],
+            "render-task stage signal body",
+        ),
+        (
+            MT_WAIT_ON_THREAD_STAGE_ADDR + MT_STAGE_ENTRY_LEN,
+            &MT_WAIT_ON_THREAD_STAGE[MT_STAGE_ENTRY_LEN..],
+            "render-task stage wait body",
+        ),
+    ]
+    .into_iter()
+    .all(|(address, expected, label)| validate_exact_hook_entry(address, expected, label));
     NATIVE_SHADOW_REPLACEMENT_READY.store(replacement_ready, Ordering::Release);
     if !replacement_ready {
         log::warn!(
@@ -1522,8 +1573,29 @@ unsafe fn call_shadow_path(
             unsafe { call_native_shadow_prefix(original, receiver) };
         }
         CommonEntryOutcome::ReplacementThenTail | CommonEntryOutcome::TailOnly => {
+            unsafe { issue_native_shadow_stages() };
             let tail: WorldLightEpochFn = unsafe { transmute(WORLD_LIGHT_TAIL_ADDR) };
             unsafe { tail(receiver) };
+        }
+    }
+}
+
+/// Issue the bypassed prefix's worker stages exactly as its shadowless branch
+/// at `0x008719B4` does: signal, then wait for, each stage in order. Both
+/// native functions return immediately while `bMTRendering` is off.
+///
+/// # Safety
+/// Main render thread only, inside the native prefix's position in the frame;
+/// replacement admission verified both functions' bytes.
+unsafe fn issue_native_shadow_stages() {
+    type StageFn = unsafe extern "thiscall" fn(*mut c_void, i32, i32);
+    let signal: StageFn = unsafe { transmute(MT_SET_THREAD_STAGE_ADDR) };
+    let wait: StageFn = unsafe { transmute(MT_WAIT_ON_THREAD_STAGE_ADDR) };
+    let system = MT_RENDERING_SYSTEM_ADDR as *mut c_void;
+    for stage in NATIVE_SHADOW_STAGES {
+        unsafe {
+            signal(system, 0, stage);
+            wait(system, 1, stage);
         }
     }
 }

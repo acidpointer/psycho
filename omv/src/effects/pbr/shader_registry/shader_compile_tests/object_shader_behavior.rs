@@ -1,7 +1,7 @@
-//! D3D9 readback gate for shipped object-to-bloom behavior.
+//! D3D9 readback tests for object lighting and its contribution to bloom.
 //!
-//! The fixture renders native package bytecode and the shipped PBR
-//! replacement with identical inputs, then runs both images through the
+//! The tests render native package bytecode and the shipped PBR replacement
+//! with identical inputs. Bloom cases then run both images through the
 //! shipped bloom shader. Assertions are made only on GPU pixels.
 
 use super::super::{ShaderStage, object_template_id, object_template_source};
@@ -20,6 +20,39 @@ use libpsycho::os::windows::{
 };
 
 const TEST_SIZE: u32 = 32;
+// Executable tokens from package 019 object LOD pair VS[0]/PS[2].
+// The original CTAB comments are omitted.
+const NATIVE_SUN_VERTEX: &[u32] = &[
+    0xFFFE0200, 0x05000051, 0xA00F0004, 0x00000000, 0x3F800000, 0x00000000, 0x00000000, 0x0200001F,
+    0x80000000, 0x900F0000, 0x0200001F, 0x80000006, 0x900F0001, 0x0200001F, 0x80000007, 0x900F0002,
+    0x0200001F, 0x80000003, 0x900F0003, 0x0200001F, 0x80000005, 0x900F0004, 0x0200001F, 0x8000000A,
+    0x900F0005, 0x03000009, 0xC0080000, 0xA0E40003, 0x90E40000, 0x03000008, 0x80010000, 0x90E40001,
+    0xA0E40019, 0x03000008, 0x80020000, 0x90E40002, 0xA0E40019, 0x03000008, 0x80040000, 0x90E40003,
+    0xA0E40019, 0x03000008, 0x80080000, 0x80E40000, 0x80E40000, 0x02000007, 0x80080000, 0x80FF0000,
+    0x03000005, 0xE0070001, 0x80E40000, 0x80FF0000, 0x03000009, 0x80010000, 0xA0E40000, 0x90E40000,
+    0x03000009, 0x80020000, 0xA0E40001, 0x90E40000, 0x03000009, 0x80040000, 0xA0E40002, 0x90E40000,
+    0x03000008, 0x80080000, 0x80E40000, 0x80E40000, 0x02000001, 0xC0070000, 0x80E40000, 0x02000007,
+    0x80010000, 0x80FF0000, 0x02000006, 0x80010000, 0x80000000, 0x03000002, 0x80010000, 0x81000000,
+    0xA000000E, 0x02000006, 0x80020000, 0xA055000E, 0x03000005, 0x80010000, 0x80000000, 0x80550000,
+    0x0300000B, 0x80010000, 0x80000000, 0xA0000004, 0x0300000A, 0x80010000, 0x80000000, 0xA0550004,
+    0x03000002, 0x80010000, 0x81000000, 0xA0550004, 0x0200000F, 0x80010000, 0x80000000, 0x03000005,
+    0x80010000, 0x80000000, 0xA0AA000E, 0x0200000E, 0xD0080001, 0x80000000, 0x02000001, 0xE0030000,
+    0x90E40004, 0x02000001, 0xE0080001, 0xA0550004, 0x02000001, 0xD00F0000, 0x90E40005, 0x02000001,
+    0xD0070001, 0xA0E4000F, 0x0000FFFF,
+];
+const NATIVE_SUN_LOD_PIXEL: &[u32] = &[
+    0xFFFF0201, 0x05000051, 0xA00F0000, 0xBF000000, 0x00000000, 0x00000000, 0x00000000, 0x0200001F,
+    0x80000000, 0xB0230000, 0x0200001F, 0x80000000, 0x90070000, 0x0200001F, 0x80000000, 0x900F0001,
+    0x0200001F, 0x80000000, 0xB0670001, 0x0200001F, 0x90000000, 0xA00F0800, 0x0200001F, 0x90000000,
+    0xA00F0801, 0x03000042, 0x802F0000, 0xB0E40000, 0xA0E40801, 0x03000042, 0x802F0001, 0xB0E40000,
+    0xA0E40800, 0x03000002, 0x80070000, 0x80E40000, 0xA0000000, 0x03000002, 0x80270000, 0x80E40000,
+    0x80E40000, 0x02000024, 0x80270002, 0x80E40000, 0x03000008, 0x80310000, 0x80E40002, 0xB0E40001,
+    0x02000001, 0x80070002, 0xA0E40001, 0x04000004, 0x80270000, 0xA0E40003, 0x80000000, 0x80E40002,
+    0x0300000B, 0x80270002, 0x80E40000, 0xA0550000, 0x03000005, 0x80270000, 0x80E40001, 0x90E40000,
+    0x03000005, 0x80280001, 0x80FF0001, 0xA0FF0001, 0x03000005, 0x80270003, 0x80E40002, 0x80E40000,
+    0x04000004, 0x80270000, 0x80E40002, 0x81E40000, 0x90E40001, 0x04000004, 0x80270001, 0x90FF0001,
+    0x80E40000, 0x80E40003, 0x02000001, 0x802F0800, 0x80E40001, 0x0000FFFF,
+];
 // Exact native pixel bytecode extracted from the installed
 // high-quality package. Embedding the affected helper rows keeps the
 // GPU oracle independent of a local Fallout installation.
@@ -229,6 +262,161 @@ fn read_pixels(device: &Device9Ref<'_>, surface: &Surface9) -> Vec<[f32; 4]> {
         .copy_render_target_data(surface, &staging)
         .expect("object shader render-target readback");
     staging.read_rgba16f().expect("object shader HDR pixels")
+}
+
+#[test]
+fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
+    use libpsycho::os::windows::directx9::{
+        D3DDECLTYPE_FLOAT4, D3DDECLTYPE_UNUSED, D3DDECLUSAGE_BINORMAL, D3DDECLUSAGE_COLOR,
+        D3DDECLUSAGE_NORMAL, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TANGENT, D3DDECLUSAGE_TEXCOORD,
+        D3DVERTEXELEMENT9,
+    };
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Vertex {
+        position: [f32; 4],
+        tangent: [f32; 4],
+        binormal: [f32; 4],
+        normal: [f32; 4],
+        uv: [f32; 4],
+        color: [f32; 4],
+    }
+
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let mut layout = [
+        D3DDECLUSAGE_POSITION,
+        D3DDECLUSAGE_TANGENT,
+        D3DDECLUSAGE_BINORMAL,
+        D3DDECLUSAGE_NORMAL,
+        D3DDECLUSAGE_TEXCOORD,
+        D3DDECLUSAGE_COLOR,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, usage)| D3DVERTEXELEMENT9 {
+        Stream: 0,
+        Offset: (index * 16) as u16,
+        Type: D3DDECLTYPE_FLOAT4.0 as u8,
+        Usage: usage.0 as u8,
+        ..Default::default()
+    })
+    .collect::<Vec<_>>();
+    layout.push(D3DVERTEXELEMENT9 {
+        Stream: 0xFF,
+        Type: D3DDECLTYPE_UNUSED.0 as u8,
+        ..Default::default()
+    });
+    let declaration = device.create_vertex_declaration(&layout).unwrap();
+    device.set_vertex_declaration(&declaration).unwrap();
+
+    let target = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let surface = target.surface_level(0).unwrap();
+    device.set_render_target(0, &surface).unwrap();
+    device.set_depth_stencil_surface(None).unwrap();
+    device.set_render_state(D3DRS_ZENABLE, 0).unwrap();
+    device.set_render_state(D3DRS_ALPHABLENDENABLE, 0).unwrap();
+    device
+        .set_render_state(D3DRS_CULLMODE, D3DCULL_NONE.0 as u32)
+        .unwrap();
+    let mut textures = Vec::new();
+    for (slot, pixel) in [0xFFBCBCBC, 0xFF8080FF].into_iter().enumerate() {
+        let texture = device
+            .create_texture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+            .unwrap();
+        texture.write_level0_argb_pixel(pixel).unwrap();
+        device.set_texture(slot as u32, &texture).unwrap();
+        set_point_clamp_sampler(&device, slot as u32);
+        textures.push(texture);
+    }
+
+    // Valid orthonormal frames on opposite sides of a coarse rounded surface.
+    // Move the projected transition by subpixels without changing the sun.
+    let vertex = |x, y, facing: f32| Vertex {
+        position: [x, y, 0.5, 1.0],
+        tangent: [0.2, 0.0, -facing, 0.0],
+        binormal: [0.0, 1.0, 0.0, 0.0],
+        normal: [facing, 0.0, 0.2, 0.0],
+        uv: [0.5; 4],
+        color: [1.0; 4],
+    };
+    let facing = 0.96_f32.sqrt();
+    let a = vertex(-1.2, -1.0, facing);
+    let b = vertex(1.2, -1.0, -facing);
+    let c = vertex(-1.2, 1.0, facing);
+    let d = vertex(1.2, 1.0, -facing);
+    let vertices = [a, b, c, c, b, d];
+    let mut vs = [[0.0; 4]; 35];
+    for (index, row) in vs[..4].iter_mut().enumerate() {
+        row[index] = 1.0;
+    }
+    vs[14] = [100.0, 1.0, 1.0, 0.0];
+    vs[16] = [0.0, 100.0, 0.0, 0.0];
+    vs[17][2] = 1.0;
+    vs[25] = [1.0, 0.0, 0.0, 0.0]; // Sun plus zero specular fade at the handoff.
+    let mut ps = [[0.0; 4]; 34];
+    ps[1][3] = 1.0;
+    ps[2][3] = 1.0;
+    ps[3] = [1.0, 1.0, 1.0, 0.0];
+    ps[27] = [1.0, 1.0, 60.0, 0.0];
+    ps[32] = [0.0, 1.0, 1.0, 1.0];
+    ps[33][0] = 1.0;
+    device.set_pixel_shader_constant_f(0, &ps).unwrap();
+
+    let mut render = |vertex: &[u32], pixel: &[u32]| {
+        let vertex = device.create_vertex_shader(vertex).unwrap();
+        let pixel = device.create_pixel_shader(pixel).unwrap();
+        device.set_vertex_shader(&vertex).unwrap();
+        device.set_pixel_shader(&pixel).unwrap();
+        [-0.04, 0.0, 0.04].map(|offset| {
+            vs[0][3] = offset;
+            device.set_vertex_shader_constant_f(0, &vs).unwrap();
+            device
+                .clear_attachments(D3DCLEAR_TARGET as u32, 0, 1.0, 0)
+                .unwrap();
+            device.begin_scene().unwrap();
+            unsafe {
+                device
+                    .draw_primitive_up(D3DPT_TRIANGLELIST, 2, &vertices)
+                    .unwrap()
+            };
+            device.end_scene().unwrap();
+            read_pixels(&device, &surface)
+        })
+    };
+    let native = render(NATIVE_SUN_VERTEX, NATIVE_SUN_LOD_PIXEL);
+    let compile = |stage, sls, target| {
+        let template = object_template_id(stage, sls).unwrap().template;
+        crate::shaders::compile_hlsl_source_target(
+            "object-sun-incidence",
+            &object_template_source(template),
+            target,
+        )
+        .unwrap()
+    };
+    for (v, p) in [(2000, 2002), (2012, 2017), (2022, 2031), (2025, 2034)] {
+        let output = render(
+            &compile(ShaderStage::Vertex, v, "vs_3_0"),
+            &compile(ShaderStage::Pixel, p, "ps_3_0"),
+        );
+        for (actual, expected) in output.iter().zip(&native) {
+            let row_start = (TEST_SIZE * (TEST_SIZE / 2)) as usize;
+            let indices = row_start + 4..row_start + TEST_SIZE as usize - 4;
+            for x in indices {
+                let brightness = actual[x][0];
+                let native = expected[x][0];
+                assert!(
+                    brightness <= native + 0.012 && brightness >= native * 0.85 - 0.012,
+                    "SLS {v}/{p} changed sunlight incidence at x={}: PBR={brightness}, native={native}",
+                    x - row_start
+                );
+                assert!((actual[x][3] - expected[x][3]).abs() < 0.002);
+            }
+        }
+    }
 }
 
 fn only_light_fixture_vertex_source() -> &'static [u8] {

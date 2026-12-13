@@ -232,19 +232,6 @@ pub(in crate::effects::shadows) fn translate_shadow_matrix(
     adjusted
 }
 
-pub(super) fn draw_evsm_far_clear(
-    device: &Device9Ref<'_>,
-    shader: &PixelShader9,
-    width: u32,
-    height: u32,
-) -> Direct3DResult<()> {
-    bind_fullscreen_state(device)?;
-    device.set_pixel_shader(shader)?;
-    let moments = evsm4_moments(1.0, true).ok_or_else(direct3d_failure)?;
-    device.set_pixel_shader_constant_f(0, &[moments])?;
-    draw_quad(device, 0, 0, width, height)
-}
-
 pub(super) fn bind_fullscreen_state(device: &Device9Ref<'_>) -> Direct3DResult<()> {
     device.set_depth_stencil_surface(None)?;
     device.clear_vertex_shader()?;

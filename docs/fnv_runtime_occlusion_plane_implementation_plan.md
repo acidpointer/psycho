@@ -684,7 +684,7 @@ One residual false-cull class remains documented:
 
 ### 5.3 Content-validated local cache and ephemeral placements
 
-`runtime_generate_cache.rs` owns PSOC revision 11 at the existing configured
+`runtime_generate_cache.rs` owns PSOC revision 12 (section 18) at the existing configured
 path. The file stores finite local vertices, valid triangle indices and computed
 local support/coverage footprints, plus extraction signature and per-record
 integrity checks. Older world-placement formats are rejected. Decoder bounds
@@ -2133,3 +2133,476 @@ disabled: one rectangle plane and four side planes are active before further
 clipping masks. There is no far plane or general camera-inside-source guard.
 The guard above is therefore a necessary part of any accepted camera-scoped
 proxy, not optional diagnostics or a new assumption about camera movement.
+
+## 16. Native consumer scope and coverage proposals, 2026-12-11
+
+Status: research and proposal only. No production code, configuration or
+default changed. Sources: the byte-matching decompilation in
+`.research/fnv_decomp` (Steam 1.4.0.525) and radare2 against the supported
+executable. Facts marked **(r2)** were verified in disassembly. Every fact
+that a proposal depends on carries that mark. Decompilation names are
+PDB-derived labels and are not authority.
+
+### Where an injected plane can reject work
+
+Four native paths read the occluder list at `BSPortalGraph + 0x08`. Each path
+uses only records whose `+0x40` admission is 1, which `0x00B5AC90` sets every
+frame.
+
+| Path | Entry | Occludees | Predicate |
+| --- | --- | --- | --- |
+| A. Multibound classification | `0x0045B070` -> `0x00B5BBE0` -> `0x00C47150` | `BSMultiBoundNode` children only: cell slot 7 (authored multibounds), slot 2 (four land-quadrant AABB multibounds per loaded cell, created by `TESObjectCELL::Load3D` `0x00545CF0`), scene-root child 6 and region actor roots | The whole shape lies inside one occluder pyramid. The first rejection stops the loop. Neighbor links are ignored. |
+| B. High actor culler | `0x008D6D40` | the fade-node sphere of each high actor | The same single-plane test, against every admitted occluder with no early exit. |
+| C. Portal-graph traversal | `0x00B5F170` **(r2)** | builds the ShadowSceneNode compound frustum at `+0x138` | When the graph room root is null (camera in no room), every admitted occluder is appended through `0x00C47D20` **(r2)**. Joined pairs apply. |
+| D. Main scene accumulation | `0x00873200` when `bMTRendering:Display` is set (`0x011F94B4`) **(r2)** | every non-culled leaf under each loaded cell's slot nodes: actors, land, statics, dynamics and multibounds | The culler's `+0xC0` is set to ShadowSceneNode `+0x138` **(r2)**. `BSCullingProcess::Process` `0x00C4EE90` calls `0x00C491A0` for every visited node **(r2)**. The test uses bound spheres and recurses; the active-plane mask is saved and restored per node. |
+
+Closed scope facts:
+
+1. **Statics need path D.** `AttachReference3D` `0x00548880` attaches a static
+   to slot 3 unless it has a multibound link and `bUseMultibounds:General`.
+   Path A never tests slot 3.
+2. **Path D exists only with `bMTRendering`.** The non-MT branch calls
+   `BSShaderUtil_AccumulateScene` with the caller's culler. The
+   `BSCullingProcess` constructor (`0x004A0EB0`) zeroes `+0xC0`. The only
+   setters are the MT branch at `0x008740BA`/`0x008740DE` and
+   `BSMultiBoundRoom::OnVisible` `0x00C39890`. The latter installs the room's
+   own frustum for that room's children and restores the previous value
+   **(r2)**. `0x00B5F9B0` clears `+0xC0` after the room groups and never
+   installs `+0x138` **(r2)**. Every other caller of the shared `+0xC0` setter
+   `0x00874460` is an unrelated class (alchemy, face-gen, SpeedTree and
+   distant-object code).
+
+   With `bMTRendering=0` and the camera outside rooms, injected planes reject
+   only land quadrants, authored multibounds and high actors; they never
+   reject ordinary statics. `Renderer_Init` `0x004DA670` is the only writer of
+   `0x011F94B4` that was found **(r2)**. Reading that byte after
+   DeferredInit therefore gives the effective mode, including any
+   modification by another plugin.
+3. **One graph object.** `TESObjectCELL::AttachToWorld` `0x00552970` installs
+   cell `+0xD4` through `SetPortalGraph` `0x00B5DDF0` (`0x00552AAC`). Every
+   other caller passes null **(r2)**. For an exterior, `0x00545B30` fills cell
+   `+0xD4` from `TESWorldSpace` `+0x6C`, which `0x005831D0` creates once and
+   caches **(r2)**. The high actor culler reads interior cell `+0xD4`
+   (`0x009D9F20`) or worldspace `+0x6C` (`0x006698D0`) **(r2)**. Paths A-D
+   therefore all read the list that the runtime appends to.
+4. **Rooms.** `BSPortalGraph + 0x2C` is the camera's room root: read through
+   `0x0056C7F0`, written through `0x0045BC40` at the end of `0x0045B070`, and
+   null when the camera is in no room **(r2)**. When it is non-null, paths C/D
+   use the room's own frustum and lists, and global runtime planes reach only
+   paths A and B.
+5. **Containment and cost.** Every path needs a whole bound inside one
+   occluder pyramid, or inside one joined pair in paths C/D. Path D calls
+   `0x00C4A790` once for every pair of visited node and admitted occluder,
+   usually exiting at the first plane. An admitted plane that hides nothing is
+   pure per-node cost. Path A costs multibounds x occluders.
+6. **INI gate.** `bEnableBoundingVolumeOcclusion` feeds
+   `BSShaderAccumulator_SetRunBoundingSphereTests` in `Main::DrawWorld_Init`
+   `0x00872B00`. It is not the plane gate.
+
+### Per-edge disable bytes are engine-owned frame state
+
+`BSOcclusionPlane::WithinFrustum` `0x00C33CF0`, called from admission,
+rewrites `+0xE6..+0xE9` every frame **(r2)** (stores at `0x00C33E12` and
+following). An edge byte is 1 when both of its corners lie outside the same
+view-frustum plane. Edges map as `+0xE6` c0-c1, `+0xE7` c3-c2, `+0xE8`
+c0-c3 and `+0xE9` c2-c1. `0x00C33870` then clears side plane `index + 2`.
+The runtime neither owns nor needs to initialize these bytes. Authored
+linking never writes them.
+
+### Joined planes: exact native contract
+
+- **Links.** `+0xEC + 4*slot` (slots 0-3) holds raw `BSOcclusionPlane*`
+  neighbors. The authored `XORD` fixup (extra type `0x76`, resolved in the
+  `ExtraDataList` load fixup) stores them through `0x004181C0`, a plain
+  `mov [this + 4*slot + 0xEC]` **(r2)**. There is no reference count. The
+  destructor `0x004A7090` only runs the `NiObject` base destructor and never
+  touches links **(r2)**. A linked plane therefore must outlive every plane
+  that points to it while either one is in the list.
+- **Type.** `0x00C35980` returns 2 if slot 0 or 2 is set, 1 if slot 1 or 3 is
+  set, otherwise 0 **(r2)**.
+- **Partner selection** (`0x00C47D20` **(r2)**). For type 1, the partner `N` is
+  slot 1 if set, otherwise slot 3. For types 0 and 2, it is slot 0 if set,
+  otherwise slot 2. The engine classifies the camera (compound-frustum origin
+  `+0x94`) against both planes' geometric planes. A pair is formed only when
+  `N` exists, `N+0x40 == 1` and both classifications are equal. Otherwise the
+  plane is added alone (opcode 8).
+- **Emission.** For type 0, one record. For type 1, records r..r+3 with
+  opcodes `4, 8 r, 8 r+1, 5, 8 r+2, 8 r+3, 6, 6`; opcodes 4/5/6 are
+  intersection-start, union-start and end (`0x00C47A00`/`0x00C47A70`/
+  `0x00C47AE0`). r is P, r+1 is N, r+2 is P with one side plane cleared and
+  r+3 is N with one side plane cleared. A paired type-2 plane emits **no
+  record**; it relies on its type-1 partner **(r2)** (the switch at
+  `0x00C4809A` jumps to the end for type 2). Culled therefore means
+  `In(P) or In(N) or (In(P') and In(N'))`.
+- **Cleared planes.** With partner slot 1, P' clears plane 2 (P's c0-c1
+  edge, `+X`) and N' clears plane 3 (N's c2-c3 edge, `-X`). With partner slot
+  3, P' clears plane 3 (P's `-X` edge) but N' clears plane 4 (N's c3-c0 edge,
+  `+Z` top) **(r2)** (`0x00C48657..0x00C48794`). Slot 3 is asymmetric. A
+  runtime pair should use only P slot 1 -> N with P's `+X` edge on N's `-X`
+  edge, and N slot 0 -> P so that N is type 2. The pair condition is
+  symmetric, so either P emits the pair or each plane is added alone; no plane
+  is lost.
+- **Conservativeness.** Suppose P's `+X` edge and N's `-X` edge lie on the same
+  line `L`, the camera is on the active side of both planes, and a point X
+  lies in P' and in N'. Then X is hidden by the union, whether or not the
+  planes are coplanar. P's `+X` side plane and N's `-X` side plane are both
+  the plane through the camera and `L`. If X is on P's side of that plane,
+  the ray from the camera crosses P's plane at a point that satisfies all four
+  of P's edge constraints. That point is inside P and lies before X, so P
+  hides X. Otherwise N hides X by the same argument. Segment lengths along `L`
+  may differ. The engine's same-side check enforces the camera condition. The
+  remaining error is the f32 difference between the two independently built
+  seam planes. It must be bounded or covered by certified surface on both
+  sides of the seam before publication. Path A/B still see each plane alone.
+- Section 14's statement that the consumer cannot combine rectangles holds
+  for paths A/B only.
+
+### Terrain contract for heightfield occluders
+
+- Land is split into four quadrants per cell, each 17x17 vertices at 128-unit
+  spacing (`TESObjectLAND::GetVertexLocation` `0x0053B450`;
+  `GetMinMaxBlockHeight` `0x0053F390` iterates 0x121 vertices).
+  `TESObjectLAND::GetVertex` `0x00534240` reads quadrant geometry child 0
+  through `NiGeometry + 0xB8` and data `+0x20` with a 12-byte stride
+  **(r2)**. These are the same offsets the collector already uses, and the
+  engine itself reads them at runtime.
+- `TESObjectLAND::Attach3D` `0x005374F0` hides a quadrant by app-culling its
+  node (`+0x30` bit 0 through `0x00450F90` -> `0x0043B370` **(r2)**). It does
+  so for the cell's hide flags, or when the land is remapped and the cell has
+  no objects. The collector's existing hidden-branch test uses the same bit. A
+  quadrant whose node chain is app-culled or missing provides no surface.
+- Proof obligations: use rendered world-space triangles (geometry world
+  transform, not `GetVertex`'s local-plus-offset view). Take the rectangle top
+  from the minimum over the triangles it crosses. Require every quadrant
+  inside the bounding box of the camera domain and rectangle footprint to be
+  drawn, so that the surface crossing on every ray exists. Enforce
+  camera-above-surface through the existing `0x00B5AD8C` guard domain.
+
+### Proposals
+
+Ordered by expected effect against risk. All keep the ownership, publication
+boundary, shared cap and user-only runtime acceptance.
+
+1. **Log the effective mode.** At DeferredInit, record `0x011F94B4`. When it is
+   0, statics are outside the planes' reach; report that rather than tune
+   coverage. Also report whether the room root (`graph + 0x2C`) is non-null.
+2. **Select planes by what they hide.** Replace
+   `area / (1 + (d/2048)^2)`. Snapshot reference root spheres, land-quadrant
+   AABBs and authored multibound shapes as owned data. Score candidates by
+   the occludees they wholly contain under the path A/D predicates, from a few
+   observer samples. Select greedily by marginal gain, drop zero-yield planes
+   and reselect with hysteresis (section 15, Phase F). The scoring needs no engine memory.
+   When `bMTRendering=0`, only land quadrants, multibounds and actors count.
+3. **Terrain cross-section occluders.** Under the terrain contract above, emit
+   vertical rectangles below the surface, found as the largest rectangle under
+   each row, column or diagonal height profile, and select them through
+   proposal 2. Solidity justifies the two-sided window. This targets the `0/0`
+   wasteland reports. Land quadrants are themselves path A occludees, so this
+   path helps in both rendering modes.
+4. **Joined pairs.** Link runtime-owned rectangles sharing a seam line,
+   including building corners, using the slot-1/slot-0 protocol only. Unlink
+   under the publication lock before releasing either plane. Never link to an
+   authored plane. Qualification is the seam-error bound above.
+5. **Room-aware interiors.** When the room root is non-null, runtime planes
+   reach only paths A/B. Defer room-list insertion to separate lifetime
+   research. Use proposal 1 to decide whether generation there is worth its
+   cost.
+6. **Effectiveness capture and ordering.** Add a debug-only periodic snapshot
+   of camera, planes and occludee bounds through the existing writer thread
+   for offline evaluation. Order the runtime nodes by yield at publication,
+   because paths A and D exit at the first rejection.
+
+No native fact on which these proposals depend remains open. Section 17
+supersedes proposal 1: the executable default is `bMTRendering=0`. Psycho
+now forces the flag on (`docs/fnv_mt_rendering.md`), so path D is always
+active.
+
+## 17. Static research results and change plan, 2026-12-11
+
+Status: plan only. Every fact below comes from static evidence: radare2 on
+the supported executable **(r2)**, or the matching decompilation where noted
+(decomp). Nothing here relies on runtime capture, debug builds or debug
+data. The owner's part stays a playtest of the finished behavior.
+
+### Closed facts that change the priorities
+
+1. **Single-threaded rendering is the executable default.** The
+   `bMTRendering:Display` setting initializer at `0x00F40FC0` passes a default
+   of 0 for setting object `0x011C710C`. `Renderer_Init` copies the setting
+   into `0x011F94B4` at `0x004DBE4D..0x004DBE59`, and that is the only writer
+   **(r2)**. Unless an INI enables it, path D never runs (section 16, fact 2).
+   In that case, authored and runtime planes never reject statics, dynamics
+   or the main pass's actors.
+2. **The plane frustum is built and prepared before drawing in both modes.**
+   `Main_OnIdle` runs admission `0x00B5AC90` (at `0x0086EBF5`), then
+   `TES_UpdateMultiBoundVisibility` `0x0045B070` (at `0x0086EC18`), then
+   `Main_Swap` (at `0x0086EDE8`), which draws through `0x008706B0` ->
+   `0x00870BD0` -> DrawScene `0x00873200` **(r2)**. In `0x00B5F170` the
+   SSN `+0x138` frustum is reset (`0x00C47980` at `0x00B5F1E9`) and the
+   admitted occluders are appended (`0x00C47D20` at `0x00B5F285`). For the
+   outside-rooms case, `0x00B5F443` sets SSN `+0x1DC = 1` and calls
+   `BSCompoundFrustum::PrethreadOpList` `0x00C49850` on SSN `+0x138` (at
+   `0x00B5F45B`) **(r2)**. `PrethreadOpList` builds the pass/fail jump graph
+   that `BSCompoundFrustum::Process` `0x00C491A0` walks (decomp). Nothing in
+   that sequence branches on `0x011F94B4`.
+3. **The culler predicate.** In `BSCullingProcess::Process` `0x00C4EE90`, a
+   non-null `+0xC0` frustum replaces the plain view-frustum cull with
+   `0x00C49050` (save the active-plane state), `0x00C491A0` (test), attach,
+   and `0x00C49100` (restore) **(r2)**. The frustum's root entry is the view
+   frustum, set from the camera by `0x00C47980` **(r2)**.
+4. **Multithreaded partition** (`0x00873200` **(r2)**, list membership
+   decomp):
+   - **Task list** (`var_58h`): runs with the SSN frustum (`0x00874670`
+     returns SSN `+0x138`; passed at `0x00874026`).
+   - **Main-thread list** (`var_44h`): runs with the frustum installed
+     (`0x008740BA`; accumulated at `0x008740CE`).
+   - **Common list** (`var_38h`): accumulated at `0x008740F2` after the
+     frustum is cleared at `0x008740DE`. It holds SSN children 0 and 1
+     (`0x00873422`, `0x00873450`), 4 and 5, and the always-render array.
+   - **Frustum members:**
+     - children 0-2 of SSN child 2;
+     - exterior: every leaf of every slot of every cell under SSN child 3,
+       except leaf 0 of slot 6 (`0x00873689`);
+     - SSN child 6, and children 7 and up.
+   - **Interiors:** a different, room-based partition is used (exterior test
+     `0x005F36F0` reads TES `+0x34` **(r2)**)).
+5. **Single-threaded call sites.** DrawScene calls
+   `BSShaderUtil_AccumulateScene` `0x00B6BEE0` with the camera, world root and
+   main culler at `0x0087415B` (`E8 80 7D 2F 00`) **(r2)**.
+   `Main::InitSceneGraph` `0x0086D590` attaches the ShadowSceneNode to world
+   root `0x011DEB7C` through vtable `+0xDC` (at `0x0086D8B3`) **(r2)**. In the
+   outside-rooms branch, `ShadowSceneNode::OnVisible` `0x00B5F9B0` calls
+   `NiNode::OnVisible` `0x00A5DBE0` at `0x00B5FBE7` (`E8 F4 DF EF FF`) while the
+   culler's `+0xC0` is null **(r2)**. `NiNode::OnVisible` skips the children
+   when the world bound is null or its radius is 0. Otherwise it calls
+   `0x00A59E00` per child, which calls culler vtable `+0x44` (`Process`)
+   unless app-cull bit `+0x30 & 1` is set **(r2)**.
+6. **Terrain geometry.** `TESObjectLAND::MakeLandTriStrips` `0x005371B0`
+   builds each quadrant from 289 (`0x121`) `NiPoint3` vertices taken from the
+   land data. It uses one strip of 1021 indices copied from the constant table
+   `0x0118AE90` (2042 bytes), and the translation is the block's world offset.
+   The calls and counts are **(r2)**; the array roles are decomp. The
+   engine's own `GetVertex` reads the same geometry through `+0xB8`/`+0x20`
+   (section 16).
+   The strip topology is therefore static data in the executable.
+7. **Publication order.** `inject` keeps a reused plane at its old list
+   position and appends new planes at the tail (`runtime.rs`). The native list
+   order is not the selection order.
+
+### Change plan, ranked by effect
+
+| Rank | Change | Effect | Applies |
+| --- | --- | --- | --- |
+| 1 | C1 single-threaded plane culling parity | Authored and runtime planes start rejecting statics, dynamics and actors on the default configuration | `bMTRendering=0`, exterior, camera outside rooms |
+| 2 | C2 yield-based selection | Fewer useless planes and more hidden objects per plane; lowers the per-node cost that C1 adds | always |
+| 3 | C3 terrain cross-section occluders | First occluders for open terrain (`0/0` cells) | exteriors |
+| 4 | C4 joined corner pairs | Hides bounds that straddle building corners | paths C/D, now both modes after C1 |
+| 5 | C5 own-node ordering | Earlier first rejection | always, small |
+
+#### C1. Single-threaded plane culling parity
+
+Goal: in single-threaded mode, give each object the same occlusion predicate
+the engine already applies in multithreaded mode, using the engine's own
+prepared frustum (fact 2) and its own per-object test (fact 3). There is no
+new culling math and no Rust-side visibility test.
+
+- **Two verified call-site retargets.** Prepare them at the pre-CRT barrier
+  with the existing bridge pattern. Each patch checks the exact
+  `E8 rel32` bytes and target from fact 5 and is enabled at DeferredInit. On
+  any mismatch both sites stay native; that is a capability check, not mod
+  detection.
+  - `0x0087415B`: the thunk records the main culler for the duration of the
+    call, calls `0x00B6BEE0` unchanged, then clears the record. The site is
+    reached only in single-threaded mode.
+  - `0x00B5FBE7`: `thunk(ssn, culler)`. It calls `0x00A5DBE0` unchanged
+    unless all of these hold:
+    - the culler is the recorded main culler;
+    - `ssn` is singleton 0;
+    - SSN `+0x1DC != 0`;
+    - culler `+0x90` is not 1, 2 or 3;
+    - culler `+0xC0` is null;
+    - the TES `+0x34` interior pointer is null.
+- **Engaged traversal mirrors fact 4.** Apply `NiNode::OnVisible`'s
+  bound/radius skip first. Then visit SSN children with `0x00A59E00` in
+  native order:
+  - **Without a frustum:** children 0, 1, 4 and 5, and every item the
+    multithreaded path leaves out of its frustum lists (children of SSN child
+    2 with index 3 and up, and slot 6 leaf 0).
+  - **With the frustum:** for child 2 and child 3, descend exactly as the
+    multithreaded path does (`IsNode` and app-cull checks at each level). Set
+    culler `+0xC0` to SSN `+0x138` around each frustum-member `0x00A59E00`
+    call, then restore null. Children 6 and up take the frustum as whole
+    subtrees.
+
+  Intermediate nodes that the multithreaded path does not process (SSN
+  child 3, cell roots, slot nodes) are not processed here either. Their only
+  native effect is a coarser view-frustum test, which every leaf repeats
+  through the frustum root entry.
+- **Scope.** Exteriors outside rooms, which covers the reported cases. The
+  interior unbound-space partition and the room path stay native until they
+  are mapped the same way. In multithreaded mode the change has no effect,
+  because neither site is reached on the main pass.
+- **Cost.** The per-node cost of the frustum test is what multithreaded users
+  already pay. With a full cap of useless planes it can exceed the saving,
+  which is why C2 follows immediately.
+- **Static gates still to verify in r2 before coding:**
+  - common-list membership of SSN children 4 and 5 and the always-render
+    adds (`0x00873E2A`, `0x00873E5A`, `0x00873E88`);
+  - the child 2 sub-list (`0x0087348A..0x0087351E`);
+  - the slot loop bounds (`0x008735AC..0x00873763`).
+- **Acceptance.** This is a native behavior change: the owner playtests with
+  `bMTRendering=0`.
+  - FPS at the same spots with the feature on and off.
+  - No popping of terrain, statics, actors, water, sky, distant LOD or
+    first-person.
+  - VATS and menus unaffected.
+
+  Offline checks: byte and contract verification, the crate suite and the
+  release build.
+
+**C1 status (2026-12-11): superseded, code removed.** Psycho now forces
+`bMTRendering` on for every installation, as described in
+`docs/fnv_mt_rendering.md`. DrawScene therefore always takes the native
+multithreaded partition (path D), which applies the ShadowSceneNode frustum
+on both threads. The single-threaded bridge never engages in that mode, so it
+was removed before release. The static gates it closed still describe the
+native partition **(r2)**:
+
+- SSN children 4 and 5 go to the common list (`0x00873E34`, `0x00873E62`).
+- Child 6 goes to the task list (`0x00873E90`), and children 7 and up
+  alternate between the frustum lists (`0x00873EDC..0x00873F3C`).
+- Child 2's sub-list is its children 0-2 (`0x00873494..0x00873519`).
+- The exterior branch skips SSN child 3 when it is not a node or is
+  app-culled (`0x0087354E..0x00873565`). It skips a cell when it is not a
+  node or is app-culled (`0x008735B6..0x008735E6`), and a slot when it is
+  app-culled (`0x00873669..0x00873679`). A non-node slot entry is added
+  directly (`0x00873731`).
+- Child counts are `NiTArray` size `+0xA6` (`0x0043B480` -> `0x00658930`).
+
+#### C2. Yield-based selection from live bounds
+
+- Occludees are read live, in the same CellRefLock walk:
+  - world-bound spheres of loaded reference roots in the frustum-member
+    slots;
+  - the four land-quadrant nodes and slot 7 multibounds of each loaded cell.
+
+  Score candidates by the occludee spheres each one wholly contains under
+  the `0x00C4A790` containment, evaluated at the corners of the candidate's
+  certified camera box. Legacy records use the observer position. This is a
+  ranking only; correctness still comes from the existing certificates.
+- Greedy maximum coverage under the shared cap, through the existing sliced
+  `SelectionWork`. Zero-yield planes are not published.
+- Keep a bounded candidate reservoir and reselect when the camera leaves the
+  box used for scoring. Both thresholds come from the certified geometry, not
+  from tuned constants.
+- Offline gate: production extraction and selection on the real archived
+  meshes (`surface_tests.rs` fixtures), against the current area score.
+  Compare hidden count, published count and selection CPU.
+
+#### C3. Terrain cross-section occluders
+
+- Input: the rendered quadrant geometry from fact 6, read through the
+  existing walker under cell slot 2. Quadrants whose chain is app-culled are
+  rejected (section 16).
+- Candidates, certification, camera domain and two-sided policy are as
+  section 16 states. Rectangles are certified exactly against the real strip
+  triangles, including the zero-area connectors.
+- Offline gate: the real strip topology from executable table `0x0118AE90`
+  with real heights from the game master's LAND records. The owner supplies
+  the `FalloutNV.esm` path at implementation time; there is no stand-in
+  terrain.
+
+#### C4. Joined corner pairs
+
+Unchanged from section 16, apart from the slot-1/slot-0 protocol and unlink
+before release. After C1 they act in both modes.
+
+#### C5. Own-node ordering
+
+At publication, relink only our own nodes in C2 yield order, under the
+publication lock. Authored nodes keep their position. Reorder only when the
+order changes, to avoid per-frame churn.
+
+### Withdrawn
+
+Section 16 proposal 1 (logging the mode) and the earlier P0 scene capture
+are withdrawn. The mode is a static fact (fact 1), and C1 engages only on the
+single-threaded call site.
+
+## 18. Small certified rectangles: seam false holes, 2026-12-11
+
+Status: fixed in code; the owner's runtime acceptance is pending. The owner
+reported no strong improvement from generated planes. Evidence is the owner's
+revision-11 local cache, written by the production capture path from 340 live
+static meshes. No runtime capture or debug build was used. The cache copy,
+scripts and rectangle dumps are in `.reports/20261211-occlusion-seams/`.
+
+### Finding
+
+The face fitter (`runtime_generate_coverage.rs`) trusts a covered grid cell
+only when no boundary edge of the near-face surface crosses it. It found
+boundary edges by counting index pairs: an edge used once was a hole edge.
+Game meshes repeat a vertex at every UV or normal seam, so a seam across a
+solid wall became a chain of false hole edges and cut the wall into small
+rectangles.
+
+- 291 of 340 meshes repeat vertex positions.
+- 834 of 1365 faces with near-face triangles had more index-boundary edges
+  than position-boundary edges. 56% of all index-boundary edges
+  (51,021 of 90,337) were seam duplicates.
+- Production `local_face` over all six faces of every mesh certified 13.97M
+  square local units, 8.2% of the face area (median 5% per face). Only 75
+  rectangles on vertical faces reached 128 units on both sides.
+
+### Fix
+
+Boundary detection now welds vertices whose positions are bitwise equal
+(signed zero folded, the same key as the projected path) and records, for
+every near-face triangle on a welded edge, the projected side of its third
+vertex. An edge is interior only when nondegenerate triangles lie on both
+sides. Each such triangle contains the whole segment, so every point inside it
+is interior to the projected union. This also closes an older gap: index
+counting treated two coincident same-side triangles (a duplicated sheet) as
+interior. A side that rounds to zero proves nothing. Welding is one bounded
+sort over the subset's vertices, alongside the existing edge sort. The local
+cache moves to revision 12, so revision-11 footprints are recomputed once.
+
+### Result on the same 340 meshes
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Certified rectangle area | 13.97M (8.2%) | 32.82M (19.1%) |
+| Vertical rectangles with both sides >= 128 | 75 (7.71M) | 104 (18.32M) |
+| Published (90%) rectangles not exactly covered, size-admitted | 0 | 0 |
+
+The last row comes from an exact rational sweep: open slabs between all
+vertex and edge-crossing abscissae, each midline covered by the union of
+closed near-face triangles. Before the fix, 3 rectangles below the size gate
+or on horizontal faces were uncovered; after, 1 such rectangle remains, about
+4e-6 units wide. The size gate rejects all of them. The fitter verifies an
+inset rectangle but stores the support rectangle; `PLANE_SHRINK` keeps the
+published rectangle inside the verified region. Regression:
+`actual_uv_seams_do_not_split_solid_walls` (fixture `seam_wall.bin`, cache
+record 91) fails on the old code with the seam-limited result and passes now.
+
+### Remaining limits, not changed here
+
+- **Box faces only.** Rectangles are fitted only on the six local AABB faces.
+  On 70% of box faces at least 256 units on both sides, near-face triangles
+  cover under 10% of the face: the walls are set back from the box (porches,
+  overhangs, L-shaped plans). Axis-aligned vertical surface inside the boxes
+  totals 18.0M square units, against 33.5M on the faces. Fitting interior
+  planes needs a proven active side for a surface inside the mesh, which
+  depends on the unresolved winding and stencil state (section 14, step 2).
+- **Whole-bound containment.** Every native path needs one occludee bound
+  wholly inside one plane pyramid (section 16, fact 5). Joined pairs and
+  terrain sections remain the proposals of section 17.
+- **Rooms.** With a non-null room root, runtime planes reach only paths A and
+  B (section 16, fact 4).
+
+### Acceptance
+
+Owner playtest at the same exterior spots as before: FPS with
+`occlusion_planes = true` versus `false`, and no popping of statics, actors,
+land or distant objects behind walls. Expect one regeneration pass per
+cell, because revision-12 analysis replaces the revision-11 cache.

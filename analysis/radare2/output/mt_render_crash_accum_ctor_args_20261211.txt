@@ -1,0 +1,99 @@
+== 0x0049fd6f
+        │   0x0049fd63      68f7020000     push 0x2f7                  ; 759
+        │   0x0049fd68      6a01           push 1                      ; 1
+        │   0x0049fd6a      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0049fd6f      e85c636c00     call 0xb660d0
+== 0x004bc008
+        │   0x004bbff9      68f7020000     push 0x2f7                  ; 759
+        │   0x004bbffe      6a01           push 1                      ; 1
+        │   0x004bc000      6a63           push 0x63                   ; 'c' ; 99
+        │   0x004bc008      e8c3a06a00     call 0xb660d0
+== 0x004e9e76
+        │   0x004e9e67      68f7020000     push 0x2f7                  ; 759
+        │   0x004e9e6c      6a01           push 1                      ; 1
+        │   0x004e9e6e      6a63           push 0x63                   ; 'c' ; 99
+        │   0x004e9e76      e855c26700     call 0xb660d0
+== 0x004eab63
+            0x004eab5e      6a63           push 0x63                   ; 'c' ; 99
+            0x004eab63      e868b56700     call 0xb660d0
+== 0x004eb0d4
+        │   0x004eb0c8      68f7020000     push 0x2f7                  ; 759
+        │   0x004eb0cd      6a01           push 1                      ; 1
+        │   0x004eb0cf      6a63           push 0x63                   ; 'c' ; 99
+        │   0x004eb0d4      e8f7af6700     call 0xb660d0
+== 0x004ec0bc
+        │   0x004ec0ad      68f7020000     push 0x2f7                  ; 759
+        │   0x004ec0b2      6a01           push 1                      ; 1
+        │   0x004ec0b4      6a63           push 0x63                   ; 'c' ; 99
+        │   0x004ec0bc      e80fa06700     call 0xb660d0
+== 0x0054eac5
+        │   0x0054eab6      68f7020000     push 0x2f7                  ; 759
+        │   0x0054eabb      6a01           push 1                      ; 1
+        │   0x0054eabd      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0054eac5      e806766100     call 0xb660d0
+== 0x00640620
+        │   0x00640617      6a01           push 1                      ; 1
+        │   0x00640619      6a01           push 1                      ; 1
+        │   0x0064061b      6a64           push 0x64                   ; 'd' ; 100
+        │   0x00640620      e8ab5a5200     call 0xb660d0
+== 0x0070a793
+        │   0x0070a787      68f7020000     push 0x2f7                  ; 759
+        │   0x0070a78c      6a01           push 1                      ; 1
+        │   0x0070a78e      6a64           push 0x64                   ; 'd' ; 100
+        │   0x0070a793      e838b94500     call 0xb660d0
+== 0x0070a814
+        │   0x0070a807      16             push ss
+        │   0x0070a808      68f7020000     push 0x2f7                  ; 759
+        │   0x0070a80d      6a01           push 1                      ; 1
+        │   0x0070a80f      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0070a814      e8b7b84500     call 0xb660d0
+== 0x007fc1a1
+        │   0x007fc195      68f7020000     push 0x2f7                  ; 759
+        │   0x007fc19a      6a01           push 1                      ; 1
+        │   0x007fc19c      6a64           push 0x64                   ; 'd' ; 100
+        │   0x007fc1a1      e82a9f3600     call 0xb660d0
+== 0x008000a0
+        │   0x00800094      68f7020000     push 0x2f7                  ; 759
+        │   0x00800099      6a01           push 1                      ; 1
+        │   0x0080009b      6a65           push 0x65                   ; 'e' ; 101
+        │   0x008000a0      e82b603600     call 0xb660d0
+== 0x0086c2ba
+        │   0x0086c2ae      68f7020000     push 0x2f7                  ; 759
+        │   0x0086c2b3      6a01           push 1                      ; 1
+        │   0x0086c2b5      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0086c2ba      e8119e2f00     call 0xb660d0
+== 0x0086c30d
+            0x0086c300      16             push ss
+            0x0086c301      68f7020000     push 0x2f7                  ; 759
+            0x0086c306      6a01           push 1                      ; 1
+            0x0086c308      6a63           push 0x63                   ; 'c' ; 99
+            0x0086c30d      e8be9d2f00     call 0xb660d0
+== 0x0086c38e
+            0x0086c389      6a63           push 0x63                   ; 'c' ; 99
+            0x0086c38e      e83d9d2f00     call 0xb660d0
+== 0x0086c40c
+        │   0x0086c403      6a04           push 4                      ; 4
+        │   0x0086c405      6a01           push 1                      ; 1
+        │   0x0086c407      6a64           push 0x64                   ; 'd' ; 100
+        │   0x0086c40c      e8bf9c2f00     call 0xb660d0
+== 0x0086c476
+            0x0086c463      0e             push cs
+        │   0x0086c46a      68f7020000     push 0x2f7                  ; 759
+        │   0x0086c46f      6a01           push 1                      ; 1
+        │   0x0086c471      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0086c476      e8559c2f00     call 0xb660d0
+== 0x0087538b
+        │   0x0087537c      68f7020000     push 0x2f7                  ; 759
+        │   0x00875381      6a01           push 1                      ; 1
+        │   0x00875383      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0087538b      e8400d2f00     call 0xb660d0
+== 0x00b577fc
+        │   0x00b577f1      68f7020000     push 0x2f7                  ; 759
+        │   0x00b577f6      6a01           push 1                      ; 1
+        │   0x00b577f8      6a63           push 0x63                   ; 'c' ; 99
+        │   0x00b577fc      e8cfe80000     call 0xb660d0
+== 0x00bd8415
+        │   0x00bd840a      68f7020000     push 0x2f7                  ; 759
+        │   0x00bd840f      6a01           push 1                      ; 1
+        │   0x00bd8411      6a63           push 0x63                   ; 'c' ; 99
+        │   0x00bd8415      e8b6dcf8ff     call 0xb660d0

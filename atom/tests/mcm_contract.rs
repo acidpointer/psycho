@@ -93,6 +93,7 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
             f64::from(third_person.follow_enabled()),
         ),
         ("Camera:bMotion", f64::from(third_person.motion_enabled())),
+        ("Camera:fAimZoom", f64::from(third_person.aim_zoom())),
         (
             "Camera:fCenterDelay",
             f64::from(third_person.center_delay()),
@@ -109,6 +110,7 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
             "Camera:fHeightOffset",
             f64::from(third_person.height_offset()),
         ),
+        ("Camera:fHitMotion", f64::from(third_person.hit_motion())),
         (
             "Camera:fLandMotion",
             f64::from(third_person.landing_motion()),
@@ -133,6 +135,10 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
             f64::from(third_person.start_distance()),
         ),
         ("Camera:fZoomStep", f64::from(third_person.zoom_step())),
+        (
+            "Camera:iShoulderKey",
+            f64::from(third_person.shoulder_key()),
+        ),
         (
             "Controller:bInvertRightX",
             f64::from(controller.invert_right_x()),
@@ -209,12 +215,16 @@ fn shipped_mcm_menu_exposes_every_runtime_setting_with_matching_defaults() {
             f64::from(first_person.aim_motion()),
         ),
         (
+            "FirstPerson:fHitMotion",
+            f64::from(first_person.hit_motion()),
+        ),
+        (
             "FirstPerson:fLandingMotion",
             f64::from(first_person.landing_motion()),
         ),
         (
-            "FirstPerson:fWeaponMotion",
-            f64::from(first_person.weapon_motion()),
+            "FirstPerson:fRecoilMotion",
+            f64::from(first_person.recoil_motion()),
         ),
         ("Fov:fFirstPerson", f64::from(fov.first_person())),
         ("Fov:fThirdPerson", f64::from(fov.third_person())),
@@ -441,6 +451,17 @@ fn shipped_mcm_uses_feature_categories_without_filler_rows() {
         assert_eq!(option["scale"]["valueMin"], 0);
         assert_eq!(option["scale"]["valueMax"], 75);
     }
+    // Every shoulder-key list entry maps to a binding the parser accepts.
+    let shoulder = submenus["2"]["options"]
+        .as_object()
+        .expect("Camera options must be an object")
+        .values()
+        .find(|option| option["vars"][0]["configINI"] == "Camera:iShoulderKey")
+        .expect("shoulder key row");
+    assert_eq!(
+        shoulder["strings"].as_array().map(Vec::len),
+        Some(usize::from(atom::camera::third_person::ShoulderBinding::MAX_INDEX) + 1)
+    );
     let loot = submenus["6"]["options"]
         .as_object()
         .expect("Loot options are an object");

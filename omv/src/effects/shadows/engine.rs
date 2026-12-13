@@ -108,6 +108,8 @@ impl NativeLayout {
     pub(super) const TES_CURRENT_CELL: usize = 0x34;
     /// `TESObjectCELL::flags0`.
     pub(super) const CELL_FLAGS: usize = 0x24;
+    /// `TESObjectCELL::worldSpace`; the same offset the OMV backend reads.
+    pub(super) const CELL_WORLDSPACE: usize = 0xC0;
     /// Inline head of `TESObjectCELL::objectList`.
     pub(super) const CELL_OBJECT_LIST: usize = 0xAC;
     /// `TESObjectREFR::baseForm`.

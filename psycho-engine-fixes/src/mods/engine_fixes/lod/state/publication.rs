@@ -3,6 +3,9 @@
 //! The ledger serializes writers and invalidates cell identities before native
 //! teardown or reset. Geometry reads the address, mode and permission together
 //! without taking the ledger lock. Capacity failure leaves no publication.
+//! Native selection reads a decision only when the manager refreshes. A write
+//! that starts or ends an ordinary veto therefore requests that refresh.
+//! Rewrites that leave the veto unchanged request nothing.
 
 use std::sync::{
     OnceLock,
@@ -66,14 +69,25 @@ pub(in super::super) fn publish(cell: usize, mode: u32, allowed: bool) {
     // retain neutral native behavior rather than being interpreted as a hide.
     let mode = if mode <= FORCED { mode } else { 0 };
     let decision = u64::from(cell as u32) | (u64::from(mode) << 32) | (u64::from(allowed) << 34);
-    slot.decision.store(decision, Ordering::Release);
+    let previous = slot.decision.swap(decision, Ordering::AcqRel);
+    // A reused empty slot holds 0 or a cleared word, neither of which vetoes.
+    if vetoes(previous) != vetoes(decision) {
+        super::super::refresh::request();
+    }
 }
 
 /// Discard the decision before the ledger releases the cell identity.
 pub(in super::super) fn invalidate(cell: usize) {
-    if let Some(slot) = slot(cell, false) {
-        slot.decision.store(0, Ordering::Release);
+    if let Some(slot) = slot(cell, false)
+        && vetoes(slot.decision.swap(0, Ordering::AcqRel))
+    {
+        super::super::refresh::request();
     }
+}
+
+/// Whether this decision makes selection keep LOD that native policy would hide.
+fn vetoes(decision: u64) -> bool {
+    decision as u32 != 0 && ((decision >> 32) & 3) as u32 == ORDINARY && decision & (1 << 34) == 0
 }
 
 /// Clear publications at the worldspace boundary under the ledger lock.
@@ -103,4 +117,44 @@ pub(in super::super) fn snapshot(cell: usize) -> Option<(u32, bool)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::engine_fixes::lod::refresh::{take_for_test, test_lock};
+
+    #[test]
+    fn only_ordinary_veto_transitions_request_a_manager_refresh() {
+        let _guard = test_lock();
+        initialize();
+        let cell = 0x7000;
+        invalidate(cell);
+        take_for_test();
+
+        publish(cell, 0, false);
+        assert!(!take_for_test(), "neutral mode cannot change selection");
+        publish(cell, ORDINARY, true);
+        assert!(
+            !take_for_test(),
+            "allowed ordinary mode cannot change selection"
+        );
+        publish(cell, ORDINARY, false);
+        assert!(take_for_test(), "late pending membership must re-show LOD");
+        publish(cell, ORDINARY, false);
+        assert!(!take_for_test(), "unchanged veto requested another refresh");
+        publish(cell, ORDINARY, true);
+        assert!(take_for_test(), "ready membership must retire stale LOD");
+        publish(cell, ORDINARY, false);
+        take_for_test();
+        publish(cell, FORCED, false);
+        assert!(take_for_test(), "forced mode ends the ordinary veto");
+        publish(cell, ORDINARY, false);
+        take_for_test();
+        invalidate(cell);
+        assert!(take_for_test(), "teardown of a vetoed cell must refresh");
+        invalidate(cell);
+        assert!(!take_for_test());
+        assert_eq!(snapshot(cell), None);
+    }
 }

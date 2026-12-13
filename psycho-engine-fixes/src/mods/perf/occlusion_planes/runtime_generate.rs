@@ -1985,6 +1985,11 @@ const FACE_GRID: usize = 16;
 #[derive(Default)]
 pub(super) struct CoverageScratch {
     subset: Vec<[u16; 3]>,
+    /// Distinct subset vertex indices, sorted by exact position for welding.
+    weld_order: Vec<u16>,
+    /// Canonical vertex index per source index. Only entries for vertices
+    /// referenced by the current subset are written and read.
+    weld: Vec<u16>,
     edge_keys: Vec<u64>,
     boundary: Vec<(u16, u16)>,
     mask: [[bool; FACE_GRID]; FACE_GRID],

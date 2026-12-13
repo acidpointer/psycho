@@ -1,11 +1,15 @@
 //! Heap replacer module for Fallout New Vegas.
 //!
 //! Replaces the game's heap and scrap heap allocators. The user-facing
-//! `memory.allocator` config controls whether this module is disabled,
-//! runs scrap_heap only, or runs gheap plus scrap_heap.
+//! `memory.allocator` config controls whether this module is disabled (0),
+//! runs scrap_heap only (1), or replaces the GameHeap and CRT allocators with
+//! gheap (2) or mimalloc (3), each together with scrap_heap. Modes 2 and 3
+//! share the native entry routing in `game_heap`.
 
 pub(crate) mod allocation_state;
-mod crt_inline;
+#[cfg(test)]
+mod backend_benchmark;
+mod game_heap;
 pub mod gheap;
 pub mod heap_validate;
 mod install;
@@ -13,6 +17,7 @@ mod manifest;
 pub(crate) mod mem_report;
 pub mod mem_stats;
 mod mimalloc;
+mod mimalloc_heap;
 mod mode;
 pub mod scrap_heap;
 
@@ -20,6 +25,9 @@ pub(crate) use install::install_gheap_and_sheap_hooks;
 pub use install::{
     initialize_gheap_runtime, initialize_sheap_runtime, install_sheap_hooks, prepare_gheap_hooks,
     prepare_sheap_hooks,
+};
+pub(crate) use install::{
+    initialize_mimalloc_heap_runtime, install_mimalloc_and_sheap_hooks, prepare_mimalloc_hooks,
 };
 pub use manifest::{AllocatorPatchPlan, preflight};
 pub use mimalloc::initialize_mimalloc;

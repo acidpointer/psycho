@@ -138,6 +138,18 @@ jobs:
             } | sort) \
             <(zipinfo -1 "$atom_archive" | grep -v '/$' | sort)
 
+          scripts_archive=".release/psycho-scripts-$TAG.zip"
+          shopt -s nullglob
+          scripts=(psycho-scripts/Data/NVSE/plugins/scripts/*.txt)
+          if (( ${#scripts[@]} )); then
+            test -f "$scripts_archive"
+            diff -u \
+              <(printf '%s\n' "${scripts[@]#psycho-scripts/}" | sort) \
+              <(zipinfo -1 "$scripts_archive" | grep -v '/$' | sort)
+          else
+            test ! -e "$scripts_archive"
+          fi
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -153,6 +165,10 @@ jobs:
             ".release/omv-nvse-$TAG.zip"
             ".release/atom-nvse-$TAG.zip"
           )
+          scripts_archive=".release/psycho-scripts-$TAG.zip"
+          if [[ -f "$scripts_archive" ]]; then
+            assets+=("$scripts_archive")
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             existing_assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"

@@ -14,7 +14,7 @@ use libpsycho::os::windows::winapi::{
     BorrowedCriticalSection, CriticalSectionGuard, virtual_query,
 };
 
-use super::super::gheap::engine::addr::HEAP_SINGLETON;
+use super::super::game_heap::HEAP_SINGLETON;
 use super::{AllocationState, AllocationTier, InvalidAllocationReason};
 
 const HEAP_SLOTS: [usize; 2] = [0x110, 0x68];

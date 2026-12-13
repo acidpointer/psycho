@@ -135,7 +135,7 @@ impl WorldEffectsConfig {
     fn local_lights_enabled(self) -> bool {
         self.screen_space_shaders
             && self.depth_provider.supplies_world_depth()
-            && self.lighting.local_lights_enabled
+            && self.atmosphere_settings().requires_local_lights()
     }
 
     fn atmosphere_settings(self) -> AtmosphereSettings {
@@ -1268,7 +1268,7 @@ impl FnvWorldPipelineRuntime {
         device_identity: usize,
         render_epoch: u32,
     ) -> (bool, bool) {
-        if !settings.local_lights_enabled {
+        if !settings.requires_local_lights() {
             self.local_lights = None;
             return (false, false);
         }

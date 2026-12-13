@@ -37,6 +37,7 @@ OMV_CFG="$DIR/omv/config/$OMV_CFGNAME"
 OMV_NOTICE="$DIR/omv/$OMV_NOTICENAME"
 ATOM_MCM_SRC="$DIR/atom/mcm/$ATOM_MCM_NAME"
 ATOM_LOOT_RULES_SRC="$DIR/atom/config/LootRules"
+PSYCHO_SCRIPTS_SRC="$DIR/psycho-scripts/Data/NVSE/plugins/scripts"
 OMV_SHADER_SRC_DIR="$DIR/omv/shaders/runtime"
 OMV_LUT_SRC_DIR="$DIR/omv/luts"
 STALE_OMV_SHADER_FILES=(
@@ -73,6 +74,7 @@ ATOM_MOD_DIR="$MO2_MODS_DIR/Atom"
 ATOM_PLUGIN_DIR="$ATOM_MOD_DIR/NVSE/plugins"
 ATOM_MCM_DIR="$ATOM_MOD_DIR/MCM"
 ATOM_LOOT_RULES_DIR="$ATOM_MOD_DIR/config/Atom/LootRules"
+PSYCHO_SCRIPTS_DIR="$MO2_MODS_DIR/psycho-scripts/NVSE/plugins/scripts"
 
 LOADER_PATH="$GAME_ROOT/$LOADER_DLL"
 CORE_PATH="$GAME_SYRINGE_DIR/$CORE_DLL"
@@ -204,6 +206,17 @@ function install_atom() {
     cp "$ATOM_LOOT_RULES_SRC"/*.toml "$ATOM_LOOT_RULES_DIR/"
 }
 
+function install_psycho_scripts() {
+    local scripts=("$PSYCHO_SCRIPTS_SRC"/*.txt)
+    if [[ ! -f "${scripts[0]:-}" ]]; then
+        return 0
+    fi
+    require_files "${scripts[@]}" || return
+    mkdir -p "$PSYCHO_SCRIPTS_DIR" || return
+    cp "${scripts[@]}" "$PSYCHO_SCRIPTS_DIR/" || return
+    echo "Psycho Scripts installed."
+}
+
 function build_and_install() {
     local name="$1"
     local installer="$2"
@@ -232,4 +245,5 @@ build_and_install "Engine Fixes" install_engine_fixes -p syringe -p psycho-engin
 build_and_install "Engine Fixes Helper" install_helper -p psycho-engine-fixes-helper || status=1
 build_and_install "OMV" install_omv -p omv || status=1
 build_and_install "Atom" install_atom -p atom || status=1
+install_psycho_scripts || status=1
 exit "$status"

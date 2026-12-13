@@ -1446,4 +1446,56 @@ fn exterior_directional_medium_and_godrays_survive_the_complete_shipped_gpu_path
     );
 }
 
+/// The owner reported godrays vanishing a few degrees after the sun leaves
+/// the screen. Visible blockers still define the wedge on the side away from
+/// an offscreen forward sun, so the complete screen-space path must keep it.
+#[test]
+fn screen_space_godrays_continue_after_the_sun_leaves_the_viewport() {
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let bytecode = AtmosphereBytecode::compile().expect("shipped atmosphere bytecode");
+    let mut effect = AtmosphereEffect::create_from_bytecode(&device, &bytecode)
+        .expect("production atmosphere pipeline");
+    let world_color = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .expect("HDR world color");
+    clear_target(&device, &world_color);
+
+    // The fixture frustum spans +/-1 at unit depth (90 degrees), so a right
+    // component `offset` projects the sun to u = 0.5 + 0.5 * offset. Offsets
+    // above one lie beyond the right viewport edge; 4.0 is 76 degrees from
+    // the view axis and 31 degrees past the edge.
+    let mut strongest = Vec::new();
+    for offset in [1.0f32, 1.3, 2.0, 4.0] {
+        let length = (1.0 + offset * offset).sqrt();
+        let direction = [1.0 / length, 0.0, offset / length];
+        let (outcome, open) = render(&mut effect, &device, &world_color, direction, false, true);
+        assert_eq!(outcome, AtmosphereDrawOutcome::ComposedWithLighting);
+        let (_, blocked) = render(&mut effect, &device, &world_color, direction, true, true);
+        let mut wedge = 0.0f32;
+        let mut sunward = 0.0f32;
+        for (index, (open, blocked)) in open.iter().zip(&blocked).enumerate() {
+            let x = index % TEST_SIZE as usize;
+            let y = index / TEST_SIZE as usize;
+            let contrast = luminance(*open) - luminance(*blocked);
+            assert!(contrast.is_finite());
+            if x < 29 && (25..39).contains(&y) {
+                wedge = wedge.max(contrast);
+            }
+            if x >= 40 {
+                sunward = sunward.max(contrast.abs());
+            }
+        }
+        assert!(
+            sunward <= 0.002,
+            "blocker shadow escaped toward the offscreen sun: offset={offset}, contrast={sunward}"
+        );
+        strongest.push(wedge);
+    }
+    assert!(
+        strongest.iter().all(|contrast| *contrast > 0.02),
+        "godray wedge vanished after the sun left the viewport: {strongest:?}"
+    );
+}
+
 mod local_lights;

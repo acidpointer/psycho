@@ -27,6 +27,7 @@ pub(super) const CAMERA_SCOPE_VIEW_ACTIVE: u32 = 1 << 0;
 pub(super) const CAMERA_SCOPE_FOLLOW_ACTIVE: u32 = 1 << 1;
 pub(super) const CAMERA_SCOPE_MOTION_ACTIVE: u32 = 1 << 2;
 const CAMERA_SCOPE_RETAINED_VIEW: u32 = 1 << 3;
+pub(super) const CAMERA_SCOPE_FRAMING_ACTIVE: u32 = 1 << 4;
 
 // 0 is idle, 1 is being prepared, and 2 is an active UpdateCamera scope.
 // Payload publication precedes the release store of 2. The global vtable
@@ -46,6 +47,8 @@ static CAMERA_SCOPE_FOLLOW_Z: AtomicU32 = AtomicU32::new(0);
 static CAMERA_SCOPE_MOTION_X: AtomicU32 = AtomicU32::new(0);
 static CAMERA_SCOPE_MOTION_Y: AtomicU32 = AtomicU32::new(0);
 static CAMERA_SCOPE_MOTION_Z: AtomicU32 = AtomicU32::new(0);
+static CAMERA_SCOPE_DOLLY_SCALE: AtomicU32 = AtomicU32::new(0);
+static CAMERA_SCOPE_DOLLY_FLOOR: AtomicU32 = AtomicU32::new(0);
 // A persistent logical heading already survives an internal scope miss in
 // PlayerCharacter +0x6E4. Pitch has no equivalent native field, so retain one
 // last-safe value only for the same player, thread, reset generation, and Atom
@@ -117,6 +120,10 @@ pub(crate) fn enter_camera_update_scope(player: *mut c_void) -> Option<CameraUpd
             runtime.retained_follow_offset,
             runtime.retained_motion_offset,
             runtime.retained_spatial_flags,
+            (
+                runtime.retained_framing.distance_scale,
+                CONFIG.load().minimum_distance(),
+            ),
         )
     });
     let Some(prepared) = prepared else {
@@ -133,6 +140,7 @@ pub(crate) fn enter_camera_update_scope(player: *mut c_void) -> Option<CameraUpd
         retained_follow_offset,
         retained_motion_offset,
         retained_spatial_flags,
+        retained_dolly,
     ) = prepared;
     let Some(mut prepared) = prepared else {
         // Feature admission and view ownership are independent. A transient
@@ -153,6 +161,7 @@ pub(crate) fn enter_camera_update_scope(player: *mut c_void) -> Option<CameraUpd
             retained_follow_offset,
             retained_motion_offset,
             retained_spatial_flags,
+            retained_dolly,
             generation,
             owner_thread,
             reset_generation,
@@ -225,6 +234,11 @@ pub(crate) fn enter_camera_update_scope(player: *mut c_void) -> Option<CameraUpd
     CAMERA_SCOPE_MOTION_X.store(prepared.motion_offset.x.to_bits(), Ordering::Relaxed);
     CAMERA_SCOPE_MOTION_Y.store(prepared.motion_offset.y.to_bits(), Ordering::Relaxed);
     CAMERA_SCOPE_MOTION_Z.store(prepared.motion_offset.z.to_bits(), Ordering::Relaxed);
+    let dolly_scale = prepared
+        .framing
+        .map_or(1.0, |framing| framing.distance_scale);
+    CAMERA_SCOPE_DOLLY_SCALE.store(dolly_scale.to_bits(), Ordering::Relaxed);
+    CAMERA_SCOPE_DOLLY_FLOOR.store(prepared.dolly_floor.to_bits(), Ordering::Relaxed);
     let active = CAMERA_SCOPE_STATE
         .compare_exchange(
             SCOPE_PREPARING,
@@ -252,6 +266,10 @@ pub(crate) fn enter_camera_update_scope(player: *mut c_void) -> Option<CameraUpd
     } else {
         invalidate_safe_pitch();
     }
+    if let Some(framing) = prepared.framing {
+        // Native UpdateCamera reads fOverShoulderPosX after this boundary.
+        framing::apply_shoulder(framing.shoulder);
+    }
     Some(scope)
 }
 
@@ -276,6 +294,7 @@ fn activate_retained_view_scope(
     follow_offset: Vec3,
     motion_offset: Vec3,
     spatial_flags: u32,
+    dolly: (f32, f32),
     generation: u32,
     owner_thread: u32,
     reset_generation: u32,
@@ -301,9 +320,14 @@ fn activate_retained_view_scope(
     CAMERA_SCOPE_PLAYER.store(pointer_word(player), Ordering::Relaxed);
     CAMERA_SCOPE_FLAGS.store(
         CAMERA_SCOPE_RETAINED_VIEW
-            | spatial_flags & (CAMERA_SCOPE_FOLLOW_ACTIVE | CAMERA_SCOPE_MOTION_ACTIVE),
+            | spatial_flags
+                & (CAMERA_SCOPE_FOLLOW_ACTIVE
+                    | CAMERA_SCOPE_MOTION_ACTIVE
+                    | CAMERA_SCOPE_FRAMING_ACTIVE),
         Ordering::Relaxed,
     );
+    CAMERA_SCOPE_DOLLY_SCALE.store(dolly.0.to_bits(), Ordering::Relaxed);
+    CAMERA_SCOPE_DOLLY_FLOOR.store(dolly.1.to_bits(), Ordering::Relaxed);
     CAMERA_SCOPE_HEADING.store(heading.to_bits(), Ordering::Relaxed);
     CAMERA_SCOPE_PITCH.store(
         pitch.clamp(-MAX_VIEW_PITCH, MAX_VIEW_PITCH).to_bits(),
@@ -429,6 +453,30 @@ pub(crate) fn scoped_follow_offset(player: *mut c_void) -> Option<Vec3> {
         f32::from_bits(CAMERA_SCOPE_FOLLOW_Z.load(Ordering::Relaxed)),
     );
     follow.is_finite().then_some(follow)
+}
+
+/// Aim-dolly request for the active update's native follow call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScopedFraming {
+    /// Requested chase-distance multiplier in `[0.4, 1]`.
+    pub(crate) distance_scale: f32,
+    /// Configured minimum chase distance; the dolly never requests less.
+    pub(crate) floor: f32,
+}
+
+/// Return the scoped framing request, or `None` when framing does not own
+/// this update's follow call.
+pub(crate) fn scoped_framing(player: *mut c_void) -> Option<ScopedFraming> {
+    if !camera_scope_matches(player)
+        || CAMERA_SCOPE_FLAGS.load(Ordering::Relaxed) & CAMERA_SCOPE_FRAMING_ACTIVE == 0
+    {
+        return None;
+    }
+    let framing = ScopedFraming {
+        distance_scale: f32::from_bits(CAMERA_SCOPE_DOLLY_SCALE.load(Ordering::Relaxed)),
+        floor: f32::from_bits(CAMERA_SCOPE_DOLLY_FLOOR.load(Ordering::Relaxed)),
+    };
+    (framing.distance_scale.is_finite() && framing.floor.is_finite()).then_some(framing)
 }
 
 /// Return the scoped post-solve motion displacement for the active update.
@@ -821,6 +869,8 @@ pub(super) fn clear_camera_scope() {
     CAMERA_SCOPE_MOTION_X.store(0, Ordering::Relaxed);
     CAMERA_SCOPE_MOTION_Y.store(0, Ordering::Relaxed);
     CAMERA_SCOPE_MOTION_Z.store(0, Ordering::Relaxed);
+    CAMERA_SCOPE_DOLLY_SCALE.store(0, Ordering::Relaxed);
+    CAMERA_SCOPE_DOLLY_FLOOR.store(0, Ordering::Relaxed);
     CAMERA_SCOPE_STATE.store(SCOPE_IDLE, Ordering::Release);
 }
 

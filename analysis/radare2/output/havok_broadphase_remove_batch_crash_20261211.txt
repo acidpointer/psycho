@@ -1,0 +1,344 @@
+# hkp3AxisSweep::removeObjectBatch crash 2026-12-11 (mode 3), EIP 0x00D1A08F in hkpBpAxis::removeBatch 0x00D1A040
+# DAT_011b37a4 bytes: 080000000a000000 -> {8,10}; eax=0x8070E158 => remap value 0x08070E15 (first entry, esi=0, ecx==edx)
+  d1a040:	push   ebx
+  d1a041:	push   esi
+  d1a042:	push   edi
+  d1a043:	mov    edi,ecx
+  d1a045:	mov    ecx,DWORD PTR [edi]
+  d1a047:	mov    eax,DWORD PTR [edi+0x4]
+  d1a04a:	lea    ebx,[ecx+eax*4]
+  d1a04d:	xor    esi,esi
+  d1a04f:	mov    edx,ecx
+  d1a051:	cmp    ecx,ebx
+  d1a053:	jae    0xd1a09f
+  d1a055:	push   ebp
+  d1a056:	jmp    0xd1a060
+  d1a058:	lea    esp,[esp+0x0]
+  d1a05f:	nop
+  d1a060:	movzx  eax,WORD PTR [ecx+0x2]
+  d1a064:	mov    ebp,DWORD PTR [esp+0x18]
+  d1a068:	mov    ebp,DWORD PTR [ebp+0x0]
+  d1a06b:	mov    eax,DWORD PTR [ebp+eax*4+0x0]
+  d1a06f:	test   eax,eax
+  d1a071:	jl     0xd1a097
+  d1a073:	mov    ebp,DWORD PTR [ecx]
+  d1a075:	mov    DWORD PTR [edx],ebp
+  d1a077:	mov    WORD PTR [edx+0x2],ax
+  d1a07b:	movzx  ebp,WORD PTR [ecx]
+  d1a07e:	and    ebp,0x1
+  d1a081:	shl    eax,0x4
+  d1a084:	add    eax,DWORD PTR [ebp*4+0x11b37a4]
+  d1a08b:	mov    ebp,DWORD PTR [esp+0x14]
+  d1a08f:	mov    WORD PTR [eax+ebp*1],si
+  d1a093:	add    edx,0x4
+  d1a096:	inc    esi
+  d1a097:	add    ecx,0x4
+  d1a09a:	cmp    ecx,ebx
+  d1a09c:	jb     0xd1a060
+  d1a09e:	pop    ebp
+  d1a09f:	call   0xc85750
+  d1a0a4:	mov    ecx,DWORD PTR [eax+0x10]
+  d1a0a7:	mov    eax,DWORD PTR [edi+0x8]
+  d1a0aa:	and    eax,0x3fffffff
+# caller window
+  d19b10:	push   0x1
+  d19b12:	push   ebx
+  d19b13:	push   ecx
+  d19b14:	push   edx
+  d19b15:	push   eax
+  d19b16:	mov    ecx,esi
+  d19b18:	call   0xd13620
+  d19b1d:	mov    edx,DWORD PTR [edi]
+  d19b1f:	lea    ecx,[esp+0x64]
+  d19b23:	push   ecx
+  d19b24:	push   edx
+  d19b25:	lea    ecx,[esi+0xac]
+  d19b2b:	call   0xd1a040
+  d19b30:	mov    ecx,DWORD PTR [edi]
+# r2 view of call site
+#
+addr: 0x00d19b2b
+name: fcn.00d19b2b
+size: 482
+is-pure: true
+realsz: 482
+stackframe: 32
+callconv: cdecl
+cyclic-cost: 213
+cyclomatic-complexity: 16
+bits: 32
+type: fcn [NEW]
+num-bbs: 29
+num-instrs: 163
+edges: 43
+minaddr: 0x00d19b2b
+maxaddr: 0x00d19d0d
+is-lineal: true
+end-bbs: 1
+maxbbins: 16
+midbbins: 5.62
+ratbbins: 2.85
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 11
+locals: 0
+args: 17
+
+┌ 482: fcn.00d19b2b (int32_t arg_10h, int32_t arg_18h, int32_t arg_1ch, int32_t arg_24h, int32_t arg_28h, int32_t arg_30h, int32_t arg_40h, int32_t arg_4ch_2, int32_t arg_48h, int32_t arg_4ch, int32_t arg_50h, int32_t arg_54h, int32_t arg_58h, int32_t arg_5ch, int32_t arg_60h, int32_t arg_64h_2, int32_t arg_64h);
+│ `- args(sp[0x0..0x64])
+│           0x00d19b2b      e810050000     call 0xd1a040
+│           0x00d19b30      8b0f           mov ecx, dword [edi]
+│           0x00d19b32      8d442464       lea eax, [arg_64h]
+│           0x00d19b36      50             push eax
+│           0x00d19b37      51             push ecx
+│           0x00d19b38      8d8eb8000000   lea ecx, [esi + 0xb8]
+│           0x00d19b3e      e89d050000     call 0xd1a0e0
+│           0x00d19b43      8b07           mov eax, dword [edi]
+│           0x00d19b45      8d542464       lea edx, [arg_64h_2]
+│           0x00d19b49      52             push edx
+│           0x00d19b4a      50             push eax
+│           0x00d19b4b      8d8ec4000000   lea ecx, [esi + 0xc4]
+│           0x00d19b51      e82a060000     call 0xd1a180
+│           0x00d19b56      8b86d0000000   mov eax, dword [esi + 0xd0]
+│           0x00d19b5c      85c0           test eax, eax
+│       ┌─< 0x00d19b5e      0f84b3000000   je 0xd19c17
+│       │   0x00d19b64      8b542430       mov edx, dword [arg_30h]
+│       │   0x00d19b68      33c9           xor ecx, ecx
+│       │   0x00d19b6a      03d2           add edx, edx
+│       │   0x00d19b6c      3bc1           cmp eax, ecx
+│       │   0x00d19b6e      89542440       mov dword [arg_40h], edx
+│       │   0x00d19b72      894c2444       mov dword [arg_4ch_2], ecx
+│      ┌──< 0x00d19b76      0f8e9b000000   jle 0xd19c17
+│      ││   0x00d19b7c      894c2430       mov dword [arg_30h], ecx
+│     ┌───< 0x00d19b80      eb04           jmp 0xd19b86
+│    ┌────> 0x00d19b82      8b542440       mov edx, dword [arg_40h]
+│    ╎│││   ; CODE XREF from fcn.00d19b2b @ 0xd19b80(x)
+│    ╎└───> 0x00d19b86      8b8ed8000000   mov ecx, dword [esi + 0xd8]
+│    ╎ ││   0x00d19b8c      034c2430       add ecx, dword [arg_30h]
+│    ╎ ││   0x00d19b90      33db           xor ebx, ebx
+│    ╎ ││   0x00d19b92      0fb701         movzx eax, word [ecx]
+│    ╎ ││   0x00d19b95      c1e004         shl eax, 4
+│    ╎ ││   0x00d19b98      0386a0000000   add eax, dword [esi + 0xa0]
+│    ╎ ││   0x00d19b9e      33ff           xor edi, edi
+│    ╎ ││   0x00d19ba0      66295004       sub word [eax + 4], dx
+│    ╎ ││   0x00d19ba4      66295006       sub word [eax + 6], dx
+│    ╎ ││   0x00d19ba8      395908         cmp dword [ecx + 8], ebx
+│    ╎┌───< 0x00d19bab      7e21           jle 0xd19bce
+│    ╎│││   0x00d19bad      8b742414       mov esi, dword [arg_18h]
+│   ┌─────> 0x00d19bb1      8b4104         mov eax, dword [ecx + 4]
+│   ╎╎│││   0x00d19bb4      0fb71458       movzx edx, word [eax + ebx*2]
+│   ╎╎│││   0x00d19bb8      8b1496         mov edx, dword [esi + edx*4]
+│   ╎╎│││   0x00d19bbb      85d2           test edx, edx
+│  ┌──────< 0x00d19bbd      7c05           jl 0xd19bc4
+│  │╎╎│││   0x00d19bbf      66891478       mov word [eax + edi*2], dx
+│  │╎╎│││   0x00d19bc3      47             inc edi
+│  └──────> 0x00d19bc4      43             inc ebx
+│   ╎╎│││   0x00d19bc5      3b5908         cmp ebx, dword [ecx + 8]
+│   └─────< 0x00d19bc8      7ce7           jl 0xd19bb1
+│    ╎│││   0x00d19bca      8b742410       mov esi, dword [arg_10h]
+│    ╎└───> 0x00d19bce      8d5904         lea ebx, [ecx + 4]
+│    ╎ ││   0x00d19bd1      e87abbf6ff     call 0xc85750
+│    ╎ ││   0x00d19bd6      8b4810         mov ecx, dword [eax + 0x10]
+│    ╎ ││   0x00d19bd9      8b4308         mov eax, dword [ebx + 8]
+│    ╎ ││   0x00d19bdc      25ffffff3f     and eax, 0x3fffffff
+│    ╎ ││   0x00d19be1      3bc7           cmp eax, edi
+│    ╎┌───< 0x00d19be3      7d15           jge 0xd19bfa
+│    ╎│││   0x00d19be5      03c0           add eax, eax
+│    ╎│││   0x00d19be7      3bf8           cmp edi, eax
+│   ┌─────< 0x00d19be9      7c02           jl 0xd19bed
+│   │╎│││   0x00d19beb      8bc7           mov eax, edi
+│   └─────> 0x00d19bed      6a02           push 2                      ; 2
+│    ╎│││   0x00d19bef      50             push eax
+│    ╎│││   0x00d19bf0      53             push ebx
+│    ╎│││   0x00d19bf1      51             push ecx
+│    ╎│││   0x00d19bf2      e8c96cf7ff     call 0xc908c0
+│    ╎│││   0x00d19bf7      83c410         add esp, 0x10
+│    ╎└───> 0x00d19bfa      8b442444       mov eax, dword [arg_4ch_2]
+│    ╎ ││   0x00d19bfe      8344243010     add dword [arg_30h], 0x10   ; [0x10:4]=-1 ; 16
+│    ╎ ││   0x00d19c03      40             inc eax
+│    ╎ ││   0x00d19c04      897b04         mov dword [ebx + 4], edi
+│    ╎ ││   0x00d19c07      3b86d0000000   cmp eax, dword [esi + 0xd0]
+│    ╎ ││   0x00d19c0d      89442444       mov dword [arg_4ch_2], eax
+│    └────< 0x00d19c11      0f8c6bffffff   jl 0xd19b82
+│      └└─> 0x00d19c17      33ff           xor edi, edi
+│           0x00d19c19      397c245c       cmp dword [arg_5ch], edi
+│       ┌─< 0x00d19c1d      7e17           jle 0xd19c36
+│       │   0x00d19c1f      90             nop
+│      ┌──> 0x00d19c20      8b442458       mov eax, dword [arg_58h]
+│      ╎│   0x00d19c24      8b0cb8         mov ecx, dword [eax + edi*4]
+│      ╎│   0x00d19c27      51             push ecx
+│      ╎│   0x00d19c28      8bce           mov ecx, esi
+│      ╎│   0x00d19c2a      e8617bffff     call 0xd11790
+│      ╎│   0x00d19c2f      47             inc edi
+│      ╎│   0x00d19c30      3b7c245c       cmp edi, dword [arg_58h]
+│      └──< 0x00d19c34      7cea           jl 0xd19c20
+│       └─> 0x00d19c36      e815bbf6ff     call 0xc85750
+│           0x00d19c3b      8b480c         mov ecx, dword [eax + 0xc]
+│           0x00d19c3e      8b442448       mov eax, dword [arg_48h]
+│           0x00d19c42      85c0           test eax, eax
+│       ┌─< 0x00d19c44      7815           js 0xd19c5b
+│       │   0x00d19c46      8b11           mov edx, dword [ecx]
+│       │   0x00d19c48      8b5210         mov edx, dword [edx + 0x10]
+│       │   0x00d19c4b      25ffffff3f     and eax, 0x3fffffff
+│       │   0x00d19c50      c1e004         shl eax, 4
+│       │   0x00d19c53      50             push eax
+│       │   0x00d19c54      8b442424       mov eax, dword [arg_24h]
+│       │   0x00d19c58      50             push eax
+│       │   0x00d19c59      ffd2           call edx
+│       └─> 0x00d19c5b      e8f0baf6ff     call 0xc85750
+│           0x00d19c60      8b480c         mov ecx, dword [eax + 0xc]
+│           0x00d19c63      8b44244c       mov eax, dword [arg_4ch]
+│           0x00d19c67      85c0           test eax, eax
+│       ┌─< 0x00d19c69      7816           js 0xd19c81
+│       │   0x00d19c6b      8b11           mov edx, dword [ecx]
+│       │   0x00d19c6d      8b5210         mov edx, dword [edx + 0x10]
+│       │   0x00d19c70      25ffffff3f     and eax, 0x3fffffff
+│       │   0x00d19c75      03c0           add eax, eax
+│       │   0x00d19c77      03c0           add eax, eax
+│       │   0x00d19c79      50             push eax
+│       │   0x00d19c7a      8b442428       mov eax, dword [arg_28h]
+│       │   0x00d19c7e      50             push eax
+│       │   0x00d19c7f      ffd2           call edx
+│       └─> 0x00d19c81      e8cabaf6ff     call 0xc85750
+│           0x00d19c86      8b480c         mov ecx, dword [eax + 0xc]
+│           0x00d19c89      8b442450       mov eax, dword [arg_48h]
+│           0x00d19c8d      85c0           test eax, eax
+│       ┌─< 0x00d19c8f      7816           js 0xd19ca7
+│       │   0x00d19c91      8b11           mov edx, dword [ecx]
+│       │   0x00d19c93      8b5210         mov edx, dword [edx + 0x10]
+│       │   0x00d19c96      25ffffff3f     and eax, 0x3fffffff
+│       │   0x00d19c9b      03c0           add eax, eax
+│       │   0x00d19c9d      03c0           add eax, eax
+│       │   0x00d19c9f      50             push eax
+│       │   0x00d19ca0      8b442418       mov eax, dword [arg_18h]
+│       │   0x00d19ca4      50             push eax
+│       │   0x00d19ca5      ffd2           call edx
+│       └─> 0x00d19ca7      e8a4baf6ff     call 0xc85750
+│           0x00d19cac      8b480c         mov ecx, dword [eax + 0xc]
+│           0x00d19caf      8b442460       mov eax, dword [arg_60h]
+│           0x00d19cb3      33f6           xor esi, esi
+│           0x00d19cb5      8974245c       mov dword [arg_5ch], esi
+│           0x00d19cb9      85c0           test eax, eax
+│       ┌─< 0x00d19cbb      7816           js 0xd19cd3
+│       │   0x00d19cbd      8b11           mov edx, dword [ecx]
+│       │   0x00d19cbf      8b5210         mov edx, dword [edx + 0x10]
+│       │   0x00d19cc2      25ffffff3f     and eax, 0x3fffffff
+│       │   0x00d19cc7      03c0           add eax, eax
+│       │   0x00d19cc9      03c0           add eax, eax
+│       │   0x00d19ccb      50             push eax
+│       │   0x00d19ccc      8b44245c       mov eax, dword [arg_58h]
+│       │   0x00d19cd0      50             push eax
+│       │   0x00d19cd1      ffd2           call edx
+│       └─> 0x00d19cd3      89742458       mov dword [arg_50h], esi
+│           0x00d19cd7      c744246000..   mov dword [arg_60h], accept ; [0x80000000:4]=-1
+│           0x00d19cdf      e86cbaf6ff     call 0xc85750
+│           0x00d19ce4      8b480c         mov ecx, dword [eax + 0xc]
+│           0x00d19ce7      8b442454       mov eax, dword [arg_4ch]
+│           0x00d19ceb      85c0           test eax, eax
+│       ┌─< 0x00d19ced      7815           js 0xd19d04
+│       │   0x00d19cef      8b11           mov edx, dword [ecx]
+│       │   0x00d19cf1      8b5210         mov edx, dword [edx + 0x10]
+│       │   0x00d19cf4      25ffffff3f     and eax, 0x3fffffff
+│       │   0x00d19cf9      c1e004         shl eax, 4
+│       │   0x00d19cfc      50             push eax
+│       │   0x00d19cfd      8b44241c       mov eax, dword [arg_1ch]
+│       │   0x00d19d01      50             push eax
+│       │   0x00d19d02      ffd2           call edx
+│       └─> 0x00d19d04      5f             pop edi
+│           0x00d19d05      5e             pop esi
+│           0x00d19d06      5b             pop ebx
+│           0x00d19d07      8be5           mov esp, ebp
+│           0x00d19d09      5d             pop ebp
+└           0x00d19d0a      c20800         ret 8
+
+void fcn.00d19b2b(int param_1,uint param_2,uint param_3,uint param_4,uint param_5,uint param_6,uint param_7,
+                 int16_t param_8)
+
+{
+    int16_t *piVar1;
+    int16_t iVar2;
+    int iVar3;
+    uint16_t *puVar4;
+    int iVar5;
+    int unaff_ESI;
+    uint *unaff_EDI;
+    int iVar6;
+    int unaff_retaddr;
+    int iStack00000034;
+    int in_stack_00000038;
+    int in_stack_0000003c;
+    int in_stack_00000040;
+    int in_stack_00000044;
+    int in_stack_00000048;
+    int in_stack_0000004c;
+    int in_stack_00000050;
+
+    iVar2 = param_8;
+    func_0x00d1a040();
+    func_0x00d1a0e0(*unaff_EDI,&stack0x00000064);
+    func_0x00d1a180(*unaff_EDI,&stack0x0000005c);
+    if ((*(unaff_ESI + 0xd0) != 0) && (iStack00000034 = 0, 0 < *(unaff_ESI + 0xd0))) {
+        _param_8 = 0;
+        do {
+            puVar4 = *(unaff_ESI + 0xd8) + _param_8;
+            iVar5 = 0;
+            iVar3 = *puVar4 * 0x10 + *(unaff_ESI + 0xa0);
+            iVar6 = 0;
+            piVar1 = iVar3 + 4;
+            *piVar1 = *piVar1 + iVar2 * -2;
+            piVar1 = iVar3 + 6;
+            *piVar1 = *piVar1 + iVar2 * -2;
+            if (0 < *(puVar4 + 4)) {
+                do {
+                    iVar3 = *(param_1 + *(*(puVar4 + 2) + iVar5 * 2) * 4);
+                    if (-1 < iVar3) {
+                        *(*(puVar4 + 2) + iVar6 * 2) = iVar3;
+                        iVar6 = iVar6 + 1;
+                    }
+                    iVar5 = iVar5 + 1;
+                } while (iVar5 < *(puVar4 + 4));
+                unaff_ESI = unaff_retaddr;
+            }
+            iVar3 = func_0x00c85750();
+            if ((*(puVar4 + 6) & 0x3fffffff) < iVar6) {
+                iVar5 = (*(puVar4 + 6) & 0x3fffffff) * 2;
+                if (iVar5 <= iVar6) {
+                    iVar5 = iVar6;
+                }
+                func_0x00c908c0(*(iVar3 + 0x10),puVar4 + 2,iVar5,2);
+            }
+            _param_8 = _param_8 + 0x10;
+            iStack00000034 = iStack00000034 + 1;
+            *(puVar4 + 4) = iVar6;
+        } while (iStack00000034 < *(unaff_ESI + 0xd0));
+    }
+    iVar3 = 0;
+    if (0 < in_stack_0000004c) {
+        do {
+            func_0x00d11790(*(in_stack_00000048 + iVar3 * 4));
+            iVar3 = iVar3 + 1;
+        } while (iVar3 < in_stack_0000004c);
+    }
+    iVar3 = func_0x00c85750();
+    if (-1 < in_stack_00000038) {
+        (**(**(iVar3 + 0xc) + 0x10))(param_4,in_stack_00000038 << 4);
+    }
+    iVar3 = func_0x00c85750();
+    if (-1 < in_stack_0000003c) {
+        (**(**(iVar3 + 0xc) + 0x10))(param_5,in_stack_0000003c * 4);
+    }
+    iVar3 = func_0x00c85750();
+    if (-1 < in_stack_00000040) {
+        (**(**(iVar3 + 0xc) + 0x10))(param_1,in_stack_00000040 * 4);
+    }
+    iVar3 = func_0x00c85750();
+    if (-1 < in_stack_00000050) {
+        (**(**(iVar3 + 0xc) + 0x10))(in_stack_00000048,in_stack_00000050 * 4);
+    }
+    iVar3 = func_0x00c85750();
+    if (-1 < in_stack_00000044) {
+        (**(**(iVar3 + 0xc) + 0x10))(param_2,in_stack_00000044 << 4);
+    }
+    return;
+}

@@ -981,11 +981,16 @@ impl Default for CameraFrame {
 pub(crate) struct SunProjectionFrame {
     pub(crate) uv: [f32; 2],
     pub(crate) facing: f32,
-    pub(crate) edge_fade: f32,
-    pub(crate) on_screen: bool,
+    /// Screen-space ray weight. It depends only on the angle between the view
+    /// axis and the sun, never on the viewport edge.
+    pub(crate) projection_fade: f32,
 }
 
-const SUN_EDGE_FADE_VIEWPORT_FRACTION: f32 = 0.12;
+/// View-axis cosine below which the perspective projection of the sun
+/// approaches its singularity (about 83 degrees from the view axis).
+/// Screen-space rays fade out only across this interval. Radial passes clip
+/// their march to the visible viewport instead of fading at its edge.
+const SUN_PROJECTION_FADE_FACING: f32 = 0.12;
 
 pub(crate) fn project_world_direction(
     camera: CameraFrame,
@@ -1042,14 +1047,13 @@ pub(crate) fn project_world_direction(
     if !uv.into_iter().all(f32::is_finite) {
         return SunProjectionFrame::default();
     }
-    let edge = uv[0].min(1.0 - uv[0]).min(uv[1].min(1.0 - uv[1]));
     SunProjectionFrame {
         uv,
         facing,
-        // Keep the entire visible viewport at full shaft strength. The existing
-        // transition width lies beyond each edge, in normalized screen space.
-        edge_fade: smooth01((1.0 + edge / SUN_EDGE_FADE_VIEWPORT_FRACTION).clamp(0.0, 1.0)),
-        on_screen: edge >= 0.0,
+        // Visible blockers still define rays toward an offscreen forward sun,
+        // so an offscreen projection keeps full weight. A viewport-edge fade
+        // removed every ray a few degrees after the sun left the screen.
+        projection_fade: smooth01(facing / SUN_PROJECTION_FADE_FACING),
     }
 }
 

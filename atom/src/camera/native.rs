@@ -22,8 +22,9 @@ use thiserror::Error;
 
 use crate::input::{ActionContext, latest_action_header};
 
+use super::weapon_profile::{WeaponProfile, WeaponTraits};
 use super::{
-    CameraPose, CameraTransform, LocomotionState, MotionInput, NativeMotionCarrier,
+    CameraPose, CameraTransform, LocomotionState, MotionInput, NativeMotionCarrier, WeaponAction,
     compose_transform, external_owner_active, native_owners_allow_camera,
 };
 
@@ -110,6 +111,18 @@ const PROCESS_CURRENT_ACTION_VTBL: usize = 0x3E4;
 const PROCESS_IS_AIMING_VTBL: usize = 0x404;
 const PROCESS_KNOCKED_STATE_VTBL: usize = 0x40C;
 const PROCESS_FURNITURE_STATE_VTBL: usize = 0x4BC;
+// Equipped weapon: process +0x114 weapon info, +0x08 TESObjectWEAP, the same
+// path third person's ranged-weapon admission reads.
+const PROCESS_WEAPON_INFO: usize = 0x114;
+const WEAPON_INFO_WEAPON: usize = 0x08;
+// `TESObjectWEAP::GetWeightForForm @0x004BE380` passes `this + 0x8C`
+// (TESWeightForm) to `0x006B9130`, which loads the float at +4.
+const WEAPON_BASE_WEIGHT: usize = 0x90;
+// `IsTwoHandedWeapon @0x00646CB0` switches on the signed byte at +0xF4.
+const WEAPON_TYPE: usize = 0xF4;
+// `GetIsAutomaticWeapon @0x00524B40` tests bit 1 of the byte at +0x100.
+const WEAPON_FLAGS_1: usize = 0x100;
+const WEAPON_AUTOMATIC_FLAG: u8 = 0x02;
 
 const NIAVOBJECT_LOCAL_ROTATION: usize = 0x34;
 const NIAVOBJECT_LOCAL_TRANSLATION: usize = 0x58;
@@ -128,9 +141,16 @@ const GET_SUPPORT_RELATIVE_VELOCITY: usize = 0x0081_2B00;
 const GET_WORLD_SKY_ANCHOR: usize = 0x0055_8310;
 const UPDATE_NIAVOBJECT: usize = 0x00A5_9C60;
 const SET_PLAYER_MOVER_FLAGS: usize = 0x009E_A3E0;
+// With `bMTRendering`, `Main::DrawWorld_MTSetup1stPerson` queues first-person
+// culling for render-task stage 0x16 (`0x008750AC`), and the render worker
+// reads the first-person camera and viewmodel until `MTRender1stPerson`
+// waits at `0x00875188`. Only the standard route waits before that call
+// (`0x00870F5E`).
+const MT_RENDERING_SYSTEM: usize = 0x0120_0088;
+const MT_WAIT_ON_THREAD_STAGE: usize = 0x00BA_3130;
+const FIRST_PERSON_STAGE: i32 = 0x16;
 
 const DISABLED_CONTROL_MASK: u8 = 0x1F;
-const ANIM_ACTION_NONE: i16 = -1;
 const SCRIPTED_ACTION_A: i16 = 0x0D;
 const SCRIPTED_ACTION_B: i16 = 0x0E;
 
@@ -391,6 +411,7 @@ pub(super) fn validate_contract() -> Result<(), NativeContractError> {
         GET_WORLD_SKY_ANCHOR,
         UPDATE_NIAVOBJECT,
         SET_PLAYER_MOVER_FLAGS,
+        MT_WAIT_ON_THREAD_STAGE,
     ] {
         validate_memory_access(address as *mut c_void)?;
     }
@@ -455,7 +476,8 @@ pub(super) unsafe fn sample_after_update(
     let delta_seconds = unsafe { read_value::<f32>(TIME_GLOBAL as *const u8, TIME_SECONDS_PASSED) };
     let yaw = unsafe { core::ptr::read_unaligned(LOGICAL_YAW as *const f32) };
     let pitch = unsafe { core::ptr::read_unaligned(LOGICAL_PITCH as *const f32) };
-    let authored_animation = authored_action_owns_weapon_motion(current_action);
+    let weapon_action = WeaponAction::from_native(current_action);
+    let weapon = unsafe { process_weapon_profile(player, process) };
     let cell = unsafe { read_ptr(player.cast::<u8>(), PLAYER_PARENT_CELL) }
         .ok_or(NativeRejection::Cell)? as usize;
     let values = [
@@ -481,9 +503,63 @@ pub(super) unsafe fn sample_after_update(
             motion.directional_locomotion(),
             [0.0; 2],
             aiming,
-            authored_animation,
-        ),
+            weapon_action,
+        )
+        .with_view_yaw(yaw)
+        .with_weapon(weapon),
     })
+}
+
+/// Copy the live player's equipped-weapon presentation profile.
+///
+/// # Safety
+///
+/// Main thread, with `player` the live player supplied by a camera update.
+pub(super) unsafe fn player_weapon_profile(player: *mut c_void) -> WeaponProfile {
+    if !is_engine_pointer(player) || player != unsafe { read_global_ptr(PLAYER_PTR) } {
+        return WeaponProfile::UNARMED;
+    }
+    match unsafe { read_ptr(player.cast::<u8>(), PLAYER_PROCESS) } {
+        Some(process) => unsafe { process_weapon_profile(player, process) },
+        None => WeaponProfile::UNARMED,
+    }
+}
+
+/// Copy the equipped weapon's presentation traits from the live process.
+///
+/// A missing weapon info or form is ordinary empty hands and yields the
+/// unarmed profile; it never rejects the sample. Effective modded weight and
+/// the character's strain come from the cached handling reader.
+///
+/// # Safety
+///
+/// `player` must be the live player and `process` its live process, both
+/// read on the main thread inside a camera update.
+unsafe fn process_weapon_profile(player: *mut c_void, process: *mut c_void) -> WeaponProfile {
+    let Some(info) = (unsafe { read_ptr(process.cast::<u8>(), PROCESS_WEAPON_INFO) }) else {
+        return WeaponProfile::UNARMED;
+    };
+    let Some(weapon_form) = (unsafe { read_ptr(info.cast::<u8>(), WEAPON_INFO_WEAPON) }) else {
+        return WeaponProfile::UNARMED;
+    };
+    let weapon = weapon_form.cast::<u8>();
+    let base_weight = unsafe { read_value::<f32>(weapon, WEAPON_BASE_WEIGHT) };
+    let handling = unsafe { super::handling::sample(player, info, weapon_form, base_weight) };
+    let weapon_type = unsafe { read_value::<i8>(weapon, WEAPON_TYPE) };
+    let flags = unsafe { read_u8(weapon, WEAPON_FLAGS_1) };
+    // Two-handed types come from the exact jump table at 0x00646CF0/0x00646CF8;
+    // ranged types 3..=9 are the established projectile weapon group.
+    let two_handed = matches!(weapon_type, 2 | 5 | 6 | 8 | 9);
+    let ranged = (3..=9).contains(&weapon_type);
+    WeaponProfile::from_traits(
+        WeaponTraits::new(
+            handling.weight,
+            two_handed,
+            ranged,
+            flags & WEAPON_AUTOMATIC_FLAG != 0,
+        )
+        .with_handling(handling.handling),
+    )
 }
 
 fn resolve_motion_carrier(
@@ -568,6 +644,22 @@ pub(super) unsafe fn pose_world_camera(pose: CameraPose) -> Option<WorldTransfor
             update_native_graph,
         )
     }
+}
+
+/// Wait until the render worker has finished culling the first-person scene.
+///
+/// `MTRender1stPerson` performs this same wait before reading the result, with
+/// no stage signal between its entry and the wait, so waiting earlier cannot
+/// deadlock. It returns immediately while `bMTRendering` is off.
+///
+/// # Safety
+///
+/// Main render thread, at a first-person render call after the native setup.
+pub(super) unsafe fn complete_first_person_culling() {
+    type WaitOnThreadStageFn = unsafe extern "thiscall" fn(*mut c_void, i32, i32);
+    // SAFETY: `validate_contract` admitted this thiscall entry (RET 8).
+    let wait: WaitOnThreadStageFn = unsafe { core::mem::transmute(MT_WAIT_ON_THREAD_STAGE) };
+    unsafe { wait(MT_RENDERING_SYSTEM as *mut c_void, 1, FIRST_PERSON_STAGE) };
 }
 
 /// Apply a pose to OSGlobals' separately rendered first-person camera.
@@ -1380,10 +1472,6 @@ const fn directional_locomotion(movement_flags: u32) -> bool {
 /// when no authored action is active. Unknown values deliberately fail closed
 /// to native animation because adding procedural motion is never required for
 /// gameplay correctness.
-const fn authored_action_owns_weapon_motion(current_action: i16) -> bool {
-    current_action != ANIM_ACTION_NONE
-}
-
 fn get_character_controller() -> GetCharacterControllerFn {
     unsafe { core::mem::transmute(GET_CHARACTER_CONTROLLER) }
 }
@@ -1411,10 +1499,10 @@ mod tests {
     use super::{
         CameraPose, CameraPov, CameraTransform, LocomotionState, NIAVOBJECT_LOCAL_TRANSLATION,
         NIAVOBJECT_WORLD_ROTATION, NIAVOBJECT_WORLD_TRANSLATION, NativeMotionCarrier,
-        NativeRejection, NativeUpdateData, ViewmodelTransformGuard, WorldTransformGuard,
-        authored_action_owns_weapon_motion, classify_pov, directional_locomotion,
-        menu_mode_from_fields, read_local_transform, read_transform, resolve_motion_carrier,
-        write_local_transform, write_transform, write_translation,
+        NativeRejection, NativeUpdateData, ViewmodelTransformGuard, WeaponAction,
+        WorldTransformGuard, classify_pov, directional_locomotion, menu_mode_from_fields,
+        read_local_transform, read_transform, resolve_motion_carrier, write_local_transform,
+        write_transform, write_translation,
     };
 
     #[test]
@@ -1506,13 +1594,14 @@ mod tests {
     }
 
     #[test]
-    fn every_authored_or_unknown_action_owns_relative_weapon_motion() {
-        assert!(!authored_action_owns_weapon_motion(-1));
-        for action in 0..=17 {
-            assert!(authored_action_owns_weapon_motion(action));
+    fn native_actions_classify_combat_and_fail_unknown_values_closed() {
+        assert_eq!(WeaponAction::from_native(-1), WeaponAction::Free);
+        for action in 2..=8 {
+            assert_eq!(WeaponAction::from_native(action), WeaponAction::Combat);
         }
-        assert!(authored_action_owns_weapon_motion(-2));
-        assert!(authored_action_owns_weapon_motion(18));
+        for action in [0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, -2, i16::MAX] {
+            assert_eq!(WeaponAction::from_native(action), WeaponAction::Authored);
+        }
     }
 
     #[test]

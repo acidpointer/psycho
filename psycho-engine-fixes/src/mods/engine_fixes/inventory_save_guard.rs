@@ -47,7 +47,7 @@ use libpsycho::os::windows::{
 };
 
 use super::{
-    list_validation::{Access, MemoryFailure, RegionReader},
+    list_validation::{Access, InventoryReader, MemoryFailure},
     save_integrity::{self, InventoryAdmission},
     statics,
 };
@@ -60,7 +60,7 @@ type Unlock = unsafe extern "thiscall" fn(*mut c_void);
 /// Optional original-role policy sharing the immediate entry/form snapshots.
 /// No native/provider callback or byte retention is allowed during this check.
 pub(super) type EntryFilter =
-    fn(&mut RegionReader, usize, &[u8; 12], Option<&[u8; 16]>) -> Result<bool, MemoryFailure>;
+    fn(&mut InventoryReader, usize, &[u8; 12], Option<&[u8; 16]>) -> Result<bool, MemoryFailure>;
 
 const BIND_CALL: usize = 0x00847A86;
 const RECORD_SKIP: usize = 0x00847BD9;
@@ -279,7 +279,7 @@ pub(super) fn admit_list(list: usize, buffer: usize, filter: Option<EntryFilter>
 /// One complete preflight immediately before the native list writes any bytes.
 /// No reader or admitted result survives the subsequent provider invocation.
 pub(super) fn validate_list(list: usize, filter: Option<EntryFilter>) -> Result<(), Rejection> {
-    let mut reader = RegionReader::default();
+    let mut reader = InventoryReader::default();
     let head = word(&mut reader, list)? as usize;
     walk_entries(&mut reader, head, |reader, entry| {
         entry_admission_with_filter(reader, entry, filter)
@@ -328,7 +328,7 @@ fn reject(buffer: usize, context: &'static str, reason: Rejection) -> bool {
 fn offset(address: usize, displacement: usize) -> Result<usize, Rejection> {
     address.checked_add(displacement).ok_or(Rejection::Overflow)
 }
-fn word(reader: &mut RegionReader, address: usize) -> Result<u32, Rejection> {
+fn word(reader: &mut InventoryReader, address: usize) -> Result<u32, Rejection> {
     Ok(u32::from_le_bytes(reader.copy::<4>(address, Access::Read)?))
 }
 fn image_word<const N: usize>(image: &[u8; N], offset: usize) -> u32 {
@@ -344,9 +344,9 @@ fn image_word<const N: usize>(image: &[u8; N], offset: usize) -> u32 {
 /// admission executes no engine callbacks and may recurse only through the
 /// fixed EntryData -> extend-list -> extra-prefix schema below.
 fn walk_entries(
-    reader: &mut RegionReader,
+    reader: &mut InventoryReader,
     mut current: usize,
-    mut payload: impl FnMut(&mut RegionReader, usize) -> Result<(), Rejection>,
+    mut payload: impl FnMut(&mut InventoryReader, usize) -> Result<(), Rejection>,
 ) -> Result<(), Rejection> {
     let mut checkpoint = current;
     let mut power = 1usize;
@@ -380,15 +380,15 @@ fn walk_entries(
 
 #[cfg(test)]
 fn entry_list(head: usize) -> Result<(), Rejection> {
-    walk_entries(&mut RegionReader::default(), head, entry_admission)
+    walk_entries(&mut InventoryReader::default(), head, entry_admission)
 }
 
-fn entry_admission(reader: &mut RegionReader, entry: usize) -> Result<(), Rejection> {
+fn entry_admission(reader: &mut InventoryReader, entry: usize) -> Result<(), Rejection> {
     entry_admission_with_filter(reader, entry, None)
 }
 
 fn entry_admission_with_filter(
-    reader: &mut RegionReader,
+    reader: &mut InventoryReader,
     entry: usize,
     filter: Option<EntryFilter>,
 ) -> Result<(), Rejection> {
@@ -412,7 +412,7 @@ fn entry_admission_with_filter(
 }
 
 fn player_array_admission(owner: usize) -> Result<(), Rejection> {
-    let mut reader = RegionReader::default();
+    let mut reader = InventoryReader::default();
     let image = reader.copy::<12>(offset(owner, 0xDF4)?, Access::Read)?;
     let data = image_word(&image, 4) as usize;
     let count = image_word(&image, 8) as usize;
@@ -435,7 +435,7 @@ fn player_array_admission(owner: usize) -> Result<(), Rejection> {
 }
 
 fn projectile_entry_admission(owner: usize) -> Result<(), Rejection> {
-    let mut reader = RegionReader::default();
+    let mut reader = InventoryReader::default();
     let entry = word(&mut reader, offset(owner, 0x144)?)? as usize;
     if entry != 0 {
         entry_admission(&mut reader, entry)?;
@@ -462,7 +462,7 @@ unsafe fn reference_extra_admission(form: usize) -> Result<(), Rejection> {
         // SAFETY: This is the live record's embedded object, not a list payload.
         // The native lock excludes its cooperating head/presence mutators.
         let header = unsafe { ExtraHeader::read_owned(list) };
-        extra_cached_admission(&mut RegionReader::default(), list, header, true)?;
+        extra_cached_admission(&mut InventoryReader::default(), list, header, true)?;
     }
     Ok(())
 }
@@ -498,7 +498,7 @@ struct ExtraHeader {
 }
 
 impl ExtraHeader {
-    fn copy(reader: &mut RegionReader, list: usize) -> Result<Self, Rejection> {
+    fn copy(reader: &mut InventoryReader, list: usize) -> Result<Self, Rejection> {
         // Followed list pointers retain the full existing 32-byte admission.
         let image = reader.copy::<32>(list, Access::Read)?;
         let mut presence = [0; CACHE_ENTRIES.div_ceil(8)];
@@ -551,7 +551,7 @@ impl ExtraHeader {
     }
 }
 
-fn extra_admission(reader: &mut RegionReader, list: usize) -> Result<(), Rejection> {
+fn extra_admission(reader: &mut InventoryReader, list: usize) -> Result<(), Rejection> {
     let _lock = ExtraLock::acquire();
     let header = ExtraHeader::copy(reader, list)?;
     extra_cached_admission(reader, list, header, false)
@@ -560,7 +560,7 @@ fn extra_admission(reader: &mut RegionReader, list: usize) -> Result<(), Rejecti
 /// The caller holds ExtraLock and retains the header's native object lifetime.
 /// Exact cache helpers mutate their own metadata only, without a provider call.
 fn extra_cached_admission(
-    reader: &mut RegionReader,
+    reader: &mut InventoryReader,
     list: usize,
     header: ExtraHeader,
     inventory_owner: bool,
@@ -581,7 +581,7 @@ fn extra_cached_admission(
 }
 
 fn extra_image_admission(
-    reader: &mut RegionReader,
+    reader: &mut InventoryReader,
     header: ExtraHeader,
     inventory_owner: bool,
     mut cached: [usize; CACHE_ENTRIES],
@@ -678,13 +678,13 @@ mod tests {
         // Both production mechanisms consume the same initialized semantic
         // fields. Spare bits beyond the native cache range are not cache types.
         let owned = unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) };
-        let copied = ExtraHeader::copy(&mut RegionReader::default(), image.as_ptr() as usize)
+        let copied = ExtraHeader::copy(&mut InventoryReader::default(), image.as_ptr() as usize)
             .expect("guarded header");
         assert_eq!(owned, copied);
         assert_eq!(owned.present_types().collect::<Vec<_>>(), [0, 0x15, 0x92]);
         assert!(matches!(
             extra_image_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 owned,
                 false,
                 [0; CACHE_ENTRIES],
@@ -692,7 +692,7 @@ mod tests {
             Err(Rejection::Memory(_))
         ));
         assert!(matches!(
-            ExtraHeader::copy(&mut RegionReader::default(), 7),
+            ExtraHeader::copy(&mut InventoryReader::default(), 7),
             Err(Rejection::Memory(_))
         ));
 
@@ -703,13 +703,13 @@ mod tests {
         cached[0x15] = 7;
         let header = unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) };
         assert_eq!(
-            extra_image_admission(&mut RegionReader::default(), header, false, cached),
+            extra_image_admission(&mut InventoryReader::default(), header, false, cached),
             Err(Rejection::CachedExtraOutsideChain(0x15, 7))
         );
         image[8 + 0x15 / 8] &= !(1 << (0x15 % 8));
         let header = unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) };
         assert_eq!(
-            extra_image_admission(&mut RegionReader::default(), header, false, cached),
+            extra_image_admission(&mut InventoryReader::default(), header, false, cached),
             Ok(())
         );
 
@@ -720,7 +720,7 @@ mod tests {
         let empty = unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) };
         assert_eq!(
             extra_cached_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 image.as_ptr() as usize,
                 empty,
                 true,
@@ -735,7 +735,9 @@ mod tests {
         protection.0 = 0x104;
         unsafe {
             with_virtual_protect(pages.0, protection, size, || {
-                assert!(ExtraHeader::copy(&mut RegionReader::default(), pages.0 as usize).is_err());
+                assert!(
+                    ExtraHeader::copy(&mut InventoryReader::default(), pages.0 as usize).is_err()
+                );
                 assert_eq!(
                     virtual_query(pages.0).expect("guard remains").protect.0,
                     0x104
@@ -801,7 +803,7 @@ mod tests {
                 for _ in 0..count {
                     assert_eq!(
                         extra_image_admission(
-                            &mut RegionReader::default(),
+                            &mut InventoryReader::default(),
                             unsafe { ExtraHeader::read_owned(black_box(list.as_ptr() as usize)) },
                             true,
                             [0; CACHE_ENTRIES],
@@ -817,6 +819,63 @@ mod tests {
                 samples[0], samples[2], samples[4]
             );
         }
+    }
+
+    #[test]
+    #[ignore = "offline fragmented inventory admission timing; run serially with --nocapture"]
+    fn production_fragmented_list_admission_timing() {
+        use std::{hint::black_box, time::Instant};
+
+        // Exercise the real list reader across independent OS reservations.
+        // Keep links and entries live and disjoint for the entire walk.
+        let page = native_system_layout().page_size as usize;
+        let pages: Vec<_> = (0..8)
+            .map(|_| Pages(unsafe { virtual_reserve_commit(None, page) }))
+            .collect();
+        assert!(pages.iter().all(|p| !p.0.is_null()));
+        let head = pages[0].0.cast::<Node>();
+        let entries = pages[1].0.cast::<Entry>();
+        let count = 16;
+        assert!(count * size_of::<Node>() <= page && count * size_of::<Entry>() <= page);
+        for i in 0..count {
+            // SAFETY: Each array fits in its owned writable page. The six
+            // form mappings supply committed, zero-initialized prefixes.
+            unsafe {
+                entries.add(i).write(Entry {
+                    extend: 0,
+                    count: 1,
+                    form: pages[2 + i % 6].0 as u32,
+                });
+                head.add(i).write(Node {
+                    data: entries.add(i) as u32,
+                    next: if i + 1 == count {
+                        0
+                    } else {
+                        head.add(i + 1) as u32
+                    },
+                });
+            }
+        }
+        let data = [head as u32, 0, 0, 0, 0];
+        let mut samples = [0.0; 5];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..7976 {
+                assert_eq!(
+                    validate_list(black_box(data.as_ptr() as usize), None),
+                    Ok(())
+                );
+            }
+            *sample = start.elapsed().as_secs_f64() * 1e3;
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("fragmented admission: 7976 lists of 16 entries, ms/round {samples:?}");
+        // A second preflight must see changed content even at a reused address.
+        unsafe { (*entries.add(count - 1)).form = 0xffff_fffe };
+        assert!(matches!(
+            validate_list(data.as_ptr() as usize, None),
+            Err(Rejection::Memory(_))
+        ));
     }
 
     #[test]
@@ -950,7 +1009,7 @@ mod tests {
         };
         assert_eq!(
             entry_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 &entry as *const Entry as usize
             ),
             Ok(())
@@ -982,7 +1041,7 @@ mod tests {
         entry.extend = &extend as *const Node as u32;
         assert!(matches!(
             entry_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 &entry as *const Entry as usize
             ),
             Err(Rejection::Cycle(_))
@@ -999,7 +1058,7 @@ mod tests {
         };
         assert!(matches!(
             entry_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 &entry as *const Entry as usize
             ),
             Err(Rejection::Memory(_))
@@ -1008,7 +1067,7 @@ mod tests {
         // Native 0x00865DF0 explicitly serializes a NULL form as ID zero.
         assert_eq!(
             entry_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 &entry as *const Entry as usize
             ),
             Ok(())
@@ -1030,7 +1089,7 @@ mod tests {
         cached[0x16] = &extra as *const Extra as usize;
         assert_eq!(
             extra_image_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) },
                 false,
                 cached
@@ -1040,7 +1099,7 @@ mod tests {
         cached[0x16] = 7;
         assert_eq!(
             extra_image_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) },
                 false,
                 cached
@@ -1052,7 +1111,7 @@ mod tests {
         std::hint::black_box(&extra);
         assert!(matches!(
             extra_image_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) },
                 false,
                 cached
@@ -1063,7 +1122,7 @@ mod tests {
         std::hint::black_box(&extra);
         assert!(matches!(
             extra_image_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 unsafe { ExtraHeader::read_owned(image.as_ptr() as usize) },
                 false,
                 cached
@@ -1082,7 +1141,7 @@ mod tests {
         list[1] = extra.as_ptr() as u32;
         assert_eq!(
             extra_image_admission(
-                &mut RegionReader::default(),
+                &mut InventoryReader::default(),
                 unsafe { ExtraHeader::read_owned(list.as_ptr() as usize) },
                 true,
                 [0; CACHE_ENTRIES],
@@ -1119,7 +1178,7 @@ mod tests {
             let cached = [0; CACHE_ENTRIES];
             assert_eq!(
                 extra_image_admission(
-                    &mut RegionReader::default(),
+                    &mut InventoryReader::default(),
                     unsafe { ExtraHeader::read_owned(list.as_ptr() as usize) },
                     true,
                     cached
@@ -1137,7 +1196,7 @@ mod tests {
                 with_virtual_protect(boundary as *mut c_void, protection, page_size, || {
                     assert!(matches!(
                         extra_image_admission(
-                            &mut RegionReader::default(),
+                            &mut InventoryReader::default(),
                             ExtraHeader::read_owned(list.as_ptr() as usize),
                             true,
                             cached

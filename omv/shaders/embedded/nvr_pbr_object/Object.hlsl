@@ -112,17 +112,19 @@ float3 getBoundedLightingWithNativeCeiling(
     float gloss,
     float glossPower,
     PbrObjectSurface surface,
-    out float3 nativeLighting
+    out float3 nativeLighting,
+    bool directional = false
 ) {
     // The replacement needs a per-pixel view vector for its PBR response, but
     // the native high-light vertex rows publish an independently normalized
     // halfway vector in TEXCOORD5..7. Preserve that interpolated value for the
     // native ceiling: rebuilding it per pixel makes the ceiling depend on
     // camera distance and triangle perspective differently from native.
+    const float3 interpolatedLight = lightDir;
     lightDir = StableNormalize(lightDir);
     const float3 pbrHalfway = StableHalfway(viewDir, lightDir);
     nativeHalfway = StableNormalize(nativeHalfway);
-    const float NdotL = shades(normal, lightDir);
+    const float NdotL = shades(normal, directional ? interpolatedLight : lightDir);
     const float pbrNdotH = shades(normal, pbrHalfway);
     const float nativeNdotH = shades(normal, nativeHalfway);
     const float LdotH = shades(lightDir, pbrHalfway);
@@ -151,9 +153,9 @@ float3 getSunLighting(float3 lightDir, float3 lightColor, float3 viewDir, float3
     #if defined(ONLY_SPECULAR)
         return PBRBoundedSpecular(surface, 1.0, normal, viewDir, lightDir, lightColor);
     #elif defined(SPECULAR)
-        return PBRBounded(surface, 1.0, normal, viewDir, lightDir, lightColor);
+        return PBRBounded(surface, 1.0, normal, viewDir, lightDir, lightColor, true);
     #else
-        return PBRDiffuse(surface, normal, viewDir, lightDir, lightColor);
+        return PBRDiffuse(surface, normal, viewDir, lightDir, lightColor, true);
     #endif
 }
 

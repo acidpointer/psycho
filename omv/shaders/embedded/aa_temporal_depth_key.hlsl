@@ -9,9 +9,10 @@ float4 ScreenData : register(c2);
 float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     float2 depthUv;
     bool geometry;
+    bool sky;
     bool reversed = CameraData.z > 0.5;
-    float rawDepth = SampleTemporalDepth(SceneDepth, uv, RasterJitter.xy, ScreenData, reversed, depthUv, geometry);
-    if (SkyDepth(rawDepth, reversed)) {
+    float rawDepth = SampleTemporalDepth(SceneDepth, uv, RasterJitter.xy, ScreenData, reversed, depthUv, geometry, sky);
+    if (sky) {
         return float4(-1.0, 0.0, 0.0, 1.0);
     }
     if (!geometry) {

@@ -2,10 +2,11 @@ use super::contract::SkinIndexEncoding;
 use super::contract::contact_consumer_work;
 use super::shaders::{
     ACTOR_DEPTH_PIXEL_SOURCE, COMPOSITE_PIXEL_SOURCE, CONTACT_SOURCE, CUBE_DIRECT_PIXEL_SOURCE,
-    CUBE_PIXEL_SOURCE, CUBE_VERTEX_SOURCE, DIRECTIONAL_MASK_SOURCE, DIRECTIONAL_PIXEL_SOURCE,
-    DIRECTIONAL_VERTEX_SOURCE, FAR_CLEAR_PIXEL_SOURCE, POINT_ACCUMULATION_SOURCE,
-    directional_composite_source, exterior_composite_source, exterior_point_only_composite_source,
-    point_accumulation_source, point_only_composite_source, skin_vertex_source,
+    CUBE_PIXEL_SOURCE, CUBE_VERTEX_SOURCE, DIRECTIONAL_MASK_SOURCE,
+    DIRECTIONAL_MOMENTS_PIXEL_SOURCE, DIRECTIONAL_PIXEL_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
+    POINT_ACCUMULATION_SOURCE, directional_composite_source, exterior_composite_source,
+    exterior_point_only_composite_source, point_accumulation_source, point_only_composite_source,
+    skin_vertex_source,
 };
 
 fn instruction_count(bytecode: &[u32]) -> usize {
@@ -160,14 +161,22 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
             "ps_3_0",
             64,
         ),
-        ("shadow_far_clear.ps", FAR_CLEAR_PIXEL_SOURCE, "ps_3_0", 8),
+        (
+            "shadow_directional_moments.ps",
+            DIRECTIONAL_MOMENTS_PIXEL_SOURCE,
+            "ps_3_0",
+            // Four point-sampled depth reads, eight scalar exponentials, and
+            // four sample means per converted texel.
+            64,
+        ),
         (
             "shadow_point_accumulate_1.ps",
             point_one.as_slice(),
             "ps_3_0",
-            // Exact cube-raster ray intersection and validated normal support.
-            // Cost/alternatives are documented in the owning shadow contract.
-            544,
+            // Exact cube-raster ray intersection and validated normal support,
+            // plus four receiver-plane PCF compares per light. Cost and
+            // alternatives are documented in the owning shadow contract.
+            640,
         ),
         (
             "shadow_point_accumulate_6.ps",
@@ -175,14 +184,14 @@ fn every_shadow_shader_compiles_for_shader_model_three_with_static_budgets() {
             "ps_3_0",
             // The shared receiver reconstruction remains bounded when six
             // complete point cubes overlap.
-            1_536,
+            2_560,
         ),
         (
             "shadow_point_accumulate_12.ps",
             point_twelve.as_slice(),
             "ps_3_0",
             // All configured local lights fit beside scene depth in one draw.
-            2_752,
+            4_864,
         ),
         (
             "shadow_contact.ps",
@@ -451,7 +460,8 @@ fn consumer_shader_abis_compile_with_bounded_texture_work() {
     assert!(contact.contains("ContactSampleOffsets : register(c8)"));
     assert!(contact.contains("ContactDepthPrecision : register(c9)"));
 
-    for (capacity, texture_budget) in [(1, 6), (6, 11), (12, 17)] {
+    // Five shared depth reads plus four PCF cube compares per light.
+    for (capacity, texture_budget) in [(1, 9), (6, 29), (12, 53)] {
         let point_bytecode = crate::shaders::compile_hlsl_source_target(
             &format!("shadow_point_scissor_{capacity}_budget.ps"),
             &point_accumulation_source(capacity),
@@ -555,9 +565,6 @@ fn contact_filter_fusion_keeps_one_generation_pass_and_bounded_depth_work() {
 
 #[test]
 fn clear_and_composite_register_abi_matches_the_native_upload_contract() {
-    let clear = std::str::from_utf8(FAR_CLEAR_PIXEL_SOURCE).expect("clear UTF-8");
-    assert!(clear.contains("float4 FarMoments : register(c0)"));
-
     let directional = std::str::from_utf8(DIRECTIONAL_MASK_SOURCE).expect("directional mask UTF-8");
     assert!(directional.contains("float4 CascadeTexel : register(c25)"));
     let composite = std::str::from_utf8(COMPOSITE_PIXEL_SOURCE).expect("composite UTF-8");

@@ -16,7 +16,7 @@ use libpsycho::os::windows::winapi::{
     BorrowedCriticalSection, CriticalSectionGuard, virtual_commit, virtual_release,
 };
 
-use super::engine::addr;
+use crate::mods::heap_replacer::game_heap::HEAP_SINGLETON;
 
 const DEFAULT_HEAP_OFFSET: usize = 0x110;
 const FILE_HEAP_OFFSET: usize = 0x68;
@@ -102,8 +102,8 @@ pub fn run_once() {
         return;
     }
 
-    let default_heap = unsafe { read_usize(addr::HEAP_SINGLETON + DEFAULT_HEAP_OFFSET) };
-    let file_heap = unsafe { read_usize(addr::HEAP_SINGLETON + FILE_HEAP_OFFSET) };
+    let default_heap = unsafe { read_usize(HEAP_SINGLETON + DEFAULT_HEAP_OFFSET) };
+    let file_heap = unsafe { read_usize(HEAP_SINGLETON + FILE_HEAP_OFFSET) };
     // Normal mode-2 startup suppresses both constructors. Skip the process-wide
     // VAS walk when there is no reservation to reclaim.
     let before = if default_heap != 0 || file_heap != 0 {
@@ -264,7 +264,7 @@ pub fn try_enable_default_tail_adoption(reason: &'static str) -> bool {
         return false;
     }
 
-    let heap = unsafe { read_usize(addr::HEAP_SINGLETON + DEFAULT_HEAP_OFFSET) };
+    let heap = unsafe { read_usize(HEAP_SINGLETON + DEFAULT_HEAP_OFFSET) };
     if heap == 0 {
         return false;
     }

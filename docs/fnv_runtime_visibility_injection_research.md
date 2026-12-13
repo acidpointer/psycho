@@ -151,7 +151,9 @@ The audit's record inspection found that the seven Fairfax exterior groups
 (`zFairfaxMaintenance`, `zFairfaxMetro`) have only acoustic/sound/trigger/
 collision `XMBO`/`XPRM` references in the base masters, not authored rooms.
 `bEnableBoundingVolumeOcclusion=1` is set in the inspected Default profile's
-`fallout.ini`, so the native occluder path is enabled there.
+`fallout.ini`. That setting drives `BSShaderAccumulator` bounding-sphere tests,
+not the occlusion-plane path; see section 16 of the
+[implementation plan](fnv_runtime_occlusion_plane_implementation_plan.md).
 
 The installed content-level fixes are substantial:
 

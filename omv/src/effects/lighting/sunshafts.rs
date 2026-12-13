@@ -112,14 +112,12 @@ fn resolve_native_sun(frame_inputs: &FrameInputs) -> Option<NativeSunshaftFrame>
     if !sky.is_exterior || !sky.daylight.is_finite() || sky.daylight <= 0.001 {
         return None;
     }
-    let mut projection =
+    let projection =
         crate::backend::project_world_direction(frame_inputs.camera, sky.sun_direction);
-    // Viewport admission hides overhead rays. Fade only at the projection
-    // singularity; HLSL clips the radial path to available depth coverage.
-    let facing = (projection.facing / 0.12).clamp(0.0, 1.0);
-    projection.edge_fade = facing * facing * (3.0 - 2.0 * facing);
+    // The shared projection fades only at the projection singularity; HLSL
+    // clips the radial path to available depth coverage.
     (projection.facing > 0.001
-        && projection.edge_fade > 0.0
+        && projection.projection_fade > 0.0
         && sky.resolved_exterior_sun_color().is_some())
     .then_some(NativeSunshaftFrame { projection, sky })
 }
@@ -131,30 +129,37 @@ fn first_person_occlusion_requested(source: &ScreenShaderSource) -> bool {
         .is_some_and(|value| value[0].is_finite() && value[0] > 0.001)
 }
 
+fn active_receiver(source: &ScreenShaderSource) -> Option<&[f32; 4]> {
+    let amount = source.option_constants.first()?;
+    let force = source.option_constants.get(1)?;
+    let receiver = source.option_constants.get(2)?;
+    // These are the compose pass's exact neutral-output conditions. Reject
+    // them before targets, source copies or any of the five passes.
+    ([amount[0], amount[1], force[0], receiver[1]]
+        .into_iter()
+        .all(f32::is_finite)
+        && amount[0] > 0.0
+        && amount[1] > 0.0
+        && force[0] > 0.0)
+        .then_some(receiver)
+}
+
+/// Return world and first-person capture demand before the sun is projected.
+pub(crate) fn depth_requirements(source: &ScreenShaderSource) -> (bool, bool) {
+    // Both the mask and compose shaders sample for any positive occlusion,
+    // including values below the missing-input safety threshold.
+    active_receiver(source).map_or((false, false), |receiver| (true, receiver[0] > 0.0))
+}
+
 /// Admit only frames with required depth, viable sunlight and a nonzero
 /// compose footprint. Pure packet inspection; no D3D allocation or engine read.
 pub(crate) fn should_draw(frame_inputs: &FrameInputs, source: &ScreenShaderSource) -> bool {
+    let Some(receiver) = active_receiver(source) else {
+        return false;
+    };
     let Some(sun) = resolve_native_sun(frame_inputs) else {
         return false;
     };
-    let (Some(amount), Some(force), Some(receiver)) = (
-        source.option_constants.first(),
-        source.option_constants.get(1),
-        source.option_constants.get(2),
-    ) else {
-        return false;
-    };
-    // These are the compose pass's exact neutral-output conditions. Reject
-    // them before targets, source copies or any of the five passes.
-    if ![amount[0], amount[1], force[0], receiver[1]]
-        .into_iter()
-        .all(f32::is_finite)
-        || amount[0] <= 0.0
-        || amount[1] <= 0.0
-        || force[0] <= 0.0
-    {
-        return false;
-    }
     if receiver[3] <= 0.5 {
         // Offscreen suns are admitted only where the existing receiver radius
         // reaches the viewport. Unknown depth never becomes an opaque blocker.
@@ -634,7 +639,7 @@ fn bind_effect_constants(
             sun.projection.uv[1],
             1.0,
             // Shared sun color already owns daylight; visibility owns only projection.
-            sun.projection.edge_fade,
+            sun.projection.projection_fade,
         ]],
     )?;
     device.set_pixel_shader_constant_f(
@@ -643,7 +648,7 @@ fn bind_effect_constants(
             sun_color[0],
             sun_color[1],
             sun_color[2],
-            sun.projection.edge_fade,
+            sun.projection.projection_fade,
         ]],
     )?;
     device.set_pixel_shader_constant_f(

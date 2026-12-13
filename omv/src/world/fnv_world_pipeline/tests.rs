@@ -334,6 +334,42 @@ fn temporal_jitter_is_bounded_and_covers_every_quadrant() {
 }
 
 #[test]
+fn idle_master_releases_unused_atmosphere_light_capture() {
+    let Some(_workspace) = crate::test_workspace::isolated(
+        "fnv_world_pipeline::tests::idle_master_releases_unused_atmosphere_light_capture",
+    ) else {
+        return;
+    };
+    let mut menu = GraphicsMenuConfig::default();
+    menu.screen_space_shaders = true;
+    menu.depth_provider = DepthProvider::FalloutNewVegas.config();
+    menu.embedded_effects.volumetric_fog.enabled = false;
+    menu.embedded_effects.volumetric_lighting.enabled = false;
+    menu.embedded_effects
+        .volumetric_lighting
+        .local_lights_enabled = true;
+    let capture = |menu| {
+        assert!(publish_config(menu));
+        crate::fnv_local_lights::atmosphere_capture_enabled()
+    };
+    assert!(capture(menu));
+    menu.embedded_effects
+        .volumetric_lighting
+        .local_lights_intensity = 0.0;
+    assert!(!capture(menu));
+    menu.embedded_effects
+        .volumetric_lighting
+        .local_lights_intensity = 1.0;
+    menu.embedded_effects.volumetric_lighting.medium_density = 0.0;
+    assert!(!capture(menu));
+    menu.embedded_effects.volumetric_fog.enabled = true;
+    menu.embedded_effects.volumetric_fog.density = 0.00001;
+    assert!(capture(menu));
+    menu.screen_space_shaders = false;
+    assert!(!capture(menu));
+}
+
+#[test]
 fn busy_config_mailbox_keeps_the_last_complete_generation() {
     let mailbox = CONFIG_MAILBOX.try_lock().expect("config mailbox");
     let generation = CONFIG_GENERATION.load(Ordering::Acquire);

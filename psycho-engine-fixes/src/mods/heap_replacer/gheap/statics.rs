@@ -10,25 +10,6 @@ use libpsycho::os::windows::hook::inline::inlinehook::InlineHookContainer;
 
 use super::types::*;
 
-// ---- Game heap alloc/free/msize/realloc ----
-
-pub const GHEAP_ALLOC_ADDR: usize = 0x00AA3E40;
-pub const GHEAP_FREE_ADDR: usize = 0x00AA4060;
-pub const GHEAP_MSIZE_ADDR: usize = 0x00AA44C0;
-pub const GHEAP_REALLOC_ADDR_1: usize = 0x00AA4150;
-pub const GHEAP_REALLOC_ADDR_2: usize = 0x00AA4200;
-
-pub static GHEAP_ALLOC_HOOK: LazyLock<InlineHookContainer<GameHeapAllocFn>> =
-    LazyLock::new(InlineHookContainer::new);
-pub static GHEAP_FREE_HOOK: LazyLock<InlineHookContainer<GameHeapFreeFn>> =
-    LazyLock::new(InlineHookContainer::new);
-pub static GHEAP_MSIZE_HOOK: LazyLock<InlineHookContainer<GameHeapMsizeFn>> =
-    LazyLock::new(InlineHookContainer::new);
-pub static GHEAP_REALLOC_HOOK_1: LazyLock<InlineHookContainer<GameHeapReallocFn>> =
-    LazyLock::new(InlineHookContainer::new);
-pub static GHEAP_REALLOC_HOOK_2: LazyLock<InlineHookContainer<GameHeapReallocWithContextFn>> =
-    LazyLock::new(InlineHookContainer::new);
-
 // ---- Main loop / frame hooks ----
 
 /// Post-render hook position. After render pipeline finishes with all

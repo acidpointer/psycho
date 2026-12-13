@@ -282,6 +282,9 @@ unsafe extern "C" fn reverse() {
 unsafe extern "fastcall" fn neutral(cell: usize) {
     state::set_mode(cell, 0);
     super::metrics::reverse(cell);
+    // Detach's FadeToLowDetail clears D0 without a native refresh request.
+    // Re-run selection now so the retiring cell's LOD returns without a hole.
+    super::refresh::request();
 }
 unsafe extern "fastcall" fn forced(cell: usize) {
     state::set_mode(cell, FORCED);
@@ -310,6 +313,7 @@ mod tests {
     };
     #[test]
     fn concurrent_pending_publication_never_hides_ordinary_coverage() {
+        let _guard = super::super::refresh::test_lock();
         // There is one serialized publisher, as under the ledger lock. Readers
         // execute the actual table lookup and selection while it republishes
         // an ordinary cell whose real-model membership remains incomplete.
@@ -340,6 +344,7 @@ mod tests {
 
     #[test]
     fn concurrent_mode_publication_never_combines_different_verdicts() {
+        let _guard = super::super::refresh::test_lock();
         let cell = 0x5000;
         publication::initialize();
         publish(cell, ORDINARY, false);

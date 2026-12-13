@@ -8,25 +8,30 @@
 mod inverse_world_index_setup;
 mod light_property_scores;
 mod lighting_contract;
-mod multibound_frustum;
-mod multibound_loop_bookkeeping;
-mod multibound_vertex_setup;
+mod mt_rendering;
+mod multibound;
 mod occlusion_planes;
 mod post_load;
 mod radio;
 mod rng;
 mod scene_light_scan;
 mod scene_root_admission;
+mod textures;
 
 pub(crate) use inverse_world_index_setup::install as install_inverse_world_index_setup;
 pub(crate) use light_property_scores::install as install_light_property_score_reuse;
-pub(crate) use multibound_frustum::install as install_multibound_frustum_tests;
-pub(crate) use multibound_loop_bookkeeping::install as install_multibound_loop_bookkeeping;
-pub(crate) use multibound_vertex_setup::install as install_multibound_vertex_setup;
+pub(crate) use mt_rendering::install as install_mt_rendering;
+pub(crate) use multibound::{
+    install_multibound_frustum_tests, install_multibound_loop_bookkeeping,
+    install_multibound_vertex_setup,
+};
 pub(crate) use occlusion_planes::dashboard_counters as occlusion_dashboard_counters;
 pub(crate) use occlusion_planes::install as install_occlusion_planes;
 pub(crate) use scene_light_scan::install as install_scene_light_sequential_scan;
 pub(crate) use scene_root_admission::install as install_scene_root_admission;
+pub(crate) use textures::{
+    TextureCacheSettings, install_parallel_texture_creation, install_texture_cache,
+};
 
 pub use post_load::install_post_load_reconciliation_prepass;
 pub use radio::install_radio_scan_fix;

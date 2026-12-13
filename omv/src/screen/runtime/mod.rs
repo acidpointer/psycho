@@ -343,10 +343,8 @@ pub(crate) fn apply_initial_depth_activation(
     let mut runtime = RUNTIME.lock();
     runtime.settings.depth_provider = activation.active;
     runtime.settings.menu_config.depth_provider = activation.active.config();
-    // Only the new first-person route is staged. Existing scene requirements
-    // retain their established publication behavior, while this admission
-    // cannot become reachable before its resident hooks are installed.
-    runtime.first_person_motion_blur_admission_ready = true;
+    // Only now refine the initial input requests and admit first-person blur.
+    runtime.deferred_scene_admission_ready = true;
     runtime.startup_depth_provider_request =
         activation.fallback.map(|_| activation.requested.config());
     // Adaptive timing remains closed throughout plugin/data loading. Open the
@@ -374,7 +372,7 @@ pub(crate) fn apply_initial_depth_activation(
 /// [`apply_initial_depth_activation`].
 pub(crate) fn abandon_deferred_first_person_motion_blur_admission() {
     let mut runtime = RUNTIME.lock();
-    runtime.first_person_motion_blur_admission_ready = false;
+    runtime.deferred_scene_admission_ready = false;
     update_native_dof_query_needed(&runtime.settings.menu_config);
     runtime.publish_fnv_scene_requirements();
 }
@@ -979,12 +977,9 @@ impl DofCreationStatus {
 struct ScreenShaderRuntime {
     settings: RuntimeSettings,
     sources: Vec<ScreenShaderSource>,
-    /// Whether DeferredInit may expose the new first-person motion-blur route.
-    ///
-    /// Existing scene-input publication remains unchanged. This narrow gate
-    /// prevents config parsed at plugin load from activating callbacks whose
-    /// resident hook group is not installed until DeferredInit.
-    first_person_motion_blur_admission_ready: bool,
+    /// DeferredInit admits first-person blur and refines scene capture demand.
+    /// Plugin load and failed installation keep the original coarse requests.
+    deferred_scene_admission_ready: bool,
     device_ptr: usize,
     compiled: Option<Vec<CompiledPass>>,
     execution_plan: Option<CompiledExecutionPlan>,
@@ -992,6 +987,8 @@ struct ScreenShaderRuntime {
     anti_aliasing: Option<anti_aliasing::AntiAliasingEffect>,
     blooming_hdr: Option<blooming_hdr::BloomingHdrEffect>,
     final_color_shaders: Option<Arc<blooming_hdr::FinalColorShaderBytecode>>,
+    #[cfg(test)]
+    present_catalog_queries: u32,
     color_luts: luts::LutCatalog,
     sunshafts: Option<sunshafts::SunshaftsEffect>,
     depth_of_field: Option<depth_of_field::DepthOfFieldEffect>,
@@ -1065,7 +1062,7 @@ impl Default for ScreenShaderRuntime {
         Self {
             settings: default_settings,
             sources: Vec::new(),
-            first_person_motion_blur_admission_ready: false,
+            deferred_scene_admission_ready: false,
             device_ptr: 0,
             compiled: None,
             execution_plan: None,
@@ -1073,6 +1070,8 @@ impl Default for ScreenShaderRuntime {
             anti_aliasing: None,
             blooming_hdr: None,
             final_color_shaders: None,
+            #[cfg(test)]
+            present_catalog_queries: 0,
             color_luts: luts::LutCatalog::default(),
             sunshafts: None,
             depth_of_field: None,
@@ -1160,7 +1159,7 @@ impl ScreenShaderRuntime {
     fn configure(&mut self, settings: RuntimeSettings) {
         // Config parsing may describe the new route, but only DeferredInit can
         // admit it after selecting the provider and before installing hooks.
-        self.first_person_motion_blur_admission_ready = false;
+        self.deferred_scene_admission_ready = false;
         let master_enabled = settings.menu_config.screen_space_shaders;
         pbr::configure_runtime_options(
             pbr::NativePbrSettings::from(settings.menu_config.native_pbr)
@@ -1483,7 +1482,14 @@ impl ScreenShaderRuntime {
                     && (source.is_embedded_effect() || source.bytecode.is_some())
             })
             .fold(SceneInputRequirements::default(), |requirements, source| {
-                let source_requirements = SceneInputRequirements::for_source(source);
+                let source_requirements = if self.deferred_scene_admission_ready {
+                    SceneInputRequirements::for_live_source(
+                        source,
+                        &self.settings.menu_config.embedded_effects,
+                    )
+                } else {
+                    SceneInputRequirements::for_source(source)
+                };
                 requirements.union(source_requirements)
             });
         requirements.first_person_depth |= self.first_person_aa_requested();

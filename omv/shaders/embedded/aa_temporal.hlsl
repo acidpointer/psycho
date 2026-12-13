@@ -21,10 +21,10 @@ bool Inside(float2 uv) {
     return all(uv >= 0.0) && all(uv <= 1.0);
 }
 
-float3 ReconstructCurrent(float2 uv, float depth) {
-    float x = lerp(CurrentFrustum.x, CurrentFrustum.y, uv.x) * depth;
-    float y = lerp(CurrentFrustum.w, CurrentFrustum.z, uv.y) * depth;
-    return float3(x, y, depth);
+float2 CurrentViewRay(float2 uv) {
+    float x = lerp(CurrentFrustum.x, CurrentFrustum.y, uv.x);
+    float y = lerp(CurrentFrustum.w, CurrentFrustum.z, uv.y);
+    return float2(x, y);
 }
 
 float2 ProjectPrevious(float3 position) {
@@ -35,8 +35,7 @@ float2 ProjectPrevious(float3 position) {
     );
 }
 
-float2 ProjectCurrentOutput(float3 position) {
-    float2 view = position.xy / max(position.z, 0.001);
+float2 ProjectCurrentOutput(float2 view) {
     return float2(
         (view.x - OutputFrustum.x) / (OutputFrustum.y - OutputFrustum.x),
         (OutputFrustum.w - view.y) / (OutputFrustum.w - OutputFrustum.z)
@@ -65,27 +64,27 @@ float HistoryDepthAgreement(float2 uv, float expectedKey) {
     // depth-value and layer decisions.
     float2 pixel = uv * ScreenData.xy - 0.5;
     float2 fraction = frac(pixel);
-    float2 base = (floor(pixel) + 0.5) * ScreenData.zw;
+    float2 base = uv - fraction * ScreenData.zw;
     float4 keys = float4(
         tex2Dlod(HistoryDepthKey, float4(base, 0.0, 0.0)).r,
         tex2Dlod(HistoryDepthKey, float4(base + float2(ScreenData.z, 0.0), 0.0, 0.0)).r,
         tex2Dlod(HistoryDepthKey, float4(base + float2(0.0, ScreenData.w), 0.0, 0.0)).r,
         tex2Dlod(HistoryDepthKey, float4(base + ScreenData.zw, 0.0, 0.0)).r);
-    float2 contributes = float2(fraction.x > 0.0, fraction.y > 0.0);
-    // Use the best depth match to retain history on slopes. The separate
-    // layer check below follows the bilinear weights.
+    float2 wx = float2(1.0 - fraction.x, fraction.x);
+    float2 wy = float2(1.0 - fraction.y, fraction.y);
+    float4 weights = wx.xyxy * wy.xxyy;
+    // Keep the best match for slopes, but cap its confidence when nearer
+    // history covers the newly visible surface. Allow one key tolerance for
+    // slope variation and fade to zero over the next. Farther taps cannot
+    // cancel a nearer occluder or veto the front edge's accumulated coverage.
     float4 cornerError = abs(keys - expectedKey);
     float error = min(min(cornerError.x, cornerError.y), min(cornerError.z, cornerError.w));
-    float weight = saturate(1.0 - error * PreviousDepth.z);
-    weight *= weight;
-    // Geometry keys are in [0, 1], sky is -1 and invalid is 2, so a corner more
-    // than one key unit away is another layer. Only contributing corners
-    // constrain the read, so a bilinear color fetch still cannot mix sky or
-    // invalid samples into geometry.
-    float foreign = dot(
-        step(1.0, cornerError),
-        float4(1.0, contributes, contributes.x * contributes.y));
-    return weight * (1.0 - saturate(foreign));
+    float occlusion = dot(weights, max(expectedKey - keys, 0.0));
+    float weight = saturate(min(1.0 - error * PreviousDepth.z, 2.0 - occlusion * PreviousDepth.z));
+    // Sky (-1) and invalid (2) are at least one unit from geometry [0,1].
+    // Reject any such contributor, even at a small fraction of a texel.
+    float foreign = dot(step(1.0, cornerError), weights);
+    return foreign > 0.0 ? 0.0 : weight * weight;
 }
 
 void Neighborhood(float2 uv, float3 center, out float3 low, out float3 high, out float3 mean, out float3 variance, out float3 radianceHigh) {
@@ -129,14 +128,14 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
 #endif
     // Reconstruct radiance onto the fixed output grid. Alpha remains the
     // exact engine-owned raster pixel, not filtered temporal metadata.
-    float alpha = tex2Dlod(CurrentColor, float4(uv, 0.0, 0.0)).a;
+    float4 raster = tex2Dlod(CurrentColor, float4(uv, 0.0, 0.0));
     float2 rasterUv = uv - RasterJitter.xy;
-    float4 current = float4(tex2Dlod(CurrentColor, float4(rasterUv, 0.0, 0.0)).rgb, alpha);
+    float4 current = float4(tex2Dlod(CurrentColor, float4(rasterUv, 0.0, 0.0)).rgb, raster.a);
     float2 depthUv;
     bool geometry;
+    bool sky;
     bool reversed = CameraData.z > 0.5;
-    float rawDepth = SampleTemporalDepth(SceneDepth, uv, RasterJitter.xy, ScreenData, reversed, depthUv, geometry);
-    bool sky = SkyDepth(rawDepth, reversed);
+    float rawDepth = SampleTemporalDepth(SceneDepth, uv, RasterJitter.xy, ScreenData, reversed, depthUv, geometry, sky);
     float linearDepth = geometry ? LinearDepth(rawDepth, CameraData) : 1.0;
 #if OMV_TAA_MRT
     float currentDepthKey = CurrentDepthKey(linearDepth, geometry, sky);
@@ -150,7 +149,8 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     }
 
     float skyMask = sky ? 1.0 : 0.0;
-    float3 position = ReconstructCurrent(depthUv, linearDepth);
+    float2 ray = CurrentViewRay(depthUv);
+    float3 position = float3(ray * linearDepth, linearDepth);
     float3 previousPosition = float3(
         dot(TemporalRow0.xyz, position) + TemporalRow0.w * (1.0 - skyMask),
         dot(TemporalRow1.xyz, position) + TemporalRow1.w * (1.0 - skyMask),
@@ -158,7 +158,7 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     );
     // Motion is computed for one actual raster/depth point with jitter
     // cancelled at both projections, then applied on the output pixel grid.
-    float2 motionUv = ProjectPrevious(previousPosition) - ProjectCurrentOutput(position);
+    float2 motionUv = ProjectPrevious(previousPosition) - ProjectCurrentOutput(ray);
     float2 historyUv = uv + motionUv;
     float minimumPreviousZ = sky ? 0.001 : max(PreviousDepth.x, 0.001);
     if (previousPosition.z <= minimumPreviousZ || !Inside(historyUv)) {
@@ -183,7 +183,8 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     // admitting the many differently jittered samples a high-frequency far
     // surface needs to resolve, which is what stops the far-field crawl.
     float3 sigma = sqrt(variance);
-    float gamma = max(Options0.y, 0.25);
+    // TemporalAaConfig::from_config bounds this to [0.25, 2].
+    float gamma = Options0.y;
     float3 clipLow = max(low, mean - gamma * sigma);
     float3 clipHigh = min(high, mean + gamma * sigma);
     // A tighter history box must never exclude the valid current sample.
@@ -198,7 +199,13 @@ float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
     float staticWeight = min(0.99, Options0.x + 0.09);
     float historyWeight = saturate(
         lerp(Options0.x, staticWeight, saturate(1.0 - velocityPixels * 0.05)) * depthWeight);
-    float3 sharpened = clamp(current.rgb + (current.rgb - mean) * Options0.z, max(low, 0.0), radianceHigh);
+    // The four neighbors are centered on the raster sample. Replacing the
+    // center in both terms of the five-tap residual leaves a 4/5 correction.
+    // Sharpen only where both residuals agree, bounded by the weaker signal.
+    float3 residual = current.rgb - mean;
+    float3 detail = residual + 0.8 * (raster.rgb - current.rgb);
+    detail = clamp(detail, min(residual, 0.0), max(residual, 0.0));
+    float3 sharpened = clamp(current.rgb + detail * Options0.z, max(low, 0.0), radianceHigh);
     float3 resolved = lerp(sharpened, clampedHistory, historyWeight);
 
     float4 outputColor = float4(resolved, current.a);

@@ -10,6 +10,29 @@ pub struct DurableFile {
 }
 
 impl DurableFile {
+    /// Keep the existing file stable while other readers (including the game)
+    /// retain their handles. No write access is requested or shared.
+    pub fn open_read_only(path: &CStr) -> WinapiResult<Self> {
+        Self::open(path, FILE_GENERIC_READ.0)
+    }
+
+    fn open(path: &CStr, access: u32) -> WinapiResult<Self> {
+        let handle = unsafe {
+            CreateFileA(
+                PCSTR(path.as_ptr().cast()),
+                access,
+                FILE_SHARE_READ,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )?
+        };
+        Ok(Self {
+            handle: Some(handle.try_into()?),
+        })
+    }
+
     fn raw_handle(&self) -> WinapiResult<HANDLE> {
         let Some(handle) = self.handle.as_ref() else {
             return Err(WinapiError::InputNullPtr());
@@ -46,6 +69,11 @@ impl DurableFile {
         let handle = self.raw_handle()?;
         unsafe { SetFilePointerEx(handle, 0, None, FILE_BEGIN)? };
 
+        self.read_chunk(buffer)
+    }
+
+    fn read_chunk(&mut self, buffer: &mut [u8]) -> WinapiResult<usize> {
+        let handle = self.raw_handle()?;
         let mut total = 0;
         while total < buffer.len() {
             let mut bytes_read = 0;
@@ -63,6 +91,32 @@ impl DurableFile {
             total += bytes_read as usize;
         }
         Ok(total)
+    }
+
+    /// Compare two stable files from offset zero with bounded working storage.
+    /// Neither cursor is preserved. A short read cannot establish equality.
+    pub fn same_contents(&mut self, other: &mut Self) -> WinapiResult<bool> {
+        let mut remaining = self.len()?;
+        if remaining != other.len()? {
+            return Ok(false);
+        }
+        unsafe {
+            SetFilePointerEx(self.raw_handle()?, 0, None, FILE_BEGIN)?;
+            SetFilePointerEx(other.raw_handle()?, 0, None, FILE_BEGIN)?;
+        }
+        let mut storage = vec![0; 128 * 1024];
+        let (left, right) = storage.split_at_mut(64 * 1024);
+        while remaining != 0 {
+            let n = remaining.min(left.len() as u64) as usize;
+            if self.read_chunk(&mut left[..n])? != n
+                || other.read_chunk(&mut right[..n])? != n
+                || left[..n] != right[..n]
+            {
+                return Ok(false);
+            }
+            remaining -= n as u64;
+        }
+        Ok(true)
     }
 
     /// Force cached file contents and metadata associated with this handle to
@@ -89,21 +143,7 @@ impl Drop for DurableFile {
 /// access until it is dropped. Callers can therefore validate and flush one
 /// stable file image before performing a later rename or replacement.
 pub fn open_existing_file_for_flush(path: &CStr) -> WinapiResult<DurableFile> {
-    let handle = unsafe {
-        CreateFileA(
-            PCSTR(path.as_ptr().cast()),
-            FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
-            FILE_SHARE_READ,
-            None,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        )?
-    };
-
-    Ok(DurableFile {
-        handle: Some(handle.try_into()?),
-    })
+    DurableFile::open(path, FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0)
 }
 
 /// Return whether a filesystem path currently exists.

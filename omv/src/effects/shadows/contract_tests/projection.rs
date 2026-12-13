@@ -162,6 +162,7 @@ fn fast_camera_yaw_schedules_zero_static_cascade_pixels() {
         CascadeDirty::from_mask(mandatory),
         CascadeDirty::from_mask(quality),
         1,
+        None,
     );
     assert_eq!(plan.render, [false; CASCADE_COUNT]);
     let submitted_pixels = plan.render.into_iter().filter(|render| *render).count() as u64

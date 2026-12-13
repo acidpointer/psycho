@@ -4427,7 +4427,7 @@ is part of that authorization.
 
 ### Implemented unreleased AABB setup candidate
 
-[multibound_frustum.rs](../psycho-engine-fixes/src/mods/perf/multibound_frustum.rs)
+[multibound/frustum.rs](../psycho-engine-fixes/src/mods/perf/multibound/frustum.rs)
 now owns the two literal native frame signatures and the paired 35-byte
 patches. Core startup calls its installer when
 `performance.multibound_frustum_tests` is enabled. The runtime default and
@@ -4710,7 +4710,7 @@ without a game-runtime baseline. It does not establish runtime acceptance or
 authorize deployment, packaging, release or a commit.
 
 The core now owns
-[`multibound_vertex_setup.rs`](../psycho-engine-fixes/src/mods/perf/multibound_vertex_setup.rs).
+[`multibound/vertex_setup.rs`](../psycho-engine-fixes/src/mods/perf/multibound/vertex_setup.rs).
 `performance.multibound_vertex_setup` defaults to true in both the Rust
 configuration and shipped TOML; an explicit value takes precedence. Missing
 keys use the established default path. The existing two AABB setup sites and
@@ -5234,7 +5234,7 @@ only after their individual contracts close.
 
 | Order | Work package | Core production owner | Configuration | Current entry condition |
 |---|---|---|---|---|
-| 1 | Mask-save/restore forwarding, redundant sphere/plane comparison and three program-index reductions | Implemented `perf/multibound_loop_bookkeeping.rs` | `performance.multibound_loop_bookkeeping`, default true | Native and compiled code contracts qualified; owner log confirms installation and subsequent session activity; native visibility, failure recovery and timing remain unverified |
+| 1 | Mask-save/restore forwarding, redundant sphere/plane comparison and three program-index reductions | Implemented `perf/multibound/loop_bookkeeping.rs` | `performance.multibound_loop_bookkeeping`, default true | Native and compiled code contracts qualified; owner log confirms installation and subsequent session activity; native visibility, failure recovery and timing remain unverified |
 | 2 | One-walk dirty-pass refresh, then shared enumeration across qualified passes | New `perf/lighting_pass_refresh.rs` | New `performance.lighting_pass_refresh`, default true when implemented | List, eligibility, output ownership and exact adapter still unresolved; sharing also needs a longer interval and stack proof |
 | 3 | Full stable lighting-property merge sort | Extend existing `perf/light_property_scores.rs` | Existing `performance.light_property_score_reuse` | Shared score/input/list exclusion and terminal native math state still unresolved |
 | 4 | Stronger AABB plane testing using generated extrema and terminal corner replay | New `perf/multibound_plane_tests.rs` | New `performance.multibound_plane_tests`, default true when implemented | Plane lifetime/exclusion, provider capability and original-frame state adapter still unresolved |

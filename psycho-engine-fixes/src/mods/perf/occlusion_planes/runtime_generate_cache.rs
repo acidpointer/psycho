@@ -170,9 +170,11 @@ pub(super) fn capture(
         .capture(local, vertices, triangles)
 }
 
-// Cache revision 11 stores content-validated local analysis, not world-space
-// placements. Old PSOC versions are deliberately rejected at the same path.
-const VERSION: u32 = 11;
+// Cache revision 12 stores content-validated local analysis, not world-space
+// placements. Revision 12 changed face boundary detection to welded,
+// side-aware edges, so revision 11 footprints are stale. Old PSOC versions are
+// deliberately rejected at the same path.
+const VERSION: u32 = 12;
 const HEADER: usize = 20;
 const MAX_FILE: usize =
     HEADER + VERTEX_BUDGET * 12 + TRIANGLE_BUDGET * 6 + MAX_REFS * (8 + 1 + 6 * 21 + 8);

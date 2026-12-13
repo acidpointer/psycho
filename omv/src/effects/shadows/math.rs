@@ -375,6 +375,83 @@ impl CascadeProjection {
         })
     }
 
+    /// Keep this map's transform but cull casters to one texel rectangle.
+    ///
+    /// A scissored band rasterized with the complete transform produces the
+    /// same texels as the complete map. Only casters whose bounds can reach
+    /// the band need to be submitted, so the band's planes replace the culling
+    /// planes while the rasterization transform stays unchanged.
+    pub(super) fn culled_to_texel_rect(self, rect: ClipmapRect, resolution: u32) -> Option<Self> {
+        let band = self.cropped_to_texel_rect(rect, resolution)?;
+        Some(Self {
+            planes: band.planes,
+            ..self
+        })
+    }
+
+    /// Return the texels one camera-relative caster sphere can write.
+    ///
+    /// Generation clamps only light-space Z, so geometry inside the sphere
+    /// rasterizes inside the projected XY extent of the sphere's AABB. A
+    /// two-texel guard covers D3D9 raster centers, supersample placement,
+    /// and the rounding of a tile-cropped transform, as for point regions.
+    /// `Err(())` reports a non-finite projection; `Ok(None)` means the
+    /// footprint lies wholly outside the map.
+    pub(super) fn caster_texel_rect(
+        self,
+        sphere: Sphere,
+        resolution: u32,
+    ) -> Result<Option<ClipmapRect>, ()> {
+        if resolution == 0
+            || !sphere.radius.is_finite()
+            || sphere.radius < 0.0
+            || !sphere.center.into_iter().all(f32::is_finite)
+        {
+            return Err(());
+        }
+        let mut minimum = [f32::INFINITY; 2];
+        let mut maximum = [f32::NEG_INFINITY; 2];
+        for corner in 0..8 {
+            let offset = |bit: usize| {
+                if corner & bit == 0 {
+                    -sphere.radius
+                } else {
+                    sphere.radius
+                }
+            };
+            let projected = transform4(
+                [
+                    sphere.center[0] + offset(1),
+                    sphere.center[1] + offset(2),
+                    sphere.center[2] + offset(4),
+                    1.0,
+                ],
+                self.world_to_shadow,
+            );
+            if !projected.into_iter().all(f32::is_finite) || projected[3] <= f32::EPSILON {
+                return Err(());
+            }
+            let texel = [
+                (projected[0] / projected[3] * 0.5 + 0.5) * resolution as f32,
+                (0.5 - projected[1] / projected[3] * 0.5) * resolution as f32,
+            ];
+            for axis in 0..2 {
+                minimum[axis] = minimum[axis].min(texel[axis]);
+                maximum[axis] = maximum[axis].max(texel[axis]);
+            }
+        }
+        let extent = resolution as f32;
+        let lower = |value: f32| (value - 2.0).floor().clamp(0.0, extent) as u32;
+        let upper = |value: f32| (value + 2.0).ceil().clamp(0.0, extent) as u32;
+        let rect = ClipmapRect {
+            left: lower(minimum[0]),
+            top: lower(minimum[1]),
+            right: upper(maximum[0]),
+            bottom: upper(maximum[1]),
+        };
+        Ok((rect.left < rect.right && rect.top < rect.bottom).then_some(rect))
+    }
+
     /// Legacy camera-slice sphere retained only for regression-test controls.
     ///
     /// Production selection is view-depth based; tests keep this accessor to

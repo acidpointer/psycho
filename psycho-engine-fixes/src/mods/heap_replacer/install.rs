@@ -1,7 +1,10 @@
 //! Heap replacer initialization and activation.
 //!
 //! Every hook is prepared first, allocator state is initialized second, and
-//! related JMPs and raw patches are activated as one transaction. Generic
+//! related JMPs and raw patches are activated as one transaction. Modes 2 and
+//! 3 share the GameHeap/CRT entry surface and the engine lifecycle hooks;
+//! gheap adds its pressure, AI, IO, and model-task hooks, while the mimalloc
+//! heap replaces the vanilla pool page release. Generic
 //! rollback behavior lives in `libpsycho`; this module defines only the
 //! Fallout-specific order.
 
@@ -9,175 +12,195 @@ use libc::c_void;
 
 use libpsycho::os::windows::hook::transaction::ModificationTransaction;
 
+use super::game_heap::{self, GameHeapBackend};
+use super::gheap::allocator::Gheap;
+use super::mimalloc_heap::{self, MimallocHeap};
 use super::{gheap, manifest, scrap_heap};
 
 // ---------------------------------------------------------------------------
-// GHEAP -- prepare trampolines
+// GameHeap replacement -- prepare trampolines
 // ---------------------------------------------------------------------------
 
 /// Prepare every gheap-related trampoline without redirecting game code or
 /// reserving allocator tiers.
 pub fn prepare_gheap_hooks(hook_realloc_1: bool) -> anyhow::Result<bool> {
-    let realloc_1_ready;
-
     // Prepare every trampoline before reserving allocator VAS. InlineHook
     // validates the live instruction stream and rejects targets it cannot
     // relocate safely without requiring vanilla byte-for-byte prologues.
+    let realloc_1_ready = prepare_game_heap_entry_hooks::<Gheap>(hook_realloc_1)?;
+    prepare_shared_lifecycle_hooks()?;
+
+    // These address/signature pairs are the audited Fallout executable
+    // contract recorded by the corresponding typed statics.
+    unsafe {
+        use gheap::statics::*;
+
+        MAIN_LOOP_MAINTENANCE_HOOK.init(
+            "main_loop_maintenance",
+            MAIN_LOOP_MAINTENANCE_ADDR as *mut c_void,
+            gheap::hooks::hook_main_loop_maintenance,
+        )?;
+        AI_THREAD_START_HOOK.init(
+            "ai_thread_start",
+            AI_THREAD_START_ADDR as *mut c_void,
+            gheap::hooks::hook_ai_thread_start,
+        )?;
+        AI_THREAD_JOIN_HOOK.init(
+            "ai_thread_join",
+            AI_THREAD_JOIN_ADDR as *mut c_void,
+            gheap::hooks::hook_ai_thread_join,
+        )?;
+        // The model task guard reads gheap's out-of-band free-cell state.
+        MODEL_TASK_DTOR_HOOK.init(
+            "model_task_dtor_guard",
+            MODEL_TASK_DTOR_ADDR as *mut c_void,
+            gheap::model_task_fix::hook_model_task_dtor,
+        )?;
+        IO_MANAGER_PAUSE_HOOK.init(
+            "io_manager_pause",
+            IO_MANAGER_PAUSE_ADDR as *mut c_void,
+            gheap::hooks::hook_io_manager_pause,
+        )?;
+        IO_MANAGER_RESUME_HOOK.init(
+            "io_manager_resume",
+            IO_MANAGER_RESUME_ADDR as *mut c_void,
+            gheap::hooks::hook_io_manager_resume,
+        )?;
+    }
+
+    log::info!("[GHEAP] Hook trampolines ready");
+    Ok(realloc_1_ready)
+}
+
+/// Prepare the mimalloc game-heap surface without redirecting game code.
+///
+/// The surface is the shared GameHeap and CRT entries, the shared engine
+/// lifecycle hooks, and the replacement of the vanilla pool page release.
+pub(crate) fn prepare_mimalloc_hooks(hook_realloc_1: bool) -> anyhow::Result<bool> {
+    let realloc_1_ready = prepare_game_heap_entry_hooks::<MimallocHeap>(hook_realloc_1)?;
+    prepare_shared_lifecycle_hooks()?;
+
+    // The manifest proved the vanilla cdecl no-argument prologue.
+    unsafe {
+        mimalloc_heap::PAGE_RELEASE_HOOK.init(
+            "sbm_page_release",
+            mimalloc_heap::PAGE_RELEASE_ADDR as *mut c_void,
+            mimalloc_heap::hook_release_unused_pages,
+        )?;
+        // Same audited fastcall target that mode 2 hooks as the AI join.
+        mimalloc_heap::AI_JOIN_HOOK.init(
+            "mimalloc_quarantine_ai_join",
+            mimalloc_heap::AI_JOIN_ADDR as *mut c_void,
+            mimalloc_heap::hook_ai_thread_join,
+        )?;
+    }
+
+    log::info!("[MIMALLOC_HEAP] Hook trampolines ready");
+    Ok(realloc_1_ready)
+}
+
+/// Prepare the GameHeap and CRT allocation entries for backend `B`.
+///
+/// Returns whether the optional realloc entry 1 is ready.
+fn prepare_game_heap_entry_hooks<B: GameHeapBackend>(hook_realloc_1: bool) -> anyhow::Result<bool> {
+    use game_heap::crt::*;
 
     // These address/signature pairs are the audited Fallout executable
     // contract recorded by the corresponding typed statics. Preparing every
     // hook under one unsafe boundary keeps that native ABI assumption here.
     unsafe {
-        // game heap alloc/free/msize/realloc
-        {
-            use gheap::hooks::*;
-            use gheap::statics::*;
-
-            GHEAP_ALLOC_HOOK.init(
-                "gheap_alloc",
-                GHEAP_ALLOC_ADDR as *mut c_void,
-                hook_gheap_alloc,
-            )?;
-            GHEAP_FREE_HOOK.init(
-                "gheap_free",
-                GHEAP_FREE_ADDR as *mut c_void,
-                hook_gheap_free,
-            )?;
-            GHEAP_MSIZE_HOOK.init(
-                "gheap_msize",
-                GHEAP_MSIZE_ADDR as *mut c_void,
-                hook_gheap_msize,
-            )?;
-            realloc_1_ready = if hook_realloc_1 {
-                match GHEAP_REALLOC_HOOK_1.init(
-                    "gheap_realloc1",
-                    GHEAP_REALLOC_ADDR_1 as *mut c_void,
-                    hook_gheap_realloc_without_context,
-                ) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        log::warn!(
-                            "[GHEAP] Optional realloc entry 1 could not be prepared: {}. Continuing with realloc entry 2",
-                            error,
-                        );
-                        false
-                    }
+        game_heap::ALLOC_HOOK.init(
+            "game_heap_alloc",
+            game_heap::ALLOC_ADDR as *mut c_void,
+            game_heap::hook_alloc::<B>,
+        )?;
+        game_heap::FREE_HOOK.init(
+            "game_heap_free",
+            game_heap::FREE_ADDR as *mut c_void,
+            game_heap::hook_free::<B>,
+        )?;
+        game_heap::MSIZE_HOOK.init(
+            "game_heap_msize",
+            game_heap::MSIZE_ADDR as *mut c_void,
+            game_heap::hook_msize::<B>,
+        )?;
+        let realloc_1_ready = if hook_realloc_1 {
+            match game_heap::REALLOC_HOOK_1.init(
+                "game_heap_realloc1",
+                game_heap::REALLOC_ADDR_1 as *mut c_void,
+                game_heap::hook_realloc_without_context::<B>,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    log::warn!(
+                        "[MEMORY] Optional GameHeap realloc entry 1 could not be prepared: {}. Continuing with realloc entry 2",
+                        error,
+                    );
+                    false
                 }
-            } else {
-                false
-            };
-            GHEAP_REALLOC_HOOK_2.init(
-                "gheap_realloc2",
-                GHEAP_REALLOC_ADDR_2 as *mut c_void,
-                hook_gheap_realloc,
-            )?;
-        }
+            }
+        } else {
+            false
+        };
+        game_heap::REALLOC_HOOK_2.init(
+            "game_heap_realloc2",
+            game_heap::REALLOC_ADDR_2 as *mut c_void,
+            game_heap::hook_realloc::<B>,
+        )?;
 
-        // main loop frame hooks
-        {
-            use gheap::statics::*;
-
-            MAIN_LOOP_MAINTENANCE_HOOK.init(
-                "main_loop_maintenance",
-                MAIN_LOOP_MAINTENANCE_ADDR as *mut c_void,
-                gheap::hooks::hook_main_loop_maintenance,
-            )?;
-            RADIO_STATION_RESOLVE_HOOK.init(
-                "radio_station_resolve",
-                RADIO_STATION_RESOLVE_ADDR as *mut c_void,
-                gheap::hooks::hook_radio_station_resolve,
-            )?;
-            PER_FRAME_QUEUE_DRAIN_HOOK.init(
-                "per_frame_queue_drain",
-                PER_FRAME_QUEUE_DRAIN_ADDR as *mut c_void,
-                gheap::hooks::hook_per_frame_queue_drain,
-            )?;
-        }
-
-        // ai thread sync
-        {
-            use gheap::statics::*;
-
-            AI_THREAD_START_HOOK.init(
-                "ai_thread_start",
-                AI_THREAD_START_ADDR as *mut c_void,
-                gheap::hooks::hook_ai_thread_start,
-            )?;
-            AI_THREAD_JOIN_HOOK.init(
-                "ai_thread_join",
-                AI_THREAD_JOIN_ADDR as *mut c_void,
-                gheap::hooks::hook_ai_thread_join,
-            )?;
-        }
-
-        // OOM Stage 8 (HeapCompact) -- safe BSTaskManagerThread semaphore release
-        {
-            use gheap::statics::*;
-
-            OOM_STAGE_EXEC_HOOK.init(
-                "oom_stage_exec",
-                OOM_STAGE_EXEC_HOOK_ADDR as *mut c_void,
-                gheap::hooks::hook_oom_stage_exec,
-            )?;
-        }
-
-        // Texture cache ownership-root unlink.
-        {
-            use gheap::statics::*;
-
-            NISOURCETEXTURE_DTOR_HOOK.init(
-                "nisourcetexture_dtor",
-                NISOURCETEXTURE_DTOR_ADDR as *mut c_void,
-                gheap::texture_cache::hook_nisourcetexture_dtor,
-            )?;
-        }
-
-        // gheap-only model task destructor guard
-        {
-            use gheap::statics::*;
-            MODEL_TASK_DTOR_HOOK.init(
-                "model_task_dtor_guard",
-                MODEL_TASK_DTOR_ADDR as *mut c_void,
-                gheap::model_task_fix::hook_model_task_dtor,
-            )?;
-        }
-
-        // CRT inline hooks
-        {
-            use super::crt_inline::*;
-
-            MALLOC_HOOK_1.init("malloc1", MALLOC_ADDR_1 as *mut c_void, hook_malloc)?;
-            MALLOC_HOOK_2.init("malloc2", MALLOC_ADDR_2 as *mut c_void, hook_malloc)?;
-            CALLOC_HOOK_1.init("calloc1", CALLOC_ADDR_1 as *mut c_void, hook_calloc)?;
-            CALLOC_HOOK_2.init("calloc2", CALLOC_ADDR_2 as *mut c_void, hook_calloc)?;
-            REALLOC_HOOK_1.init("realloc1", REALLOC_ADDR_1 as *mut c_void, hook_realloc)?;
-            REALLOC_HOOK_2.init("realloc2", REALLOC_ADDR_2 as *mut c_void, hook_realloc)?;
-            RECALLOC_HOOK_1.init("recalloc1", RECALLOC_ADDR_1 as *mut c_void, hook_recalloc)?;
-            RECALLOC_HOOK_2.init("recalloc2", RECALLOC_ADDR_2 as *mut c_void, hook_recalloc)?;
-            FREE_HOOK.init("free", FREE_ADDR as *mut c_void, hook_free)?;
-            MSIZE_HOOK.init("msize", MSIZE_ADDR as *mut c_void, hook_msize)?;
-        }
-
-        // IOManager pause and resume tracking
-        {
-            use gheap::hooks::{hook_io_manager_pause, hook_io_manager_resume};
-            use gheap::statics::*;
-
-            IO_MANAGER_PAUSE_HOOK.init(
-                "io_manager_pause",
-                IO_MANAGER_PAUSE_ADDR as *mut c_void,
-                hook_io_manager_pause,
-            )?;
-            IO_MANAGER_RESUME_HOOK.init(
-                "io_manager_resume",
-                IO_MANAGER_RESUME_ADDR as *mut c_void,
-                hook_io_manager_resume,
-            )?;
-        }
+        MALLOC_HOOK_1.init("malloc1", MALLOC_ADDR_1 as *mut c_void, hook_malloc::<B>)?;
+        MALLOC_HOOK_2.init("malloc2", MALLOC_ADDR_2 as *mut c_void, hook_malloc::<B>)?;
+        CALLOC_HOOK_1.init("calloc1", CALLOC_ADDR_1 as *mut c_void, hook_calloc::<B>)?;
+        CALLOC_HOOK_2.init("calloc2", CALLOC_ADDR_2 as *mut c_void, hook_calloc::<B>)?;
+        REALLOC_HOOK_1.init("realloc1", REALLOC_ADDR_1 as *mut c_void, hook_realloc::<B>)?;
+        REALLOC_HOOK_2.init("realloc2", REALLOC_ADDR_2 as *mut c_void, hook_realloc::<B>)?;
+        RECALLOC_HOOK_1.init(
+            "recalloc1",
+            RECALLOC_ADDR_1 as *mut c_void,
+            hook_recalloc::<B>,
+        )?;
+        RECALLOC_HOOK_2.init(
+            "recalloc2",
+            RECALLOC_ADDR_2 as *mut c_void,
+            hook_recalloc::<B>,
+        )?;
+        FREE_HOOK.init("free", FREE_ADDR as *mut c_void, hook_free::<B>)?;
+        MSIZE_HOOK.init("msize", MSIZE_ADDR as *mut c_void, hook_msize::<B>)?;
+        Ok(realloc_1_ready)
     }
+}
 
-    log::info!("[GHEAP] Hook trampolines ready");
-    Ok(realloc_1_ready)
+/// Prepare the engine lifecycle hooks every GameHeap replacement installs.
+fn prepare_shared_lifecycle_hooks() -> anyhow::Result<()> {
+    use gheap::statics::*;
+
+    // Audited Fallout executable contract, as above.
+    unsafe {
+        RADIO_STATION_RESOLVE_HOOK.init(
+            "radio_station_resolve",
+            RADIO_STATION_RESOLVE_ADDR as *mut c_void,
+            gheap::hooks::hook_radio_station_resolve,
+        )?;
+        PER_FRAME_QUEUE_DRAIN_HOOK.init(
+            "per_frame_queue_drain",
+            PER_FRAME_QUEUE_DRAIN_ADDR as *mut c_void,
+            gheap::hooks::hook_per_frame_queue_drain,
+        )?;
+        // OOM stages 0-6 run under destruction barriers on the main thread;
+        // stage 8 (HeapCompact) releases BSTaskManagerThread semaphores safely.
+        OOM_STAGE_EXEC_HOOK.init(
+            "oom_stage_exec",
+            OOM_STAGE_EXEC_HOOK_ADDR as *mut c_void,
+            gheap::hooks::hook_oom_stage_exec,
+        )?;
+        // Texture cache ownership-root unlink.
+        NISOURCETEXTURE_DTOR_HOOK.init(
+            "nisourcetexture_dtor",
+            NISOURCETEXTURE_DTOR_ADDR as *mut c_void,
+            gheap::texture_cache::hook_nisourcetexture_dtor,
+        )?;
+    }
+    Ok(())
 }
 
 /// Initialize allocator state after every required hook target is proven.
@@ -211,8 +234,19 @@ pub fn initialize_gheap_runtime() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Initialize the mimalloc game-heap runtime after every hook target is proven.
+///
+/// Applies the page policy before mimalloc's first allocation reserves an
+/// arena. Game code is still not redirected here.
+pub(crate) fn initialize_mimalloc_heap_runtime() {
+    mimalloc_heap::initialize();
+    // Pre-hook pointers route back to the Windows heap that created them.
+    super::heap_validate::init_heap_cache();
+    log::info!("[MIMALLOC_HEAP] Allocator runtime ready");
+}
+
 // ---------------------------------------------------------------------------
-// GHEAP -- enable hooks and patches
+// GameHeap replacement -- enable hooks and patches
 // ---------------------------------------------------------------------------
 
 /// Transactionally enable the complete gheap + CRT + scrap-heap surface.
@@ -223,17 +257,44 @@ pub(crate) fn install_gheap_and_sheap_hooks(
     let mut transaction = ModificationTransaction::new();
     // All replacement entrypoints must be live before their vanilla providers
     // are disabled. A raw-patch failure then rolls the hooks back in reverse.
-    enable_gheap_hooks(&mut transaction, hook_realloc_1)?;
+    enable_game_heap_entry_hooks(&mut transaction, hook_realloc_1)?;
+    enable_shared_lifecycle_hooks(&mut transaction)?;
+    enable_gheap_lifecycle_hooks(&mut transaction)?;
+    enable_crt_hooks(&mut transaction)?;
     enable_sheap_hooks(&mut transaction)?;
-    for patch in manifest::GHEAP_PATCHES {
+    for patch in manifest::GAME_HEAP_PROVIDER_PATCHES {
         transaction.apply_patch(patch)?;
     }
+    transaction.apply_patch(&manifest::GHEAP_PAGE_RELEASE_PATCH)?;
     for patch in manifest::SHEAP_PATCHES {
         transaction.apply_patch(patch)?;
     }
     transaction.commit();
     start_deferred_threads(report_hang);
     log::info!("[GHEAP] Gheap, CRT and scrap_heap activated");
+    Ok(())
+}
+
+/// Transactionally enable the complete mimalloc + CRT + scrap-heap surface.
+///
+/// The page-release replacement goes live before the provider patches, so
+/// every engine release point reaches mimalloc once SBM is suppressed.
+pub(crate) fn install_mimalloc_and_sheap_hooks(hook_realloc_1: bool) -> anyhow::Result<()> {
+    let mut transaction = ModificationTransaction::new();
+    enable_game_heap_entry_hooks(&mut transaction, hook_realloc_1)?;
+    enable_shared_lifecycle_hooks(&mut transaction)?;
+    enable_crt_hooks(&mut transaction)?;
+    enable_sheap_hooks(&mut transaction)?;
+    transaction.enable_replacement(&mimalloc_heap::PAGE_RELEASE_HOOK)?;
+    transaction.enable_inline(&mimalloc_heap::AI_JOIN_HOOK)?;
+    for patch in manifest::GAME_HEAP_PROVIDER_PATCHES {
+        transaction.apply_patch(patch)?;
+    }
+    for patch in manifest::SHEAP_PATCHES {
+        transaction.apply_patch(patch)?;
+    }
+    transaction.commit();
+    log::info!("[MIMALLOC_HEAP] mimalloc game heap, CRT and scrap_heap activated");
     Ok(())
 }
 
@@ -295,53 +356,70 @@ pub fn install_sheap_hooks() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn enable_gheap_hooks(
+fn enable_game_heap_entry_hooks(
     transaction: &mut ModificationTransaction,
     hook_realloc_1: bool,
 ) -> anyhow::Result<()> {
-    use gheap::statics::*;
+    use game_heap::{ALLOC_HOOK, FREE_HOOK, MSIZE_HOOK, REALLOC_HOOK_1, REALLOC_HOOK_2};
 
     // Publish release/size/resize ownership before allocation. Even though the
     // pre-CRT barrier keeps engine threads out, this order prevents any future
-    // caller from receiving a gheap pointer before matching consumers exist.
-    transaction.enable_inline(&GHEAP_FREE_HOOK)?;
-    transaction.enable_inline(&GHEAP_MSIZE_HOOK)?;
-    transaction.enable_inline(&GHEAP_REALLOC_HOOK_2)?;
-    if hook_realloc_1 && let Err(error) = transaction.enable_inline(&GHEAP_REALLOC_HOOK_1) {
+    // caller from receiving a backend pointer before matching consumers exist.
+    transaction.enable_inline(&FREE_HOOK)?;
+    transaction.enable_inline(&MSIZE_HOOK)?;
+    transaction.enable_inline(&REALLOC_HOOK_2)?;
+    if hook_realloc_1 && let Err(error) = transaction.enable_inline(&REALLOC_HOOK_1) {
         // A clean failure means another component changed this optional entry
         // between preparation and activation. A still-enabled hook means its
         // immediate rollback failed, so the whole transaction must unwind.
-        if GHEAP_REALLOC_HOOK_1.is_enabled() {
+        if REALLOC_HOOK_1.is_enabled() {
             return Err(error.into());
         }
         log::warn!(
-            "[GHEAP] Optional realloc entry 1 could not be activated: {}. Continuing with realloc entry 2",
+            "[MEMORY] Optional GameHeap realloc entry 1 could not be activated: {}. Continuing with realloc entry 2",
             error,
         );
     }
-    transaction.enable_inline(&GHEAP_ALLOC_HOOK)?;
+    transaction.enable_inline(&ALLOC_HOOK)?;
+    Ok(())
+}
 
-    transaction.enable_inline(&MAIN_LOOP_MAINTENANCE_HOOK)?;
+fn enable_shared_lifecycle_hooks(transaction: &mut ModificationTransaction) -> anyhow::Result<()> {
+    use gheap::statics::*;
+
     transaction.enable_inline(&RADIO_STATION_RESOLVE_HOOK)?;
     transaction.enable_inline(&PER_FRAME_QUEUE_DRAIN_HOOK)?;
-    transaction.enable_inline(&AI_THREAD_START_HOOK)?;
-    transaction.enable_inline(&AI_THREAD_JOIN_HOOK)?;
     transaction.enable_inline(&OOM_STAGE_EXEC_HOOK)?;
     transaction.enable_inline(&NISOURCETEXTURE_DTOR_HOOK)?;
+    Ok(())
+}
+
+fn enable_gheap_lifecycle_hooks(transaction: &mut ModificationTransaction) -> anyhow::Result<()> {
+    use gheap::statics::*;
+
+    transaction.enable_inline(&MAIN_LOOP_MAINTENANCE_HOOK)?;
+    transaction.enable_inline(&AI_THREAD_START_HOOK)?;
+    transaction.enable_inline(&AI_THREAD_JOIN_HOOK)?;
     transaction.enable_inline(&MODEL_TASK_DTOR_HOOK)?;
     transaction.enable_inline(&IO_MANAGER_PAUSE_HOOK)?;
     transaction.enable_inline(&IO_MANAGER_RESUME_HOOK)?;
+    Ok(())
+}
 
-    transaction.enable_inline(&super::crt_inline::FREE_HOOK)?;
-    transaction.enable_inline(&super::crt_inline::MSIZE_HOOK)?;
-    transaction.enable_inline(&super::crt_inline::REALLOC_HOOK_1)?;
-    transaction.enable_inline(&super::crt_inline::REALLOC_HOOK_2)?;
-    transaction.enable_inline(&super::crt_inline::RECALLOC_HOOK_1)?;
-    transaction.enable_inline(&super::crt_inline::RECALLOC_HOOK_2)?;
-    transaction.enable_inline(&super::crt_inline::MALLOC_HOOK_1)?;
-    transaction.enable_inline(&super::crt_inline::MALLOC_HOOK_2)?;
-    transaction.enable_inline(&super::crt_inline::CALLOC_HOOK_1)?;
-    transaction.enable_inline(&super::crt_inline::CALLOC_HOOK_2)?;
+fn enable_crt_hooks(transaction: &mut ModificationTransaction) -> anyhow::Result<()> {
+    use game_heap::crt::*;
+
+    // Release and size before allocation, as for the GameHeap entries.
+    transaction.enable_inline(&FREE_HOOK)?;
+    transaction.enable_inline(&MSIZE_HOOK)?;
+    transaction.enable_inline(&REALLOC_HOOK_1)?;
+    transaction.enable_inline(&REALLOC_HOOK_2)?;
+    transaction.enable_inline(&RECALLOC_HOOK_1)?;
+    transaction.enable_inline(&RECALLOC_HOOK_2)?;
+    transaction.enable_inline(&MALLOC_HOOK_1)?;
+    transaction.enable_inline(&MALLOC_HOOK_2)?;
+    transaction.enable_inline(&CALLOC_HOOK_1)?;
+    transaction.enable_inline(&CALLOC_HOOK_2)?;
     Ok(())
 }
 

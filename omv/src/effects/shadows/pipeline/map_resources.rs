@@ -15,9 +15,7 @@ pub(super) struct PreparedShadowInputs {
     pub(super) actor_roots: Vec<DirectionalRoot>,
     pub(super) actor_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
     pub(super) actor_bounds_complete: bool,
-    pub(super) static_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
     pub(super) static_spatial: native::PointStaticSpatialIndex,
-    pub(super) static_masks_complete: bool,
     pub(super) spatial_complete: bool,
     pub(super) points: PointMapPlan<POINT_LIGHT_CAPACITY>,
     pub(super) static_root_signature: Option<u64>,
@@ -55,12 +53,10 @@ impl PreparedShadowInputs {
         self.actor_bounds.clear();
         self.actor_roots.clear();
         self.actor_face_masks.clear();
-        self.static_face_masks.clear();
         resources.directional_roots = self.roots;
         resources.point_actor_bounds = self.actor_bounds;
         resources.point_actor_roots = self.actor_roots;
         resources.point_actor_face_masks = self.actor_face_masks;
-        resources.point_static_face_masks = self.static_face_masks;
         resources.point_static_spatial = self.static_spatial;
     }
 }
@@ -92,17 +88,18 @@ pub(super) struct DirectionalResources {
     pub(super) actor_shared_resolve: Option<(Texture9, Surface9)>,
     pub(super) atlas: Texture9,
     pub(super) atlas_surface: Surface9,
-    /// Four-sample generation target matching NVR custom-quality coverage.
-    pub(super) directional_generation_surface: Surface9,
-    /// Reusable single-sample resolve for static and actor map publication.
+    /// Depth-only static cascade raster target. Its depth persists between
+    /// presentations so a sliced rebuild can accumulate bands in it.
+    pub(super) directional_generation: DirectionalDepthTarget,
     _directional_moments: Texture9,
-    /// Single-sample resolve copied into one persistent atlas quadrant.
+    /// Unpublished cascade assembled from retained moments and scroll strips,
+    /// then copied into one persistent atlas quadrant.
     pub(super) directional_moments_surface: Surface9,
-    /// Bounded multisample targets used to regenerate only exposed clipmap
+    /// Bounded depth-only targets used to regenerate only exposed clipmap
     /// rows or columns. Their fixed 64-texel minor axis is the executable
     /// producer budget; larger motion falls back to a complete scratch map.
-    pub(super) horizontal_strip: DirectionalStripResources,
-    pub(super) vertical_strip: DirectionalStripResources,
+    pub(super) horizontal_strip: DirectionalDepthTarget,
+    pub(super) vertical_strip: DirectionalDepthTarget,
     /// Coverage-aware two-channel actor work target. Static EVSM4 and actor
     /// coverage cannot share a resolve format: averaging a hardware-zero
     /// EVSM clear with a valid sample does not produce a valid distribution.
@@ -116,17 +113,56 @@ pub(super) struct DirectionalResources {
     /// Actor-only far map; cascade three never admits animated actors.
     pub(super) actor_far_moments: Texture9,
     pub(super) actor_far_surface: Surface9,
-    pub(super) directional_depth: Surface9,
     pub(super) directional_actor_depth: Surface9,
+    /// Raster samples per static map texel.
     pub(super) samples: u32,
+    /// Quality-only cascade rebuild whose completed bands currently live in
+    /// `directional_generation`. It is owned here so replacing or releasing
+    /// the generation target also discards the partial image.
+    pub(super) rebuild: Option<DirectionalRebuildJob>,
 }
 
-/// One fixed-size multisampled directional strip and its exact resolve.
-pub(super) struct DirectionalStripResources {
-    pub(super) generation_surface: Surface9,
-    _moments: Texture9,
-    pub(super) moments_surface: Surface9,
-    pub(super) depth: Surface9,
+/// Fixed inputs of one quality-only cascade rebuild spread over presentations.
+///
+/// Every band rasterizes with exactly these values, so the published map is
+/// the image a single-presentation rebuild would have produced from them. The
+/// atlas quadrant and its projection metadata are replaced together only by
+/// the final publication step; until then the previous map stays sampled.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DirectionalRebuildJob {
+    pub(super) cascade: usize,
+    pub(super) projection: CascadeProjection,
+    /// Camera translation used as the camera-relative geometry origin.
+    pub(super) origin: [f32; 3],
+    pub(super) sun: [f32; 3],
+    pub(super) split: CascadeSplit,
+    pub(super) minimum_radius: f32,
+    /// Static roots admitted by `projection` when the rebuild started.
+    pub(super) roots: DirectionalRootSetSignature,
+    pub(super) completed_bands: u32,
+}
+
+/// Linear supersampling factor of static directional caster depth.
+///
+/// Two samples per axis give every map texel the four raster samples of
+/// NVR's four-sample custom quality, with per-sample depth and per-sample
+/// alpha cutout rather than one shaded value per pixel.
+pub(super) const DIRECTIONAL_DEPTH_SUPERSAMPLING: u32 = 2;
+
+/// Depth-only raster target for static directional casters.
+///
+/// Casters write hardware depth only; color writes are disabled. A separate
+/// conversion pass turns each 2x2 depth block into one EVSM4 texel, so no
+/// FP16 color is cleared, rasterized, or resolved per sample.
+pub(super) struct DirectionalDepthTarget {
+    /// Render target zero. `D3DFMT_NULL` owns no color storage; a device
+    /// without it receives an equally sized ARGB surface that is never
+    /// written because color writes stay disabled.
+    pub(super) color: Surface9,
+    /// Shader-readable INTZ depth sampled by the moment conversion.
+    pub(super) depth: Texture9,
+    pub(super) depth_surface: Surface9,
+    /// Map texels covered; the depth texture is supersampled from these.
     pub(super) width: u32,
     pub(super) height: u32,
 }
@@ -145,31 +181,43 @@ pub(super) struct PointCasterIndex<'a> {
     pub(super) actor_bounds_complete: bool,
 }
 
-impl DirectionalStripResources {
+impl DirectionalDepthTarget {
     pub(super) fn create(device: &Device9Ref<'_>, width: u32, height: u32) -> Direct3DResult<Self> {
-        let generation_surface = device.create_render_target_surface(
-            width,
-            height,
-            D3DFMT_A16B16G16R16F,
-            D3DMULTISAMPLE_4_SAMPLES,
-            0,
-            false,
-        )?;
-        let moments = device.create_render_target_texture(width, height, D3DFMT_A16B16G16R16F)?;
-        let moments_surface = moments.surface_level(0)?;
-        let depth = device.create_depth_stencil_surface(
-            width,
-            height,
-            D3DFMT_D24S8,
-            D3DMULTISAMPLE_4_SAMPLES,
-            0,
-            true,
-        )?;
+        let sample_width = width
+            .checked_mul(DIRECTIONAL_DEPTH_SUPERSAMPLING)
+            .ok_or_else(direct3d_failure)?;
+        let sample_height = height
+            .checked_mul(DIRECTIONAL_DEPTH_SUPERSAMPLING)
+            .ok_or_else(direct3d_failure)?;
+        let depth =
+            device.create_depth_stencil_texture(sample_width, sample_height, D3DFMT_INTZ)?;
+        let depth_surface = depth.surface_level(0)?;
+        let color = device
+            .create_render_target_surface(
+                sample_width,
+                sample_height,
+                D3DFMT_NULL,
+                D3DMULTISAMPLE_NONE,
+                0,
+                false,
+            )
+            .or_else(|error| {
+                log::warn!(
+                    "[SHADOWS] NULL render target unavailable ({error}); depth-only sun casters use an unwritten ARGB target"
+                );
+                device.create_render_target_surface(
+                    sample_width,
+                    sample_height,
+                    D3DFMT_A8R8G8B8,
+                    D3DMULTISAMPLE_NONE,
+                    0,
+                    false,
+                )
+            })?;
         Ok(Self {
-            generation_surface,
-            _moments: moments,
-            moments_surface,
+            color,
             depth,
+            depth_surface,
             width,
             height,
         })
@@ -186,29 +234,23 @@ impl DirectionalResources {
         let atlas_surface = atlas.surface_level(0)?;
         // Receiver filtering can soften a recorded edge, but it cannot recover
         // a thin triangle missed by a center-only raster sample. NVR custom
-        // quality uses four coverage samples. OMV retains that silhouette
-        // quality on one reusable 2048 work surface instead of NVR's complete
-        // 4096 multisampled atlas, then resolves only a quadrant that changed.
-        let directional_generation_surface = device.create_render_target_surface(
-            NVR_CASCADE_RESOLUTION,
-            NVR_CASCADE_RESOLUTION,
-            D3DFMT_A16B16G16R16F,
-            D3DMULTISAMPLE_4_SAMPLES,
-            0,
-            false,
-        )?;
+        // quality uses four coverage samples. OMV keeps four depth samples per
+        // texel on one reusable depth-only target instead of NVR's complete
+        // 4096 multisampled FP16 atlas, then converts only a changed quadrant.
+        let directional_generation =
+            DirectionalDepthTarget::create(device, NVR_CASCADE_RESOLUTION, NVR_CASCADE_RESOLUTION)?;
         let directional_moments = device.create_render_target_texture(
             NVR_CASCADE_RESOLUTION,
             NVR_CASCADE_RESOLUTION,
             D3DFMT_A16B16G16R16F,
         )?;
         let directional_moments_surface = directional_moments.surface_level(0)?;
-        let horizontal_strip = DirectionalStripResources::create(
+        let horizontal_strip = DirectionalDepthTarget::create(
             device,
             NVR_CASCADE_RESOLUTION,
             MAX_CLIPMAP_STRIP_WIDTH,
         )?;
-        let vertical_strip = DirectionalStripResources::create(
+        let vertical_strip = DirectionalDepthTarget::create(
             device,
             MAX_CLIPMAP_STRIP_WIDTH,
             NVR_CASCADE_RESOLUTION,
@@ -254,14 +296,6 @@ impl DirectionalResources {
             actor_far_surface,
         ) = create_actor_family(D3DFMT_G16R16F)
             .or_else(|_| create_actor_family(D3DFMT_A16B16G16R16F))?;
-        let directional_depth = device.create_depth_stencil_surface(
-            NVR_CASCADE_RESOLUTION,
-            NVR_CASCADE_RESOLUTION,
-            D3DFMT_D24S8,
-            D3DMULTISAMPLE_4_SAMPLES,
-            0,
-            true,
-        )?;
         let directional_actor_depth = device.create_depth_stencil_surface(
             ACTOR_MAP_RESOLUTION,
             ACTOR_MAP_RESOLUTION,
@@ -289,7 +323,7 @@ impl DirectionalResources {
             actor_shared_resolve,
             atlas,
             atlas_surface,
-            directional_generation_surface,
+            directional_generation,
             _directional_moments: directional_moments,
             directional_moments_surface,
             horizontal_strip,
@@ -299,9 +333,9 @@ impl DirectionalResources {
             actor_near_middle_surface,
             actor_far_moments: actor_far,
             actor_far_surface,
-            directional_depth,
             directional_actor_depth,
-            samples: 4,
+            samples: DIRECTIONAL_DEPTH_SUPERSAMPLING * DIRECTIONAL_DEPTH_SUPERSAMPLING,
+            rebuild: None,
         })
     }
 }

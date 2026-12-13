@@ -69,6 +69,32 @@ unsafe extern "C" {
     ///
     /// The pointer `p` must have been allocated before (or be null).
     pub fn mi_free(p: *mut c_void);
+
+    /// Return the usable size of the block that starts exactly at `p`, or 0.
+    ///
+    /// Zero means `p` is outside every mimalloc page, beyond the page's
+    /// committed blocks, or inside a block. A free block start also returns
+    /// its size; this is a boundary query, not a liveness query. Any pointer
+    /// value is accepted. Defined by Psycho's `c_src/psycho_static.c`.
+    pub fn mi_psycho_block_start_size(p: *const c_void) -> usize;
+
+    /// Return the usable size of the block that starts exactly at `p`, or 0,
+    /// and store whether the block's first word is a valid keyed free-list
+    /// link of its page.
+    ///
+    /// A block mimalloc holds as free always reports a link unless a stale
+    /// write replaced it. An allocated block reports one only when its first
+    /// word happens to decode to the page's NULL marker or a block start in
+    /// the committed capacity. The answer is a snapshot. Requires
+    /// `MI_ENCODE_FREELIST`. Defined by Psycho's `c_src/psycho_static.c`.
+    pub fn mi_psycho_block_query(p: *const c_void, holds_free_link: *mut bool) -> usize;
+
+    /// Return whether `p` lies inside any arena reserved by this process.
+    ///
+    /// Arena ranges remain reserved for the process lifetime. The query scans
+    /// the arena table, so call it only after `mi_psycho_block_start_size`
+    /// rejected `p`. Defined by Psycho's `c_src/psycho_static.c`.
+    pub fn mi_psycho_arenas_contain(p: *const c_void) -> bool;
 }
 
 /// Global allocator using mimalloc.

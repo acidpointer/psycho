@@ -2,6 +2,21 @@
 //! Source filtering, boundary proof and recovery rasterization share the
 //! original scalar predicates and ordering. Scratch belongs to one generation;
 //! only a completed result may enter the reusable local surface cache.
+//!
+//! # Boundary edges
+//!
+//! A cell whose center is covered is trusted only when no edge of the covered
+//! region's boundary crosses it. Game meshes repeat a vertex at every UV or
+//! normal seam, so an edge shared across a seam has different indices on each
+//! side. Boundary detection therefore welds vertices whose positions are
+//! bitwise equal (with `-0.0` equal to `0.0`) and classifies each welded edge
+//! by the projected side of every near-face triangle that contains it. An edge
+//! is interior only when nondegenerate triangles cover both of its sides; any
+//! other edge is a boundary. Both triangles contain the whole segment, so
+//! every point inside it is interior to the projected union. This is also
+//! stricter than counting index uses: two coincident triangles on the same
+//! side (a duplicated double-sided sheet) no longer hide an open edge.
+//! Welding is one bounded sort over the subset's vertices, like the edge sort.
 use super::*;
 
 /// Four independent coverage samples. Arithmetic and epsilon evaluation keep
@@ -114,9 +129,46 @@ impl LocalFaceWork {
     }
 }
 
+/// Projected side of a triangle's third vertex relative to its welded edge.
+const EDGE_LEFT: u64 = 0;
+const EDGE_RIGHT: u64 = 1;
+const EDGE_UNKNOWN: u64 = 2;
+
+/// Exact position key for welding. `-0.0 == 0.0`, so both map to one key.
+fn weld_key(position: [f32; 3]) -> [u32; 3] {
+    position.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+/// Map every vertex referenced by the face subset to the lowest index with a
+/// bitwise-equal position. Indices were validated by the subset filter.
+fn weld_subset(vertices: &[[f32; 3]], scratch: &mut CoverageScratch) {
+    scratch.weld_order.clear();
+    scratch
+        .weld_order
+        .extend(scratch.subset.iter().flatten().copied());
+    scratch
+        .weld_order
+        .sort_unstable_by_key(|&i| (weld_key(vertices[usize::from(i)]), i));
+    scratch.weld_order.dedup();
+    scratch.weld.resize(vertices.len(), 0);
+    let mut canonical: Option<(u16, [u32; 3])> = None;
+    for &index in &scratch.weld_order {
+        let key = weld_key(vertices[usize::from(index)]);
+        let first = match canonical {
+            Some((first, previous)) if previous == key => first,
+            _ => {
+                canonical = Some((index, key));
+                index
+            }
+        };
+        scratch.weld[usize::from(index)] = first;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     Filter,
+    Weld,
     Edges,
     Sort,
     Runs,
@@ -238,7 +290,7 @@ impl CoverageWork {
                         self.transition(if scratch.subset.is_empty() {
                             Phase::Done
                         } else {
-                            Phase::Edges
+                            Phase::Weld
                         });
                         continue;
                     };
@@ -254,13 +306,18 @@ impl CoverageWork {
                         self.phase = Phase::Done;
                     }
                 }
+                Phase::Weld => {
+                    weld_subset(vertices, scratch);
+                    self.transition(Phase::Edges);
+                }
                 Phase::Edges => {
                     let Some(&t) = scratch.subset.get(self.index) else {
                         self.transition(Phase::Sort);
                         continue;
                     };
                     self.index += 1;
-                    for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    let t = t.map(|i| scratch.weld[usize::from(i)]);
+                    for (a, b, c) in [(t[0], t[1], t[2]), (t[1], t[2], t[0]), (t[2], t[0], t[1])] {
                         if a == b {
                             continue;
                         }
@@ -274,7 +331,26 @@ impl CoverageWork {
                             continue;
                         }
                         let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                        scratch.edge_keys.push(((lo as u64) << 16) | hi as u64);
+                        // The side is evaluated in the canonical (lo, hi)
+                        // order so both triangles of an interior edge agree on
+                        // its direction. A side that rounds to zero or is not
+                        // finite proves nothing and cannot make an edge
+                        // interior.
+                        let side = triangle_area_2d(
+                            self.project(vertices, lo),
+                            self.project(vertices, hi),
+                            self.project(vertices, c),
+                        );
+                        let side = if side > 0.0 {
+                            EDGE_LEFT
+                        } else if side < 0.0 {
+                            EDGE_RIGHT
+                        } else {
+                            EDGE_UNKNOWN
+                        };
+                        scratch
+                            .edge_keys
+                            .push((u64::from(lo) << 18) | (u64::from(hi) << 2) | side);
                     }
                 }
                 Phase::Sort => {
@@ -287,14 +363,19 @@ impl CoverageWork {
                         self.transition(Phase::Boundary);
                         continue;
                     }
-                    let key = scratch.edge_keys[self.run_start];
+                    let edge = scratch.edge_keys[self.run_start] >> 2;
                     self.index += 1;
-                    if self.index == scratch.edge_keys.len() || scratch.edge_keys[self.index] != key
+                    if self.index == scratch.edge_keys.len()
+                        || scratch.edge_keys[self.index] >> 2 != edge
                     {
-                        if self.index - self.run_start == 1 {
+                        let sides = scratch.edge_keys[self.run_start..self.index]
+                            .iter()
+                            .fold(0u64, |sides, key| sides | 1 << (key & 3));
+                        let both = 1 << EDGE_LEFT | 1 << EDGE_RIGHT;
+                        if sides & both != both {
                             scratch
                                 .boundary
-                                .push(((key >> 16) as u16, (key & 0xffff) as u16));
+                                .push(((edge >> 16) as u16, (edge & 0xffff) as u16));
                         }
                         self.run_start = self.index;
                     }

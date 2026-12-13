@@ -2175,3 +2175,113 @@ interiors, ownership transitions — plus straight-line sprint across at least
 two exterior cell borders with Diagnostics enabled. Pass requires no visible
 position step and zero world-gap/identity release counters; VATS, Pip-Boy,
 and death handoffs must remain immediate native transitions.
+
+## 2026-12-12 shot punch candidate
+
+Status: offline-qualified candidate; runtime acceptance pending. No hook,
+seam, or ownership rule changes.
+
+`third_person/motion.rs` consumes the global player-shot sequence, the latest
+effective projectile count, and the equipped weapon's presentation profile
+(`camera/weapon_profile.rs`, read through `native::player_weapon_profile`; see
+the first-person weapon rig section for field evidence). Each new shot adds a
+weapon-scaled impulse to damped pitch and yaw punch springs (16 rad/s at unit
+mass, damping 0.65, golden-angle horizontal pattern). The result is added to
+the existing render-only rotation, bounded to 0.03 rad, and scaled by
+`Camera:fMotionStrength`. It stays active in ADS. It never changes the
+translated chase endpoint, so native collision, the reticle ViewCaster, and
+projectile convergence are unaffected. The first step of an epoch only seeds
+the sequence, so shots from first person or before a reset never punch this
+camera.
+
+Tests: the punch is visible while aiming, returns exact zero translation,
+settles to exact identity, ignores pre-epoch shots, and never fires for melee
+or unarmed profiles.
+
+Runtime acceptance (user-only): with Motion enabled, hip and ADS shots punch
+the view up and recover, heavier weapons punch harder, and the reticle and
+interaction selection stay aligned.
+
+Aim framing, shoulder swap, and eased recovery were implemented afterwards;
+see the next section.
+
+## 2026-12-12 aim framing, shoulder swap, recovery, and hit candidate
+
+Status: offline-qualified candidate; runtime acceptance pending. One new
+hook (the player `HandleHealthDamage` vtable slot, shared with first person;
+evidence in the first-person design's hit section). No new third-person hook;
+the existing follow callsite `0x0094B7D2` carries the new distance work.
+
+Ownership and order. `third_person/aim_framing.rs` owns the temporal state;
+`framing.rs` keeps ownership of `fOverShoulderPosX`. `prepare_camera_frame`
+advances `FramingDynamics` once per native camera frame when `Enable Framing`
+is admitted, and sets `CAMERA_SCOPE_FRAMING_ACTIVE` when the follow hook is
+installed. `Follow Camera` is not required: the follow hook is installed
+independently of its setting and chains native values when neither follow nor
+framing owns the call. The scope publishes the dolly scale and the configured
+minimum distance and carries both through the retained-view path, so a
+feature-only observation gap keeps the last request.
+
+- Aim dolly. In `follow_detour`, after the follow offset is composed,
+  `compose_aim_dolly` shortens the requested endpoint along the exact
+  pivot-to-camera ray to `scale * length`, never below `fMinDistance` and never
+  longer than the request. `UpdateChaseCamera @0x0094A0C0` then solves the
+  shorter segment: its persistent distance `DAT_011e0768` snaps in when the
+  request is shorter (`len <= persistent`) and otherwise grows by
+  `fChase3rdPersonZUnitsPerSecond` (setting `0x011CD288`, default 300.0) times
+  frame time, and its cast clips the result. The dolly therefore cannot move
+  the camera into geometry. The scale follows a critically damped spring
+  (10 rad/s) toward `1 - Camera:fAimZoom` while `motion_aiming` (physical ADS
+  or settled process aim) is true, bounded to `[0.4, 1]`.
+- Eased recovery. After the native solve, `ChaseRecovery` presents the native
+  distance through a critically damped follower (10 rad/s, exact step). A
+  native result at or below the presented distance is adopted the same frame;
+  one shorter than the request by more than one unit marks a clip. Only
+  re-expansion after a clip is eased, and the presented distance never
+  exceeds the native one, so the written point stays on the native cleared
+  segment. Zoom and dolly release stay native. The follower resets on a snap
+  request (`mode != 0`), when framing does not own the call, on degenerate or
+  non-finite geometry, on a pivot jump above 200 units, and at every lifecycle
+  reset. The written endpoint does not feed back into the next solve: FNV
+  rebuilds the request from the pivot and offsets every frame.
+- Shoulder swap. `Camera:iShoulderKey` selects Off, a mouse button (middle,
+  X1, X2 by DirectInput button index), or one of Q, X, C, Z, B, G, H by `DIK_*`
+  scancode; MCM has no keybind control type, so the list is a fixed choice.
+  A rising edge while the action context is Gameplay toggles a process-lifetime
+  choice; the first frame after a reset only records the held state. The side
+  blends through a critically damped spring (9 rad/s), and `framing.rs` writes
+  `side_offset * shoulder` only while the live value still equals Atom's last
+  write. `UpdateCamera` applies `fOverShoulderPosX` to the camera and the
+  collision pivot together, so native collision covers the shifted camera.
+- Hit reaction. `third_person/motion.rs` observes the shared hit mailbox (first
+  observation seeds) and adds a directional jolt (13 rad/s, damping 0.5,
+  bounded 0.05 rad) to the render-only rotation, scaled by `Camera:fHitMotion`.
+  It never changes the translated chase endpoint.
+
+Settings: `Camera:fAimZoom` (`Aim Zoom`, `0..0.6`, default 0.30),
+`Camera:iShoulderKey` (`Shoulder Key`, `0..10`, default Off, larger values
+rejected), and `Camera:fHitMotion` (`Hit Reaction`, `0..2`, default 1.0).
+
+Costs. All state is fixed-size: atomics and the existing nonblocking runtime
+lease. Per frame the work is two spring steps, one vector normalize in the
+follow detour, and two atomic loads; nothing allocates, locks, or logs.
+
+Tests: dolly monotonic settle, NaN and excessive zoom bounds, floor and exact-ray
+composition, shoulder edges only in gameplay with a pop-free blend and reset
+adoption, binding list mapping, recovery never passing native with an eased
+start and stop, same-frame re-clip, native growth without a clip, hit jolt
+direction and endpoint identity, zero hit gain, and configuration bounds.
+
+Runtime acceptance (user-only), with `Enable Framing` on and `Follow Camera`
+both off and on:
+
+- hip-fire and ADS aiming dolly in smoothly and release smoothly, including
+  next to walls, in corridors, and under ceilings, with no clipping;
+- the shoulder key swaps in the open and against a wall without a pop, and
+  presses in menus, the console, or dialogue never swap;
+- stepping out of a corner or from under a ceiling eases the camera back out
+  with no hard stop and no clipping during the ease;
+- hits from each direction jolt the view away from the attacker and recover,
+  and the reticle and interaction selection stay aligned;
+- cell changes, loads, VATS, Pip-Boy, death, and POV switches show no
+  replayed dolly, swap, or recovery motion.

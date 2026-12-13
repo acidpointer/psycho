@@ -181,7 +181,7 @@ fn deferred_init_gates_only_first_person_admission() {
     );
     assert!(!runtime.first_person_motion_blur_admitted());
 
-    runtime.first_person_motion_blur_admission_ready = true;
+    runtime.deferred_scene_admission_ready = true;
     assert_eq!(
         runtime.fnv_scene_input_requirements(),
         SceneInputRequirements {

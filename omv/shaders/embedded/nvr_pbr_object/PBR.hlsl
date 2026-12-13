@@ -97,13 +97,14 @@ float3 BRDF(float roughness, float3 fresnel, float NdotV, float NdotL, float Ndo
     return num/denom;
 }
 
-float3 PBRDiffuse(PbrObjectSurface surface, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor) {
+float3 PBRDiffuse(PbrObjectSurface surface, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor, bool directional = false) {
     const float3 reflectance = float(0.04).rrr;
 
+    const float3 interpolatedLight = lightDir;
     lightDir = StableNormalize(lightDir);
 
     const float3 halfway = StableHalfway(eyeDir, lightDir);
-    const float NdotL = shades(normal, lightDir);
+    const float NdotL = shades(normal, directional ? interpolatedLight : lightDir);
     const float LdotH = shades(lightDir, halfway);
 
     const float3 fresnel = Fresnel(reflectance, (1.0).xxx, LdotH);
@@ -147,13 +148,14 @@ float3 PBRBoundedSpecular(PbrObjectSurface surface, float attenuation, float3 no
     return saturate(specular * surface.specularStrength) * surface.specularFade;
 }
 
-float3 PBRBounded(PbrObjectSurface surface, float attenuation, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor) {
+float3 PBRBounded(PbrObjectSurface surface, float attenuation, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor, bool directional = false) {
     const float3 reflectance = float(0.04).rrr;
 
+    const float3 interpolatedLight = lightDir;
     lightDir = StableNormalize(lightDir);
 
     const float3 halfway = StableHalfway(eyeDir, lightDir);
-    const float NdotL = shades(normal, lightDir);
+    const float NdotL = shades(normal, directional ? interpolatedLight : lightDir);
     const float NdotH = shades(normal, halfway);
     const float LdotH = shades(lightDir, halfway);
     const float3 fresnel = Fresnel(reflectance, (1.0).xxx, LdotH);

@@ -7,19 +7,19 @@
 //! as "this Rust/HLSL string exists" checks here.
 
 use super::contract::{
-    CascadeDirty, CascadeScheduler, DeferredReceiverPlan, NVR_CASCADE_RESOLUTION,
-    NVR_POINT_LIGHT_COUNT, PointMapCache, PointMapSignature, SceneKind, ShadowConsumerWorkPlan,
-    SkinIndexEncoding, SunCompetition, cascade_depth_selection, cascade_sphere_selection,
-    contact_bilateral_visibility, contact_depth_from_key, contact_depth_key, contact_depths_match,
-    contact_history_visibility, contact_plane_raw_epsilon, contact_ray_scale,
-    contact_sample_is_occluder, deferred_mask_visibility, deferred_point_depth_key,
-    depth_sample_is_geometry, directional_projection_is_sampleable,
-    directional_receiver_bias_is_required, exterior_point_shadow_radiance,
-    first_person_caster_is_excluded, interior_shadow_factor, point_caster_depth,
-    point_consumer_plan, point_light_scissor, point_sampled_texel_center, point_shadow_visibility,
-    practical_cascade_splits, retained_cascade_needs_refresh, retained_cascade_refresh,
-    shadow_receiver_is_world_surface, skinned_position_reference, skinned_submission_is_available,
-    source_owned_shadow_radiance, sun_projection_needs_refresh,
+    CascadeDirty, CascadeScheduler, DIRECTIONAL_REBUILD_BANDS, DeferredReceiverPlan,
+    NVR_CASCADE_RESOLUTION, NVR_POINT_LIGHT_COUNT, PointMapCache, PointMapSignature, SceneKind,
+    ShadowConsumerWorkPlan, SkinIndexEncoding, SunCompetition, cascade_depth_selection,
+    cascade_sphere_selection, contact_bilateral_visibility, contact_depth_from_key,
+    contact_depth_key, contact_depths_match, contact_history_visibility, contact_plane_raw_epsilon,
+    contact_ray_scale, contact_sample_is_occluder, deferred_mask_visibility,
+    deferred_point_depth_key, depth_sample_is_geometry, directional_projection_is_sampleable,
+    directional_rebuild_band, directional_receiver_bias_is_required,
+    exterior_point_shadow_radiance, first_person_caster_is_excluded, interior_shadow_factor,
+    point_caster_depth, point_consumer_plan, point_light_scissor, point_sampled_texel_center,
+    point_shadow_visibility, practical_cascade_splits, retained_cascade_needs_refresh,
+    retained_cascade_refresh, shadow_receiver_is_world_surface, skinned_position_reference,
+    skinned_submission_is_available, source_owned_shadow_radiance, sun_projection_needs_refresh,
 };
 use super::math::{ShadowCamera, cascade_projection};
 use super::pipeline::consumer_selection_spheres;
@@ -1496,11 +1496,64 @@ fn quality_only_cascade_refreshes_are_spread_across_frames() {
     let initial = scheduler.plan_at_millis(CascadeDirty::all(), 0);
     scheduler.commit(initial);
 
-    let refresh = scheduler.plan_refreshes_at_millis(CascadeDirty::none(), CascadeDirty::all(), 1);
+    let refresh =
+        scheduler.plan_refreshes_at_millis(CascadeDirty::none(), CascadeDirty::all(), 1, None);
     assert!(
         refresh.render.into_iter().filter(|render| *render).count() <= 1,
         "camera/sun refinement submitted four 2048-square four-sample maps in one presentation"
     );
+}
+
+#[test]
+fn sliced_quality_rebuild_keeps_the_quality_slot_until_it_publishes() {
+    let mut scheduler = CascadeScheduler::default();
+    assert!(
+        !scheduler.cascade_is_valid(2),
+        "an unproduced map cannot stay published"
+    );
+    scheduler.commit(scheduler.plan_at_millis(CascadeDirty::all(), 0));
+    assert!(scheduler.cascade_is_valid(2));
+    let quality = CascadeDirty::all();
+
+    // Rotation would pick cascade zero; the partial cascade-two image owns
+    // the generation target and keeps the slot on every step.
+    for _ in 0..5 {
+        let step = scheduler.plan_refreshes_at_millis(CascadeDirty::none(), quality, 1, Some(2));
+        assert_eq!(step.render, [false, false, true, false]);
+        scheduler.commit(step);
+    }
+    // After publication the rotation resumes after the sliced cascade.
+    let next = scheduler.plan_refreshes_at_millis(CascadeDirty::none(), quality, 1, None);
+    assert_eq!(next.render, [false, false, false, true]);
+
+    // Mandatory work is never delayed by a partial quality rebuild.
+    let urgent =
+        scheduler.plan_refreshes_at_millis(CascadeDirty::from_mask(0b0001), quality, 1, Some(2));
+    assert_eq!(urgent.render, [true, false, false, false]);
+
+    // A job whose retained map no longer needs refreshing loses the slot.
+    let stale = scheduler.plan_refreshes_at_millis(
+        CascadeDirty::none(),
+        CascadeDirty::from_mask(0b0010),
+        1,
+        Some(2),
+    );
+    assert_eq!(stale.render, [false, true, false, false]);
+}
+
+#[test]
+fn sliced_rebuild_bands_partition_every_cascade_row_once() {
+    let mut covered = vec![0_u32; NVR_CASCADE_RESOLUTION as usize];
+    let mut band = 0;
+    while let Some(rect) = directional_rebuild_band(band, NVR_CASCADE_RESOLUTION) {
+        assert_eq!((rect.left, rect.right), (0, NVR_CASCADE_RESOLUTION));
+        for row in rect.top..rect.bottom {
+            covered[row as usize] += 1;
+        }
+        band += 1;
+    }
+    assert_eq!(band, DIRECTIONAL_REBUILD_BANDS);
+    assert!(covered.iter().all(|count| *count == 1));
 }
 
 #[test]
@@ -1513,6 +1566,7 @@ fn quality_cascade_work_waits_behind_a_mandatory_refresh() {
         CascadeDirty::from_mask(0b0001),
         CascadeDirty::from_mask(0b1110),
         1,
+        None,
     );
     assert_eq!(
         refresh.render,

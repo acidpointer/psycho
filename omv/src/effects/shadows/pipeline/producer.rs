@@ -27,9 +27,7 @@ impl ShadowResources {
             actor_roots: core::mem::take(&mut self.point_actor_roots),
             actor_face_masks: core::mem::take(&mut self.point_actor_face_masks),
             actor_bounds_complete: false,
-            static_face_masks: core::mem::take(&mut self.point_static_face_masks),
             static_spatial: core::mem::take(&mut self.point_static_spatial),
-            static_masks_complete: false,
             spatial_complete: false,
             points: PointMapPlan::empty(),
             static_root_signature: None,
@@ -64,9 +62,6 @@ impl ShadowResources {
         let mut current = [PointMapSignature::EMPTY; POINT_LIGHT_CAPACITY];
         let mut current_static_faces = [[0_u64; 6]; POINT_LIGHT_CAPACITY];
         let mut dynamic_faces = [0_u8; POINT_LIGHT_CAPACITY];
-        prepared.static_face_masks.clear();
-        let mut static_masks_complete =
-            prepared.roots.len() <= prepared.static_face_masks.capacity();
         let prepared_dynamic_faces = prepared
             .actor_bounds_complete
             .then(|| {
@@ -85,36 +80,48 @@ impl ShadowResources {
         // covering actor's pose changed, entered, or left. The complete current
         // footprint (`prepared_dynamic_faces`) still drives which faces submit
         // actor geometry; this delta drives which faces actually re-render.
-        let mut dynamic_dirty_faces = if prepared_dynamic_faces.is_some()
-            && prepared.actor_bounds_complete
-        {
-            let mut current_actors = core::mem::take(&mut self.actor_pose_scratch);
-            current_actors.clear();
-            for (actor_index, root) in prepared.actor_roots.iter().enumerate() {
-                let fingerprint = unsafe {
-                    render::actor_pose_fingerprint(root.node(), &mut self.actor_fingerprint_stack)
-                };
-                current_actors.push(RetainedActorPose {
-                    root: root.node() as usize,
-                    fingerprint,
-                    masks: prepared
+        let mut dynamic_dirty_faces =
+            if prepared_dynamic_faces.is_some() && prepared.actor_bounds_complete {
+                let mut current_actors = core::mem::take(&mut self.actor_pose_scratch);
+                current_actors.clear();
+                for (actor_index, root) in prepared.actor_roots.iter().enumerate() {
+                    let masks = prepared
                         .actor_face_masks
                         .get(actor_index)
                         .copied()
-                        .unwrap_or([0; POINT_LIGHT_CAPACITY]),
-                });
-            }
-            current_actors.sort_unstable_by_key(|actor| actor.root);
-            let mut retained = core::mem::take(&mut self.retained_actor_pose);
-            retained.sort_unstable_by_key(|actor| actor.root);
-            let dirty_faces = actor_face_delta(&retained, &current_actors, previous_sources);
-            self.retained_actor_pose = current_actors;
-            self.actor_pose_scratch = retained;
-            dirty_faces
-        } else {
-            self.retained_actor_pose.clear();
-            [super::super::contract::ALL_CUBE_FACES; POINT_LIGHT_CAPACITY]
-        };
+                        .unwrap_or([0; POINT_LIGHT_CAPACITY]);
+                    // `actor_face_delta` reads the fingerprint only to dirty the
+                    // faces an actor currently covers. An actor outside every
+                    // selected light covers none, and entering or leaving a light
+                    // is already detected by its mask change, so hashing its
+                    // complete skeleton would be unobservable work.
+                    let fingerprint = if masks.iter().any(|&faces| faces != 0) {
+                        unsafe {
+                            render::actor_pose_fingerprint(
+                                root.node(),
+                                &mut self.actor_fingerprint_stack,
+                            )
+                        }
+                    } else {
+                        0
+                    };
+                    current_actors.push(RetainedActorPose {
+                        root: root.node() as usize,
+                        fingerprint,
+                        masks,
+                    });
+                }
+                current_actors.sort_unstable_by_key(|actor| actor.root);
+                let mut retained = core::mem::take(&mut self.retained_actor_pose);
+                retained.sort_unstable_by_key(|actor| actor.root);
+                let dirty_faces = actor_face_delta(&retained, &current_actors, previous_sources);
+                self.retained_actor_pose = current_actors;
+                self.actor_pose_scratch = retained;
+                dirty_faces
+            } else {
+                self.retained_actor_pose.clear();
+                [super::super::contract::ALL_CUBE_FACES; POINT_LIGHT_CAPACITY]
+            };
         // A light that becomes camera-observable after being deferred must
         // redraw its actor coverage once, because its retained faces were frozen
         // while it was not demanded.
@@ -280,60 +287,32 @@ impl ShadowResources {
                 demanded[index],
             );
             let (cube_signature, face_signatures) = retained.unwrap_or_else(|| {
-                let current = if static_masks_complete {
-                    if prepared.static_face_masks.is_empty() && !prepared.roots.is_empty() {
-                        // Stable rooms do not touch the 512 KiB mask buffer.
-                        // Initialize it only when one exact projection or root
-                        // change actually needs regional caster ownership.
-                        prepared
-                            .static_face_masks
-                            .resize(prepared.roots.len(), [0; POINT_LIGHT_CAPACITY]);
-                    }
-                    if !spatial_attempted {
-                        spatial_complete =
-                            prepared.static_spatial.rebuild(prepared.roots.as_slice());
-                        spatial_attempted = true;
-                    }
-                    let indexed = spatial_complete.then(|| {
-                        prepared.static_spatial.collect_face_masks_for_light(
+                // Only the exact signatures are consumed: face generation
+                // performs its own bounded caster walk. The spatial index
+                // visits only roots near this light; an incomplete index uses
+                // the exhaustive scan, which produces the identical hash.
+                if !spatial_attempted {
+                    spatial_complete = prepared.static_spatial.rebuild(prepared.roots.as_slice());
+                    spatial_attempted = true;
+                }
+                let current = spatial_complete
+                    .then(|| {
+                        prepared.static_spatial.signatures_for_light(
                             prepared.roots.as_slice(),
                             point.position,
                             point.cube_radius,
                             minimum_radius,
-                            index,
-                            prepared.static_face_masks.as_mut_slice(),
                         )
-                    });
-                    let current = indexed.flatten().or_else(|| {
-                        native::collect_point_static_face_masks_for_light(
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        native::point_scene_static_signatures(
                             prepared.roots.as_slice(),
                             point.position,
                             point.cube_radius,
                             minimum_radius,
-                            index,
-                            prepared.static_face_masks.as_mut_slice(),
                         )
                     });
-                    match current {
-                        Some(current) => current,
-                        None => {
-                            static_masks_complete = false;
-                            native::point_scene_static_signatures(
-                                prepared.roots.as_slice(),
-                                point.position,
-                                point.cube_radius,
-                                minimum_radius,
-                            )
-                        }
-                    }
-                } else {
-                    native::point_scene_static_signatures(
-                        prepared.roots.as_slice(),
-                        point.position,
-                        point.cube_radius,
-                        minimum_radius,
-                    )
-                };
                 (current.cube, current.faces)
             });
             signature.caster_signature = cube_signature;
@@ -357,7 +336,6 @@ impl ShadowResources {
         prepared
             .points
             .defer_unobserved(demanded, active_cache, active_static_faces);
-        prepared.static_masks_complete = static_masks_complete;
         prepared.spatial_complete = spatial_complete;
         prepared.static_root_signature = current_static_root_signature;
         prepared
@@ -390,6 +368,8 @@ impl ShadowResources {
         prepared: &PreparedShadowInputs,
     ) -> Direct3DResult<Option<PublishedFrame>> {
         clear_auxiliary_targets(device, self.render_target_count)?;
+        // Only a snapshot staged by this transaction may become the baseline.
+        self.directional_root_pending_valid = false;
         let directional = settings.directional_enabled_for(scene.kind);
         let point_lights = settings.point_enabled_for(scene.kind);
         let sun_competition = capture_sun_competition(scene.kind, directional, point_lights);
@@ -482,6 +462,72 @@ impl ShadowResources {
                 (*last_directional_profile != Some(directional_profile)).then(|| {
                     CascadeDirty::from_mask(cascade_split_change_mask(self.cascade_splits, splits))
                 });
+            let retained_maps =
+                directional_map_identity(self.cascade_projections, self.cascade_origins);
+            // A changed static root can alter only its own light-space
+            // footprint. Patch those texels of a valid retained map instead of
+            // rebuilding the whole cascade: animated, physics-driven, and
+            // streamed references otherwise rebuild a map every presentation.
+            let changes_known = roots_complete
+                && reserve_root_snapshot(
+                    &mut self.directional_root_pending,
+                    directional_roots.len(),
+                )
+                && reserve_root_snapshot(
+                    &mut self.directional_root_sorted,
+                    directional_roots.len(),
+                )
+                && native::snapshot_static_directional_roots(
+                    directional_roots.as_slice(),
+                    &mut self.directional_root_pending,
+                )
+                && {
+                    self.directional_root_pending_valid = true;
+                    self.directional_root_baseline_valid
+                }
+                && native::diff_static_directional_roots(
+                    &mut self.directional_root_baseline,
+                    &self.directional_root_pending,
+                    &mut self.directional_root_sorted,
+                    &mut self.directional_root_changes,
+                    MAX_DIRECTIONAL_ROOT_CHANGES,
+                );
+            let mut patches = [None; CASCADE_COUNT];
+            if changes_known && !invalidating_change {
+                for (index, patch) in patches.iter_mut().enumerate() {
+                    if !root_dirty.contains(index)
+                        || profile_dirty.is_some_and(|dirty| dirty.contains(index))
+                        || !scheduler.cascade_is_valid(index)
+                    {
+                        continue;
+                    }
+                    let Some(projection) = self.cascade_projections[index] else {
+                        continue;
+                    };
+                    let Some(minimum_radius) = cascade_minimum_caster_radius(
+                        index,
+                        projection.radius,
+                        NVR_CASCADE_RESOLUTION,
+                    ) else {
+                        continue;
+                    };
+                    *patch = native::directional_change_region(
+                        &self.directional_root_changes,
+                        index,
+                        (projection, self.cascade_origins[index], minimum_radius),
+                        NVR_CASCADE_RESOLUTION,
+                    )
+                    .filter(|region| {
+                        region.is_economical(NVR_CASCADE_RESOLUTION, MAX_CLIPMAP_STRIP_WIDTH)
+                    });
+                }
+            }
+            let patched_mask = patches
+                .iter()
+                .enumerate()
+                .filter(|(_, patch)| patch.is_some())
+                .fold(0_u8, |mask, (index, _)| mask | (1 << index));
+            let root_dirty = root_dirty.without(patched_mask);
             let (mandatory_dirty, quality_dirty) = directional_refresh_work(
                 invalidating_change,
                 root_dirty,
@@ -494,8 +540,83 @@ impl ShadowResources {
                 camera.world_transform.translation,
                 sun,
             );
-            let mut plan =
-                scheduler.plan_refreshes_at_millis(mandatory_dirty, quality_dirty, now_millis);
+            // A sliced quality rebuild owns the shared generation target across
+            // presentations. Mandatory work rebuilds through that target, and
+            // band culling needs the complete root snapshot; either discards
+            // the partial image. The retained map was never touched.
+            if !mandatory_dirty.is_empty() || !roots_complete {
+                self.cancel_directional_rebuild();
+            }
+            let in_progress = self.directional_rebuild_cascade();
+            let mut plan = scheduler.plan_refreshes_at_millis(
+                mandatory_dirty,
+                quality_dirty,
+                now_millis,
+                in_progress,
+            );
+            if in_progress.is_some_and(|cascade| !plan.render[cascade]) {
+                // The retained map no longer needs this refresh.
+                self.cancel_directional_rebuild();
+            }
+            // A surviving quality rebuild keeps its partially generated bands
+            // current with the same patches; otherwise a root changing every
+            // presentation would discard it before it could publish.
+            if let Some(job) = self
+                .directional
+                .as_ref()
+                .and_then(|directional| directional.rebuild)
+            {
+                let job_map = (job.projection, job.origin, job.minimum_radius);
+                let signature = native::directional_root_set_signature(
+                    directional_roots.as_slice(),
+                    job.cascade,
+                    Some(job_map),
+                );
+                if signature != job.roots {
+                    let region = changes_known
+                        .then(|| {
+                            native::directional_change_region(
+                                &self.directional_root_changes,
+                                job.cascade,
+                                job_map,
+                                NVR_CASCADE_RESOLUTION,
+                            )
+                        })
+                        .flatten()
+                        .filter(|region| {
+                            region.is_economical(NVR_CASCADE_RESOLUTION, MAX_CLIPMAP_STRIP_WIDTH)
+                        });
+                    match region {
+                        Some(region) => unsafe {
+                            self.patch_directional_rebuild(
+                                device,
+                                scene,
+                                directional_roots.as_slice(),
+                                &region,
+                                signature,
+                            )?
+                        },
+                        None => self.cancel_directional_rebuild(),
+                    }
+                }
+            }
+            for (index, patch) in patches.iter().enumerate() {
+                // A mandatory cascade is rebuilt completely below.
+                if let Some(region) = patch
+                    && !mandatory_dirty.contains(index)
+                {
+                    self.production_stage = ShadowProductionStage::StaticCascade(index as u8);
+                    unsafe {
+                        self.patch_directional_cascade(
+                            device,
+                            scene,
+                            index,
+                            directional_roots.as_slice(),
+                            region,
+                        )?
+                    };
+                }
+            }
             // Cell and reference lists are identical for every due cascade.
             // Apply each map's form profile from the scalar metadata gathered
             // above. A capacity overflow uses the complete visitor below; it
@@ -509,6 +630,62 @@ impl ShadowResources {
                             1,
                         );
                         let requested_projection = projections[index];
+                        if self.directional_rebuild_cascade() == Some(index) {
+                            let job = self
+                                .directional
+                                .as_ref()
+                                .and_then(|directional| directional.rebuild)
+                                .ok_or_else(direct3d_failure)?;
+                            // The job's map must still contain the current
+                            // receiver slice; otherwise publishing it would
+                            // expose uncovered receivers until the next
+                            // mandatory rebuild.
+                            let job_center: [f32; 3] = std::array::from_fn(|axis| {
+                                job.origin[axis] + job.projection.center[axis]
+                            });
+                            let current_center: [f32; 3] = std::array::from_fn(|axis| {
+                                camera.world_transform.translation[axis]
+                                    + requested_projection.center[axis]
+                            });
+                            let coverage = retained_cascade_refresh(
+                                job_center,
+                                job.projection.radius,
+                                current_center,
+                                requested_projection.receiver_radius,
+                                job.sun,
+                                job.sun,
+                                NVR_CASCADE_RESOLUTION,
+                            );
+                            let published = if coverage.mandatory || job.split != splits[index] {
+                                self.cancel_directional_rebuild();
+                                None
+                            } else {
+                                unsafe {
+                                    self.continue_directional_rebuild(
+                                        device,
+                                        scene,
+                                        directional_roots.as_slice(),
+                                    )?
+                                }
+                            };
+                            let Some(job) = published else {
+                                // The retained map stays published unchanged.
+                                plan.render[index] = false;
+                                continue;
+                            };
+                            self.cascade_matrices[index] = job.projection.world_to_shadow;
+                            self.cascade_projections[index] = Some(job.projection);
+                            self.cascade_origins[index] = job.origin;
+                            self.cascade_spheres[index] = [
+                                job.projection.center[0],
+                                job.projection.center[1],
+                                job.projection.center[2],
+                                job.projection.radius,
+                            ];
+                            self.cascade_splits[index] = job.split;
+                            self.cascade_suns[index] = job.sun;
+                            continue;
+                        }
                         let minimum_radius = cascade_minimum_caster_radius(
                             index,
                             requested_projection.radius,
@@ -581,6 +758,32 @@ impl ShadowResources {
                                     )?
                                 };
                                 scrolled
+                            }
+                            (ShadowMapUpdate::Rebuild, Some(_))
+                                if roots_complete
+                                    && !mandatory_dirty.contains(index)
+                                    && quality_dirty.contains(index)
+                                    && scheduler.cascade_is_valid(index) =>
+                            {
+                                // The retained map still covers every
+                                // receiver. Spread its replacement over
+                                // several presentations instead of paying a
+                                // complete four-sample cascade in this one.
+                                unsafe {
+                                    self.start_directional_rebuild(
+                                        device,
+                                        scene,
+                                        index,
+                                        requested_projection,
+                                        camera.world_transform.translation,
+                                        sun,
+                                        splits[index],
+                                        minimum_radius,
+                                        directional_roots.as_slice(),
+                                    )?
+                                };
+                                plan.render[index] = false;
+                                continue;
                             }
                             (ShadowMapUpdate::Reuse, _) => {
                                 // Pure light-axis translation does not expose
@@ -810,13 +1013,26 @@ impl ShadowResources {
             render_result?;
             scheduler.commit(plan);
             if plan.render[0] {
-                self.cascade_sun = sun;
+                // Equal to the current sun except when this presentation
+                // published a sliced rebuild generated with an earlier one.
+                self.cascade_sun = self.cascade_suns[0];
             }
             *last_sun = Some(sun);
             *last_directional_profile = Some(directional_profile);
             *last_dynamic_cascade_mask = dynamic_cascade_mask;
-            *last_directional_roots = roots_complete
-                .then(|| self.regional_directional_signatures(directional_roots.as_slice()));
+            // Signatures depend only on the roots and the retained projections.
+            // Reuse the prepared ones when no map was rebuilt or scrolled.
+            *last_directional_roots = roots_complete.then(|| {
+                prepared
+                    .directional_signatures
+                    .filter(|_| {
+                        directional_map_identity(self.cascade_projections, self.cascade_origins)
+                            == retained_maps
+                    })
+                    .unwrap_or_else(|| {
+                        self.regional_directional_signatures(directional_roots.as_slice())
+                    })
+            });
             if frustum_changed {
                 // Keep the last materially distinct projection as the
                 // comparison anchor. Updating this on every sub-pixel jitter
@@ -824,6 +1040,12 @@ impl ShadowResources {
                 // per-frame dead band instead of accumulating to a rebuild.
                 *last_frustum = Some(frustum);
             }
+        }
+
+        if !directional {
+            // Without directional maps nothing advances a partial rebuild.
+            // The next directional scene starts from a complete invalidation.
+            self.cancel_directional_rebuild();
         }
 
         // Local sources remain part of native scene lighting outdoors too.
@@ -857,7 +1079,7 @@ impl ShadowResources {
         *point_cache = plan.next;
         *point_static_faces = plan.next_static_faces;
         *point_static_root_signature = prepared.static_root_signature;
-        *point_cell_identity = scene.cell as usize;
+        *point_cell_identity = scene.point_domain;
         let point_map_metadata = plan.published;
 
         // Location identity participates in directional dirty detection. It
@@ -1020,6 +1242,25 @@ mod tests {
             fingerprint: 2,
             masks: faces,
         }
+    }
+
+    #[test]
+    fn unhashed_actor_outside_every_light_still_dirties_entry_and_exit() {
+        let sources = std::array::from_fn(|index| (index < 2).then_some(index));
+        let outside = RetainedActorPose {
+            fingerprint: 0,
+            ..actor([0, 0])
+        };
+        let inside = actor([0b0000_0101, 0]);
+        let entered = actor_face_delta(&[outside], &[inside], sources);
+        assert_eq!(entered[..2], [0b0000_0101, 0]);
+        let departed = actor_face_delta(&[inside], &[outside], sources);
+        assert_eq!(departed[..2], [0b0000_0101, 0]);
+        // An actor outside every light changes no face, whatever its pose.
+        assert_eq!(
+            actor_face_delta(&[outside], &[outside], sources),
+            [0; POINT_LIGHT_CAPACITY]
+        );
     }
 
     #[test]

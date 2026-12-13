@@ -571,6 +571,10 @@ pub const mi_option_minimal_purge_size: mi_option_t = 44;
 /// Max object size for arena allocation in KiB (=2GiB on 64-bit).
 pub const mi_option_arena_max_object_size: mi_option_t = 45;
 
+/// Freed arena ranges of at least this many KiB are purged immediately on the
+/// freeing thread instead of after the purge delay (=4 MiB on 32-bit).
+pub const mi_option_arena_purge_immediate_size: mi_option_t = 53;
+
 /// Last option sentinel.
 pub const _mi_option_last: mi_option_t = 55;
 

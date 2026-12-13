@@ -33,6 +33,9 @@ pub struct ThirdPersonConfig {
     motion_enabled: bool,
     motion_strength: f32,
     landing_motion: f32,
+    hit_motion: f32,
+    aim_zoom: f32,
+    shoulder_key: u8,
 }
 
 impl ThirdPersonConfig {
@@ -57,6 +60,9 @@ impl ThirdPersonConfig {
         motion_enabled: false,
         motion_strength: 0.20,
         landing_motion: 0.15,
+        hit_motion: 1.0,
+        aim_zoom: 0.30,
+        shoulder_key: 0,
     };
 
     /// Deserialize the `[Camera]` and `[Movement]` sections.
@@ -82,6 +88,8 @@ impl ThirdPersonConfig {
             ("Camera:fHeightOffset", camera.height_offset),
             ("Camera:fMotionStrength", camera.motion_strength),
             ("Camera:fLandMotion", camera.landing_motion),
+            ("Camera:fHitMotion", camera.hit_motion),
+            ("Camera:fAimZoom", camera.aim_zoom),
             ("Movement:fTurnSpeed", movement.turn_speed_degrees),
         ] {
             validate_finite(field, value)?;
@@ -118,6 +126,9 @@ impl ThirdPersonConfig {
             motion_enabled: numeric_bool("Camera:bMotion", camera.motion_enabled)?,
             motion_strength: camera.motion_strength.clamp(0.0, 1.0),
             landing_motion: camera.landing_motion.clamp(0.0, 1.0),
+            hit_motion: camera.hit_motion.clamp(0.0, 2.0),
+            aim_zoom: camera.aim_zoom.clamp(0.0, 0.6),
+            shoulder_key: shoulder_key(camera.shoulder_key)?,
         })
     }
 
@@ -261,6 +272,24 @@ impl ThirdPersonConfig {
     pub const fn landing_motion(self) -> f32 {
         self.landing_motion
     }
+
+    /// Return the hit-reaction gain in `[0, 2]`.
+    #[inline]
+    pub const fn hit_motion(self) -> f32 {
+        self.hit_motion
+    }
+
+    /// Return the fraction of chase distance removed while aiming, `[0, 0.6]`.
+    #[inline]
+    pub const fn aim_zoom(self) -> f32 {
+        self.aim_zoom
+    }
+
+    /// Return the shoulder-swap MCM list index, `0..=10` (`0` is off).
+    #[inline]
+    pub const fn shoulder_key(self) -> u8 {
+        self.shoulder_key
+    }
 }
 
 impl Default for ThirdPersonConfig {
@@ -281,6 +310,13 @@ pub enum ThirdPersonConfigError {
     /// A recognized floating-point setting was NaN or infinite.
     #[error("{field} must be finite, found {value}")]
     NonFinite { field: &'static str, value: f32 },
+    /// A list index outside the shipped MCM choices.
+    #[error("{field} must be at most {maximum}, found {value}")]
+    InvalidChoice {
+        field: &'static str,
+        value: u8,
+        maximum: u8,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -329,6 +365,12 @@ struct CameraSection {
     motion_strength: f32,
     #[serde(rename = "fLandMotion")]
     landing_motion: f32,
+    #[serde(rename = "fHitMotion")]
+    hit_motion: f32,
+    #[serde(rename = "fAimZoom")]
+    aim_zoom: f32,
+    #[serde(rename = "iShoulderKey")]
+    shoulder_key: u8,
 }
 
 impl Default for CameraSection {
@@ -352,6 +394,9 @@ impl Default for CameraSection {
             motion_enabled: u8::from(defaults.motion_enabled),
             motion_strength: defaults.motion_strength,
             landing_motion: defaults.landing_motion,
+            hit_motion: defaults.hit_motion,
+            aim_zoom: defaults.aim_zoom,
+            shoulder_key: defaults.shoulder_key,
         }
     }
 }
@@ -386,6 +431,19 @@ fn numeric_bool(field: &'static str, value: u8) -> Result<bool, ThirdPersonConfi
     }
 }
 
+fn shoulder_key(value: u8) -> Result<u8, ThirdPersonConfigError> {
+    let maximum = super::third_person::ShoulderBinding::MAX_INDEX;
+    if value <= maximum {
+        Ok(value)
+    } else {
+        Err(ThirdPersonConfigError::InvalidChoice {
+            field: "Camera:iShoulderKey",
+            value,
+            maximum,
+        })
+    }
+}
+
 fn validate_finite(field: &'static str, value: f32) -> Result<(), ThirdPersonConfigError> {
     if value.is_finite() {
         Ok(())
@@ -397,7 +455,7 @@ fn validate_finite(field: &'static str, value: f32) -> Result<(), ThirdPersonCon
 pub(super) struct ConfigStore {
     sequence: AtomicU32,
     booleans: AtomicU32,
-    values: [AtomicU32; 14],
+    values: [AtomicU32; 16],
 }
 
 impl ConfigStore {
@@ -421,6 +479,8 @@ impl ConfigStore {
                 AtomicU32::new(defaults.height_offset.to_bits()),
                 AtomicU32::new(defaults.motion_strength.to_bits()),
                 AtomicU32::new(defaults.landing_motion.to_bits()),
+                AtomicU32::new(defaults.hit_motion.to_bits()),
+                AtomicU32::new(defaults.aim_zoom.to_bits()),
             ],
         }
     }
@@ -444,6 +504,8 @@ impl ConfigStore {
             config.height_offset,
             config.motion_strength,
             config.landing_motion,
+            config.hit_motion,
+            config.aim_zoom,
         ]) {
             target.store(value.to_bits(), Ordering::Relaxed);
         }
@@ -480,6 +542,9 @@ impl ConfigStore {
                     height_offset: values[11],
                     motion_strength: values[12],
                     landing_motion: values[13],
+                    hit_motion: values[14],
+                    aim_zoom: values[15],
+                    shoulder_key: (booleans >> 8) as u8,
                 };
             }
         }
@@ -503,4 +568,5 @@ const fn pack_booleans(config: ThirdPersonConfig) -> u32 {
         | ((config.drawn_360 as u32) << 3)
         | ((config.framing_enabled as u32) << 4)
         | ((config.motion_enabled as u32) << 5)
+        | ((config.shoulder_key as u32) << 8)
 }

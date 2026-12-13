@@ -372,11 +372,7 @@ pub unsafe extern "system" fn PsychoEngineFixes_QueryDashboard(
     let occlusion = crate::mods::perf::occlusion_dashboard_counters();
     let mut snapshot = DashboardSnapshot {
         flags: DASHBOARD_FLAG_CORE_READY,
-        allocator_mode: mode.map_or(u32::MAX, |mode| match mode {
-            AllocatorMode::Disabled => 0,
-            AllocatorMode::ScrapHeap => 1,
-            AllocatorMode::GheapAndScrapHeap => 2,
-        }),
+        allocator_mode: mode.map_or(u32::MAX, |mode| u32::from(mode.config_value())),
         sample_time_ms: u64::from(libpsycho::os::windows::winapi::get_tick_count()),
         pool_live_cells: pool::live_cells() as u64,
         pool_committed_bytes: pool::committed_bytes() as u64,

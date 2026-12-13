@@ -62,6 +62,12 @@ pub const D3DFMT_A32B32G32R32F: D3DFORMAT = D3DFORMAT(116);
 /// Magic render-state value that triggers RESZ depth resolve on supported D3D9 drivers.
 pub const D3DRESZ_POINT_SIZE: u32 = 0x7FA0_5000;
 
+/// Vendor extension render-target format with no color storage.
+///
+/// Depth-only passes bind it as render target zero so the viewport can match
+/// a large depth texture without allocating an unused color surface.
+pub const D3DFMT_NULL: D3DFORMAT = D3DFORMAT(make_fourcc(b'N', b'U', b'L', b'L'));
+
 /// Vendor extension format used to query RESZ depth-resolve support.
 pub const D3DFMT_RESZ: D3DFORMAT = D3DFORMAT(make_fourcc(b'R', b'E', b'S', b'Z'));
 

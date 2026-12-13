@@ -4865,6 +4865,8 @@ the established reset transaction.
 
 ### Filtering decision and compatibility boundary
 
+Superseded on 2026-12-11 by exact receiver-plane PCF; see
+[Filtered point receivers and view-relevant selection](#filtered-point-receivers-view-relevant-selection-and-producer-reductions-2026-12-11).
 This pass deliberately does not turn on linear filtering for raw radial depth.
 D3D9 linear filtering averages adjacent stored depths; a later hard compare of
 that average is not percentage-closer filtering and can move an occluder edge
@@ -7412,6 +7414,461 @@ two R32F cube families require 48 MiB per allocated light, plus one shared
 4 MiB depth surface; sixteen allocated lights therefore require 772 MiB before
 consumer targets. A quality replacement may temporarily retain both families.
 Light counts, quality resolutions, spatial coverage, and batching are preserved.
+
+## Filtered point receivers, view-relevant selection, and producer reductions (2026-12-11)
+
+The owner reported weak far local shadows, poor handling of many shadow
+casters, pixelated local-shadow borders, and insufficient performance. No
+frame capture or timing accompanies the report. The changes below are
+qualified offline; image, gameplay, and frame-rate acceptance remain pending
+the owner's runtime checks.
+
+### Exact percentage-closer receiver filtering
+
+`shadow_point_accumulate.hlsl` previously compared one point-sampled cube
+texel per light. A magnified silhouette therefore advanced one cube texel at a
+time. The fail-first D3D9 regression renders a 1:3 blocker edge in a 64-texel
+face onto a 128-pixel planar receiver, about ten receiver pixels per texel,
+through the shipped accumulator. The unchanged shader jumped from lit to fully
+occluded between adjacent pixels (step 1.0) while keeping the lit floor and
+the blocker interior.
+
+Cube texel `k` stores the integer-center generation ray at face position `k`
+(see [Exact sampled cube ray](#exact-sampled-cube-ray)). The receiver now
+evaluates the 2x2 texels whose generation rays bracket its direction and
+weights them bilinearly by the continuous face position. Each tap performs
+its own receiver-plane intersection with that texel's exact ray, then the
+existing radial-bias comparison. Filtered depth is never compared. At the
+positive face edge the second tap clamps to the last texel, so every compare
+stays on its own generation ray; a seam can retain at most the former
+single-texel discontinuity. Empty and invalid texels remain visible. In the
+same regression the largest adjacent-pixel step falls from 1.0 to about 0.10,
+one texel's ramp spread over its ten-pixel footprint, in both depth
+directions, while the lit-floor and blocker-interior coverage is retained.
+
+The accumulator also skips normal reconstruction on pixels that no light in
+the batch reaches. Scissor rectangles bound sphere projections, so rectangle
+corners and background behind small spheres previously paid four depth reads
+and the cross product. The radius prefilter is a slightly conservative
+superset of the per-light admission. An all-zero MRT write is neutral: it adds
+no RGB energy, no depth key, and no batch count, and the compositor rejects it
+exactly like an accepted zero deficit and total.
+
+Compiled cost, measured with the repository's Wine shader compiler against the
+unchanged source in the same environment: the 1/6/12-light specializations
+move from 421/1403/2585 to 617/2517/4803 instructions and from 6/11/17 to
+9/29/53 texture instructions. Ceilings are 640/2560/4864 and 9/29/53. The
+compiled programs retain dynamic branches around each light's radius and
+backface rejection, so the four taps run only on lit front-facing receivers
+inside a light. No FPS change is inferred from these counts.
+
+### View-relevant point-light ranking
+
+Selection ranked eligible lights only by camera distance to the light center.
+When more lights were eligible than the configured cube budget, lamps behind
+the camera kept every cube while farther visible lamps had none. Ranking now
+places lights whose influence sphere can reach the view frustum before lights
+whose sphere cannot, with distance and identity ordering each class and the
+existing ten-percent retention hysteresis applied inside a class. Every
+receiver and volumetric ray a cube can affect lies inside its sphere, and
+every visible one lies inside the frustum, so an offscreen cube cannot change
+the frame. The sphere is inflated by 25 percent so an approaching light is
+selected before its first receiver is visible. Invalid view data never lowers
+priority. With no more eligible lights than cube slots the selected set is
+unchanged. Admission, draw distance, and the consumer's discovery fade are
+unchanged.
+
+### Point-cube cache domain
+
+Point cubes, static face signatures, and retained selection were invalidated
+by the player's parent cell. Crossing an exterior cell boundary rebuilt every
+selected cube in one transaction even though no light moved. The cache domain
+is now the cell's worldspace (`TESObjectCELL +0xC0`, the offset the OMV
+backend already reads) for exterior cells and the cell itself for interiors or
+an exterior without a worldspace. Grid streaming changes the static root set,
+which already recomputes per-light face signatures and rebuilds only faces
+whose caster set changed; position/radius bit identity still guards each
+projection. Device reset, quality changes, and failed transactions keep their
+existing invalidation.
+
+### Producer CPU reductions
+
+- Regional static scans computed root-aligned face masks in a buffer of up to
+  32,768 entries that no consumer read; face generation performs its own
+  bounded caster walk. Production now computes only the per-light signatures
+  through the spatial index, or the exhaustive scan when the index is
+  incomplete. Both produce the identical hash. The mask-producing helpers
+  remain only as offline comparison references.
+- Actor pose fingerprints are skipped for actors that cover no face of any
+  selected light. `actor_face_delta` reads the fingerprint only to dirty faces
+  the actor currently covers, and entering or leaving a light is detected by
+  the mask change. A producer regression covers entry, exit, and an
+  out-of-light actor.
+
+### Audit findings not changed in this pass
+
+- The fused experimental sun compositor floors
+  `L*d + O*(1-d) - D` at `L*d`. Where directional visibility is one this
+  discards every point deficit, so with sun shadows enabled local shadows
+  appear only inside sun or moon shadow. Since `D <= O`, the documented
+  sun-only floor `(L-O)*d` is always satisfied. Choosing the replacement
+  energy model, absolute or fractional as in the point-only path, needs an
+  owner decision and runtime image checks.
+- The accumulation pass never sets `D3DRS_SEPARATEALPHABLENDENABLE`. An
+  inherited TRUE would blend the depth key and batch count with foreign
+  factors. The shared consumer state journal does not capture that state.
+- A sphere straddling the eye plane receives a full-screen scissor even when
+  the eye is outside it. The new prefilter makes those pixels cheap but does
+  not remove the draw.
+- Exact light-position bits gate cube reuse; a light whose position jitters
+  every frame rebuilds six faces every frame. Attribution needs the existing
+  `moving_position` diagnostics from an affected scene, and snapping the
+  origin would relax the accepted same-frame motion contract.
+- Selection ignores the native light LOD dimmer and fade. Whether native
+  object lighting applies them must be proven with radare2 before changing
+  selection or energy.
+
+### Runtime acceptance
+
+Pending. The owner should compare the same views before and after:
+
+1. A lamp-lit wall or floor with chair, railing, and foliage shadows at
+   `performance`, `high`, and `ultra`: borders should be smooth rather than
+   stepped, with no new acne, banding, or light leaking at contact points;
+   check a shadow edge crossing a cube seam.
+2. An over-budget room or street with more eligible lights than the shadowed
+   light setting: visible lamps ahead should cast shadows; turning around
+   should hand cubes to the lamps now in view with the normal reveal fade.
+3. Walking across exterior cell boundaries at night near several lamps: no
+   simultaneous shadow re-reveal or hitch at the boundary.
+4. Shadow timer and frame time in a light-heavy interior and a crowded NPC
+   scene, compared with the previous build.
+
+## Sliced quality-only cascade rebuilds (2026-12-11)
+
+The owner's diagnostics capture, taken outdoors while standing still, showed
+the "Shadow maps" GPU timer near 0.2 ms with recurring 1.0 to 1.5 ms spikes.
+Clipmap cascades are camera-centered, so camera rotation never moves a map.
+Without translation, the remaining automatic triggers are sun drift and
+static root-set changes. `sun_projection_needs_refresh` marks every cascade
+for a quality refresh after half a texel of drift. Because cascades do not
+match the sun direction, those refreshes cannot scroll; each one rebuilt a
+complete 2048-square, four-sample A16B16G16R16F map (terrain and every static
+caster, the far-moment fill, a full multisample resolve, and the atlas copy)
+in one presentation. In the surface-only path, sun smoothing converges over
+many frames after each quantized sun step, so the scheduler issued one such
+rebuild per frame for long runs.
+
+### Behavior
+
+A quality refresh whose update would be a complete rebuild now becomes a
+`DirectionalRebuildJob` (`pipeline/directional_maps.rs`). Each presentation
+rasterizes one of `DIRECTIONAL_REBUILD_BANDS` (four) full-width row bands of
+the shared depth-only generation target. A final step converts the
+accumulated depth into the atlas quadrant (see the next section). Only then are that cascade's matrix, projection,
+origin, sphere, split, and sun replaced together with the job's values.
+Until then the retained map stays published unchanged. That is valid because
+a job starts only for a cascade that the scheduler holds as committed-valid,
+that is quality-dirty, and that has no mandatory invalidation, so the
+retained map still covers every receiver.
+
+Each band is set up by `begin_directional_generation_region`:
+- it clears supersampled depth and stencil inside the band only;
+- it scissors caster draws to the band, which bounds fill work.
+
+Geometry is rasterized with the complete map transform and culled with the
+band's planes (`CascadeProjection::culled_to_texel_rect`). Every depth sample
+is therefore produced by the same vertex math, draw order, and raster
+position as a single-presentation rebuild. The depth texture is a persistent
+INTZ texture that only this producer binds, so earlier bands survive until
+publication. The complete rebuild uses the same setup with a full-map
+rectangle.
+
+### Ownership and invalidation
+
+The job lives in `DirectionalResources`, so replacing or releasing the
+generation target discards it. The job is discarded, leaving the retained map
+published, when any of these happens:
+- any mandatory refresh, which rebuilds through the shared target;
+- an incomplete root snapshot;
+- a complete rebuild;
+- a failed transaction;
+- a presentation without directional maps;
+- the retained map no longer needing a refresh;
+- the job's split changing;
+- the current receiver slice no longer fitting the job's projection;
+- the static root-set signature of the job's projection changing between
+  bands (`native::directional_root_set_signature`, the per-cascade entry of
+  the regional signature).
+
+While a job is pending, `CascadeScheduler::plan_refreshes_at_millis` keeps the
+single quality slot on its cascade and resumes rotation after it. The no-D3D
+republish path declines while a job is pending in a directional scene.
+Mandatory work is never delayed.
+
+### Cost and trade-offs
+
+The peak presentation cost of a quality rebuild falls to about one band of
+caster rasterization, or to the final conversion. Mandatory rebuilds,
+scrolls, and actor overlays are unchanged. A quality refresh now takes five
+presentations instead of one. During continuous sun motion each cascade
+therefore follows the stabilized sun direction with a longer lag, and
+adjacent cascades can transiently differ by a few half-texel sun steps.
+Animated children of static roots can differ between bands. That is
+consistent with the existing contract, because retained maps already freeze
+such children until a rebuild.
+
+### Evidence
+
+- A D3D9 regression drives the production region setup, caster shaders, and
+  conversion. Four band presentations submit only the casters overlapping
+  each band, with a foreign depth surface bound between presentations. The
+  published result is bit-identical to one complete region. Clearing the
+  whole target per band instead of the band rectangle fails it. With
+  depth-only output, disabling the scissor does not change the image: a
+  caster spilling outside its band rewrites identical depth under
+  `LESSEQUAL`, and spill into later bands is cleared when they start.
+- Scheduler and band-partition regressions cover slot retention, rotation
+  resumption, mandatory precedence, release of an unneeded job, and exact
+  row coverage.
+
+### Runtime acceptance
+
+Pending. The owner should repeat the standing-still exterior capture with the
+same settings: "Shadow maps" spikes should drop to roughly a quarter of their
+previous height or less, with the same average or lower. Also check the
+following:
+- no seams or popping at cascade transitions while the sun moves (for
+  example with an accelerated timescale);
+- no stale or missing shadow after walking, opening doors, or cell streaming.
+
+## Depth-only supersampled static cascade generation (2026-12-12)
+
+### Cause
+
+Every static cascade generation paid a fixed cost before and after its
+casters, independent of scene content. For one complete 2048-square map it:
+- filled a four-sample A16B16G16R16F target with far moments by a quad;
+- cleared four-sample D24S8 depth;
+- shaded every caster pixel into eight bytes of FP16 color per sample;
+- resolved the multisample target into a single-sample surface;
+- copied that surface into the atlas quadrant.
+
+By format size alone, the far fill, resolve, and copy move roughly 350 MB per
+complete cascade, before caster color and depth traffic. Scroll strips had the same
+structure at strip size. The caster pixel shader also evaluated EVSM moments
+once per pixel, so all four coverage samples of a texel shared one depth and
+one alpha-cutout decision.
+
+### Behavior
+
+Static casters now render hardware depth only (`DirectionalDepthTarget` in
+`pipeline/map_resources.rs`):
+- the depth target is an INTZ texture at
+  `DIRECTIONAL_DEPTH_SUPERSAMPLING` (two) times the map size on each axis;
+- render target zero is a `D3DFMT_NULL` surface of the same size, or an
+  unwritten ARGB surface on a device without that format;
+- color writes are disabled, and `shadow_directional.hlsl` only performs the
+  alpha cutout for static casters.
+
+After the casters, `convert_directional_depth` runs
+`shadow_directional_moments.hlsl` once per map texel. It point-samples the
+2x2 depth block beneath the texel, warps each depth with the unchanged EVSM
+exponents `5.54` and `5.0`, and writes the mean of the four moment vectors.
+That is the per-sample mean a four-sample resolve of per-sample moments
+produces. A cleared sample holds depth one and therefore yields the exact far
+moments, so no far-moment fill exists any more.
+- Complete rebuilds and finished sliced rebuilds convert straight into the
+  atlas quadrant. All casters are drawn first, so a failure before the
+  conversion leaves the sampled quadrant unchanged, as before.
+- Scroll strips convert into the unpublished scratch map at the exposed
+  rectangle; the final quadrant copy is unchanged.
+- The conversion detaches the depth texture before sampling it and unbinds
+  it afterwards. Region setup disables a stale scissor before its rectangle
+  clear and owns color-write state; region close restores color writes.
+
+Actor overlays, the atlas format, receivers, and atmosphere consumers are
+unchanged.
+
+### Quality
+
+Each map texel still owns four raster samples, now on an ordered 2x2 grid
+instead of the four-sample rotated pattern. Each sample now carries its own
+depth and its own alpha-cutout decision. Before, one per-pixel shader result
+was replicated to every covered sample. Foliage and fence cutouts therefore
+gain sample-rate alpha coverage. Their diffuse mip is chosen at the
+supersampled rate, which is one level finer.
+
+### Cost and trade-offs
+
+The fixed cost of a complete cascade becomes a depth clear, a conversion that
+reads 64 MB of depth and writes 32 MB of moments, and no copy. Casters write
+four bytes of depth per sample instead of eight bytes of color plus depth.
+Opaque casters still run a pixel shader at sample rate. It is the trivial
+cutout program with color writes off, where the old path ran the EVSM
+program once per pixel. Alpha-tested casters sample their diffuse texture at
+sample rate. Video memory falls by about 140 MB: the four-sample 2048 FP16
+target, its four-sample depth, and the multisample strip families are
+replaced by one 4096-square INTZ texture and two supersampled strip depths.
+GPU timings are not measured offline.
+
+### Evidence
+
+- `depth_only_generation_keeps_four_raster_samples_per_texel` runs the
+  production caster, region setup, and conversion through D3D9. Texels of the
+  wide far caster must equal an exact sample mean of caster and far moments,
+  and every coverage count from zero to four must occur on its edges.
+- The sliced-rebuild regression above now runs the same production path.
+- The offline harness's D3D9 runtime drops every other caster draw when
+  user-pointer draws of consecutive bands are adjacent. The fixture separates
+  them with a zero-area triangle, which covers no sample. Production casters
+  are engine vertex-buffer draws.
+
+### Runtime acceptance
+
+Pending. With sun shadows or directional volumetric lighting enabled
+outdoors, the owner should compare the "Shadow maps" timer with the previous
+capture: the average and the sliced-rebuild peaks should both be lower.
+Also check the following:
+- cascade shadows have the same position, darkness, and edge softness;
+- foliage and fence shadows are at least as complete as before;
+- no missing or stale shadow strips after walking, which exercises scroll
+  strips;
+- `omv-latest.log` reports sun resources ready, and no NULL render-target
+  warning on the owner's driver.
+
+## Region-scoped static cascade patches (2026-12-12)
+
+### Cause
+
+A static cascade is invalidated when its regional root signature changes
+(`directional_root_set_dirty`). Before this change, every such change was
+mandatory work, which had three costs:
+- the whole cascade was rebuilt in one presentation, submitting every caster
+  in the map;
+- any mandatory work discards an in-progress sliced rebuild;
+- the scheduler admits no quality refresh while any cascade is mandatory.
+
+The 2026-10-16c playtest in `docs/graphics_fnv_shadows_diagnostics.md`
+recorded that a non-LOD static root changed in every producer transaction
+(`root_all_changed == root_nolod_changed == transactions` in 231 of 245
+intervals). The signature hashes each root's world bound and transform. Such
+a root therefore dirties every cascade whose light volume contains it, and
+moving physics props, animated activators and projectiles all qualify. A
+larger shadow distance makes each cascade contain more of these roots and
+more casters per rebuild. This matches the owner's report that sun shadows
+cost far more than the receiver passes and that maximum distance costs more
+again. The receiver benchmark below puts the complete exterior receiver
+chain well below one millisecond at the owner's resolution on the local
+adapter, which points the cost at map production.
+
+### Behavior
+
+The producer now keeps a snapshot of every static (non-actor) root's
+identity, profile, world state and bound
+(`native::snapshot_static_directional_roots`):
+- the snapshot is staged per transaction and committed with
+  `last_directional_roots` in `commit_generation`, so it always describes
+  the scene of the committed signatures;
+- a failed or skipped transaction keeps the older baseline, and the next
+  difference is then a superset;
+- `native::diff_static_directional_roots` compares the committed and current
+  snapshots in place while the cell traversal order is unchanged, and
+  otherwise merges identity-sorted copies;
+- more than 512 changed roots, a repeated identity, or a snapshot that does
+  not fit leaves the change unscoped.
+
+For each root-dirty cascade, `native::directional_change_region` projects
+each side of every changed root through the retained projection:
+- a side contributes when it is enabled for the cascade, is land or at least
+  the cascade's minimum caster radius, and lies inside the light frustum.
+  These are the same admission rules as the signature and the generation
+  traversal;
+- its footprint is `CascadeProjection::caster_texel_rect`. Generation is
+  orthographic and clamps only light-space Z, so a caster inside a sphere
+  writes only inside the XY extent of the sphere's AABB. A two-texel guard is
+  added, as for point regions;
+- a contributing side without a usable bound makes the region unscoped.
+
+`DirectionalPatchRegion` merges touching rectangles and collapses to their
+bounds past eight rectangles. A region is used only when it is non-empty,
+covers at most a quarter of the map, and needs at most 16 strip tiles;
+otherwise the cascade stays mandatory as before.
+
+A patched cascade is removed from the mandatory set:
+- `patch_directional_cascade` pre-filters the roots once against the
+  region's bounding light-space slab;
+- `render_directional_rect` splits each rectangle into strip tiles along the
+  cheaper axis;
+- each tile re-rasterizes every admitted current caster with the projection
+  cropped to that tile, then converts straight into the published quadrant;
+- scroll strips now use the same helper, and one exposed band is one tile,
+  so their output is unchanged;
+- a cascade that is still mandatory for another reason, such as coverage,
+  split profile or scene change, is rebuilt completely and not patched.
+
+A surviving sliced rebuild is patched as well:
+- when its admitted root set changed, `patch_directional_rebuild`
+  re-rasterizes the changed region of the completed rows in the generation
+  target with the job's complete transform and band scissor;
+- it then adopts the current signature;
+- rows not yet rasterized are produced from the then-current roots by later
+  steps;
+- an unscoped change discards the job as before.
+
+The end-of-transaction regional signatures reuse the prepared ones when no
+map projection or origin changed. The signatures depend only on the roots
+and those inputs, so one full signature pass per presentation is avoided.
+
+### Exactness
+
+Every texel outside the region already holds complete-map content for the
+current roots, because no changed caster can write there. Inside it, every
+current caster that can reach the tile is re-rasterized and the light-space
+depth column of the cropped transform is the complete map's. The quality
+model, atlas format, receivers and atmosphere consumers are unchanged.
+
+### Cost and trade-offs
+
+A changing small object now costs one or a few strip tiles of fill and one
+root pre-filter pass for each cascade it touches. Before, it cost a complete
+cascade rebuild, with every caster submitted and 4096-square depth plus
+2048-square conversion per affected cascade, on every presentation. Sun
+drift and coverage refreshes can again progress while such an object keeps
+changing. Each directional transaction now copies the static root list and
+compares it in place. A sort happens only when the traversal order changed.
+Snapshot storage grows with the loaded root count and is bounded by the root
+cache. Large changes, such as an object-LOD root or a streamed land cell
+inside a near cascade, still rebuild the complete cascade.
+
+### Evidence
+
+- `patched_directional_cascade_matches_complete_rebuild` builds a cascade
+  with `cascade_projection`, moves one caster, and patches the production
+  footprint region with `render_directional_rect`. The patched atlas quadrant
+  must equal a complete rebuild of the moved scene bit for bit, while the
+  move changes visible texels. Patching only the new footprint fails at the
+  abandoned shadow.
+- `directional_root_changes_patch_only_their_light_space_footprints` checks
+  the production diff and region: both footprints of a moved root are
+  covered, roots outside the map or below the minimum radius add nothing, an
+  unbounded change is unscoped, reordered snapshots give the same region, and
+  overflow is reported.
+- `benchmark_exterior_sun_receiver_chain` (ignored) times the production
+  contact and fused directional composite passes at 3440x1440 in production
+  formats. It ranks passes on the local adapter only.
+
+### Runtime acceptance
+
+Pending. Outdoors with sun shadows enabled, at the default and the maximum
+shadow distance, the owner should compare frame rate with sun shadows off and
+on, both standing still and walking. The loss should be clearly smaller than
+before. Also check the following:
+- moving objects, opening doors, animated machinery and thrown or physics
+  props cast correct shadows, with no stale shadow left at an old position;
+- cascade shadows keep the same position, darkness and edge softness;
+- no missing or stale shadow strips after walking;
+- shadows follow the sun as game time passes while such objects keep moving.
 
 ## Primary evidence index
 

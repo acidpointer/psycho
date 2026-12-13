@@ -341,6 +341,8 @@ unsafe fn first_person_body(
 
     let pose = unsafe { consume_viewmodel_render(route) };
     let guard = pose.filter(|value| !value.is_identity()).and_then(|value| {
+        // The render worker may still be culling with this camera and viewmodel.
+        unsafe { native::complete_first_person_culling() };
         let guard = unsafe { native::pose_first_person_camera(value) };
         diagnostics::mark_transform(guard.is_some());
         guard

@@ -21,7 +21,7 @@ use super::contract::SkinIndexEncoding;
 /// Quality-preserving directional caster vertex shader.
 pub(super) const DIRECTIONAL_VERTEX_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_directional.vs.hlsl");
-/// FP16 EVSM4 directional caster pixel shader.
+/// Depth-only static directional caster pixel shader (alpha cutout only).
 pub(super) const DIRECTIONAL_PIXEL_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_directional.hlsl");
 /// Coverage-weighted linear depth for the independent actor overlay.
@@ -42,9 +42,9 @@ pub(super) const CUBE_DIRECT_PIXEL_SOURCE: &[u8] = concat!(
     include_str!("../../../shaders/embedded/shadow_cube.hlsl"),
 )
 .as_bytes();
-/// Exact far-depth EVSM4 clear shader used before caster submission.
-pub(super) const FAR_CLEAR_PIXEL_SOURCE: &[u8] =
-    include_bytes!("../../../shaders/embedded/shadow_far_clear.hlsl");
+/// Supersampled static-caster depth to FP16 EVSM4 moment conversion.
+pub(super) const DIRECTIONAL_MOMENTS_PIXEL_SOURCE: &[u8] =
+    include_bytes!("../../../shaders/embedded/shadow_directional_moments.hlsl");
 /// Coverage-preserving affine depth conversion for a shared actor resolve.
 pub(super) const ACTOR_REPROJECT_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_actor_reproject.hlsl");
@@ -179,7 +179,7 @@ static BYTECODE: LazyLock<Mutex<Option<Arc<ShadowBytecode>>>> = LazyLock::new(||
 pub(super) struct ShadowBytecode {
     /// Directional caster vertex program.
     pub(super) directional_vertex: [Vec<u32>; 3],
-    /// Directional EVSM4 caster pixel program.
+    /// Depth-only static directional caster pixel program.
     pub(super) directional_pixel: Vec<u32>,
     /// Directional actor depth and coverage caster program.
     pub(super) actor_depth_pixel: Vec<u32>,
@@ -189,8 +189,8 @@ pub(super) struct ShadowBytecode {
     pub(super) cube_pixel: Vec<u32>,
     /// Optional direct caster program for passes that only use hardware depth.
     pub(super) cube_direct_pixel: Option<Vec<u32>>,
-    /// Exact EVSM4 far-moment clear program.
-    pub(super) far_clear_pixel: Vec<u32>,
+    /// Supersampled caster depth to EVSM4 moment conversion program.
+    pub(super) directional_moments_pixel: Vec<u32>,
     /// Affine depth/coverage conversion for compatible shared actor maps.
     pub(super) actor_reproject_pixel: Vec<u32>,
     /// Scene-depth receiver specialized for one point light.
@@ -273,7 +273,11 @@ impl ShadowBytecode {
                 ACTOR_REPROJECT_SOURCE,
                 "ps_3_0",
             )?,
-            far_clear_pixel: compile("shadow_far_clear.hlsl", FAR_CLEAR_PIXEL_SOURCE, "ps_3_0")?,
+            directional_moments_pixel: compile(
+                "shadow_directional_moments.hlsl",
+                DIRECTIONAL_MOMENTS_PIXEL_SOURCE,
+                "ps_3_0",
+            )?,
             point_accumulation_one: compile(
                 "shadow_point_accumulate_1.hlsl",
                 &point_accumulation_source(1),
@@ -318,7 +322,7 @@ impl ShadowBytecode {
             &self.directional_pixel,
             &self.actor_depth_pixel,
             &self.cube_pixel,
-            &self.far_clear_pixel,
+            &self.directional_moments_pixel,
             &self.point_accumulation_one,
             &self.point_accumulation_six,
             &self.point_accumulation_twelve,

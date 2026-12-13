@@ -259,7 +259,7 @@ fn resolve_directional_scattering(frame: AtmosphereFrame) -> Option<DirectionalL
 /// Apply the screen-projection contract owned by the optional radial shafts.
 pub(super) fn resolve_projected_shaft_light(light: DirectionalLight) -> Option<DirectionalLight> {
     let projection = light.projection;
-    if projection.facing <= 0.001 || (!projection.on_screen && projection.edge_fade <= 0.0) {
+    if projection.facing <= 0.001 || projection.projection_fade <= 0.0 {
         return None;
     }
     Some(light)

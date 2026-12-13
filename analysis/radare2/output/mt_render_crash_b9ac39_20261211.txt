@@ -1,0 +1,41 @@
+Psycho radare2 evidence
+UTC: 2026-12-11T16:03:34+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=1200 -c pd 30 @ 0x00B9AC00 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 30 @ 0x00B9AC00
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00b9ac00      4c             dec esp
+            0x00b9ac01      241c           and al, 0x1c                ; 28
+            0x00b9ac03      51             push ecx
+            0x00b9ac04      8d4e0c         lea ecx, [esi + 0xc]
+            0x00b9ac07      e834ecffff     call 0xb99840
+        ┌─< 0x00b9ac0c      eb56           jmp 0xb9ac64
+        │   0x00b9ac0e      837e0800       cmp dword [esi + 8], 0
+       ┌──< 0x00b9ac12      7539           jne 0xb9ac4d
+       ││   0x00b9ac14      6898000000     push 0x98                   ; 152
+       ││   0x00b9ac19      e8c267f0ff     call 0xaa13e0
+       ││   0x00b9ac1e      83c404         add esp, 4
+       ││   0x00b9ac21      89442420       mov dword [esp + 0x20], eax
+       ││   0x00b9ac25      c744241400..   mov dword [esp + 0x14], 0
+       ││   0x00b9ac2d      85c0           test eax, eax
+      ┌───< 0x00b9ac2f      740f           je 0xb9ac40
+      │││   0x00b9ac31      8b5604         mov edx, dword [esi + 4]
+      │││   0x00b9ac34      6a64           push 0x64                   ; 'd' ; 100
+      │││   0x00b9ac36      52             push edx
+      │││   0x00b9ac37      8bc8           mov ecx, eax
+      │││   0x00b9ac39      e872f9ffff     call 0xb9a5b0
+     ┌────< 0x00b9ac3e      eb02           jmp 0xb9ac42
+     │└───> 0x00b9ac40      33c0           xor eax, eax
+     └────> 0x00b9ac42      c7442414ff..   mov dword [esp + 0x14], 0xffffffff ; [0xffffffff:4]=-1 ; -1
+       ││   0x00b9ac4a      894608         mov dword [esi + 8], eax
+       └──> 0x00b9ac4d      8b44241c       mov eax, dword [esp + 0x1c]
+        │   0x00b9ac51      0fb77804       movzx edi, word [eax + 4]
+        │   0x00b9ac55      8b4e08         mov ecx, dword [esi + 8]
+        │   0x00b9ac58      8b11           mov edx, dword [ecx]
+        │   0x00b9ac5a      57             push edi
+        │   0x00b9ac5b      50             push eax

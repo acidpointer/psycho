@@ -1,13 +1,15 @@
 //! MCM-owned first-person presentation settings.
 //!
 //! The camera gain controls the conservative world-camera head layer, including
-//! its bounded shot response. The aiming gain attenuates both that response and
-//! weapon inertia. The weapon gain controls only a bounded movement-weight
-//! offset and look inertia
-//! on the separately rendered hands/weapon camera; FNV retains ownership of
-//! its native locomotion cadence.
-//! Keeping those projections separate prevents close-up weapon motion from
-//! visually amplifying otherwise comfortable world-camera bob.
+//! its bounded shot punch. The recoil gain scales per-shot kick on the
+//! separately rendered hands/weapon camera and the world punch. The hit gain
+//! scales the directional head jolt when the player is hurt. The aiming gain
+//! is the fraction of head punch retained in ADS; recoil keeps a visible floor
+//! there. FNV retains ownership of native locomotion cadence. Keeping those
+//! projections separate prevents close-up weapon motion from visually
+//! amplifying otherwise comfortable world-camera bob. A leftover
+//! `fWeaponMotion` key from the withdrawn camera weapon rig is ignored like
+//! any other unknown key.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -19,7 +21,8 @@ use thiserror::Error;
 pub struct FirstPersonConfig {
     enabled: bool,
     camera_motion: f32,
-    weapon_motion: f32,
+    recoil_motion: f32,
+    hit_motion: f32,
     landing_motion: f32,
     aim_motion: f32,
 }
@@ -28,7 +31,8 @@ impl FirstPersonConfig {
     pub(super) const DEFAULT: Self = Self {
         enabled: false,
         camera_motion: 0.65,
-        weapon_motion: 0.65,
+        recoil_motion: 1.0,
+        hit_motion: 1.0,
         landing_motion: 0.45,
         aim_motion: 0.20,
     };
@@ -41,13 +45,15 @@ impl FirstPersonConfig {
         let persisted: PersistedConfig = serini::from_str(text)?;
         let section = persisted.first_person;
         validate_finite("FirstPerson:fCameraMotion", section.camera_motion)?;
-        validate_finite("FirstPerson:fWeaponMotion", section.weapon_motion)?;
+        validate_finite("FirstPerson:fRecoilMotion", section.recoil_motion)?;
+        validate_finite("FirstPerson:fHitMotion", section.hit_motion)?;
         validate_finite("FirstPerson:fLandingMotion", section.landing_motion)?;
         validate_finite("FirstPerson:fAimMotion", section.aim_motion)?;
         Ok(Self {
             enabled: numeric_bool("FirstPerson:bEnabled", section.enabled)?,
             camera_motion: section.camera_motion.clamp(0.0, 1.0),
-            weapon_motion: section.weapon_motion.clamp(0.0, 1.0),
+            recoil_motion: section.recoil_motion.clamp(0.0, 2.0),
+            hit_motion: section.hit_motion.clamp(0.0, 2.0),
             landing_motion: section.landing_motion.clamp(0.0, 1.0),
             aim_motion: section.aim_motion.clamp(0.0, 1.0),
         })
@@ -65,10 +71,16 @@ impl FirstPersonConfig {
         self.camera_motion
     }
 
-    /// Return the hands/weapon inertia gain in `[0, 1]`.
+    /// Return the per-shot recoil gain in `[0, 2]`.
     #[inline]
-    pub const fn weapon_motion(self) -> f32 {
-        self.weapon_motion
+    pub const fn recoil_motion(self) -> f32 {
+        self.recoil_motion
+    }
+
+    /// Return the hit-reaction gain in `[0, 2]`.
+    #[inline]
+    pub const fn hit_motion(self) -> f32 {
+        self.hit_motion
     }
 
     /// Return the landing contribution gain in `[0, 1]`.
@@ -119,8 +131,10 @@ struct FirstPersonSection {
     enabled: u8,
     #[serde(rename = "fCameraMotion")]
     camera_motion: f32,
-    #[serde(rename = "fWeaponMotion")]
-    weapon_motion: f32,
+    #[serde(rename = "fRecoilMotion")]
+    recoil_motion: f32,
+    #[serde(rename = "fHitMotion")]
+    hit_motion: f32,
     #[serde(rename = "fLandingMotion")]
     landing_motion: f32,
     #[serde(rename = "fAimMotion")]
@@ -133,7 +147,8 @@ impl Default for FirstPersonSection {
         Self {
             enabled: u8::from(defaults.enabled),
             camera_motion: defaults.camera_motion,
-            weapon_motion: defaults.weapon_motion,
+            recoil_motion: defaults.recoil_motion,
+            hit_motion: defaults.hit_motion,
             landing_motion: defaults.landing_motion,
             aim_motion: defaults.aim_motion,
         }
@@ -161,7 +176,8 @@ pub(super) struct ConfigStore {
     sequence: AtomicU32,
     enabled: AtomicBool,
     camera_motion: AtomicU32,
-    weapon_motion: AtomicU32,
+    recoil_motion: AtomicU32,
+    hit_motion: AtomicU32,
     landing_motion: AtomicU32,
     aim_motion: AtomicU32,
 }
@@ -173,7 +189,8 @@ impl ConfigStore {
             sequence: AtomicU32::new(0),
             enabled: AtomicBool::new(defaults.enabled),
             camera_motion: AtomicU32::new(defaults.camera_motion.to_bits()),
-            weapon_motion: AtomicU32::new(defaults.weapon_motion.to_bits()),
+            recoil_motion: AtomicU32::new(defaults.recoil_motion.to_bits()),
+            hit_motion: AtomicU32::new(defaults.hit_motion.to_bits()),
             landing_motion: AtomicU32::new(defaults.landing_motion.to_bits()),
             aim_motion: AtomicU32::new(defaults.aim_motion.to_bits()),
         }
@@ -184,8 +201,10 @@ impl ConfigStore {
         self.enabled.store(config.enabled, Ordering::Relaxed);
         self.camera_motion
             .store(config.camera_motion.to_bits(), Ordering::Relaxed);
-        self.weapon_motion
-            .store(config.weapon_motion.to_bits(), Ordering::Relaxed);
+        self.recoil_motion
+            .store(config.recoil_motion.to_bits(), Ordering::Relaxed);
+        self.hit_motion
+            .store(config.hit_motion.to_bits(), Ordering::Relaxed);
         self.landing_motion
             .store(config.landing_motion.to_bits(), Ordering::Relaxed);
         self.aim_motion
@@ -200,7 +219,8 @@ impl ConfigStore {
             let config = FirstPersonConfig {
                 enabled: self.enabled.load(Ordering::Relaxed),
                 camera_motion: load_f32(&self.camera_motion),
-                weapon_motion: load_f32(&self.weapon_motion),
+                recoil_motion: load_f32(&self.recoil_motion),
+                hit_motion: load_f32(&self.hit_motion),
                 landing_motion: load_f32(&self.landing_motion),
                 aim_motion: load_f32(&self.aim_motion),
             };

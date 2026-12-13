@@ -1,0 +1,89 @@
+# Atom weapon-rig presentation profile: TESObjectWEAP field evidence
+# Executable: fnv_reverse/FalloutNV.exe (1.4.0.525), queried with .agents/skills/psycho/scripts/r2q.py
+
+## r2q.py disasm 0x004be380 26
+            0x004be380      55             push ebp
+            0x004be381      8bec           mov ebp, esp
+            0x004be383      83ec10         sub esp, 0x10
+            0x004be386      894dfc         mov dword [ebp - 4], ecx
+            0x004be389      0fb64508       movzx eax, byte [ebp + 8]
+            0x004be38d      85c0           test eax, eax
+        ┌─< 0x004be38f      742a           je 0x4be3bb
+        │   0x004be391      8b4dfc         mov ecx, dword [ebp - 4]
+        │   0x004be394      81c18c000000   add ecx, 0x8c               ; 140
+        │   0x004be39a      e891ad1f00     call 0x6b9130
+        │   0x004be39f      6a00           push 0
+        │   0x004be3a1      6a04           push 4                      ; 4
+        │   0x004be3a3      8b4dfc         mov ecx, dword [ebp - 4]
+        │   0x004be3a6      dd5df4         fstp qword [ebp - 0xc]
+        │   0x004be3a9      e8b2ebffff     call 0x4bcf60
+        │   0x004be3ae      dc6df4         fsubr qword [ebp - 0xc]
+        │   0x004be3b1      d95df0         fstp dword [ebp - 0x10]
+        │   0x004be3b4      d945f0         fld dword [ebp - 0x10]
+       ┌──< 0x004be3b7      eb10           jmp 0x4be3c9
+      ┌───< 0x004be3b9      eb0e           jmp 0x4be3c9
+      ││└─> 0x004be3bb      8b4dfc         mov ecx, dword [ebp - 4]
+      ││    0x004be3be      81c18c000000   add ecx, 0x8c               ; 140
+      ││    0x004be3c4      e867ad1f00     call 0x6b9130
+      └└──> 0x004be3c9      8be5           mov esp, ebp
+            0x004be3cb      5d             pop ebp
+            0x004be3cc      c20400         ret 4
+
+## r2q.py disasm 0x006b9130 8
+            0x006b9130      55             push ebp
+            0x006b9131      8bec           mov ebp, esp
+            0x006b9133      51             push ecx
+            0x006b9134      894dfc         mov dword [ebp - 4], ecx
+            0x006b9137      8b45fc         mov eax, dword [ebp - 4]
+            0x006b913a      d94004         fld dword [eax + 4]
+            0x006b913d      8be5           mov esp, ebp
+            0x006b913f      5d             pop ebp
+
+## r2q.py disasm 0x00646cb0 21
+            0x00646cb0      55             push ebp
+            0x00646cb1      8bec           mov ebp, esp
+            0x00646cb3      83ec08         sub esp, 8
+            0x00646cb6      894dfc         mov dword [ebp - 4], ecx
+            0x00646cb9      8b45fc         mov eax, dword [ebp - 4]
+            0x00646cbc      0fbe88f400..   movsx ecx, byte [eax + 0xf4]
+            0x00646cc3      894df8         mov dword [ebp - 8], ecx
+            0x00646cc6      8b55f8         mov edx, dword [ebp - 8]
+            0x00646cc9      83ea02         sub edx, 2
+            0x00646ccc      8955f8         mov dword [ebp - 8], edx
+            0x00646ccf      837df807       cmp dword [ebp - 8], 7
+        ┌─< 0x00646cd3      7715           ja 0x646cea
+        │   0x00646cd5      8b45f8         mov eax, dword [ebp - 8]
+        │   0x00646cd8      0fb688f86c..   movzx ecx, byte [eax + 0x646cf8] ; [0x646cf8:1]=0
+        │   0x00646cdf      ff248df06c..   jmp dword [ecx*4 + 0x646cf0]
+        │   0x00646ce6      b001           mov al, 1
+       ┌──< 0x00646ce8      eb02           jmp 0x646cec
+       │└─> 0x00646cea      32c0           xor al, al
+       └──> 0x00646cec      8be5           mov esp, ebp
+            0x00646cee      5d             pop ebp
+            0x00646cef      c3             ret
+
+## r2q.py bytes 0x00646cf0 16
+e66c6400ea6c64000001010000010000
+
+## r2q.py disasm 0x00524b40 11
+            0x00524b40      55             push ebp
+            0x00524b41      8bec           mov ebp, esp
+            0x00524b43      51             push ecx
+            0x00524b44      894dfc         mov dword [ebp - 4], ecx
+            0x00524b47      8b45fc         mov eax, dword [ebp - 4]
+            0x00524b4a      0fb6880001..   movzx ecx, byte [eax + 0x100]
+            0x00524b51      83e102         and ecx, 2
+            0x00524b54      0f95c0         setne al
+            0x00524b57      8be5           mov esp, ebp
+            0x00524b59      5d             pop ebp
+            0x00524b5a      c3             ret
+
+## r2q.py disasm 0x00525b20 8
+            0x00525b20      55             push ebp
+            0x00525b21      8bec           mov ebp, esp
+            0x00525b23      83ec18         sub esp, 0x18
+            0x00525b26      53             push ebx
+            0x00525b27      894df8         mov dword [ebp - 8], ecx
+            0x00525b2a      8b45f8         mov eax, dword [ebp - 8]
+            0x00525b2d      8a881e010000   mov cl, byte [eax + 0x11e]
+            0x00525b33      884dff         mov byte [ebp - 1], cl

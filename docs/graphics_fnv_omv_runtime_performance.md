@@ -2,14 +2,56 @@
 
 ## Purpose and user-visible behavior
 
-OMV keeps only its mandatory Present, Reset, menu, and independently required
-depth-provider infrastructure resident so the in-game master switch can be
-changed without restarting Fallout New Vegas. Optional native draw hooks and
-the sky engine hook are prepared once and physically detached when their
-consumers are disabled. PBR engine hooks remain resident under the mandatory
-stale-wrapper safety contract, but bypass before selector/sampler work. The
-disabled state is a live zero-visual-work state: the menu remains reachable,
-native rendering continues, and visual D3D resources are released.
+The graphics master controls visual work while the menu, engine callbacks
+and selected depth provider remain available. Disabling it releases visual
+D3D resources and lets native rendering continue. With the master on, each
+consumer independently requests the inputs it needs.
+
+### Isolating the cost of the master switch
+
+Use the same save, stationary camera, resolution, depth provider and frame
+limit. Let shader preparation finish and close the menu for each measurement.
+Compare master off, master on with all effects off, then master off again.
+Include native sky, PBR, shadows, external passes and debug views in the
+inventory. The packaged `01_depth_aware_cas.toml` enables the loose CAS
+shader by default. In Volumetric Lighting, **Enable screen-space local lights** is
+independent of the directional switch. Test it separately with the same
+camera. Check frame times with profiling off first. For attribution, capture
+clean profiler windows separately as the profiler rotates effect exclusions.
+
+The standard renderer in `.research/fnv_decomp/src/fallout/misc/main.cpp`
+(`TESMain_DrawWorldStandard`, `TESMain_DrawWorld_ImageSpace`) draws the
+world, conditionally renders first person and then runs image-space effects.
+By the time a screen pass skips its draw, the earlier depth captures may
+already have run. OMV therefore refines its existing input publication at
+DeferredInit and on subsequent settings or catalog changes. Plugin load
+retains the original coarse requests. The engine boundaries, capture cache
+and provider ownership in `omv/src/world/fnv_render.rs` stay unchanged.
+
+- Fast and Contact AO at zero strength, neutral sunshafts, DOF without an
+  active blur layer and motion blur without an effective shutter or radius
+  add no depth demand. Active sunshafts need first-person depth only for
+  positive first-person occlusion. The union still includes every other
+  consumer, including external passes and first-person AA.
+- Loose shaders can read pre-first-person world color only at sampler
+  `s3`. On publication, OMV checks compiled `ps_3_0` tokens for that
+  register. Unknown formats retain the copy. A matching literal or comment
+  can conservatively retain it too. The packaged CAS shader uses `s0`
+  through `s2`, so it no longer requests a full world-color copy on its
+  own. A 1920x1080 FP16 target holds 15.8 MiB per image. The final phase
+  still copies its input, and motion blur owns its separate capture when
+  active. Loose shaders retain both depth requests because constants also
+  expose depth availability.
+- The world pipeline requests local-light capture and refresh only when an
+  atmosphere pass can consume positive local intensity. Fog can supply the
+  medium with directional lighting off. Terrain owns a separate request.
+- An idle Present skips the final-color bytecode poll and PBR status scan.
+  The preparation overlay still receives status with PBR enabled, ImGui
+  available and the workbench closed. Menu servicing continues throughout.
+
+Offline checks cover the capture requests and Present queries. The effect
+on laptop frame times and visual continuity across live toggles requires
+in-game confirmation.
 
 This contract addresses reports ranging from roughly half the expected frame
 rate to single-digit frame rates. Static code inspection proved a
@@ -911,8 +953,7 @@ a fast branch at each draw is not the same experiment as restoring the
 original entry, especially under a driver/DXVK stack whose NVIDIA behavior
 differs from the RX 6800 XT reference machine.
 
-The current implementation creates the hook objects once but treats enabled
-state as physical ownership:
+An earlier implementation treated enabled state as physical ownership:
 
 1. enabling a native PBR/sky consumer attaches both DP and DIP at the
    Present-owned quiescent boundary;
@@ -932,9 +973,8 @@ provider. It deliberately does not call `EvictManagedResources`, which would
 affect resources owned by the game and other plugins. Re-enable recreates
 device resources lazily and reuses process-owned shader bytecode.
 
-This physical control is the necessary next root-cause test. Static source
-proves the original entries are restored; only the affected machine can show
-whether the 67-FPS ceiling moves.
+The current engine dispatch path below supersedes that DP/DIP experiment.
+Those measurements cannot establish the cost of the current master switch.
 
 OMV now also logs the primary swap-chain parameters at device-hook install and
 after each successful Reset: windowed/fullscreen mode, backbuffer dimensions
@@ -1258,13 +1298,13 @@ remain inside the complete world attachment/state transaction.
 
 ## Disabled live-pass-through contract
 
-The master switch is published as one atomic flag. Prepared hooks remain
-reusable, but optional hot entries are physically restored; no restart is
-required.
+The master switch is published as one atomic flag. Resident callbacks use
+passive gates so toggling graphics requires no restart.
 
-- DP and DIP detours are attached as an atomic pair only when enabled native
-  PBR or sky requires a draw boundary. Their internal master check remains a
-  defensive transition guard, not the normal disabled path.
+- `omv/src/hooks.rs` chains the live renderer's `RenderTriShape` and
+  `RenderTriStrips` slots. Master-off calls the predecessor directly.
+  Master-on checks pending sky and PBR draws. OMV leaves the D3D device
+  draw entries untouched.
 - Present keeps native Present, render-epoch ownership, failure/timing
   accounting when requested, and the menu boundary. PBR, sky, and screen-effect
   services are skipped when the master is off, the menu is closed, and ImGui
@@ -1272,7 +1312,7 @@ required.
 - FNV image-space, world-scene, and first-person hooks call their predecessors
   directly when disabled.
 - PBR `SetShaders` and `SetTexture` bypass before hot replacement work, and the
-  sky constant hook is detached. PBR shader-creation hooks retain only their
+  sky constant hook becomes passive. PBR shader-creation hooks retain only their
   one-time wrapper observation so an initially disabled configuration can be
   enabled live. PBR hooks stay resident because the proven engine contract
   forbids a runtime teardown that could restore stale wrapper ownership.
@@ -1280,9 +1320,7 @@ required.
   capture is disabled. A busy `try_lock` leaves the one-shot cleanup pending;
   render callbacks never block.
 
-Inline and vtable bytes are changed only at DeferredInit or Present, the
-serialized render-thread boundaries where no covered native call can be in
-flight. On PBR re-enable, the cleared sampler cache warms from subsequent
+On PBR re-enable, the cleared sampler cache warms from subsequent
 engine texture bindings; an incomplete layout fails closed to the vanilla
 shader.
 
@@ -1317,7 +1355,7 @@ memory for removal of unbounded filesystem latency from the render thread.
 
 When the master switch is off, the scanner is parked and issues no periodic
 filesystem requests. OMV visual resources are absent, native draw and sky
-entries point to their predecessors, and resident PBR detours take only their
+callbacks pass through, and resident PBR detours take only their
 early configured-state bypass. Other disabled visual overhead is limited to
 the mandatory Present/menu boundary plus independently selected depth-provider
 service.

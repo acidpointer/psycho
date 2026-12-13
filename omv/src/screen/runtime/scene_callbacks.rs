@@ -138,12 +138,10 @@ impl ScreenShaderRuntime {
 
     pub(super) fn first_person_motion_blur_admitted(&self) -> bool {
         let config = self.settings.menu_config.embedded_effects.motion_blur;
-        self.first_person_motion_blur_admission_ready
+        self.deferred_scene_admission_ready
             && self.settings.menu_config.screen_space_shaders
             && self.settings.depth_provider.supplies_world_depth()
-            && config.enabled
-            && config.shutter_angle > f32::EPSILON
-            && config.max_blur_pixels > f32::EPSILON
+            && motion_blur::requires_depth(config)
             && self.sources.iter().any(|source| {
                 source.enabled
                     && source.embedded_effect_kind() == Some(EmbeddedEffectKind::MotionBlur)
@@ -427,7 +425,9 @@ impl ScreenShaderRuntime {
         &mut self,
         device_ptr: *mut c_void,
     ) -> Direct3DResult<()> {
-        if !self.fnv_scene_input_requirements().world_color {
+        // Recheck the publication under the runtime lock without rescanning
+        // external bytecode on every captured frame.
+        if !needs_fnv_world_color_capture() {
             return Ok(());
         }
 

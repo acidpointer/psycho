@@ -163,6 +163,13 @@ impl AtmosphereSettings {
         self.requires_integration() || self.debug_view != 0
     }
 
+    /// The local pass may use fog's medium even with directional lighting off.
+    pub(crate) fn requires_local_lights(self) -> bool {
+        self.local_lights_enabled
+            && self.local_lights_intensity > 0.0
+            && self.requires_world_color()
+    }
+
     pub(crate) fn requires_integration(self) -> bool {
         (self.fog_enabled && (self.density > 0.0 || self.height_density > 0.0))
             || (self.lighting_enabled && self.lighting_medium_density > 0.0)

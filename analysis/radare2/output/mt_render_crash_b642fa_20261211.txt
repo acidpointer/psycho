@@ -1,0 +1,211 @@
+Psycho radare2 evidence
+UTC: 2026-12-11T16:00:31+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=900 -c pd 200 @ 0x00B641B0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 200 @ 0x00B641B0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00b641b0      8b4204         mov eax, dword [edx + 4]
+            0x00b641b3      8b1488         mov edx, dword [eax + ecx*4]
+            0x00b641b6      0fb74204       movzx eax, word [edx + 4]
+            0x00b641ba      663bc3         cmp ax, bx
+        ┌─< 0x00b641bd      0f844a010000   je 0xb6430d
+        │   0x00b641c3      0fb64a06       movzx ecx, byte [edx + 6]
+        │   0x00b641c7      49             dec ecx
+        │   0x00b641c8      83f90d         cmp ecx, 0xd                ; 13
+       ┌──< 0x00b641cb      0f871c010000   ja 0xb642ed
+       ││   0x00b641d1      ff248dfc43..   jmp dword [ecx*4 + 0xb643fc]
+       ││   0x00b641d8      80be660100..   cmp byte [esi + 0x166], 0
+      ┌───< 0x00b641df      743a           je 0xb6421b
+      │││   0x00b641e1      8b02           mov eax, dword [edx]
+      │││   0x00b641e3      8b4020         mov eax, dword [eax + 0x20]
+      │││   0x00b641e6      3bc3           cmp eax, ebx
+     ┌────< 0x00b641e8      7505           jne 0xb641ef
+     ││││   0x00b641ea      b888421f01     mov eax, 0x11f4288
+     └────> 0x00b641ef      d94008         fld dword [eax + 8]
+      │││   0x00b641f2      db8668010000   fild dword [esi + 0x168]
+      │││   0x00b641f8      ded9           fcompp
+      │││   0x00b641fa      dfe0           fnstsw ax
+      │││   0x00b641fc      f6c441         test ah, 0x41               ; 65
+     ┌────< 0x00b641ff      751a           jne 0xb6421b
+     ││││   0x00b64201      8b8fbc020000   mov ecx, dword [edi + 0x2bc]
+     ││││   0x00b64207      8b8c8e7401..   mov ecx, dword [esi + ecx*4 + 0x174]
+     ││││   0x00b6420e      6a01           push 1                      ; 1
+     ││││   0x00b64210      52             push edx
+     ││││   0x00b64211      e8ba710300     call 0xb9b3d0
+    ┌─────< 0x00b64216      e9f2000000     jmp 0xb6430d
+    │└└───> 0x00b6421b      53             push ebx
+    │  ││   0x00b6421c      52             push edx
+    │  ││   0x00b6421d      8b97bc020000   mov edx, dword [edi + 0x2bc]
+    │  ││   0x00b64223      8b8c967401..   mov ecx, dword [esi + edx*4 + 0x174]
+    │  ││   0x00b6422a      e8a1710300     call 0xb9b3d0
+    │ ┌───< 0x00b6422f      e9d9000000     jmp 0xb6430d
+    │ │││   0x00b64234      53             push ebx
+    │ │││   0x00b64235      6a0a           push 0xa                    ; 10
+    │┌────> 0x00b64237      8b87bc020000   mov eax, dword [edi + 0x2bc]
+    │╎│││   0x00b6423d      8b8c867401..   mov ecx, dword [esi + eax*4 + 0x174]
+    │╎│││   0x00b64244      52             push edx
+    │╎│││   0x00b64245      e866710300     call 0xb9b3b0
+   ┌──────< 0x00b6424a      e9be000000     jmp 0xb6430d
+   ││╎│││   0x00b6424f      8b8fbc020000   mov ecx, dword [edi + 0x2bc]
+   ││╎│││   0x00b64255      8b8c8e7401..   mov ecx, dword [esi + ecx*4 + 0x174]
+   ││╎│││   0x00b6425c      53             push ebx
+   ││╎│││   0x00b6425d      6a01           push 1                      ; 1
+   ││╎│││   0x00b6425f      52             push edx
+   ││╎│││   0x00b64260      e84b710300     call 0xb9b3b0
+  ┌───────< 0x00b64265      e9a3000000     jmp 0xb6430d
+  │││╎│││   0x00b6426a      80be6c0100..   cmp byte [esi + 0x16c], 0
+  ────────< 0x00b64271      0f8496000000   je 0xb6430d
+  │││╎│││   0x00b64277      6a01           push 1                      ; 1
+  │││╎│││   0x00b64279      6a02           push 2                      ; 2
+  │││╎│││   0x00b6427b      52             push edx
+  │││╎│││   0x00b6427c      8b97bc020000   mov edx, dword [edi + 0x2bc]
+  │││╎│││   0x00b64282      8b8c967401..   mov ecx, dword [esi + edx*4 + 0x174]
+  │││╎│││   0x00b64289      e822710300     call 0xb9b3b0
+  ────────< 0x00b6428e      eb7d           jmp 0xb6430d
+  │││╎│││   0x00b64290      80be6c0100..   cmp byte [esi + 0x16c], 0
+  ────────< 0x00b64297      7474           je 0xb6430d
+  │││╎│││   0x00b64299      53             push ebx
+  │││╎│││   0x00b6429a      6a03           push 3                      ; 3
+  │││└────< 0x00b6429c      eb99           jmp 0xb64237
+  │││ │││   0x00b6429e      8b8fbc020000   mov ecx, dword [edi + 0x2bc]
+  │││ │││   0x00b642a4      8b8c8e7401..   mov ecx, dword [esi + ecx*4 + 0x174]
+  │││ │││   0x00b642ab      53             push ebx
+  │││ │││   0x00b642ac      6a06           push 6                      ; 6
+  │││ │││   0x00b642ae      52             push edx
+  │││ │││   0x00b642af      e8fc700300     call 0xb9b3b0
+  │││ │││   0x00b642b4      eb57           jmp 0xb6430d
+  │││ │││   0x00b642b6      53             push ebx
+  │││ │││   0x00b642b7      6a08           push 8                      ; 8
+  │││ │││   0x00b642b9      52             push edx
+  │││ │││   0x00b642ba      8b97bc020000   mov edx, dword [edi + 0x2bc]
+  │││ │││   0x00b642c0      8b8c967401..   mov ecx, dword [esi + edx*4 + 0x174]
+  │││ │││   0x00b642c7      e8e4700300     call 0xb9b3b0
+  │││ │││   0x00b642cc      eb3f           jmp 0xb6430d
+  │││ │││   0x00b642ce      53             push ebx
+  │││ │││   0x00b642cf      53             push ebx
+  │││ │││   0x00b642d0      e962ffffff     jmp 0xb64237
+  │││ │││   0x00b642d5      8b8fbc020000   mov ecx, dword [edi + 0x2bc]
+  │││ │││   0x00b642db      8b8c8e7401..   mov ecx, dword [esi + ecx*4 + 0x174]
+  │││ │││   0x00b642e2      53             push ebx
+  │││ │││   0x00b642e3      6a09           push 9                      ; 9
+  │││ │││   0x00b642e5      52             push edx
+  │││ │││   0x00b642e6      e8c5700300     call 0xb9b3b0
+  │││ │││   0x00b642eb      eb20           jmp 0xb6430d
+  │││ │└──> 0x00b642ed      8b8fbc020000   mov ecx, dword [edi + 0x2bc]
+  │││ │ │   0x00b642f3      8b8c8e7401..   mov ecx, dword [esi + ecx*4 + 0x174]
+  │││ │ │   0x00b642fa      8b29           mov ebp, dword [ecx]
+  │││ │ │   0x00b642fc      0fb7c0         movzx eax, ax
+  │││ │ │   0x00b642ff      50             push eax
+  │││ │ │   0x00b64300      52             push edx
+  │││ │ │   0x00b64301      8b958c000000   mov edx, dword [ebp + 0x8c]
+  │││ │ │   0x00b64307      ffd2           call edx
+  │││ │ │   0x00b64309      8b6c2428       mov ebp, dword [esp + 0x28]
+  └└└─└─└─> 0x00b6430d      8b4c241c       mov ecx, dword [esp + 0x1c]
+            0x00b64311      8b542410       mov edx, dword [esp + 0x10]
+            0x00b64315      41             inc ecx
+            0x00b64316      894c241c       mov dword [esp + 0x1c], ecx
+            0x00b6431a      3b4a10         cmp ecx, dword [edx + 0x10]
+            0x00b6431d      0f828dfeffff   jb 0xb641b0
+            0x00b64323      80be850000..   cmp byte [esi + 0x85], 0
+            0x00b6432a      0f84bf000000   je 0xb643ef
+            0x00b64330      80be840000..   cmp byte [esi + 0x84], 0
+            0x00b64337      0f84b2000000   je 0xb643ef
+            0x00b6433d      8b4500         mov eax, dword [ebp]
+            0x00b64340      8b90a8000000   mov edx, dword [eax + 0xa8]
+            0x00b64346      8bcd           mov ecx, ebp
+            0x00b64348      ffd2           call edx
+            0x00b6434a      89442410       mov dword [esp + 0x10], eax
+            0x00b6434e      3bc3           cmp eax, ebx
+            0x00b64350      0f8499000000   je 0xb643ef
+            0x00b64356      895c241c       mov dword [esp + 0x1c], ebx
+            0x00b6435a      395810         cmp dword [eax + 0x10], ebx
+            0x00b6435d      0f868c000000   jbe 0xb643ef
+            0x00b64363      eb0f           jmp 0xb64374
+            0x00b64365      eb09           jmp 0xb64370
+            0x00b64367      8da4240000..   lea esp, [esp]
+            0x00b6436e      8bff           mov edi, edi
+            0x00b64370      8b442410       mov eax, dword [esp + 0x10]
+            0x00b64374      80be840000..   cmp byte [esi + 0x84], 0
+            0x00b6437b      8b4004         mov eax, dword [eax + 4]
+            0x00b6437e      8b2c98         mov ebp, dword [eax + ebx*4]
+            0x00b64381      741c           je 0xb6439f
+            0x00b64383      8b8fbc020000   mov ecx, dword [edi + 0x2bc]
+            0x00b64389      8b8c8e7401..   mov ecx, dword [esi + ecx*4 + 0x174]
+            0x00b64390      8b11           mov edx, dword [ecx]
+            0x00b64392      8b828c000000   mov eax, dword [edx + 0x8c]
+            0x00b64398      6a00           push 0
+            0x00b6439a      55             push ebp
+            0x00b6439b      ffd0           call eax
+            0x00b6439d      eb42           jmp 0xb643e1
+            0x00b6439f      6a01           push 1                      ; 1
+            0x00b643a1      e8ba11ffff     call 0xb55560
+            0x00b643a6      0fb74d04       movzx ecx, word [ebp + 4]
+            0x00b643aa      6a00           push 0
+            0x00b643ac      51             push ecx
+            0x00b643ad      8bd8           mov ebx, eax
+            0x00b643af      e8bc640100     call 0xb7a870
+            0x00b643b4      83c40c         add esp, 0xc
+            0x00b643b7      85db           test ebx, ebx
+            0x00b643b9      7414           je 0xb643cf
+            0x00b643bb      8b4b34         mov ecx, dword [ebx + 0x34]
+            0x00b643be      8b11           mov edx, dword [ecx]
+            0x00b643c0      8b4224         mov eax, dword [edx + 0x24]
+            0x00b643c3      ffd0           call eax
+            0x00b643c5      8b4b30         mov ecx, dword [ebx + 0x30]
+            0x00b643c8      8b11           mov edx, dword [ecx]
+            0x00b643ca      8b4224         mov eax, dword [edx + 0x24]
+            0x00b643cd      ffd0           call eax
+            0x00b643cf      0fb74d04       movzx ecx, word [ebp + 4]
+            0x00b643d3      51             push ecx
+            0x00b643d4      55             push ebp
+            0x00b643d5      e846efffff     call 0xb63320
+            0x00b643da      8b5c2424       mov ebx, dword [esp + 0x24]
+            0x00b643de      83c408         add esp, 8
+            0x00b643e1      8b542410       mov edx, dword [esp + 0x10]
+            0x00b643e5      43             inc ebx
+            0x00b643e6      895c241c       mov dword [esp + 0x1c], ebx
+            0x00b643ea      3b5a10         cmp ebx, dword [edx + 0x10]
+            0x00b643ed      7281           jb 0xb64370
+            0x00b643ef      5f             pop edi
+            0x00b643f0      5d             pop ebp
+            0x00b643f1      5b             pop ebx
+            0x00b643f2      b001           mov al, 1
+            0x00b643f4      5e             pop esi
+            0x00b643f5      83c408         add esp, 8
+            0x00b643f8      c3             ret
+            0x00b643f9      8d4900         lea ecx, [ecx]
+            0x00b643fc      d841b6         fadd dword [ecx - 0x4a]
+            0x00b643ff      003442         add byte [edx + eax*2], dh
+            0x00b64402      b600           mov dh, 0
+            0x00b64404      4f             dec edi
+            0x00b64405      42             inc edx
+            0x00b64406      b600           mov dh, 0
+            0x00b64408      6a42           push 0x42                   ; 'B' ; 66
+            0x00b6440a      b600           mov dh, 0
+            0x00b6440c      90             nop
+            0x00b6440d      42             inc edx
+            0x00b6440e      b600           mov dh, 0
+            0x00b64410      9e             sahf
+            0x00b64411      42             inc edx
+            0x00b64412      b600           mov dh, 0
+            0x00b64414      b642           mov dh, 0x42                ; 'B' ; 66
+            0x00b64416      b600           mov dh, 0
+            0x00b64418      0d43b6000d     or eax, 0xd00b643
+            0x00b6441d      43             inc ebx
+            0x00b6441e      b600           mov dh, 0
+            0x00b64420      ce             into
+            0x00b64421      42             inc edx
+            0x00b64422      b600           mov dh, 0
+            0x00b64424      0d43b6000d     or eax, 0xd00b643
+            0x00b64429      43             inc ebx
+            0x00b6442a      b600           mov dh, 0
+            0x00b6442c      0d43b600d5     or eax, 0xd500b643
+            0x00b64431      42             inc edx
+            0x00b64432      b600           mov dh, 0
+            0x00b64434      cc             int3
+            0x00b64435      cc             int3

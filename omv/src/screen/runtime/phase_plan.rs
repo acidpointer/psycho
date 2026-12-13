@@ -82,6 +82,43 @@ impl SceneInputRequirements {
         requirements
     }
 
+    /// Drop captures only when the draw's own settings reject every frame.
+    /// Other consumers, including external shaders, still union their inputs.
+    pub(super) fn for_live_source(
+        source: &ScreenShaderSource,
+        effects: &crate::config::EmbeddedEffectsConfig,
+    ) -> Self {
+        use EmbeddedEffectKind::*;
+        let active = match source.embedded_effect_kind() {
+            None => {
+                // Loose shaders can observe depth availability through constants
+                // even without sampling depth. Only s3 exposes world color.
+                return Self {
+                    world_color: source.bytecode().is_none_or(uses_world_color_sampler),
+                    ..Self::all()
+                };
+            }
+            Some(FastAmbientOcclusion) => ambient_occlusion::family_selected(Some(source), None),
+            Some(ContactAmbientOcclusion) => ambient_occlusion::family_selected(None, Some(source)),
+            Some(DepthOfField) => depth_of_field::requires_depth(effects.depth_of_field),
+            Some(MotionBlur) => motion_blur::requires_depth(effects.motion_blur),
+            Some(Sunshafts) => {
+                let (world_depth, first_person_depth) = sunshafts::depth_requirements(source);
+                return Self {
+                    world_depth,
+                    first_person_depth,
+                    world_color: false,
+                };
+            }
+            _ => true,
+        };
+        if active {
+            Self::for_source(source)
+        } else {
+            Self::default()
+        }
+    }
+
     pub(super) const fn union(self, other: Self) -> Self {
         Self {
             world_depth: self.world_depth || other.world_depth,
@@ -89,6 +126,19 @@ impl SceneInputRequirements {
             world_color: self.world_color || other.world_color,
         }
     }
+}
+
+/// Test the loose shader ABI once at publication, never in a draw callback.
+fn uses_world_color_sampler(code: &[u32]) -> bool {
+    if code.first() != Some(&0xFFFF_0300) || code.last() != Some(&0x0000_FFFF) {
+        return true;
+    }
+    // D3D9 parameter tokens encode D3DSPR_SAMPLER (10) across the two
+    // D3DSP_REGTYPE fields and s3 in D3DSP_REGNUM. Include declarations
+    // and all operands. A matching literal or comment can only retain a copy.
+    const REGISTER_MASK: u32 = 0x7000_0000 | 0x0000_1800 | 0x0000_07FF;
+    const SAMPLER_3: u32 = 0x2000_0800 | 3;
+    code.iter().any(|token| token & REGISTER_MASK == SAMPLER_3)
 }
 
 #[cfg(test)]

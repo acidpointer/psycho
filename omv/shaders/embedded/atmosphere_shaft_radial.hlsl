@@ -16,13 +16,27 @@ float StableOffset(float2 uv) {
 	return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
 }
 
+// Depth is known only inside the viewport. An offscreen sun keeps its
+// projected direction while the march ends at the viewport boundary, so every
+// sample reads visible depth. An onscreen sun yields a unit scale and the
+// unchanged step. Offscreen geometry stays unknown, never opaque.
+float CoveredScale(float2 uv, float2 delta) {
+	// Per axis, the exit parameter toward the boundary the ray faces is the
+	// positive one of (1 - uv) / delta and -uv / delta. The clamp keeps a zero
+	// component finite; its parameter then exceeds one and never binds.
+	float2 inverse = clamp(1.0f / delta, -1000000.0f, 1000000.0f);
+	float2 exit = max((1.0f - uv) * inverse, -uv * inverse);
+	return min(1.0f, min(exit.x, exit.y));
+}
+
 float4 Main(PixelInput input) : COLOR0 {
 	float influence = saturate(SunProjection.z * SunProjection.w);
 	if (influence <= 0.0f) {
 		return float4(1.0f, 1.0f, 0.0f, 1.0f);
 	}
 
-	float2 stepUv = (SunProjection.xy - input.uv) / ATMOSPHERE_SHAFT_SAMPLE_COUNT;
+	float2 delta = SunProjection.xy - input.uv;
+	float2 stepUv = delta * CoveredScale(input.uv, delta) / ATMOSPHERE_SHAFT_SAMPLE_COUNT;
 	// Sample within each segment, including the final segment before the sun.
 	// Adding a full step before a positive jitter overshoots the endpoint.
 	float2 sampleUv = input.uv + stepUv * (StableOffset(input.uv) - 1.0f);

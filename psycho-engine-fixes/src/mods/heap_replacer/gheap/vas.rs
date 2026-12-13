@@ -97,6 +97,59 @@ pub(super) fn count_region_queries<T>(f: impl FnOnce() -> T) -> (T, u32) {
     (result, QUERY_COUNT.get())
 }
 
+#[cfg(test)]
+pub(super) mod test_support {
+    use super::*;
+    use libpsycho::os::windows::winapi::{virtual_release, virtual_reserve};
+
+    const RESERVATION_ALIGNMENT: usize = 64 * 1024;
+
+    /// Owns real process VA reservations for standalone pressure tests.
+    pub(in crate::mods::heap_replacer::gheap) struct AddressReservations(pub Vec<*mut c_void>);
+
+    impl AddressReservations {
+        pub(in crate::mods::heap_replacer::gheap) fn reduce_free_vas_to(
+            &mut self,
+            limit: usize,
+        ) -> Summary {
+            let mut map = sample().expect("initial process map");
+            while map.total_free > limit {
+                let excess = map.total_free - limit;
+                let mut size = excess
+                    .next_multiple_of(RESERVATION_ALIGNMENT)
+                    .min(map.largest_free & !(RESERVATION_ALIGNMENT - 1));
+                loop {
+                    assert!(
+                        size >= RESERVATION_ALIGNMENT,
+                        "unable to reserve VAS headroom"
+                    );
+                    let pointer = unsafe { virtual_reserve(None, size) };
+                    if !pointer.is_null() {
+                        self.0.push(pointer);
+                        break;
+                    }
+                    size = (size / 2) & !(RESERVATION_ALIGNMENT - 1);
+                }
+                let next = sample().expect("process map after reservation");
+                assert!(
+                    next.total_free < map.total_free,
+                    "reservation must reduce free VAS"
+                );
+                map = next;
+            }
+            map
+        }
+    }
+
+    impl Drop for AddressReservations {
+        fn drop(&mut self) {
+            for pointer in self.0.drain(..) {
+                let _ = unsafe { virtual_release(pointer) };
+            }
+        }
+    }
+}
+
 #[inline]
 fn query_region(addr: usize) -> Option<MemoryBasicInformation> {
     #[cfg(test)]
@@ -215,27 +268,44 @@ pub fn current_free_vas() -> Option<usize> {
     sample().map(|summary| summary.total_free)
 }
 
-/// Check live headroom for exact-spill growth. A previously observed hole
-/// supplies a probe address. Only the live query can establish headroom.
-pub(super) fn spill_reservation_allowed(reservation_bytes: usize) -> bool {
+/// Check live headroom for pool overflow or exact-spill growth.
+///
+/// A previously observed hole supplies a probe address. If one live query
+/// cannot prove enough headroom, scan the full map. A refusal carries the
+/// measured free bytes. An unavailable sample retains the existing allowance.
+pub(super) fn check_overflow_headroom(reservation_bytes: usize) -> Result<(), usize> {
     if let Some(required) = overflow_free_threshold(reservation_bytes).checked_add(1)
         && let Some((hint, _)) = cached()
-        && let Some(end) = hint.largest_base.checked_add(hint.largest_free)
-        && let Some(probe) = end.min(VA_LIMIT).checked_sub(required)
-        && probe >= hint.largest_base.max(VA_START)
+        && let Some(probe) = headroom_probe_address(hint, required)
         && let Some(region) = query_region(probe)
         && region.is_free()
         && region.contains_range(probe, required)
     {
-        // Probe near the end so allocations advancing the start of a free
-        // region can leave enough room for later growth to use the same hint.
-        return true;
+        return Ok(());
     }
-    overflow_reservation_allowed(current_free_vas(), reservation_bytes)
+    check_reservation_sample(current_free_vas(), reservation_bytes)
 }
 
-pub fn overflow_reservation_allowed(free_vas: Option<usize>, reservation_bytes: usize) -> bool {
-    free_vas.is_none_or(|free| free > overflow_free_threshold(reservation_bytes))
+fn headroom_probe_address(hint: Summary, required: usize) -> Option<usize> {
+    let start = hint.largest_base.max(VA_START);
+    let end = hint
+        .largest_base
+        .checked_add(hint.largest_free)?
+        .min(VA_LIMIT);
+    let slack = end.checked_sub(start)?.checked_sub(required)?;
+    // Pool slabs grow down from high addresses and block extents can grow
+    // from below. Leave room for either boundary of the hole to move.
+    Some(start + slack / 2)
+}
+
+fn check_reservation_sample(
+    free_vas: Option<usize>,
+    reservation_bytes: usize,
+) -> Result<(), usize> {
+    match free_vas {
+        Some(free) if free <= overflow_free_threshold(reservation_bytes) => Err(free),
+        _ => Ok(()),
+    }
 }
 
 fn overflow_free_threshold(reservation_bytes: usize) -> usize {
@@ -249,20 +319,21 @@ mod tests {
     #[test]
     fn overflow_reservation_preserves_process_vas_headroom() {
         let reservation = 12 * MB;
+        let minimum = VAS_CRITICAL_REMAINING + reservation;
 
-        assert!(!overflow_reservation_allowed(
-            Some(VAS_CRITICAL_REMAINING + reservation),
-            reservation,
-        ));
-        assert!(overflow_reservation_allowed(
-            Some(VAS_CRITICAL_REMAINING + reservation + 1),
-            reservation,
-        ));
+        assert_eq!(
+            check_reservation_sample(Some(minimum), reservation),
+            Err(minimum)
+        );
+        assert_eq!(
+            check_reservation_sample(Some(minimum + 1), reservation),
+            Ok(())
+        );
     }
 
     #[test]
     fn unavailable_vas_sample_does_not_create_a_false_oom() {
-        assert!(overflow_reservation_allowed(None, 12 * MB));
+        assert_eq!(check_reservation_sample(None, 12 * MB), Ok(()));
     }
 
     #[test]

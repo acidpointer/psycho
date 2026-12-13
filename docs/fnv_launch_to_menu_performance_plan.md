@@ -1,8 +1,11 @@
 # Fallout: New Vegas launch-to-menu performance research and fix plan
 
-Status: research complete. No production code was changed by this research.
-Baseline timings below come from retained Psycho logs; the current build and
-modlist must be re-measured before any speed claim or acceptance.
+Status: historical research. No production code was changed by this research.
+The texture path below is superseded by
+[`fnv_parallel_texture_loading_plan.md`](fnv_parallel_texture_loading_plan.md),
+which uses static analysis only and does not require new measurements or
+debug builds. Retained timings in this document are context, not a gate for
+that design.
 
 Goal: reduce wall-clock time from process launch to the first presented,
 interactive main menu.
@@ -26,7 +29,9 @@ Primary sources:
 - `analysis/ghidra/output/perf/startup_loading_pipeline_deep_audit.txt` and
   `analysis/ghidra/output/perf/loading_hotpath_candidate_audit.txt`.
 
-This plan is deliberately measurement-first. The retained numbers show where
+This document was originally measurement-first for the whole launch path. The
+texture path is now handled by the static-analysis plan linked above; the
+other sections remain measurement-oriented. The retained numbers show where
 the time *was* in one heavy-modlist Proton environment. They do not prove the
 current build, GPU, storage, or modlist has the same distribution.
 
@@ -475,6 +480,17 @@ Deliverable: a log line that looks like:
 ```
 
 ### 5.2 Fast DDS → D3D9 upload path
+
+> Superseded for implementation by
+> [`fnv_parallel_texture_loading_plan.md`](fnv_parallel_texture_loading_plan.md).
+> The device is created with `D3DCREATE_MULTITHREADED`, and the renderer
+> section at `NiRenderer+0x180` serializes every texture creation. Source
+> texture preloading is on, so renderer data is created synchronously inside
+> each factory, on the main, IO, NIF-link, and `LoadingMenu` threads. That plan
+> reworks the synchronous creation contract into a parallel executor:
+> out-of-lock creation, fork-join inside NIF loading, then lazy join. A direct
+> DDS uploader is not a drop-in replacement: to match vanilla it must
+> reproduce D3DX's complete-mip-chain generation.
 
 **Target:** `D3DXCreateTextureFromFileInMemory` and, opportunistically,
 `D3DXGetImageInfoFromFileInMemory`.
@@ -1019,6 +1035,9 @@ defaults so old configs load unchanged.
 
 ### Phase 1 — Measurement only
 
+> This phase is not a prerequisite for the parallel texture plan. That plan is
+> qualified from static evidence and does not require a profiling build.
+
 - Restore the startup phase profiler and probes.
 - Add the fine-grained split around `CompileFiles`, preloads, menu creation,
   movie wait, archive loading, and queued IO.
@@ -1035,7 +1054,9 @@ Acceptance:
 
 ### Phase 2 — Contained wins
 
-- Fast DDS 2D path with D3DX fallback.
+- Parallel texture-creation executor; see
+  [`fnv_parallel_texture_loading_plan.md`](fnv_parallel_texture_loading_plan.md).
+- No direct DDS 2D path unless it reproduces vanilla D3DX output.
 - Defer loading-menu precreation.
 - Add skip-intro option.
 - Re-add model-loader wait option (default vanilla).

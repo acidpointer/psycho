@@ -806,3 +806,45 @@ fn actual_limited_snapshot_retains_coverage_without_full_completeness() {
     assert!(!ready);
     assert_eq!(planes.len(), 4);
 }
+
+/// Actual mesh captured by the production runtime into the owner's revision-11
+/// local cache. Its vertices repeat at UV/normal seams that cross the solid
+/// +Y and -Y walls. Index-keyed boundary detection read those seams as holes
+/// and fitted a 119x84 rectangle on the +Y wall. An independent exact rational
+/// sweep (fixtures/README.txt) proves that the published 90% rectangles below
+/// lie entirely on the mesh's own near-face triangles.
+#[test]
+fn actual_uv_seams_do_not_split_solid_walls() {
+    let (vertices, triangles) = mesh_input(include_bytes!("fixtures/seam_wall.bin"));
+    let local = finite_aabb_of(&vertices);
+    let expected: [(usize, [u32; 4]); 2] = [
+        (2, [3268935753, 1131954595, 1119979572, 1135120372]),
+        (3, [3268935753, 1131954595, 1119979572, 1135120372]),
+    ];
+    for (face, bits) in expected {
+        let LocalFace::Rectangle {
+            center_u,
+            center_v,
+            half_u,
+            half_v,
+            ..
+        } = local_face(
+            &local,
+            &vertices,
+            &triangles,
+            face,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut CoverageScratch::default(),
+        )
+        else {
+            panic!("solid wall face {face} lost its rectangle");
+        };
+        assert_eq!(
+            [center_u, center_v, half_u, half_v].map(f32::to_bits),
+            bits,
+            "face {face}"
+        );
+    }
+}

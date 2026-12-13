@@ -369,10 +369,14 @@ unsafe extern "thiscall" fn follow_detour(
     let requested = *desired_value;
     let pivot_value = *pivot_value;
     if !desired_value.is_finite() || !pivot_value.is_finite() {
+        super::aim_framing::reset_chase_recovery();
         unsafe { predecessor(player, desired, pivot, mode) };
         return;
     }
-    let Some(follow_offset) = super::scoped_follow_offset(player) else {
+    let follow_offset = super::scoped_follow_offset(player);
+    let framing = super::scoped_framing(player);
+    if follow_offset.is_none() && framing.is_none() {
+        super::aim_framing::reset_chase_recovery();
         unsafe { predecessor(player, desired, pivot, mode) };
         if let Some(resolved) = (unsafe { desired.as_ref() }).copied() {
             super::diagnostics::mark_follow_collision(
@@ -382,32 +386,85 @@ unsafe extern "thiscall" fn follow_detour(
             );
         }
         return;
-    };
-    super::diagnostics::mark_follow_offset(follow_offset);
-
-    let Some(followed) = super::compose_follow_camera(requested, pivot_value, follow_offset) else {
-        unsafe { predecessor(player, desired, pivot, mode) };
-        if let Some(resolved) = (unsafe { desired.as_ref() }).copied() {
-            super::diagnostics::mark_follow_collision(
-                player as usize as u32,
-                requested - pivot_value,
-                resolved - pivot_value,
-            );
-        }
-        return;
-    };
+    }
+    if let Some(follow_offset) = follow_offset {
+        super::diagnostics::mark_follow_offset(follow_offset);
+    }
 
     // Keep both the player-root pivot and native ray direction exact. Follow
-    // may alter only distance; procedural translation is applied after FNV's
-    // persistent chase-distance solver at the final position callsite.
-    let mut adjusted_desired = followed;
+    // and the aim dolly may alter only distance; procedural translation is
+    // applied after FNV's persistent chase-distance solver at the final
+    // position callsite.
+    let followed = match follow_offset {
+        Some(offset) => super::compose_follow_camera(requested, pivot_value, offset),
+        None => Some(requested),
+    };
+    let Some(followed) = followed else {
+        super::aim_framing::reset_chase_recovery();
+        unsafe { predecessor(player, desired, pivot, mode) };
+        if let Some(resolved) = (unsafe { desired.as_ref() }).copied() {
+            super::diagnostics::mark_follow_collision(
+                player as usize as u32,
+                requested - pivot_value,
+                resolved - pivot_value,
+            );
+        }
+        return;
+    };
+    // A degenerate dolly keeps the follow request; it never blocks follow.
+    let request = framing
+        .and_then(|framing| {
+            super::compose_aim_dolly(followed, pivot_value, framing.distance_scale, framing.floor)
+        })
+        .unwrap_or(followed);
+
+    let mut adjusted_desired = request;
     unsafe { predecessor(player, &mut adjusted_desired, pivot, mode) };
     super::diagnostics::mark_follow_collision(
         player as usize as u32,
-        followed - pivot_value,
+        request - pivot_value,
         adjusted_desired - pivot_value,
     );
+    if framing.is_some() {
+        adjusted_desired =
+            unsafe { ease_chase_recovery(pivot_value, request, adjusted_desired, mode) };
+    } else {
+        super::aim_framing::reset_chase_recovery();
+    }
     unsafe { desired.write(adjusted_desired) };
+}
+
+/// Present the native chase result through the eased recovery follower.
+///
+/// The presented point stays on the native pivot-to-camera segment and is
+/// never farther than the native result, so it is inside space the native
+/// cast just cleared. A snap request (`mode != 0`) restarts the follower.
+///
+/// # Safety
+///
+/// Called only from `follow_detour` on the main thread inside `UpdateCamera`.
+unsafe fn ease_chase_recovery(pivot: Vec3, request: Vec3, native: Vec3, mode: u8) -> Vec3 {
+    if mode != 0 {
+        super::aim_framing::reset_chase_recovery();
+    }
+    let ray = native - pivot;
+    let native_length = ray.length();
+    let requested_length = (request - pivot).length();
+    if !native.is_finite() || !native_length.is_finite() || native_length <= f32::EPSILON {
+        super::aim_framing::reset_chase_recovery();
+        return native;
+    }
+    let presented = super::aim_framing::resolve_chase_recovery(
+        pivot,
+        requested_length,
+        native_length,
+        unsafe { super::native::seconds_passed() },
+    );
+    if !presented.is_finite() || presented >= native_length {
+        return native;
+    }
+    let eased = pivot + ray * (presented.max(0.0) / native_length);
+    if eased.is_finite() { eased } else { native }
 }
 
 unsafe extern "thiscall" fn motion_position_detour(camera: *mut c_void, position: *const Vec3) {

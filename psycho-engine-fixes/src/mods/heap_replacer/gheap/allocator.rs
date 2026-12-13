@@ -24,11 +24,7 @@ use libc::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use libmimalloc::{mi_is_in_heap_region, mi_usable_size};
-
-use super::super::heap_validate;
-use super::engine::addr;
-use super::statics;
+use super::super::game_heap::GameHeapBackend;
 use super::vas::{VAS_CRITICAL_REMAINING, VAS_EMERGENCY_REMAINING, current_free_vas};
 
 // ---------------------------------------------------------------------------
@@ -173,129 +169,29 @@ unsafe fn alloc_once(size: usize) -> *mut c_void {
     null_mut()
 }
 
-/// Free a block. Dispatch by ownership; falls back to vanilla SBM
-/// trampoline for any pointer that originated outside our tiers.
-#[inline]
-pub unsafe fn free(ptr: *mut c_void) {
-    if ptr.is_null() {
-        return;
+/// gheap as the mode-2 [`GameHeapBackend`].
+///
+/// The ownership domain is the reserved address range of the pool, block, and
+/// direct-VA tiers. Shared routing for foreign pointers lives in `game_heap`.
+pub(crate) struct Gheap;
+
+impl GameHeapBackend for Gheap {
+    #[inline]
+    unsafe fn alloc(size: usize) -> *mut c_void {
+        unsafe { alloc(size) }
     }
 
-    if super::pool::free(ptr) {
-        return;
+    #[inline]
+    fn owned_size(ptr: *const c_void) -> Option<usize> {
+        super::pool::size_if_owned(ptr)
+            .or_else(|| super::block::size_of(ptr))
+            .or_else(|| super::va_alloc::size_of(ptr))
     }
 
-    if super::block::free_if_owned(ptr).is_some() {
-        return;
+    #[inline]
+    unsafe fn free_owned(ptr: *mut c_void) -> bool {
+        super::pool::free(ptr)
+            || super::block::free_if_owned(ptr).is_some()
+            || unsafe { super::va_alloc::free(ptr) }
     }
-
-    if unsafe { super::va_alloc::free(ptr) } {
-        return;
-    }
-
-    // Defensive: pre-hook CRT allocations may still sit in mimalloc.
-    if unsafe { mi_is_in_heap_region(ptr as *const c_void) } {
-        unsafe { libmimalloc::mi_free(ptr) };
-        return;
-    }
-
-    if let Ok(orig_free) = statics::GHEAP_FREE_HOOK.original() {
-        unsafe { orig_free(addr::HEAP_SINGLETON as *mut c_void, ptr) };
-        return;
-    }
-
-    unsafe { heap_validate::heap_validated_free(ptr) };
 }
-
-/// Return usable size of an allocated block.
-#[inline]
-pub unsafe fn msize(ptr: *mut c_void) -> usize {
-    if ptr.is_null() {
-        return 0;
-    }
-
-    if let Some(size) = super::pool::size_if_owned(ptr as *const c_void) {
-        return size;
-    }
-
-    if let Some(size) = super::block::size_of(ptr as *const c_void) {
-        return size;
-    }
-
-    if let Some(sz) = super::va_alloc::size_of(ptr as *const c_void) {
-        return sz;
-    }
-
-    if unsafe { mi_is_in_heap_region(ptr as *const c_void) } {
-        return unsafe { mi_usable_size(ptr as *const c_void) };
-    }
-
-    if let Ok(orig_msize) = statics::GHEAP_MSIZE_HOOK.original() {
-        let size = unsafe { orig_msize(addr::HEAP_SINGLETON as *mut c_void, ptr) };
-        if size != 0 {
-            return size;
-        }
-    }
-    let size = unsafe { heap_validate::heap_validated_size(ptr as *const c_void) };
-    if size != usize::MAX {
-        return size;
-    }
-    0
-}
-
-/// Reallocate a block.
-#[inline]
-pub unsafe fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_void {
-    if ptr.is_null() {
-        return unsafe { alloc(new_size) };
-    }
-    if new_size == 0 {
-        unsafe { free(ptr) };
-        return null_mut();
-    }
-
-    let old_size_opt = if let Some(size) = super::pool::size_if_owned(ptr as *const c_void) {
-        Some(size)
-    } else if let Some(size) = super::block::size_of(ptr as *const c_void) {
-        Some(size)
-    } else {
-        super::va_alloc::size_of(ptr as *const c_void)
-    };
-
-    if let Some(old_size) = old_size_opt {
-        if new_size <= old_size {
-            return ptr;
-        }
-        let new_ptr = unsafe { alloc(new_size) };
-        if !new_ptr.is_null() {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    ptr as *const u8,
-                    new_ptr as *mut u8,
-                    old_size.min(new_size),
-                );
-                free(ptr);
-            }
-        }
-        return new_ptr;
-    }
-
-    let old_size = unsafe { msize(ptr) };
-    if old_size == 0 {
-        return null_mut();
-    }
-    let new_ptr = unsafe { alloc(new_size) };
-    if !new_ptr.is_null() {
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                ptr as *const u8,
-                new_ptr as *mut u8,
-                old_size.min(new_size),
-            );
-            free(ptr);
-        }
-    }
-    new_ptr
-}
-
-// ---------------------------------------------------------------------------

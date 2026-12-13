@@ -13,9 +13,7 @@
 // Heap singleton
 // ---------------------------------------------------------------------------
 
-/// DAT_011F6238: the global MemoryHeap object (2053 xrefs, 1156 functions).
-/// Our hooked alloc/free/realloc/msize receive this as the thiscall `this`.
-pub const HEAP_SINGLETON: usize = 0x011F6238;
+// The MemoryHeap singleton itself is owned by `game_heap::HEAP_SINGLETON`.
 
 /// Offset within MemoryHeap to the primary heap pointer (used by OOM stages).
 pub const HEAP_PRIMARY_OFFSET: usize = 0x110;

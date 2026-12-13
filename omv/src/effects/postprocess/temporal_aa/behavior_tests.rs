@@ -280,11 +280,12 @@ fn fixed_grid_affine_radiance_is_invariant_over_jitter_and_history_weights() {
     let expected = affine_samples(output);
     for mrt in [false, true] {
         for reversed in [false, true] {
-            for weight in [0.0, 0.9] {
+            // A symmetric sharpening kernel has zero residual on an affine ramp.
+            for (weight, sharpness) in [(0.0, 0.0), (0.9, 0.0), (0.0, 1.0)] {
                 let mut h = Harness::new(mrt);
                 let settings = config::TemporalAaConfig {
                     history_weight: weight,
-                    sharpness: 0.0,
+                    sharpness,
                     ..Default::default()
                 };
                 let depths = vec![0.5; (WIDTH * HEIGHT) as usize];
@@ -300,7 +301,7 @@ fn fixed_grid_affine_radiance_is_invariant_over_jitter_and_history_weights() {
                                 assert!(
                                     (image[index][channel] - expected[index][channel]).abs()
                                         <= 0.001,
-                                    "fixed-grid mismatch: mrt={mrt} reversed={reversed} weight={weight} jitter={jitter:?} pixel={x},{y} channel={channel}: {} expected {}",
+                                    "fixed-grid mismatch: mrt={mrt} reversed={reversed} weight={weight} sharpness={sharpness} jitter={jitter:?} pixel={x},{y} channel={channel}: {} expected {}",
                                     image[index][channel],
                                     expected[index][channel]
                                 );
@@ -451,10 +452,19 @@ fn shipped_world_settings_reduce_thin_geometry_sampling_error() {
 
 #[test]
 fn opaque_depth_break_keeps_a_still_silhouette_stable_through_projection_jitter() {
+    check_still_silhouette(false);
+}
+
+#[test]
+fn sky_silhouette_stays_stable_through_projection_jitter() {
+    check_still_silhouette(true);
+}
+
+fn check_still_silhouette(sky: bool) {
     for slope in [0.0, -0.5, 0.5] {
         for mrt in [false, true] {
             for reversed in [false, true] {
-                check_opaque_silhouette(slope, 0.0, mrt, reversed);
+                check_opaque_silhouette(slope, 0.0, mrt, reversed, sky);
             }
         }
     }
@@ -465,17 +475,23 @@ fn opaque_silhouette_tracks_slow_camera_strafe() {
     for pixels_per_frame in [-0.125, 0.125] {
         for mrt in [false, true] {
             for reversed in [false, true] {
-                check_opaque_silhouette(0.0, pixels_per_frame, mrt, reversed);
+                check_opaque_silhouette(0.0, pixels_per_frame, mrt, reversed, false);
             }
         }
     }
 }
 
-fn check_opaque_silhouette(slope: f32, pixels_per_frame: f32, mrt: bool, reversed: bool) {
+fn check_opaque_silhouette(
+    slope: f32,
+    pixels_per_frame: f32,
+    mrt: bool,
+    reversed: bool,
+    sky: bool,
+) {
     let mut output = camera();
     let edge = 31.5;
     let foreground_z = 12.0;
-    let depths = [foreground_z, 240.0]
+    let depths = [foreground_z, if sky { output.far_z } else { 240.0 }]
         .map(|z| output.far_z * (z - output.near_z) / (z * (output.far_z - output.near_z)));
     let color = [0.125, 0.875];
     let contrast = f64::from(color[1] - color[0]);
@@ -560,7 +576,7 @@ fn check_opaque_silhouette(slope: f32, pixels_per_frame: f32, mrt: bool, reverse
     };
     assert!(
         maximum_error - minimum_error <= max_wobble && mean_error.abs() <= max_mean_error,
-        "opaque silhouette lost coverage or wobbled across jitter phases: slope={slope}, speed={pixels_per_frame}, MRT={mrt}, reversed={reversed}, min={minimum_error}, max={maximum_error}, mean={mean_error}, wobble limit={max_wobble}"
+        "opaque silhouette lost coverage or wobbled across jitter phases: sky={sky}, slope={slope}, speed={pixels_per_frame}, MRT={mrt}, reversed={reversed}, min={minimum_error}, max={maximum_error}, mean={mean_error}, wobble limit={max_wobble}"
     );
 }
 
@@ -857,6 +873,60 @@ fn history_filter_cannot_mix_sky_into_foreground_radiance() {
 }
 
 #[test]
+fn newly_exposed_wall_rejects_opaque_foreground_history() {
+    let previous = camera();
+    let wall_z = 240.0;
+    let settings = config::TemporalAaConfig {
+        sharpness: 0.0,
+        ..Default::default()
+    };
+    for mrt in [false, true] {
+        for reversed in [false, true] {
+            let depths = [12.0, wall_z].map(|z| {
+                let d = previous.far_z * (z - previous.near_z)
+                    / (z * (previous.far_z - previous.near_z));
+                let d = if reversed { 1.0 - d } else { d };
+                ((f64::from(d) * 16_777_215.0).round() / 16_777_215.0) as f32
+            });
+            // A bright opaque edge retreats one column. The adjacent bright
+            // pixel keeps the variance clip from hiding a wrong history read.
+            let frame = |edge| {
+                (0..WIDTH * HEIGHT)
+                    .map(|i| {
+                        let layer = usize::from(i % WIDTH >= edge);
+                        let value = [0.875, 0.125][layer];
+                        ([value, value, value, 0.5], depths[layer])
+                    })
+                    .unzip::<_, _, Vec<_>, Vec<_>>()
+            };
+            let x = WIDTH / 2 - 1;
+            let (old, old_depth) = frame(x + 1);
+            let (new, new_depth) = frame(x);
+            let mut h = Harness::new(mrt);
+            // Vary the previous wall's share of the bilinear color, including
+            // an exact pixel center where its matching key has zero weight.
+            for share in [0.0, 0.125, 0.75] {
+                h.effect.invalidate_history();
+                h.frame(&old, &old_depth, previous, previous, reversed, settings);
+                let mut current = previous;
+                current.world_transform.translation[2] =
+                    share * wall_z * (previous.frustum_right - previous.frustum_left)
+                        / WIDTH as f32;
+                let image = h.frame(&new, &new_depth, current, current, reversed, settings);
+                for y in 1..HEIGHT - 1 {
+                    let i = (y * WIDTH + x) as usize;
+                    assert!(
+                        (image[i][0] - new[i][0]).abs() <= 1.0 / 1024.0,
+                        "foreground trail: wall share={share} MRT={mrt} reversed={reversed} pixel={:?}",
+                        image[i]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rotated_camera_keeps_world_affine_radiance_aligned() {
     for mrt in [false, true] {
         for reversed in [false, true] {
@@ -1147,4 +1217,245 @@ fn sloped_surface_history_survives_camera_motion() {
             "sloped surface rejected history and jittered: slope={slope} sloped={sloped} flat={flat}"
         );
     }
+}
+
+// TEMPORARY PROBE (removed before handoff).
+#[derive(Clone, Copy)]
+enum ProbeLayer {
+    Foreground,
+    Background,
+    Sky,
+}
+
+// Layer coordinates in output pixels: fg x, bg x, y.
+fn probe_scene(xf: f64, xb: f64, y: f64, sky_value: f64) -> (f64, ProbeLayer) {
+    let xf = xf.rem_euclid(64.0);
+    if xf < 22.0 + 0.35 * (y - 16.0) || (xf - 40.0 - 0.12 * (y - 16.0)).abs() < 0.35 {
+        return (0.12, ProbeLayer::Foreground);
+    }
+    if y < 7.0 {
+        return (sky_value, ProbeLayer::Sky);
+    }
+    let line = (xb / 5.3).rem_euclid(1.0) < 0.12 || (y / 3.7).rem_euclid(1.0) < 0.15;
+    (if line { 0.25 } else { 0.75 }, ProbeLayer::Background)
+}
+
+fn probe_run(
+    speed: f64,
+    yaw: bool,
+    sky_value: f64,
+    settings: config::TemporalAaConfig,
+) -> [f64; 14] {
+    let mut h = Harness::new(true);
+    let base = camera();
+    let fz = 12.0f32;
+    let fw = base.frustum_right - base.frustum_left;
+    let fh = base.frustum_top - base.frustum_bottom;
+    let to_d = |z: f32| base.far_z * (z - base.near_z) / (z * (base.far_z - base.near_z));
+    let quant = |d: f32| ((f64::from(d) * 16_777_215.0).round() / 16_777_215.0) as f32;
+    let tm = |v: f64| v / (1.0 + v);
+    let mut prev_err: Option<Vec<f64>> = None;
+    let mut pprev_err: Option<Vec<f64>> = None;
+    let mut pprev_raw: Option<Vec<f64>> = None;
+    let mut prev_raw: Option<Vec<f64>> = None;
+    let mut prev_tm: Option<Vec<f64>> = None;
+    let (mut tev, mut mae, mut rtev, mut rmae, mut ttev, mut tmae) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut n = 0.0;
+    let mut cats = [0.0f64; 4];
+    let mut rcats = [0.0f64; 4];
+    let mut catn = [0.0f64; 4];
+    for t in 1..=176u64 {
+        let mut output = base;
+        let disp = speed * t as f64;
+        let theta = if yaw {
+            (disp * f64::from(fw) / f64::from(WIDTH)) as f32
+        } else {
+            0.0
+        };
+        let (st, ct) = theta.sin_cos();
+        if yaw {
+            output.world_transform.rotation = [[ct, 0.0, -st], [0.0, 1.0, 0.0], [st, 0.0, ct]];
+        } else {
+            output.world_transform.translation[2] = -(disp as f32) * fz * fw / WIDTH as f32;
+        }
+        // view ray (vx, vy) at depth 1 -> layer coordinates in output pixels.
+        let coords = |vx: f64, vy: f64| -> (f64, f64, f64) {
+            if yaw {
+                let (st, ct) = (f64::from(st), f64::from(ct));
+                let w0 = ct - st * vx;
+                let w2 = st + ct * vx;
+                let tx = w2 / w0;
+                let ty = vy / w0;
+                let x = (tx - f64::from(base.frustum_left)) / f64::from(fw) * f64::from(WIDTH);
+                let y = (f64::from(base.frustum_top) - ty) / f64::from(fh) * f64::from(HEIGHT);
+                (x, x, y)
+            } else {
+                let x = (vx - f64::from(base.frustum_left)) / f64::from(fw) * f64::from(WIDTH);
+                let y = (f64::from(base.frustum_top) - vy) / f64::from(fh) * f64::from(HEIGHT);
+                (x - disp, x - disp * 12.0 / 240.0, y)
+            }
+        };
+        let rendered = output
+            .with_pixel_jitter(temporal_jitter_pixels(t, 1.0), WIDTH, HEIGHT)
+            .unwrap();
+        let (pixels, depth): (Vec<_>, Vec<_>) = (0..WIDTH * HEIGHT)
+            .map(|i| {
+                let u = ((i % WIDTH) as f64 + 0.5) / f64::from(WIDTH);
+                let v = ((i / WIDTH) as f64 + 0.5) / f64::from(HEIGHT);
+                let rx = f64::from(rendered.frustum_left)
+                    + f64::from(rendered.frustum_right - rendered.frustum_left) * u;
+                let ry = f64::from(rendered.frustum_top)
+                    + f64::from(rendered.frustum_bottom - rendered.frustum_top) * v;
+                let (xf, xb, y) = coords(rx, ry);
+                let (value, layer) = probe_scene(xf, xb, y, sky_value);
+                let d = match layer {
+                    ProbeLayer::Foreground => quant(to_d(12.0)),
+                    ProbeLayer::Background => quant(to_d(240.0)),
+                    ProbeLayer::Sky => 1.0,
+                };
+                let value = value as f32;
+                ([value, value, value, 0.5], d)
+            })
+            .unzip();
+        let image = h.frame(&pixels, &depth, rendered, output, false, settings);
+        let mut err = Vec::new();
+        let mut raw = Vec::new();
+        let mut terr = Vec::new();
+        let mut cat = Vec::new();
+        for y in 3..HEIGHT - 3 {
+            for x in 3..WIDTH - 3 {
+                let i = (y * WIDTH + x) as usize;
+                let mut r = 0.0;
+                let mut rt = 0.0;
+                let mut layers = [false; 3];
+                for s in 0..64 {
+                    let px = f64::from(x) + (s % 8) as f64 / 8.0 + 0.0625;
+                    let py = f64::from(y) + (s / 8) as f64 / 8.0 + 0.0625;
+                    let vx = f64::from(base.frustum_left) + px / f64::from(WIDTH) * f64::from(fw);
+                    let vy = f64::from(base.frustum_top) - py / f64::from(HEIGHT) * f64::from(fh);
+                    let (xf, xb, yy) = coords(vx, vy);
+                    let (v, l) = probe_scene(xf, xb, yy, sky_value);
+                    layers[l as usize] = true;
+                    r += v / 64.0;
+                    rt += tm(v) / 64.0;
+                }
+                err.push(f64::from(image[i][0]) - r);
+                raw.push(f64::from(pixels[i][0]) - r);
+                terr.push(tm(f64::from(image[i][0])) - rt);
+                let count = layers.iter().filter(|v| **v).count();
+                cat.push(if count > 1 && layers[2] {
+                    3
+                } else if count > 1 {
+                    0
+                } else if layers[1] {
+                    1
+                } else {
+                    2
+                });
+            }
+        }
+        if std::env::var("PROBE_TRACE").is_ok()
+            && yaw
+            && speed == 1.3
+            && sky_value == 1.0
+            && (100..=130).contains(&t)
+        {
+            for (px, py) in [(50u32, 20u32), (30, 12)] {
+                let k = ((py - 3) * (WIDTH - 6) + (px - 3)) as usize;
+                let i = (py * WIDTH + px) as usize;
+                println!(
+                    "TRACE ({px},{py}) t={t} out={:.3} ref={:.3} raw={:.3} cat={}",
+                    image[i][0],
+                    f64::from(image[i][0]) - err[k],
+                    pixels[i][0],
+                    cat[k]
+                );
+            }
+        }
+        if t > 48 {
+            let p = prev_err.as_ref().unwrap();
+            let pr = prev_raw.as_ref().unwrap();
+            let pt = prev_tm.as_ref().unwrap();
+            for k in 0..err.len() {
+                if let (Some(pp), Some(ppr)) = (pprev_err.as_ref(), pprev_raw.as_ref()) {
+                    cats[cat[k]] += (err[k] - 2.0 * p[k] + pp[k]).abs();
+                    rcats[cat[k]] += (raw[k] - 2.0 * pr[k] + ppr[k]).abs();
+                }
+                catn[cat[k]] += 1.0;
+                tev += (err[k] - p[k]).abs();
+                rtev += (raw[k] - pr[k]).abs();
+                ttev += (terr[k] - pt[k]).abs();
+                mae += err[k].abs();
+                rmae += raw[k].abs();
+                tmae += terr[k].abs();
+                n += 1.0;
+            }
+        }
+        pprev_err = prev_err.take();
+        pprev_raw = prev_raw.take();
+        prev_err = Some(err);
+        prev_raw = Some(raw);
+        prev_tm = Some(terr);
+    }
+    [
+        tev / n,
+        mae / n,
+        ttev / n,
+        tmae / n,
+        rtev / n,
+        rmae / n,
+        cats[0] / catn[0].max(1.0),
+        cats[1] / catn[1].max(1.0),
+        cats[2] / catn[2].max(1.0),
+        cats[3] / catn[3].max(1.0),
+        rcats[0] / catn[0].max(1.0),
+        rcats[1] / catn[1].max(1.0),
+        rcats[2] / catn[2].max(1.0),
+        rcats[3] / catn[3].max(1.0),
+    ]
+}
+
+#[test]
+#[ignore]
+fn taa_probe_metrics() {
+    let variant = std::env::var("PROBE_VARIANT").unwrap_or_default();
+    let settings = config::TemporalAaConfig::default();
+    let mut total = [0.0f64; 3];
+    for sky in [1.0, 4.0] {
+        for (yaw, speed) in [
+            (false, 0.0),
+            (false, 0.125),
+            (false, 0.4),
+            (false, 1.3),
+            (false, 3.7),
+            (true, 0.125),
+            (true, 0.4),
+            (true, 1.3),
+            (true, 3.7),
+        ] {
+            let m = probe_run(speed, yaw, sky, settings);
+            total[0] += m[6] + m[7] + m[9];
+            total[1] += m[1];
+            total[2] += m[3];
+            println!(
+                "PROBE {variant} sky={sky} {} {speed}: mae={:.4} tm_mae={:.4} raw_mae={:.4} | J geo={:.4}/{:.4} tex={:.4}/{:.4} flat={:.4}/{:.4} sky={:.4}/{:.4}",
+                if yaw { "yaw" } else { "strafe" },
+                m[1],
+                m[3],
+                m[5],
+                m[6],
+                m[10],
+                m[7],
+                m[11],
+                m[8],
+                m[12],
+                m[9],
+                m[13]
+            );
+        }
+    }
+    println!(
+        "PROBE {variant} TOTAL jitter={:.4} mae={:.4} tm_mae={:.4}",
+        total[0], total[1], total[2]
+    );
 }

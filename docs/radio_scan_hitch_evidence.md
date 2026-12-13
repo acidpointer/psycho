@@ -468,6 +468,104 @@ acceleration. Patching another provider, assuming graph equivalence, reusing
 stale results, or turning unfinished work into unavailable stations remains
 outside the design.
 
+### Per-scan enumeration reuse
+
+The owner still reports a constant periodic frame-time spike after the
+synchronous rework. Static evidence ties a periodic main-thread cost to this
+scanner and to interiors specifically:
+
+- `0x00832AF6..0x00832B2B` compares the elapsed `g_timeGlobal` timestamp with
+  GMST `iRadioUpdateInterval` (`0x011DD5CC`; compiled default 75 ms, observed
+  4 scans per second in `.reports/cw-stutter-radscan-20260605.log`) and then
+  calls `FalloutRadio::UpdateStations(true)` at `0x00832C10`, which calls this
+  scanner at `0x00833D86` on the main thread.
+- In an exterior, every station type resolves without a path search: radius
+  stations use `TESObjectREFR::GetDistanceFromPoint` (`0x00572380`) and
+  worldspace stations a worldspace comparison. Path searches run only while
+  the listener is in an interior, where disabled stations are also evaluated.
+- The supplied interior session issued 31 queries in one scan. Each expansion
+  of a search node walks its cell's complete reference list at `cell+0xAC`
+  under the cell lock to find teleport doors; an exterior node walks the
+  worldspace persistent cell. Searches of one scan expand largely the same
+  cells, so each list was walked once per query, and each door's teleport
+  extra lookup took the extra-list lock once per query.
+
+`radio/provider/memo.rs` records, for the outermost scan only, each cell's
+enumerated doors in order and each door's teleport extra pointer on first
+lookup. Later expansions of that cell in the same scan iterate the record.
+Door flags, linked-cell and position virtual calls, costs, node creation, and
+neighbor order stay live and per query. The lease clears at scan end; nothing
+survives to the next scan, so this is not a cross-scan cache. A contended
+lease or a record above the bound uses native enumeration. The memo applies
+to the verified inlined expansion only; other providers are unchanged.
+
+The native search already keeps door pointers without the cell lock for a
+whole query, and the scanner keeps station references across all queries;
+reuse within one synchronous scan relies on that lifetime. A reference-list
+or extra-data change by another thread during the scan is seen by later
+searches as of the cell's first enumeration in that scan; natively such a
+change is equally unordered relative to the scan.
+
+This is a deterministic work reduction: repeated list walks per scan become
+one walk per distinct cell. It is not a measured frame-time result. It does
+not change the exterior path, which already performs no search. The native
+graph cannot run offline; runtime acceptance is the owner's interior check.
+
+### Exact logarithmic open list
+
+After enumeration reuse, the owner reported the periodic spike much smaller
+but still visible. The next repeated cost is the door search's open list,
+which is quadratic in the number of open nodes. Evidence:
+`analysis/radare2/output/radio_door_search_open_list_20261211.txt`.
+
+- The A* constructor `0x006F3BD0` builds the open list at search `+0x1FF4`
+  with `0x006B9470`, which stores fitness range -1.0 (`0x01012054`) and 20
+  empty bucket heads. Nothing else writes the range.
+- Bucket selection `0x006F4790` returns
+  `trunc(fitness * 19 / range)` only when the range exceeds the fitness;
+  otherwise it returns 19. Every fitness of at least -1.0 therefore shares
+  bucket 19, one sorted doubly linked list.
+- Insert `0x006F4390` walks that list from its head while the new fitness is
+  greater, calling the x87 fitness helper `0x006B9710` twice per step. A
+  search holding `n` open nodes performs up to `n` steps per insert. An
+  exhaustive search through a worldspace's exterior doors and connected
+  interiors holds hundreds to thousands of open nodes.
+
+`radio/open_list.rs` owns the open list of one admitted radio search at a
+time through the seven direct calls in the template (start insert
+`0x006F3D65`, neighbor insert `0x006F4166`, unlinks `0x006F3E97`,
+`0x006F3F0A`, `0x006F4116`, pops `0x006F3FFC`, `0x006F41E2`). A whole-image
+scan found no other reference to the three list functions. A search is
+admitted at its start insert when it is one of the three radio query tuples,
+the query vtable still names the verified expansion, and its native buckets
+are empty. All other searches, threads, and providers call the native
+functions. All three search constructions (`0x006C9B58`, `0x006D4D72`,
+`0x006D52B7`) place the search on the caller's stack, so an owned list
+address cannot belong to another thread.
+
+The replacement is a binary heap ordered exactly like the native list:
+ascending fitness, computed by the same x87 add and `f32` store, and, among
+equal fitness, the most recent insert first, because the native walk stops at
+the first node that is not cheaper. Unlinking a node that is not queued does
+nothing, as natively. Fitness is constant while a node is queued: native node
+update `0x006F3E30` unlinks before changing cost, and the expansion sets the
+heuristic only on new nodes. A fitness that natively selects another bucket
+(NaN or below -1.0) cannot come from the verified expansion's costs. If one
+appears anyway, the queued nodes are written into native bucket 19 in exact
+order and that search continues with the native functions. Each heap
+operation is O(log n). When no radio search is active, a hooked call costs
+one atomic load before the native function. Queue storage is leased per scan,
+reset per search, and cleared at scan end.
+
+This does not change cadence, station results, distances, node creation,
+costs, or neighbor order; it changes only the cost of maintaining the same
+order. Offline tests exercise the shipped queue against node memory in the
+native layout. They cover tie order, unlink and reinsert, bucket admission,
+and the native link layout written by the fallback. A mutation to
+oldest-first tie order fails them. The search itself cannot run offline;
+frame-time improvement is unmeasured and runtime acceptance is the owner's
+check.
+
 ## Implementation readiness and remaining evidence
 
 The focused follow-up is preserved in

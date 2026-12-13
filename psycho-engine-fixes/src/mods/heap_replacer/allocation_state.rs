@@ -1,13 +1,17 @@
 //! Cold allocation-state classification for standalone lifetime guards.
 //!
-//! Gheap exposes exact out-of-band state. Vanilla GameHeap small allocations
+//! Gheap exposes exact out-of-band state. The mode-3 mimalloc heap proves
+//! exact committed block boundaries but not liveness, and classification runs
+//! while its pages are held mapped against the engine release hook. Vanilla GameHeap small allocations
 //! use SBM pools whose immutable geometry proves cell boundaries and whose
 //! native lock stabilizes page commitment, counts, and free-list links.
 //! Stable free-list head/backlinks identify individual free cells, but SBM has
 //! no allocation bitmap. A remaining cell on a non-empty vanilla page is
 //! therefore only structurally plausible; the engine guard must also validate
 //! the object's fields before accepting it. Native Default/File allocations
-//! use a physical block-chain snapshot under their own heap lock.
+//! use a physical block-chain snapshot under their own heap lock, and the
+//! append-only Static Heap uses its immutable header chain. With the CRT
+//! fallback's Windows heap, these are every native GameHeap provider.
 
 use std::mem::size_of;
 use std::ptr;
@@ -16,9 +20,12 @@ use std::sync::atomic::{Ordering, compiler_fence};
 use libc::c_void;
 use libpsycho::ffi::fnptr::FnPtr;
 
-use super::{AllocatorMode, current_mode, gheap, heap_validate};
+use super::{AllocatorMode, current_mode, gheap, heap_validate, mimalloc_heap};
 
+#[cfg(test)]
+mod native_fixture;
 mod native_large_state;
+mod native_static_state;
 
 const VANILLA_POOL_BY_HIGH_BYTE: usize = 0x011F_63B8;
 const VANILLA_POOL_BASE_OFFSET: usize = 0x04;
@@ -189,7 +196,7 @@ impl VanillaPoolCandidate {
         output: &mut [usize],
     ) -> Result<(), AllocationState> {
         let state = self.state().unwrap_or(AllocationState::Unowned);
-        let AllocationState::PlausibleVanillaPool { usable_size } = state else {
+        let AllocationState::Plausible { usable_size, .. } = state else {
             return Err(state);
         };
         if !valid_read_ranges(usable_size, minimum_size, offsets, output.len()) {
@@ -225,7 +232,9 @@ pub(crate) enum AllocationTier {
     GheapVirtual,
     VanillaPool,
     VanillaLarge,
+    VanillaStatic,
     WindowsHeap,
+    Mimalloc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,11 +259,14 @@ pub(crate) enum AllocationState {
         tier: AllocationTier,
         usable_size: usize,
     },
-    /// Exact vanilla SBM cell boundary on a page with at least one live cell.
+    /// Exact allocation boundary whose liveness the allocator cannot prove.
     ///
-    /// SBM has no per-cell allocation bitmap, so candidates not identified as
-    /// free by a stable free-list snapshot still require field validation.
-    PlausibleVanillaPool {
+    /// Vanilla SBM pools and mimalloc pages keep no per-block allocation
+    /// bitmap. A vanilla cell not identified as free by a stable free-list
+    /// snapshot, or a committed mimalloc block start, still requires the
+    /// engine guard to validate the object's fields.
+    Plausible {
+        tier: AllocationTier,
         usable_size: usize,
     },
     InvalidOwned {
@@ -337,9 +349,82 @@ fn classify_pool_info(info: gheap::pool::PoolPtrInfo) -> AllocationState {
     }
 }
 
+/// Classify a pointer against the mode-3 mimalloc heap.
+///
+/// The caller holds `mimalloc_heap::with_stable_pages` so page metadata and
+/// any subsequent payload access cannot race a page release.
+fn mimalloc_allocation_state(ptr: *const c_void) -> AllocationState {
+    if ptr.is_null() {
+        return AllocationState::Unowned;
+    }
+    match mimalloc_heap::block_state(ptr) {
+        Some((usable_size, true)) => {
+            return AllocationState::InvalidOwned {
+                tier: AllocationTier::Mimalloc,
+                reason: InvalidAllocationReason::Free { usable_size },
+            };
+        }
+        Some((usable_size, false)) => {
+            return AllocationState::Plausible {
+                tier: AllocationTier::Mimalloc,
+                usable_size,
+            };
+        }
+        None => {}
+    }
+    if mimalloc_heap::owns_address(ptr) {
+        return AllocationState::InvalidOwned {
+            tier: AllocationTier::Mimalloc,
+            reason: InvalidAllocationReason::OwnedUnknown,
+        };
+    }
+    AllocationState::Unowned
+}
+
+/// Native GameHeap allocation dispatcher and its CRT fallback's `malloc`.
+const NATIVE_PROVIDER_ENTRIES: [(usize, &[u8]); 2] = [
+    (
+        0x00AA_3E40,
+        &[0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x3C, 0x89, 0x4D, 0xD0],
+    ),
+    (
+        0x00EC_D1C7,
+        &[0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x56, 0x8B, 0x75, 0x08],
+    ),
+];
+
+/// Whether classified owners cover every GameHeap allocation, so that
+/// [`AllocationState::Unowned`] proves storage is not a live GameHeap object.
+///
+/// Modes 2 and 3 own the GameHeap and CRT entry points from the pre-CRT
+/// barrier on, so their backend sees every GameHeap allocation. Native
+/// modes classify all five native providers (SBM, Default, File, Static, and
+/// the CRT heap behind `0x00AA4290`), but only while the native dispatcher and
+/// CRT `malloc` are still the unmodified code those classifiers model. If
+/// another component redirects either entry, allocations may come from an
+/// unknown provider and callers need an ownership-independent check.
+pub(crate) fn ownership_is_exhaustive() -> bool {
+    match current_mode() {
+        Some(AllocatorMode::GheapAndScrapHeap | AllocatorMode::Mimalloc) => true,
+        Some(AllocatorMode::ScrapHeap | AllocatorMode::Disabled) => {
+            NATIVE_PROVIDER_ENTRIES.iter().all(|(address, expected)| {
+                // SAFETY: Supported executable text is mapped for the process
+                // lifetime; a concurrent patch can only make this conservative.
+                let actual =
+                    unsafe { std::slice::from_raw_parts(*address as *const u8, expected.len()) };
+                actual == *expected
+            })
+        }
+        None => false,
+    }
+}
+
 pub(crate) fn allocation_state(ptr: *const c_void) -> AllocationState {
     match current_mode() {
         Some(AllocatorMode::GheapAndScrapHeap) => gheap_allocation_state(ptr),
+        Some(AllocatorMode::Mimalloc) => {
+            mimalloc_heap::with_stable_pages(|| mimalloc_allocation_state(ptr))
+        }
         Some(AllocatorMode::ScrapHeap | AllocatorMode::Disabled) => vanilla_allocation_state(ptr),
         None => AllocationState::Unowned,
     }
@@ -349,7 +434,8 @@ pub(crate) fn allocation_state(ptr: *const c_void) -> AllocationState {
 /// containing allocation remains valid.
 ///
 /// Vanilla SBM classification and the read share one native pool-lock
-/// snapshot, preventing a completely free page from being purged between the
+/// snapshot, and mimalloc classification and the read share one stable-page
+/// guard, preventing a completely free page from being purged between the
 /// two operations. Exact gheap and Windows-heap allocations rely on the
 /// calling engine guard's object-lifetime ownership after metadata validation.
 pub(crate) fn read_allocation_words(
@@ -370,6 +456,18 @@ pub(crate) fn read_allocation_words(
             unsafe { read_owned_words(ptr, offsets, output) };
             Ok(())
         }
+        Some(AllocatorMode::Mimalloc) => mimalloc_heap::with_stable_pages(|| {
+            let state = mimalloc_allocation_state(ptr as *const c_void);
+            let AllocationState::Plausible { usable_size, .. } = state else {
+                return Err(state);
+            };
+            if !valid_read_ranges(usable_size, minimum_size, offsets, output.len()) {
+                return Err(state);
+            }
+            // The stable-page guard keeps the committed block mapped.
+            unsafe { read_owned_words(ptr, offsets, output) };
+            Ok(())
+        }),
         Some(AllocatorMode::ScrapHeap | AllocatorMode::Disabled) => {
             vanilla_allocation_words(ptr, minimum_size, offsets, output)
         }
@@ -380,10 +478,11 @@ pub(crate) fn read_allocation_words(
 /// Run a cold mutation while the allocation proof that admitted `ptr` remains
 /// valid.
 ///
-/// Vanilla SBM and Default/File heaps keep their owner lock for the complete callback so a page
-/// cannot be purged or its free-list state changed between validation and the
-/// mutation. Exact gheap and Windows-heap allocations rely on the caller's
-/// native lifetime ownership after metadata validation.
+/// Vanilla SBM and Default/File heaps keep their owner lock, and mimalloc its
+/// stable-page guard, for the complete callback so a page cannot be purged
+/// between validation and the mutation. Static Heap blocks are never freed. Exact gheap and Windows-heap
+/// allocations rely on the caller's native lifetime ownership after metadata
+/// validation.
 ///
 /// # Safety
 ///
@@ -406,6 +505,16 @@ pub(crate) unsafe fn with_allocation_mut<R>(
             }
             Ok(operation(ptr.cast(), usable_size, state))
         }
+        Some(AllocatorMode::Mimalloc) => mimalloc_heap::with_stable_pages(|| {
+            let state = mimalloc_allocation_state(ptr.cast_const());
+            let AllocationState::Plausible { usable_size, .. } = state else {
+                return Err(state);
+            };
+            if usable_size < minimum_size {
+                return Err(state);
+            }
+            Ok(operation(ptr.cast(), usable_size, state))
+        }),
         Some(AllocatorMode::ScrapHeap | AllocatorMode::Disabled) => unsafe {
             with_vanilla_allocation_mut(ptr, minimum_size, operation)
         },
@@ -428,7 +537,7 @@ unsafe fn with_vanilla_allocation_mut<R>(
 ) -> Result<R, AllocationState> {
     if let Some(candidate) = VanillaPoolCandidate::acquire(ptr as usize) {
         let state = candidate.state().unwrap_or(AllocationState::Unowned);
-        let AllocationState::PlausibleVanillaPool { usable_size } = state else {
+        let AllocationState::Plausible { usable_size, .. } = state else {
             return Err(state);
         };
         if usable_size < minimum_size {
@@ -449,7 +558,18 @@ unsafe fn with_vanilla_allocation_mut<R>(
         return Ok(operation(ptr.cast(), usable_size, state));
     }
 
-    let usable_size = unsafe { heap_validate::heap_validated_size(ptr.cast_const()) };
+    // Static Heap blocks are never freed, so no lock is needed across the call.
+    if let Some(state) = native_static_state::state(ptr as usize) {
+        let AllocationState::Live { usable_size, .. } = state else {
+            return Err(state);
+        };
+        if usable_size < minimum_size {
+            return Err(state);
+        }
+        return Ok(operation(ptr.cast(), usable_size, state));
+    }
+
+    let usable_size = unsafe { heap_validate::native_mode_heap_validated_size(ptr.cast_const()) };
     if usable_size == usize::MAX {
         return Err(AllocationState::Unowned);
     }
@@ -476,7 +596,11 @@ fn vanilla_allocation_state(ptr: *const c_void) -> AllocationState {
         return snapshot.state;
     }
 
-    let usable_size = unsafe { heap_validate::heap_validated_size(ptr) };
+    if let Some(state) = native_static_state::state(ptr as usize) {
+        return state;
+    }
+
+    let usable_size = unsafe { heap_validate::native_mode_heap_validated_size(ptr) };
     if usable_size != usize::MAX {
         return AllocationState::Live {
             tier: AllocationTier::WindowsHeap,
@@ -514,7 +638,19 @@ fn vanilla_allocation_words(
         return Ok(());
     }
 
-    let usable_size = unsafe { heap_validate::heap_validated_size(ptr as *const c_void) };
+    if let Some(state) = native_static_state::state(ptr) {
+        let AllocationState::Live { usable_size, .. } = state else {
+            return Err(state);
+        };
+        if !valid_read_ranges(usable_size, minimum_size, offsets, output.len()) {
+            return Err(state);
+        }
+        unsafe { read_owned_words(ptr, offsets, output) };
+        return Ok(());
+    }
+
+    let usable_size =
+        unsafe { heap_validate::native_mode_heap_validated_size(ptr as *const c_void) };
     if usable_size == usize::MAX {
         return Err(AllocationState::Unowned);
     }
@@ -600,7 +736,8 @@ fn classify_vanilla_pool_cell(
             reason: InvalidAllocationReason::OwnedUnknown,
         });
     }
-    Some(AllocationState::PlausibleVanillaPool {
+    Some(AllocationState::Plausible {
+        tier: AllocationTier::VanillaPool,
         usable_size: item_size,
     })
 }
@@ -678,6 +815,67 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the verified supported FalloutNV.exe; executes native heap code under Wine"]
+    fn native_provider_entries_match_the_supported_executable() {
+        let image = native_fixture::NativeImage::load();
+        for (address, expected) in NATIVE_PROVIDER_ENTRIES {
+            // SAFETY: The fixture maps the relocated image until it drops.
+            let actual = unsafe {
+                std::slice::from_raw_parts(image.address(address).cast::<u8>(), expected.len())
+            };
+            assert_eq!(actual, expected, "entry 0x{address:08X}");
+        }
+    }
+
+    #[test]
+    fn mimalloc_classifier_distinguishes_live_freed_interior_and_foreign_memory() {
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        use super::super::game_heap::GameHeapBackend;
+
+        mimalloc_heap::initialize();
+        let ptr = unsafe { mimalloc_heap::MimallocHeap::alloc(40) };
+        assert!(!ptr.is_null());
+        let usable = unsafe { libmimalloc::mi_usable_size(ptr) };
+        assert_eq!(
+            mimalloc_heap::with_stable_pages(|| mimalloc_allocation_state(ptr)),
+            AllocationState::Plausible {
+                tier: AllocationTier::Mimalloc,
+                usable_size: usable,
+            }
+        );
+        let interior = unsafe { ptr.cast::<u8>().add(8) }.cast::<c_void>();
+        assert_eq!(
+            mimalloc_heap::with_stable_pages(|| mimalloc_allocation_state(interior)),
+            AllocationState::InvalidOwned {
+                tier: AllocationTier::Mimalloc,
+                reason: InvalidAllocationReason::OwnedUnknown,
+            }
+        );
+
+        let layout = Layout::from_size_align(40, 8).expect("valid layout");
+        let foreign = unsafe { System.alloc(layout) };
+        assert!(!foreign.is_null());
+        assert_eq!(
+            mimalloc_heap::with_stable_pages(|| mimalloc_allocation_state(foreign.cast())),
+            AllocationState::Unowned
+        );
+        unsafe { System.dealloc(foreign, layout) };
+
+        // A freed block stays mapped in the quarantine and is reported free.
+        assert!(unsafe { mimalloc_heap::MimallocHeap::free_owned(ptr) });
+        assert_eq!(
+            mimalloc_heap::with_stable_pages(|| mimalloc_allocation_state(ptr)),
+            AllocationState::InvalidOwned {
+                tier: AllocationTier::Mimalloc,
+                reason: InvalidAllocationReason::Free {
+                    usable_size: usable,
+                },
+            }
+        );
+    }
+
+    #[test]
     fn pool_classifier_distinguishes_exact_live_interior_and_free_cells() {
         use gheap::{pool, vanilla_large_heap};
 
@@ -717,7 +915,10 @@ mod tests {
     fn vanilla_pool_geometry_accepts_exact_cells_on_nonempty_pages() {
         assert_eq!(
             classify_vanilla_pool_cell(0xD000_0018, 0xD000_0000, 0x40_0000, 12, 1, false),
-            Some(AllocationState::PlausibleVanillaPool { usable_size: 12 })
+            Some(AllocationState::Plausible {
+                tier: AllocationTier::VanillaPool,
+                usable_size: 12
+            })
         );
     }
 

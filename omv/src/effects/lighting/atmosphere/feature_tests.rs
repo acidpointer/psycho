@@ -379,13 +379,13 @@ fn captured_camera_projection_handles_rotation_jitter_and_visibility() {
     let center = project_sun_from_captured_camera(frame.camera, [1.0, 0.0, 0.0]);
     assert_eq!(center.uv, [0.5, 0.5]);
     assert_eq!(center.facing, 1.0);
-    assert!(center.on_screen && center.edge_fade == 1.0);
+    assert_eq!(center.projection_fade, 1.0);
 
     let mut rotated = frame.camera;
     rotated.world_transform.rotation = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
     let rotated_center = project_sun_from_captured_camera(rotated, [0.0, 1.0, 0.0]);
     assert_eq!(rotated_center.uv, [0.5, 0.5]);
-    assert!(rotated_center.on_screen);
+    assert_eq!(rotated_center.projection_fade, 1.0);
 
     let mut asymmetric = frame.camera;
     asymmetric.frustum_left = -0.9;
@@ -399,18 +399,22 @@ fn captured_camera_projection_handles_rotation_jitter_and_visibility() {
 
     let behind = project_sun_from_captured_camera(frame.camera, [-1.0, 0.0, 0.0]);
     assert_eq!(behind.facing, -1.0);
-    assert!(!behind.on_screen);
+    assert_eq!(behind.projection_fade, 0.0);
     let off_screen = project_sun_from_captured_camera(frame.camera, [1.0, 0.0, 2.0]);
     assert!(off_screen.facing > 0.0);
-    assert!(!off_screen.on_screen);
+    assert!(off_screen.uv[0] > 1.0);
+    assert_eq!(off_screen.projection_fade, 1.0);
 }
 
 #[test]
-fn projected_shafts_keep_full_influence_until_the_sun_leaves_the_viewport() {
+fn projected_shafts_keep_full_influence_beyond_the_viewport() {
+    // Offsets are in units of the fixture's frustum half-extent, so values
+    // above one lie beyond that edge. Only the approach to the projection
+    // singularity (facing below 0.12, about 83 degrees) fades.
     let mut frame = valid_frame();
     for [up, right] in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0]] {
         let mut weights = Vec::new();
-        for offset in [0.98, 1.0, 1.06, 1.18, 1.3] {
+        for offset in [0.98, 1.0, 1.3, 2.0, 4.0, 20.0, 120.0] {
             let direction = [
                 1.0,
                 up * offset * frame.camera.frustum_top,
@@ -419,19 +423,20 @@ fn projected_shafts_keep_full_influence_until_the_sun_leaves_the_viewport() {
             let length = super::dot3(direction, direction).sqrt();
             frame.sky = Some(valid_sky(direction.map(|value| value / length)));
             let light = resolve_directional_light(frame);
-            weights.push(light.map_or(0.0, |source| source.projection.edge_fade));
+            weights.push(light.map_or(0.0, |source| source.projection.projection_fade));
         }
-        assert_eq!(weights[0], 1.0, "on-screen sun: {weights:?}");
         assert!(
-            (weights[1] - 1.0).abs() < 1e-6,
-            "at viewport edge: {weights:?}"
+            weights[..5].iter().all(|weight| *weight == 1.0),
+            "offscreen forward sun lost ray influence: {weights:?}"
         );
         assert!(
-            weights[1] > weights[2] && weights[2] > weights[3] && weights[3] > 0.0,
-            "offscreen transition: {weights:?}"
+            weights[4] > weights[5] && weights[5] > weights[6] && weights[6] > 0.0,
+            "singularity transition: {weights:?}"
         );
-        assert_eq!(weights[4], 0.0);
     }
+    let behind = [-1.0, 0.0, 0.0];
+    frame.sky = Some(valid_sky(behind));
+    assert!(resolve_directional_light(frame).is_none());
 }
 
 #[test]
@@ -441,7 +446,7 @@ fn base_directional_scattering_survives_projection_boundaries() {
     lighting.fog_enabled = false;
     lighting.lighting_enabled = true;
 
-    for direction in [[1.0, 0.0, 2.0], [-1.0, 0.0, 0.0]] {
+    for (direction, projected) in [([1.0, 0.0, 2.0], true), ([-1.0, 0.0, 0.0], false)] {
         let length = direction
             .into_iter()
             .map(|component| component * component)
@@ -452,7 +457,9 @@ fn base_directional_scattering_survives_projection_boundaries() {
         let base = resolve_contributions(frame, lighting)
             .light
             .expect("valid world-space directional scattering");
-        assert!(resolve_projected_shaft_light(base).is_none());
+        // An offscreen forward sun keeps its visible-blocker shaft field; a
+        // sun behind the camera has no forward projection.
+        assert_eq!(resolve_projected_shaft_light(base).is_some(), projected);
     }
 }
 

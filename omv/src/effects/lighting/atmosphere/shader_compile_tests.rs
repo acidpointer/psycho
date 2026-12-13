@@ -76,9 +76,10 @@ fn atmosphere_foundation_shaders_compile() {
         crate::shaders::assert_pixel_shader_budget(
             &format!("atmosphere_shaft_radial.hlsl:{samples}"),
             &shaft_radial_shader_source(samples),
-            113,
+            // The viewport clip adds 13 per-pixel tokens outside the march.
+            126,
             1,
-            1820,
+            2036,
         );
     }
     for (samples, noise) in [(4, false), (6, true), (10, true)] {

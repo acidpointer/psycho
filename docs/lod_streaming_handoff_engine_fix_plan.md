@@ -2731,6 +2731,150 @@ records the executable identity, caller references, holder checks, and branch
 instructions. The earlier forward/reverse contract owns unchanged ABI and
 forced lifecycle behavior.
 
+## Manager refresh after hide-verdict changes: 2026-12-12
+
+### Proven contract
+
+The source map came from the matching decompilation in `.research/fnv_decomp`
+(`src/bgsterrainnode.cpp`, `fallout_shared/distant terrain system/`,
+`tesobjectcell*.cpp`, `fallout/ai/playercharacter.cpp`). Each fact below was
+checked against the supported executable
+(SHA-256 `42fee7d6...b49c`). The raw instructions are in
+[the refresh gate evidence](../analysis/radare2/output/perf/lod_refresh_gate_20261212.txt).
+
+- `BGSTerrainManager::Update` (`0x006FCA90`, mask 15) does three jobs. It
+  attaches finished object blocks: `0x006F5CA0` has one caller, `UpdateBlock`
+  at `0x006FE0E3`. It attaches terrain chunks and prepares trees. It also
+  re-runs object segment and leaf selection through `UpdateBlockVisibility`
+  `0x006FEE90` under mask `0x02`. Native selection reads cell `+0xD0` only
+  there, and Psycho's scoped hidden queries run only there.
+- Its per-frame caller is `PlayerCharacter::UpdateCamera` (`0x0094AE40`),
+  which `PlayerCharacter::Update` calls with `(force=0, skipUpdateLOD=0)`. The
+  call runs only when `GetNeedsImmediateUpdate` (`0x00974D90`, AL = manager
+  `+0x28`, called at `0x0094C1BD`) is set, or when the camera has moved more
+  than 512 units since the last update.
+- Native code sets `+0x28` through `0x00929260` at these points: object, tree
+  and terrain load completion (`0x006F741A`, `0x006F88FD`, `0x006FAA1D`),
+  ordinary fade completion and forced follow-up (`0x00551AE0`, `0x00551A62`),
+  and tree reference changes.
+- `TESObjectCELL::FadeToLowDetail` (`0x00557C40`) has one caller,
+  `TESObjectCELL::Detach` (`0x00552C09`). It clears `+0xD0` without setting
+  `+0x28`.
+- Psycho's ordinary veto (`coverage::select_hidden`) can start after
+  completion: late enrollment or membership uncertainty. It can also end
+  without a native completion write. Neither change set `+0x28`.
+
+### Defect
+
+The previous selection stayed on screen until the camera moved 512 units or
+some unrelated event requested an update. If the veto ended while the player
+stood still or moved slowly, stale object LOD stayed drawn over attached
+geometry. If the veto started after a hide, there was a hole until the next
+update. After a grid shift, a detached cell's LOD stayed hidden, leaving a
+hole at the loaded-grid edge.
+
+### Implemented fix
+
+`lod/refresh.rs` replaces the E8 target at `0x0094C1BD` and chains the captured
+getter. A pending request makes the getter return 1, and the native
+`Update(pos, 15)` path then runs and clears `+0x28` itself. Requests come from
+two places:
+
+- `state/publication.rs`, when a write or invalidation changes whether the
+  decision vetoes (ordinary mode without permission). Rewrites that leave the
+  veto unchanged request nothing.
+- The existing reverse splice inside `FadeToLowDetail`.
+
+A request is one atomic flag. Requests from any thread within one frame produce
+one native update on the main thread. The module writes no native memory,
+holds no engine pointer, and takes no locks. The site installs in the handoff
+transaction because the veto relies on it. If the site's bytes don't match, the
+whole handoff transaction rolls back to vanilla counters. `PsychoInfo` reports
+`LOD refresh requests/served`.
+
+### Engineering balance
+
+The cost of each request is one native manager update. Vanilla already runs
+that update once per finished block load. Veto transitions are rare (normal
+handoff completes through the native-requested path). Detach adds one request
+per detached cell per grid shift. Requests coalesce per frame.
+
+### Runtime acceptance
+
+Pending. Offline qualification ran the production publication and refresh
+consumer paths, the crate suite, and the supported release build. The user
+checks:
+
+1. Stand still at the edge of a loaded exterior grid while nearby cells finish
+   loading. Distant object LOD for an attached cell must disappear without
+   moving, and real objects must not be doubled by LOD.
+2. Walk across a cell boundary, then turn around. Cells that left the grid
+   must show their LOD at once, with no hole until the next 512 units.
+3. Quickload and fast-travel must behave as before.
+
+### Open-question research
+
+Static evidence is in
+[the open-question evidence](../analysis/radare2/output/perf/lod_open_questions_20261212.txt).
+None of these results changed code.
+
+**Stale ready notifications after save load (`native 22/24`).** Native code
+increments cell `+0xAA` only in `TES::AttachModel` (`0x00451EF0` ->
+`0x00452390`). It does so for every attach of a visible-when-distant
+reference. Only the cell constructor and `RemoveNonPersistentRefs`
+(`0x005508F1`) reset it, and nothing decrements it. `AddReference` increments
+`+0xA8` only for a VWD reference that is not initially disabled (`0x00564E60`
+and not `0x00440DA0`). `RemoveNonPersistentRefs` zeroes both counters at load.
+It keeps persistent references and references whose last file is not a master;
+Psycho records those survivors as exempt. Their later attaches, the attaches
+of references that were disabled at insertion, and repeat attaches all raise
+`+0xAA` above `+0xA8`. None of them has an enrolled identity, so the ledger
+logs each one as stale and grants no credit. Retirement still needs exactly
+the enrolled members' credits, and exempt members need none. This matches the
+designed behavior and doesn't block LOD retirement by itself. The log can't
+show whether all 22 enrolled members became ready; a run with
+`diagnostics.lod_streaming_trace` can.
+
+**Burst of uncertain membership on one cell.** The site Psycho calls
+"interior" (`0x005482AB`) is `AddReference`'s persistent-cell branch
+(`IsCellPersistent` `0x005516C0`, form flag `0x400`). That branch never calls
+`SetParentCell`. `RemoveReference` resolves the encounter zone before its list
+removal. In the log, the encounter-zone guard rejects zones for references
+with a null cell at the same millisecond. Those are persistent-cell members.
+The removal observer gives up beyond 4096 list nodes, so the burst fits a
+large worldspace persistent cell (worldspace `+0x34`). LOD selection gets
+cells only from the worldspace grid map (`0x005875A0`, `+0x30`). Fade, the
+ready gate, and reconciliation run only for the current interior cell or
+`GridCellArray` cells (`0x00551890` callers `0x00453608`, `0x004BAA98`).
+Persistent-cell uncertainty therefore affects no LOD verdict and adds no
+per-frame work.
+
+**Distance knobs.** The demand metric `0x006FE830` returns a linear distance
+(`sqrt` through `0x004019D0`), so `distance.rs` matches native code.
+
+| Setting | Address | Consumer |
+| --- | --- | --- |
+| `fBlockLoadDistance` | `0x011D877C` | object blocks (`0x006FE620`) |
+| `fTreeLoadDistance` | `0x011D8788` | tree blocks (`0x006FE780`) |
+| `fSplitDistanceMult` | `0x011D86E0` | terrain split distance |
+| `uGridsToLoad` | `0x011C63CC` | loaded-range test (`0x006FEDE0`) |
+| `bUseNewTerrainSystem` | `0x011D86AC` | gates the whole manager update |
+| `bUseDistantObjectBlocks` | `0x011D869C` | gates object blocks |
+| `bUseDistantTrees` | `0x011D8680` | gates tree blocks |
+
+The split distance is node radius times `fSplitDistanceMult`. Object blocks
+exist at one manager level. An attached block draws every segment whose cell
+lacks real coverage; selection applies no distance cutoff. The object and tree
+prefetch/retention multipliers therefore extend the radius in which LOD is
+drawn, not only the radius in which it is loaded. Retention makes that radius
+depend on travel direction. No hard-coded engine cap applies apart from the
+INI values, worldspace bounds, and the 16-bit cell coordinate range.
+
+**Load-to-display latency.** Completion of each object, tree, or terrain load
+requests a manager update, and the next frame attaches the block. Visible LOD
+arrives as soon as IO and decode finish. Faster display needs IO throughput,
+not earlier attachment.
+
 ## Research authority
 
 - `analysis/ghidra/output/perf/lod_streaming_pipeline_contract_audit.txt`
@@ -2750,6 +2894,8 @@ forced lifecycle behavior.
 - `analysis/ghidra/output/crash/lod_static_vertex_buffer_allocation_failure_final_audit.txt`
 - `analysis/ghidra/output/crash/lod_static_vertex_buffer_creation_leaf_retry_audit.txt`
 - `analysis/radare2/output/perf/lod_streaming_stale_retention_audit.txt`
+- `analysis/radare2/output/perf/lod_refresh_gate_20261212.txt`
+- `analysis/radare2/output/perf/lod_open_questions_20261212.txt`
 
 The matching source scripts are:
 

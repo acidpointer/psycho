@@ -15,6 +15,8 @@ pub enum AllocatorMode {
     Disabled,
     ScrapHeap,
     GheapAndScrapHeap,
+    /// mimalloc owns GameHeap and CRT allocations; scrap heap as in mode 2.
+    Mimalloc,
 }
 
 impl AllocatorMode {
@@ -23,6 +25,7 @@ impl AllocatorMode {
             0 => Self::Disabled,
             1 => Self::ScrapHeap,
             2 => Self::GheapAndScrapHeap,
+            3 => Self::Mimalloc,
             other => {
                 log::warn!(
                     "[MEMORY] Unknown allocator={} in config; using 2 (gheap + scrap_heap)",
@@ -38,6 +41,7 @@ impl AllocatorMode {
             Self::Disabled => "vanilla",
             Self::ScrapHeap => "scrap_heap",
             Self::GheapAndScrapHeap => "gheap + scrap_heap",
+            Self::Mimalloc => "mimalloc + scrap_heap",
         }
     }
 
@@ -46,6 +50,7 @@ impl AllocatorMode {
             Self::Disabled => 0,
             Self::ScrapHeap => 1,
             Self::GheapAndScrapHeap => 2,
+            Self::Mimalloc => 3,
         }
     }
 }
@@ -77,6 +82,7 @@ pub fn current_mode() -> Option<AllocatorMode> {
         0 => Some(AllocatorMode::Disabled),
         1 => Some(AllocatorMode::ScrapHeap),
         2 => Some(AllocatorMode::GheapAndScrapHeap),
+        3 => Some(AllocatorMode::Mimalloc),
         _ => None,
     }
 }

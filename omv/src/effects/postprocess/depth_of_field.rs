@@ -404,21 +404,26 @@ impl FocusHistory {
     }
 }
 
+/// Whether at least one configured blur layer can consume scene depth.
+pub(crate) fn requires_depth(config: DepthOfFieldConfig) -> bool {
+    let settings = DofSettings::from_config(config);
+    settings.near_enabled() || settings.far_enabled()
+}
+
 /// Return whether current inputs and settings admit a DOF transaction.
 pub(crate) fn should_draw(
     frame_inputs: &FrameInputs,
     config: DepthOfFieldConfig,
     native_dof_active: bool,
 ) -> bool {
-    let settings = DofSettings::from_config(config);
     let [_, _, source_width, source_height] = frame_inputs.depth.world_projection.image.viewport;
-    !(settings.respect_vanilla_dof && native_dof_active)
+    !(config.respect_vanilla_dof && native_dof_active)
         && frame_inputs.depth.texture.is_some()
         && frame_inputs.depth.world_projection.camera.available
         && frame_inputs.depth.world_projection.reversed_depth.is_some()
         && source_width != 0
         && source_height != 0
-        && (settings.near_enabled() || settings.far_enabled())
+        && requires_depth(config)
 }
 
 #[derive(Debug)]

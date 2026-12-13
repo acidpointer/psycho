@@ -1,0 +1,151 @@
+Psycho radare2 evidence
+UTC: 2026-12-11T16:00:52+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=900 -c pd 140 @ 0x00BA3190 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 140 @ 0x00BA3190
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00ba3190      6aff           push 0xffffffffffffffff
+            0x00ba3192      684ba7f200     push 0xf2a74b
+            0x00ba3197      64a100000000   mov eax, dword fs:[0]
+            0x00ba319d      50             push eax
+            0x00ba319e      81ecc8000000   sub esp, 0xc8
+            0x00ba31a4      53             push ebx
+            0x00ba31a5      55             push ebp
+            0x00ba31a6      56             push esi
+            0x00ba31a7      57             push edi
+            0x00ba31a8      a1bc161c01     mov eax, dword [0x11c16bc]  ; [0x11c16bc:4]=0xbb40e64e
+            0x00ba31ad      33c4           xor eax, esp
+            0x00ba31af      50             push eax
+            0x00ba31b0      8d8424dc00..   lea eax, [esp + 0xdc]
+            0x00ba31b7      64a300000000   mov dword fs:[0], eax
+            0x00ba31bd      bd01000000     mov ebp, 1
+            0x00ba31c2      bef0002001     mov esi, 0x12000f0
+            0x00ba31c7      33db           xor ebx, ebx
+            0x00ba31c9      8da4240000..   lea esp, [esp]
+            0x00ba31d0      55             push ebp
+            0x00ba31d1      53             push ebx
+            0x00ba31d2      b988002001     mov ecx, 0x1200088
+            0x00ba31d7      e854ffffff     call 0xba3130
+            0x00ba31dc      395e08         cmp dword [esi + 8], ebx
+        ┌─< 0x00ba31df      0f845e010000   je 0xba3343
+        │   0x00ba31e5      64a12c000000   mov eax, dword fs:[0x2c]
+        │   0x00ba31eb      8b0d98fd2601   mov ecx, dword [0x126fd98]  ; [0x126fd98:4]=0
+        │   0x00ba31f1      8b1488         mov edx, dword [eax + ecx*4]
+        │   0x00ba31f4      8b4610         mov eax, dword [esi + 0x10]
+        │   0x00ba31f7      53             push ebx
+        │   0x00ba31f8      8d4c2418       lea ecx, [esp + 0x18]
+        │   0x00ba31fc      8982bc020000   mov dword [edx + 0x2bc], eax
+        │   0x00ba3202      e8f961ecff     call 0xa69400
+        │   0x00ba3207      c7442414ec..   mov dword [esp + 0x14], 0x101e2ec ; [0x101e2ec:4]=0x4a0f50
+        │   0x00ba320f      899c24a400..   mov dword [esp + 0xa4], ebx
+        │   0x00ba3216      899c24d000..   mov dword [esp + 0xd0], ebx
+        │   0x00ba321d      899c24d400..   mov dword [esp + 0xd4], ebx
+        │   0x00ba3224      899c24d800..   mov dword [esp + 0xd8], ebx
+        │   0x00ba322b      8b4608         mov eax, dword [esi + 8]
+        │   0x00ba322e      899c24e400..   mov dword [esp + 0xe4], ebx
+        │   0x00ba3235      3bc3           cmp eax, ebx
+       ┌──< 0x00ba3237      7411           je 0xba324a
+       ││   0x00ba3239      898424d800..   mov dword [esp + 0xd8], eax
+       ││   0x00ba3240      83c004         add eax, 4
+       ││   0x00ba3243      50             push eax
+       ││   0x00ba3244      ff15c0f1fd00   call dword [sym.imp.KERNEL32.dll_InterlockedIncrement] ; 0xfdf1c0
+       └──> 0x00ba324a      8b46fc         mov eax, dword [esi - 4]
+        │   0x00ba324d      8b4e0c         mov ecx, dword [esi + 0xc]
+        │   0x00ba3250      8b56f8         mov edx, dword [esi - 8]
+        │   0x00ba3253      898c24a400..   mov dword [esp + 0xa4], ecx
+        │   0x00ba325a      899424d400..   mov dword [esp + 0xd4], edx
+        │   0x00ba3261      3bc3           cmp eax, ebx
+       ┌──< 0x00ba3263      7412           je 0xba3277
+       ││   0x00ba3265      8b4ef4         mov ecx, dword [esi - 0xc]
+       ││   0x00ba3268      8d542414       lea edx, [esp + 0x14]
+       ││   0x00ba326c      52             push edx
+       ││   0x00ba326d      50             push eax
+       ││   0x00ba326e      51             push ecx
+       ││   0x00ba326f      e86c8cfcff     call 0xb6bee0
+       ││   0x00ba3274      83c40c         add esp, 0xc
+       └──> 0x00ba3277      8b06           mov eax, dword [esi]
+        │   0x00ba3279      3bc3           cmp eax, ebx
+       ┌──< 0x00ba327b      7412           je 0xba328f
+       ││   0x00ba327d      8b4ef4         mov ecx, dword [esi - 0xc]
+       ││   0x00ba3280      8d542414       lea edx, [esp + 0x14]
+       ││   0x00ba3284      52             push edx
+       ││   0x00ba3285      50             push eax
+       ││   0x00ba3286      51             push ecx
+       ││   0x00ba3287      e8348dfcff     call 0xb6bfc0
+       ││   0x00ba328c      83c40c         add esp, 0xc
+       └──> 0x00ba328f      8b4604         mov eax, dword [esi + 4]
+        │   0x00ba3292      3bc3           cmp eax, ebx
+        │   0x00ba3294      7412           je 0xba32a8
+        │   0x00ba3296      8b4ef4         mov ecx, dword [esi - 0xc]
+        │   0x00ba3299      8d542414       lea edx, [esp + 0x14]
+        │   0x00ba329d      52             push edx
+        │   0x00ba329e      50             push eax
+        │   0x00ba329f      51             push ecx
+        │   0x00ba32a0      e81b8dfcff     call 0xb6bfc0
+        │   0x00ba32a5      83c40c         add esp, 0xc
+        │   0x00ba32a8      895e10         mov dword [esi + 0x10], ebx
+        │   0x00ba32ab      891e           mov dword [esi], ebx
+        │   0x00ba32ad      895e04         mov dword [esi + 4], ebx
+        │   0x00ba32b0      8b7e08         mov edi, dword [esi + 8]
+        │   0x00ba32b3      3bfb           cmp edi, ebx
+        │   0x00ba32b5      741a           je 0xba32d1
+        │   0x00ba32b7      8d4704         lea eax, [edi + 4]
+        │   0x00ba32ba      50             push eax
+        │   0x00ba32bb      ff15c4f1fd00   call dword [sym.imp.KERNEL32.dll_InterlockedDecrement] ; 0xfdf1c4
+        │   0x00ba32c1      85c0           test eax, eax
+        │   0x00ba32c3      7509           jne 0xba32ce
+        │   0x00ba32c5      8b17           mov edx, dword [edi]
+        │   0x00ba32c7      8b4204         mov eax, dword [edx + 4]
+        │   0x00ba32ca      8bcf           mov ecx, edi
+        │   0x00ba32cc      ffd0           call eax
+        │   0x00ba32ce      895e08         mov dword [esi + 8], ebx
+        │   0x00ba32d1      8b7ef4         mov edi, dword [esi - 0xc]
+        │   0x00ba32d4      3bfb           cmp edi, ebx
+        │   0x00ba32d6      741a           je 0xba32f2
+        │   0x00ba32d8      8d4f04         lea ecx, [edi + 4]
+        │   0x00ba32db      51             push ecx
+        │   0x00ba32dc      ff15c4f1fd00   call dword [sym.imp.KERNEL32.dll_InterlockedDecrement] ; 0xfdf1c4
+        │   0x00ba32e2      85c0           test eax, eax
+        │   0x00ba32e4      7509           jne 0xba32ef
+        │   0x00ba32e6      8b17           mov edx, dword [edi]
+        │   0x00ba32e8      8b4204         mov eax, dword [edx + 4]
+        │   0x00ba32eb      8bcf           mov ecx, edi
+        │   0x00ba32ed      ffd0           call eax
+        │   0x00ba32ef      895ef4         mov dword [esi - 0xc], ebx
+        │   0x00ba32f2      8b7efc         mov edi, dword [esi - 4]
+        │   0x00ba32f5      3bfb           cmp edi, ebx
+        │   0x00ba32f7      741a           je 0xba3313
+        │   0x00ba32f9      8d4f04         lea ecx, [edi + 4]
+        │   0x00ba32fc      51             push ecx
+        │   0x00ba32fd      ff15c4f1fd00   call dword [sym.imp.KERNEL32.dll_InterlockedDecrement] ; 0xfdf1c4
+        │   0x00ba3303      85c0           test eax, eax
+        │   0x00ba3305      7509           jne 0xba3310
+        │   0x00ba3307      8b17           mov edx, dword [edi]
+        │   0x00ba3309      8b4204         mov eax, dword [edx + 4]
+        │   0x00ba330c      8bcf           mov ecx, edi
+        │   0x00ba330e      ffd0           call eax
+        │   0x00ba3310      895efc         mov dword [esi - 4], ebx
+        │   0x00ba3313      8b7ef8         mov edi, dword [esi - 8]
+        │   0x00ba3316      3bfb           cmp edi, ebx
+        │   0x00ba3318      7415           je 0xba332f
+        │   0x00ba331a      8bcf           mov ecx, edi
+        │   0x00ba331c      e84f440a00     call 0xc47770
+        │   0x00ba3321      57             push edi
+        │   0x00ba3322      b938621f01     mov ecx, 0x11f6238
+        │   0x00ba3327      e8340df0ff     call 0xaa4060
+        │   0x00ba332c      895ef8         mov dword [esi - 8], ebx
+        │   0x00ba332f      8d4c2414       lea ecx, [esp + 0x14]
+        │   0x00ba3333      c78424e400..   mov dword [esp + 0xe4], 0xffffffff ; [0xffffffff:4]=-1 ; -1
+        │   0x00ba333e      e81ddc8fff     call 0x4a0f60
+        └─> 0x00ba3343      381db4941f01   cmp byte [0x11f94b4], bl    ; [0x11f94b4:1]=0
+            0x00ba3349      741b           je 0xba3366
+            0x00ba334b      8b0db0002001   mov ecx, dword [0x12000b0]  ; [0x12000b0:4]=0
+            0x00ba3351      53             push ebx
+            0x00ba3352      6a01           push 1                      ; 1
+            0x00ba3354      51             push ecx
+            0x00ba3355      ff15b4f1fd00   call dword [sym.imp.KERNEL32.dll_ReleaseSemaphore] ; 0xfdf1b4 ; ":\r\xd8" ; BOOL ReleaseSemaphore(HANDLE hSemaphore, LONG lReleaseCount, LPLONG lpPreviousCount)

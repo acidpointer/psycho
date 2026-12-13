@@ -30,10 +30,9 @@ pub(super) use sampling::translate_shadow_matrix;
 use sampling::{
     bind_fullscreen_state, camera_signature, cascade_origin, cascade_split_change_mask,
     clear_auxiliary_targets, consumer_camera_constants, copy_consumer_source, d3d_rect, dot3,
-    draw_evsm_far_clear, draw_point_composite, draw_quad, offset_rect, point_depth_constants,
-    point_frustum_constants, projection_materially_changed, publish_shared_actor_distribution,
-    restore_static_point_region, set_linear_clamp_sampler, set_point_clamp_sampler, set_viewport,
-    shadow_camera,
+    draw_point_composite, draw_quad, offset_rect, point_depth_constants, point_frustum_constants,
+    projection_materially_changed, publish_shared_actor_distribution, restore_static_point_region,
+    set_linear_clamp_sampler, set_point_clamp_sampler, set_viewport, shadow_camera,
 };
 
 mod receiver_resources;
@@ -48,9 +47,13 @@ pub(super) enum ShadowComposite {
 #[cfg(test)]
 use receiver_resources::{LocalLightConsumerTargets, prepare_local_light_accumulation};
 
+#[cfg(test)]
+use super::contract::evsm4_moments;
+
 mod map_resources;
 use map_resources::{
-    BranchTransition, DirectionalResources, PointActorRegion, PointCasterIndex,
+    BranchTransition, DIRECTIONAL_DEPTH_SUPERSAMPLING, DirectionalDepthTarget,
+    DirectionalRebuildJob, DirectionalResources, PointActorRegion, PointCasterIndex,
     PointResourceFailure, PointResources, PreparedShadowInputs, point_actor_region,
     point_bounds_region,
 };
@@ -72,17 +75,17 @@ use libpsycho::os::windows::directx9::{
     BaseTexture9, CubeTexture9, D3DBLEND_ONE, D3DBLENDOP_ADD, D3DCLEAR_STENCIL, D3DCLEAR_TARGET,
     D3DCLEAR_ZBUFFER, D3DCMP_ALWAYS, D3DCUBEMAP_FACE_NEGATIVE_X, D3DCUBEMAP_FACE_NEGATIVE_Y,
     D3DCUBEMAP_FACE_NEGATIVE_Z, D3DCUBEMAP_FACE_POSITIVE_X, D3DCUBEMAP_FACE_POSITIVE_Y,
-    D3DCUBEMAP_FACE_POSITIVE_Z, D3DCUBEMAP_FACES, D3DCULL_NONE, D3DFMT_A16B16G16R16F, D3DFMT_D24S8,
-    D3DFMT_G16R16F, D3DFMT_R32F, D3DMULTISAMPLE_4_SAMPLES, D3DMULTISAMPLE_NONE,
-    D3DRS_ADAPTIVETESS_Y, D3DRS_ALPHABLENDENABLE, D3DRS_ALPHAFUNC, D3DRS_ALPHAREF,
-    D3DRS_ALPHATESTENABLE, D3DRS_BLENDOP, D3DRS_COLORWRITEENABLE, D3DRS_COLORWRITEENABLE1,
-    D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_MULTISAMPLEANTIALIAS, D3DRS_MULTISAMPLEMASK,
-    D3DRS_POINTSIZE, D3DRS_SCISSORTESTENABLE, D3DRS_SRCBLEND, D3DRS_SRGBWRITEENABLE,
-    D3DRS_STENCILENABLE, D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
-    D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE, D3DSURFACE_DESC,
-    D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DVIEWPORT9, Device9Ref,
-    Direct3DResult, PixelShader9, RECT, ScreenVertex, ShadowConsumerState9, ShadowProducerState9,
-    Surface9, Texture9, direct3d_failure,
+    D3DCUBEMAP_FACE_POSITIVE_Z, D3DCUBEMAP_FACES, D3DCULL_NONE, D3DFMT_A8R8G8B8,
+    D3DFMT_A16B16G16R16F, D3DFMT_D24S8, D3DFMT_G16R16F, D3DFMT_INTZ, D3DFMT_NULL, D3DFMT_R32F,
+    D3DMULTISAMPLE_4_SAMPLES, D3DMULTISAMPLE_NONE, D3DRS_ADAPTIVETESS_Y, D3DRS_ALPHABLENDENABLE,
+    D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE, D3DRS_BLENDOP, D3DRS_COLORWRITEENABLE,
+    D3DRS_COLORWRITEENABLE1, D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_MULTISAMPLEANTIALIAS,
+    D3DRS_MULTISAMPLEMASK, D3DRS_POINTSIZE, D3DRS_SCISSORTESTENABLE, D3DRS_SRCBLEND,
+    D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE, D3DRS_ZENABLE, D3DRS_ZWRITEENABLE,
+    D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
+    D3DSAMP_SRGBTEXTURE, D3DSURFACE_DESC, D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, D3DTEXF_NONE,
+    D3DTEXF_POINT, D3DVIEWPORT9, Device9Ref, Direct3DResult, PixelShader9, RECT, ScreenVertex,
+    ShadowConsumerState9, ShadowProducerState9, Surface9, Texture9, direct3d_failure,
 };
 
 use crate::{
@@ -99,17 +102,17 @@ use super::{
     NativeShadowsSettings,
     contract::{
         CASCADE_COUNT, CascadeDirty, CascadeScheduler, CascadeSplit, ClipmapRect, ClipmapScroll,
-        DirectionalRootSetSignature, LightScissorRect, MAX_CLIPMAP_STRIP_WIDTH,
-        NVR_CASCADE_RESOLUTION, POINT_CONSUMER_BATCH_SIZE, POINT_LIGHT_CAPACITY, PointConsumerPlan,
-        PointFaceOperation, PointMapCache, PointMapPlan, PointMapSignature, PointStaticFaceCache,
-        SceneKind, ShadowConsumerWorkPlan, ShadowMapUpdate, ShadowPublicationIdentity,
-        SunCompetition, cascade_minimum_caster_radius, clipmap_texel_delta,
-        consumer_has_shadow_work, directional_caster_work, directional_root_set_dirty,
-        effective_contact_distance, evsm4_moments, nvr_contact_sample_offsets,
-        point_caster_inventory_is_complete, point_consumer_plan, point_light_scissor,
-        point_shadow_presentation_weight, point_shadow_transition, practical_cascade_splits,
-        publication_epoch_is_usable, publication_identity_is_usable, retained_cascade_refresh,
-        sphere_intersects_cube_face, sphere_intersects_point_light,
+        DirectionalPatchRegion, DirectionalRootSetSignature, LightScissorRect,
+        MAX_CLIPMAP_STRIP_WIDTH, NVR_CASCADE_RESOLUTION, POINT_CONSUMER_BATCH_SIZE,
+        POINT_LIGHT_CAPACITY, PointConsumerPlan, PointFaceOperation, PointMapCache, PointMapPlan,
+        PointMapSignature, PointStaticFaceCache, SceneKind, ShadowConsumerWorkPlan,
+        ShadowMapUpdate, ShadowPublicationIdentity, SunCompetition, cascade_minimum_caster_radius,
+        clipmap_texel_delta, consumer_has_shadow_work, directional_caster_work,
+        directional_rebuild_band, directional_root_set_dirty, effective_contact_distance,
+        nvr_contact_sample_offsets, point_caster_inventory_is_complete, point_consumer_plan,
+        point_light_scissor, point_shadow_presentation_weight, point_shadow_transition,
+        practical_cascade_splits, publication_epoch_is_usable, publication_identity_is_usable,
+        retained_cascade_refresh, sphere_intersects_cube_face, sphere_intersects_point_light,
     },
     math::{
         CascadeProjection, ShadowCamera, cascade_projection, directional_generation_sun,
@@ -131,6 +134,9 @@ const MAX_NODE_FINGERPRINT_STACK: usize = 32_768;
 /// Upper bound on changed-static-root spheres tracked per transaction; beyond
 /// it the static face falls back to a full rebuild.
 const MAX_CHANGED_STATIC_BOUNDS: usize = 4_096;
+/// Upper bound on static roots one directional patch may account for; beyond
+/// it every root-dirty cascade rebuilds completely.
+const MAX_DIRECTIONAL_ROOT_CHANGES: usize = 512;
 const AMD_ALPHA_TO_COVERAGE_OFF: u32 = u32::from_le_bytes(*b"A2M0");
 
 const CUBE_FACES: [D3DCUBEMAP_FACES; 6] = [
@@ -577,11 +583,11 @@ impl ShadowPipeline {
                 return ReplacementResult::FallbackNative;
             };
             let selection_limit = settings.interior_shadowed_lights as u64;
-            let retained_identities = if self.point_selection_cell_identity == scene.cell as usize
+            let retained_identities = if self.point_selection_cell_identity == scene.point_domain
                 && self.point_selection_limit == selection_limit
             {
                 self.point_selection_identities
-            } else if self.point_cell_identity == scene.cell as usize {
+            } else if self.point_cell_identity == scene.point_domain {
                 self.point_cache.identities()
             } else {
                 [0; POINT_LIGHT_CAPACITY]
@@ -590,6 +596,17 @@ impl ShadowPipeline {
                 scene_lights,
                 camera.world_transform.translation,
                 shadow_camera.forward,
+                Some(native::PointLightView {
+                    right: shadow_camera.right,
+                    up: shadow_camera.up,
+                    forward: shadow_camera.forward,
+                    frustum: [
+                        camera.frustum_left,
+                        camera.frustum_right,
+                        camera.frustum_bottom,
+                        camera.frustum_top,
+                    ],
+                }),
                 retained_identities,
                 settings.interior_shadowed_lights,
                 settings.interior_light_radius_multiplier,
@@ -603,7 +620,7 @@ impl ShadowPipeline {
                 selected_identities[index] = point.identity;
             }
             self.point_selection_identities = selected_identities;
-            self.point_selection_cell_identity = scene.cell as usize;
+            self.point_selection_cell_identity = scene.point_domain;
             self.point_selection_limit = selection_limit;
             points
         } else {
@@ -635,7 +652,7 @@ impl ShadowPipeline {
             self.point_transition_identities = [0; POINT_LIGHT_CAPACITY];
             self.point_transition_starts = [0; POINT_LIGHT_CAPACITY];
         }
-        let same_point_cell = self.point_cell_identity == scene.cell as usize;
+        let same_point_cell = self.point_cell_identity == scene.point_domain;
         let demand_cameras = self
             .active_world_context
             .filter(|context| {
@@ -734,6 +751,10 @@ impl ShadowPipeline {
                 ReplacementResult::Produced
             }
             Err(error) => {
+                // The shared generation target may hold a partly written band.
+                if let Some(resources) = self.resources.as_mut() {
+                    resources.cancel_directional_rebuild();
+                }
                 if self
                     .resources
                     .as_ref()
@@ -794,6 +815,16 @@ impl ShadowPipeline {
         let directional = settings.directional_enabled_for(scene.kind);
         let point_lights = settings.point_enabled_for(scene.kind);
         if self.last_scene != Some(scene.kind) {
+            return None;
+        }
+        // A partially generated quality rebuild must advance or be discarded
+        // by the planner; republishing would stall it on its current band.
+        if directional
+            && self
+                .resources
+                .as_ref()
+                .is_some_and(|resources| resources.directional_rebuild_cascade().is_some())
+        {
             return None;
         }
         let (
@@ -931,7 +962,7 @@ impl ShadowPipeline {
         // The resource owner remains present throughout this common call.
         let resources = self.resources.as_mut()?;
         resources.republish_point_cache(&point_plan, prepared);
-        self.point_cell_identity = scene.cell as usize;
+        self.point_cell_identity = scene.point_domain;
         self.last_scene = Some(scene.kind);
         if let Some((sun, _)) = directional_inputs {
             self.last_sun = Some(sun);
@@ -1356,6 +1387,52 @@ fn directional_no_work_state_changed(
 /// mandatory rebuilds and disjoint still-valid quality refreshes. A scene or
 /// frustum discontinuity invalidates the complete family.
 #[allow(clippy::too_many_arguments)]
+/// Bit-exact identity of every retained map's root-admission inputs.
+///
+/// Regional root signatures depend only on each map's projection (planes and
+/// quantized radius) and generation origin.
+type DirectionalMapIdentity = [(Option<([u32; 16], u32)>, [u32; 3]); CASCADE_COUNT];
+
+fn directional_map_identity(
+    projections: [Option<CascadeProjection>; CASCADE_COUNT],
+    origins: [[f32; 3]; CASCADE_COUNT],
+) -> DirectionalMapIdentity {
+    std::array::from_fn(|index| {
+        (
+            projections[index].map(|projection| {
+                (
+                    std::array::from_fn(|value| {
+                        projection.world_to_shadow[value / 4][value % 4].to_bits()
+                    }),
+                    projection.radius.to_bits(),
+                )
+            }),
+            origins[index].map(f32::to_bits),
+        )
+    })
+}
+
+/// Reserve room for a root snapshot of `roots` entries.
+///
+/// Growth is geometric and bounded by the root cache, so steady state never
+/// allocates; only a larger loaded world grows the snapshot once.
+fn reserve_root_snapshot(snapshot: &mut Vec<DirectionalRoot>, roots: usize) -> bool {
+    if snapshot.capacity() < roots {
+        let target = roots
+            .checked_next_power_of_two()
+            .unwrap_or(roots)
+            .min(DIRECTIONAL_ROOT_CACHE_CAPACITY)
+            .max(roots);
+        if snapshot
+            .try_reserve_exact(target.saturating_sub(snapshot.len()))
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn directional_refresh_work(
     invalidating_change: bool,
     root_dirty: CascadeDirty,
@@ -1412,7 +1489,7 @@ struct ShadowResources {
     device_identity: usize,
     render_target_count: u32,
     programs: GenerationPrograms,
-    far_clear_pixel: PixelShader9,
+    directional_moments_pixel: PixelShader9,
     actor_reproject_pixel: Option<PixelShader9>,
     point_pixel_one: PixelShader9,
     point_pixel_six: PixelShader9,
@@ -1449,7 +1526,6 @@ struct ShadowResources {
     point_actor_roots: Vec<DirectionalRoot>,
     point_actor_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
     /// Root-aligned static face coverage for selected point lights.
-    point_static_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
     /// Bounded root-index hierarchy rebuilt only when a selected light needs
     /// regional static ownership. It never retains native scene pointers.
     point_static_spatial: native::PointStaticSpatialIndex,
@@ -1476,6 +1552,19 @@ struct ShadowResources {
     /// missing bounds, overflow, or the first observation) and the face must be
     /// rebuilt in full.
     changed_static_full: bool,
+    /// Static directional roots of the last committed transaction, sorted by
+    /// identity. It describes the same scene as the committed
+    /// `last_directional_roots`, so the difference to the current snapshot
+    /// names exactly the roots behind a changed regional signature.
+    directional_root_baseline: Vec<DirectionalRoot>,
+    directional_root_baseline_valid: bool,
+    /// Snapshot staged by the running transaction and committed with it.
+    directional_root_pending: Vec<DirectionalRoot>,
+    directional_root_pending_valid: bool,
+    /// Identity-sorted copy of the pending snapshot for a reordered diff.
+    directional_root_sorted: Vec<DirectionalRoot>,
+    /// Reused list of static roots changed since the committed baseline.
+    directional_root_changes: Vec<native::DirectionalRootChange>,
     /// Per-light cross-face caster records, collected once and submitted per
     /// face. Device-scoped and cleared each collection; they never outlive the
     /// transaction that produced them.
@@ -1577,6 +1666,16 @@ impl ShadowResources {
     fn commit_generation(&mut self, faces: PointStaticFaceCache, root_signature: Option<u64>) {
         self.point_static_faces = faces;
         self.point_static_root_signature = root_signature;
+        // The caller commits `last_directional_roots` in the same step, so the
+        // baseline always describes the scene of the committed signatures.
+        if self.directional_root_pending_valid {
+            core::mem::swap(
+                &mut self.directional_root_baseline,
+                &mut self.directional_root_pending,
+            );
+        }
+        self.directional_root_baseline_valid = self.directional_root_pending_valid;
+        self.directional_root_pending_valid = false;
         self.production_stage = ShadowProductionStage::Idle;
         self.clear_point_write_marker();
     }
@@ -1721,7 +1820,7 @@ impl ShadowResources {
                     }).ok()
                 }),
             },
-            far_clear_pixel: device.create_pixel_shader(&bytecode.far_clear_pixel)?,
+            directional_moments_pixel: device.create_pixel_shader(&bytecode.directional_moments_pixel)?,
             actor_reproject_pixel: device
                 .create_pixel_shader(&bytecode.actor_reproject_pixel)
                 .map_err(|error| {
@@ -1755,13 +1854,20 @@ impl ShadowResources {
             static_root_scratch: Vec::new(),
             changed_static_bounds: Vec::new(),
             changed_static_full: true,
+            // Root snapshots reserve their capacity on first directional use,
+            // so a point-only or sun-disabled session never pays for them.
+            directional_root_baseline: Vec::new(),
+            directional_root_baseline_valid: false,
+            directional_root_pending: Vec::new(),
+            directional_root_pending_valid: false,
+            directional_root_sorted: Vec::new(),
+            directional_root_changes: Vec::with_capacity(MAX_DIRECTIONAL_ROOT_CHANGES),
             static_caster_records: Vec::new(),
             dynamic_caster_records: Vec::new(),
             directional_roots: Vec::with_capacity(DIRECTIONAL_ROOT_CACHE_CAPACITY),
             point_actor_bounds: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),
             point_actor_roots: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),
             point_actor_face_masks: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),
-            point_static_face_masks: Vec::with_capacity(DIRECTIONAL_ROOT_CACHE_CAPACITY),
             point_static_spatial: native::PointStaticSpatialIndex::with_capacity(),
             point_static_faces: PointStaticFaceCache::default(),
             point_static_root_signature: None,

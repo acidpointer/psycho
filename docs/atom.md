@@ -141,31 +141,43 @@ values or physics noise from becoming rapid camera shake. The head listener
 applies sub-unit lateral/vertical translation plus restrained sub-degree
 roll/pitch around the complete world draw; it adds no fore/aft parallax, and
 aiming suppresses locomotion motion immediately. The authoritative ranged-fire
-path also publishes one player event before its projectile loop. The head
-listener turns that event into one bounded pitch impulse, including during the
-native attack/recoil action, then settles monotonically. Multi-projectile shots
-remain one event and high-rate bursts replace rather than accumulate an
-unfinished response. The separately rendered
+path also publishes one player event, with its effective projectile count,
+before its projectile loop. Each event adds a weapon-scaled impulse to a damped
+head-punch spring, including during the native attack action, so sustained fire
+accumulates and then recovers. The separately rendered
 hands/weapon camera does not copy that world pose: its close projection
 visually magnifies even equal transforms, and FNV's graph already supplies
-locomotion animation. Atom adds only critically damped look inertia while no
-authored weapon action owns presentation, plus a tiny movement offset which
-eases once on start/stop. It adds no procedural cadence or landing waveform to
-the weapon camera.
-Every non-None
-native animation action suppresses the relative layer immediately, with an
-analytic release after the action ends. The world guard recenters FNV's finite
+locomotion animation. The hands camera receives only per-shot recoil: exactly
+integrated damped springs for muzzle rise, a deterministic horizontal pattern,
+and kick-back, whose frequency and strength follow a presentation mass derived
+from the equipped weapon's weight and two-handed type. Recoil keeps a visible
+floor in ADS with reduced kick-back. Attack, block, and hit-recoil actions keep
+full recoil; reload, equip, stagger, and other authored actions attenuate it to
+35 percent through a smooth envelope. Looking, moving, jumping, landing, and
+entering aim never move the hands camera: the 2026-12-12 look sway and
+movement weight on that camera rotated arms and weapon as one rigid block on
+top of FNV's animation and visibly jumped, so the 2026-12-13 playtest
+rejected them. Weapon inertia is being redesigned on the first-person
+skeleton after animation. The world guard recenters FNV's finite
 Sky and Weather graphs with the posed camera, while the hands guard performs
 its sub-unit work in an origin-relative frame to avoid large-coordinate `f32`
 steps. Scoped guards restore both cameras and every temporarily moved root
 before their wrapped calls return.
 
-The `First Person` MCM page exposes `First Person`, `Head Motion`, `Weapon
-Motion`, `Land Motion`, and `Aim Motion`. `Head Motion = 0` removes world-camera
-bob and shot response. `Weapon Motion = 0` removes Atom's movement weight and
-look inertia. `Land Motion` scales world-camera landing response, and `Aim
-Motion` is the fraction of weapon inertia and shot response retained during
-ADS.
+The `First Person` MCM page exposes `First Person`, `Head Motion`, `Recoil`,
+`Hit Reaction`, `Land Motion`, and `Aim Motion`. `Head Motion = 0` removes
+world-camera bob and shot punch. `Recoil` scales per-shot kick up to `2.00`.
+`Land Motion` scales the head landing response, and `Aim Motion` is the
+fraction of head punch retained during ADS; recoil retains at least 45 percent
+there. `Hit Reaction` scales a directional world-camera jolt when the player
+loses Health: the head snaps away from the attacker (back for a frontal hit,
+turned for a side hit, a downward flinch for sourceless damage) and recovers;
+the hands camera does not move. The equipped weapon's presentation weight
+follows the character: FNV's own Strength requirement deficit (including the
+Strength-requirement perk entry point) and crippled arms (with the engine's
+one-handed/two-handed rule and the `IgnoreCrippledLimbs` override) make the
+same weapon recoil harder and recover more slowly; a weight-reduction weapon
+mod lightens it. An `fWeaponMotion` key left in `Atom.ini` is ignored.
 
 Camera field-of-view ownership is native by default and independently
 configurable on the `Field of View` page. `First Person FOV`, `Third Person FOV`,
@@ -207,7 +219,22 @@ composed onto the live predecessor camera only for the complete world-render
 route and restored afterward; rough ground therefore cannot erase the visible
 gait signal by contracting the endpoint. The layer is additive to an existing
 camera transform, performs no graph search, and is suppressed by effective ADS
-rather than ordinary weapon-ready or hip-fire state.
+rather than ordinary weapon-ready or hip-fire state. Authoritative player shots
+add a weapon-scaled, recovering pitch/yaw punch to that render-only rotation;
+it remains active in ADS, scales with `Motion Strength`, never moves the chase
+endpoint, and ignores shots published before the current epoch. Player Health
+damage adds the same directional jolt as first person, scaled by the
+third-person `Hit Reaction`, to the same render-only rotation.
+
+With `Enable Framing`, aiming dollies the camera toward the shoulder by `Aim
+Zoom` (fraction of chase distance) along FNV's exact pivot-to-camera ray
+before the native collision solver runs, so collision stays native. `Shoulder
+Key` swaps the shoulder side with a smooth blend; only a press while gameplay
+owns input swaps, and the choice lasts until the game exits. After a wall or
+ceiling clips the camera, the re-expansion of chase distance is eased instead
+of the native constant-speed ramp; the eased camera never exceeds the native
+cleared distance. Aim zoom and eased recovery need only the follow hook, not
+`Follow Camera`.
 
 `360 Movement` separately admits immediate free orbit, camera-relative reuse
 of FNV's existing movement vector, low-direction-bit policy, and bounded
@@ -329,7 +356,11 @@ downstream convergence owner observe one world target.
 | `atom/src/camera/config.rs` | First-person MCM deserialization, bounds, and coherent live snapshot. |
 | `atom/src/camera/fov.rs` | Camera FOV targets, native-base mapping, and coherent live snapshot. |
 | `atom/src/camera/fov_hooks.rs` | Native FOV base apply, reapply edges, and original-base restoration. |
-| `atom/src/camera/motion.rs` | Support-relative gait, landing event, aim blend, and analytic look inertia. |
+| `atom/src/camera/motion.rs` | First-person gait, landing, head punch, hit jolt, and damped-spring hands-camera recoil. |
+| `atom/src/camera/spring.rs` | Exact closed-form damped-spring integration shared by both camera generators. |
+| `atom/src/camera/weapon_profile.rs` | Pointer-free weapon traits, character handling strain, and the bounded presentation mass/kick profile. |
+| `atom/src/camera/handling.rs` | Cached native reads of mod-aware weapon weight, Strength deficit, and arm condition through engine helpers. |
+| `atom/src/camera/hit.rs` | Player `HandleHealthDamage` vtable hook, lock-free damage/direction mailbox, and view-relative hit impulses. |
 | `atom/src/camera/pose.rs` | Native column-basis additive pose composition and finite checks. |
 | `atom/src/camera/state.rs` | Nonblocking update writer, ownership epochs, and coherent render publication. |
 | `atom/src/camera/native.rs` | First-person owner gates, audited helpers/offsets, finite-sky transaction, origin rebase, and exact restoration. |
@@ -340,7 +371,8 @@ downstream convergence owner observe one world target.
 | `atom/src/camera/third_person/look.rs` | Pointer-free look routing, angle continuity, native angle compensation, and recentering policy. |
 | `atom/src/camera/third_person/presentation.rs` | Follow projection, world-space motion composition, and collision-limited presentation translation. |
 | `atom/src/camera/third_person/scope.rs` | Generation-scoped camera and mover publications, retained pitch, and native-facing call ownership. |
-| `atom/src/camera/third_person/framing.rs` | Native framing admission, baseline capture, configuration updates, and ownership-aware restoration. |
+| `atom/src/camera/third_person/framing.rs` | Native framing admission, baseline capture, configuration updates, shoulder-side writes, and ownership-aware restoration. |
+| `atom/src/camera/third_person/aim_framing.rs` | Aim dolly, shoulder-swap binding and blend, and eased collision recovery. |
 | `atom/src/camera/third_person/targeting.rs` | Native reach limits, reticle routing, and same-epoch reticle and projectile ray sampling. |
 | `atom/src/camera/follow.rs` | Dead/soft zones, horizontal lookahead, and analytic follow springs. |
 | `atom/src/camera/movement.rs` | Immutable camera-relative intent, post-setter compensation, vector/flag policy, and bounded facing math. |
@@ -797,7 +829,8 @@ entire candidate; live reload keeps the previous coherent configuration.
 | `Diagnostics:bBallisticsSummary` | `0` | edge-triggered `0`/`1` request |
 | `FirstPerson:bEnabled` | `0` | `0` or `1` |
 | `FirstPerson:fCameraMotion` | `0.65` | `0.00` to `1.00` |
-| `FirstPerson:fWeaponMotion` | `0.65` | `0.00` to `1.00` |
+| `FirstPerson:fRecoilMotion` | `1.00` | `0.00` to `2.00` |
+| `FirstPerson:fHitMotion` | `1.00` | `0.00` to `2.00` |
 | `FirstPerson:fLandingMotion` | `0.45` | `0.00` to `1.00` |
 | `FirstPerson:fAimMotion` | `0.20` | `0.00` to `1.00` |
 | `Camera:bFollowCamera` | `0` | `0` or `1` |
@@ -814,9 +847,12 @@ entire candidate; live reload keeps the previous coherent configuration.
 | `Camera:fStartDistance` | `170` | clamped between minimum and maximum |
 | `Camera:fSideOffset` | `40` | `-200` to `200` game units |
 | `Camera:fHeightOffset` | `-10` | `-100` to `100` game units |
+| `Camera:fAimZoom` | `0.30` | `0.00` to `0.60` of chase distance |
+| `Camera:iShoulderKey` | `0` | `0` off, `1..10` listed key; others rejected |
 | `Camera:bMotion` | `0` | `0` or `1` |
 | `Camera:fMotionStrength` | `0.20` | `0.00` to `1.00` |
 | `Camera:fLandMotion` | `0.15` | `0.00` to `1.00` |
+| `Camera:fHitMotion` | `1.00` | `0.00` to `2.00` |
 | `Movement:b360Movement` | `0` | `0` or `1` |
 | `Movement:fTurnSpeed` | `540` | `90` to `1080` degrees/second |
 | `Movement:bDrawn360` | `0` | `0` or `1` |
@@ -960,6 +996,18 @@ The focused behavioral suite covers:
   frame partitioning, bounded translation bases, landing events, aim
   attenuation, invalid-state reset, bounded pose composition, and exact scoped
   native-transform restoration;
+- an exactly native hands camera under looking, moving, jumping, landing,
+  aim entry, character strain, and hits; forward-pivot invariance, recoil
+  rise/kick-back/punch and exact recovery, pellet, weight, and strain scaling,
+  bounded automatic accumulation, ADS recoil floor, recoil frame partitioning,
+  and authored-action recoil attenuation;
+- directional hit jolts (front, back, sides, sourceless), strength scaling,
+  gain identity, stacked-hit bounds, exact settle, mailbox seeding and wrap,
+  the engine Strength-deficit formula and truncation, the crippled-arm grip
+  rule, and strain mass/kick scaling;
+- aim dolly monotonic settle and floor, exact-ray composition, shoulder swap
+  edges only in gameplay with a pop-free blend, and collision recovery that
+  never passes the native distance and eases its start and stop;
 - native/acquire/explore/combat/release traces, all VATS ownership classes,
   cell and live-disable invalidation, analytic follow partitioning,
   camera-relative cardinal mapping, magnitude/high-flag preservation,
@@ -1025,23 +1073,40 @@ Runtime acceptance remains mandatory:
 12. With OMV in both plugin orders, inspect hands/weapon depth, TAA, motion
     blur, shadows, device reset, and high-coordinate cells. Verify no camera
     field remains posed after a wrapped call and no new clipping or jitter.
-13. Enable `Follow Camera` alone and test manual look, collision contraction
+13. Startup footprint: Atom now adds a `HandleHealthDamage` vtable-slot hook
+    container and framing/recovery atomics. Complete three cold Proton starts
+    into gameplay with the representative modlist before accepting them.
+14. With `First Person` enabled, take melee and ranged hits from the front,
+    behind, and each side, plus fall and poison damage. Verify the head jolts
+    away from the attacker and recovers, `Hit Reaction = 0` removes it, and
+    companions or NPCs taking damage never jolt the player. Turning, moving,
+    jumping, landing, and aiming must leave the weapon exactly on FNV's
+    animation with no jump or extra motion.
+15. Compare a heavy weapon with Strength at and below its requirement, with
+    one and both arms crippled (one-handed and two-handed), and with a
+    weight-reduction mod. The weak or crippled case must kick harder.
+16. With `Enable Framing`, aim in third person (hip and ADS) next to walls,
+    in corridors, and under ceilings; verify the dolly is smooth and never
+    clips. Bind `Shoulder Key`, swap in the open and against a wall, and
+    confirm presses in menus or the console never swap. Walk out of a tight
+    corner and confirm the camera eases back out without a hard stop.
+17. Enable `Follow Camera` alone and test manual look, collision contraction
     and recovery, doors, corners, ceilings, stairs, slopes, teleports, cell
     changes, loads, death, menus, POV, TFC, and repeated VATS modes 1 through 4
     at 30, 60, 120, and uneven frame rates. Native facing must remain coupled.
-14. Enable `360 Movement` and exercise all digital directions and analog
+18. Enable `360 Movement` and exercise all digital directions and analog
     circles while idle, walking, running, sneaking, auto-moving, jumping,
     falling, landing, swimming, drawing, aiming, firing, reloading, melee, and
     blocking. Repeat with documented animation/movement providers. Test real
     muzzle obstruction and standard mod-added hitscan/physical weapons only
     after confirming no other convergence owner is active.
-15. The focused `Physical Rounds` gate is accepted: the retained run recorded
+19. The focused `Physical Rounds` gate is accepted: the retained run recorded
     68/68 forced-physical decisions, 68 first updates, progressive movement,
     delayed contact, and two hit builds followed by two native `ApplyHit`
     calls, with zero policy misses or capacity failures. Tracer presentation
     remains content-owned; that run also exposed Improved Bullet Tracers'
     missing `small_rifle_projectile.nif` asset.
-16. Broader Ballistics hardening later covers multi-projectile, explosive,
+20. Broader Ballistics hardening later covers multi-projectile, explosive,
     grenade/thrown, beam, flame, continuous, geometry, cell, and frame-rate
     matrices. Those unsupported families must remain native; they are not
     required for the first focused physical-policy acceptance.

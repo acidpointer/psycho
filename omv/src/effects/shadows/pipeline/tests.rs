@@ -1260,6 +1260,186 @@ fn verify_local_shadow_edge(reversed: bool) {
     }
 }
 
+/// Render one magnified diagonal cube-texel edge through the shipped point
+/// accumulator and return each receiver pixel's occluded fraction.
+///
+/// The cube face holds a 1:3 sloped blocker edge at 64 texels while the
+/// 128-pixel receiver spans about 13 face texels, so each cube texel covers
+/// roughly ten screen pixels. This is the reported pixelated-border case:
+/// a magnified local-light silhouette on a planar receiver.
+fn magnified_point_edge_fractions(reversed: bool) -> Vec<Option<f32>> {
+    use super::super::shaders::point_accumulation_source;
+    use libpsycho::os::windows::directx9::D3DFMT_A16B16G16R16F;
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    const SIZE: u32 = 128;
+    const FACE: u32 = 64;
+    let surface_texture = |format| {
+        device
+            .create_render_target_texture(SIZE, SIZE, format)
+            .unwrap()
+    };
+    let depth = surface_texture(D3DFMT_R32F);
+    let deficit = surface_texture(D3DFMT_A16B16G16R16F);
+    let total = surface_texture(D3DFMT_A16B16G16R16F);
+    bind_fullscreen_state(&device).unwrap();
+    let cube = device
+        .create_cube_render_target_texture(FACE, D3DFMT_R32F)
+        .unwrap();
+    for face in CUBE_FACES {
+        device
+            .set_render_target(0, &cube.surface(face, 0).unwrap())
+            .unwrap();
+        set_viewport(&device, 0, 0, FACE, FACE).unwrap();
+        device
+            .clear_attachments(D3DCLEAR_TARGET as u32, 0xffffffff, 1.0, 0)
+            .unwrap();
+    }
+    // The last bound face is negative Z, which owns the receiver directions.
+    for y in 0..FACE as i32 {
+        device
+            .clear_attachment_rect(
+                &RECT {
+                    left: 0,
+                    top: y,
+                    right: 32 + (y - 32) / 3,
+                    bottom: y + 1,
+                },
+                D3DCLEAR_TARGET as u32,
+                0x000a0000,
+                1.0,
+                0,
+            )
+            .unwrap();
+    }
+    device
+        .set_render_target(0, &depth.surface_level(0).unwrap())
+        .unwrap();
+    set_viewport(&device, 0, 0, SIZE, SIZE).unwrap();
+    device
+        .clear_attachments(
+            D3DCLEAR_TARGET as u32,
+            if reversed { 0x007f0000 } else { 0x00800000 },
+            1.0,
+            0,
+        )
+        .unwrap();
+    let receiver = device
+        .create_pixel_shader(
+            &crate::shaders::compile_hlsl_source_target(
+                "point-magnified-edge",
+                &point_accumulation_source(1),
+                "ps_3_0",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    device
+        .set_render_target(0, &deficit.surface_level(0).unwrap())
+        .unwrap();
+    device
+        .set_render_target(1, &total.surface_level(0).unwrap())
+        .unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0, 1.0, 0)
+        .unwrap();
+    device.set_texture(0, &depth).unwrap();
+    device.set_cube_texture(1, &cube).unwrap();
+    for sampler in [0, 1] {
+        set_point_clamp_sampler(&device, sampler).unwrap();
+    }
+    let size = SIZE as f32;
+    device
+        .set_pixel_shader_constant_f(
+            0,
+            &[
+                [size, size, 1.0 / size, 1.0 / size],
+                super::point_depth_constants([5000.0, 995.0, 5.0, 1000.0], f32::from(reversed)),
+                super::point_frustum_constants([-0.2, 0.2, -0.2, 0.2]),
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [f32::from(reversed), 1.0, 0.018, FACE as f32],
+                [0.0, 0.0, 0.0, 100.0],
+            ],
+        )
+        .unwrap();
+    device
+        .set_pixel_shader_constant_f(19, &[[1.0, 1.0, 1.0, 0.0]])
+        .unwrap();
+    device
+        .set_pixel_shader_constant_f(31, &[[100.0, 1.0, 0.0, 0.0]])
+        .unwrap();
+    device.set_pixel_shader(&receiver).unwrap();
+    device.begin_scene().unwrap();
+    super::draw_quad(&device, 0, 0, SIZE, SIZE).unwrap();
+    device.end_scene().unwrap();
+    device.clear_render_target(1).unwrap();
+    let read = |texture: &libpsycho::os::windows::directx9::Texture9| {
+        let surface = texture.surface_level(0).unwrap();
+        let staging = device
+            .create_system_memory_surface(SIZE, SIZE, D3DFMT_A16B16G16R16F)
+            .unwrap();
+        device.copy_render_target_data(&surface, &staging).unwrap();
+        staging.read_rgba16f().unwrap()
+    };
+    let deficit = read(&deficit);
+    let total = read(&total);
+    deficit
+        .into_iter()
+        .zip(total)
+        .map(|(deficit, total)| (total[0] > 0.0).then(|| deficit[0] / total[0]))
+        .collect()
+}
+
+#[test]
+fn magnified_point_shadow_edge_is_filtered_instead_of_texel_stepped() {
+    const SIZE: usize = 128;
+    for reversed in [false, true] {
+        let fractions = magnified_point_edge_fractions(reversed);
+        let lit = fractions.iter().flatten().filter(|f| **f < 0.01).count();
+        let blocked = fractions.iter().flatten().filter(|f| **f > 0.99).count();
+        // The filter must keep the full shadow interior and the full lit
+        // floor; softening only the silhouette band is acceptable.
+        assert!(lit > SIZE * SIZE / 4, "lost lit receiver ({lit})");
+        assert!(
+            blocked > SIZE * SIZE / 4,
+            "lost blocker interior ({blocked})"
+        );
+        let mut steepest = 0.0f32;
+        let mut partial = 0usize;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let Some(center) = fractions[y * SIZE + x] else {
+                    continue;
+                };
+                if center > 0.02 && center < 0.98 {
+                    partial += 1;
+                }
+                for (nx, ny) in [(x + 1, y), (x, y + 1)] {
+                    if nx < SIZE
+                        && ny < SIZE
+                        && let Some(neighbor) = fractions[ny * SIZE + nx]
+                    {
+                        steepest = steepest.max((neighbor - center).abs());
+                    }
+                }
+            }
+        }
+        // A cube texel spans about ten receiver pixels. Percentage-closer
+        // filtering spreads each silhouette over that footprint; a hard
+        // single-texel compare jumps from lit to fully blocked in one pixel.
+        assert!(
+            steepest <= 0.3,
+            "reversed={reversed}: texel-stepped silhouette, adjacent jump {steepest}"
+        );
+        assert!(
+            partial >= SIZE * 4,
+            "reversed={reversed}: only {partial} filtered silhouette pixels"
+        );
+    }
+}
+
 #[test]
 fn point_cube_gpu_path_publishes_static_depth_and_merges_the_matching_direction() {
     let owner = raster_test_device();
@@ -1511,7 +1691,7 @@ fn travel_refresh_keeps_receiver_coverage_during_streamed_root_changes() {
     );
     assert!(
         scheduler
-            .plan_refreshes_at_millis(mandatory, quality, 1)
+            .plan_refreshes_at_millis(mandatory, quality, 1, None)
             .render[0],
         "a streamed outer-root change suppressed the mandatory near-map rebuild after a vertical drop"
     );
@@ -1564,7 +1744,7 @@ fn travel_refresh_keeps_receiver_coverage_during_streamed_root_changes() {
                             moved.translation,
                             sun,
                         );
-                        let plan = scheduler.plan_refreshes_at_millis(mandatory, quality, 1);
+                        let plan = scheduler.plan_refreshes_at_millis(mandatory, quality, 1, None);
                         for index in 0..4 {
                             assert_eq!(
                                 mandatory.contains(index),
@@ -1601,7 +1781,7 @@ fn travel_refresh_keeps_receiver_coverage_during_streamed_root_changes() {
     );
     assert_eq!(
         scheduler
-            .plan_refreshes_at_millis(mandatory, quality, 1)
+            .plan_refreshes_at_millis(mandatory, quality, 1, None)
             .render,
         [false; 4]
     );
@@ -1620,7 +1800,7 @@ fn travel_refresh_keeps_receiver_coverage_during_streamed_root_changes() {
         );
         assert_eq!(
             scheduler
-                .plan_refreshes_at_millis(mandatory, quality, 1)
+                .plan_refreshes_at_millis(mandatory, quality, 1, None)
                 .render,
             std::array::from_fn(|index| root_mask & (1 << index) != 0),
             "regional streaming dirtied stationary unrelated maps"
@@ -1946,4 +2126,683 @@ fn directional_shadow_composition_preserves_gpu_pixels() {
             "{x},{y}: {value} vs {reference}"
         );
     }
+}
+
+/// Generate one cascade-shaped map through the production depth-only path.
+///
+/// `bands` is `None` for one complete region in one scene. Otherwise each band
+/// is a separate scene that submits only triangles overlapping it, as band
+/// culling does, and other depth surfaces are bound between scenes as later
+/// producer and engine passes do. Publication converts the accumulated depth
+/// once, exactly as the final rebuild step does.
+fn generate_directional_regions(bands: Option<u32>) -> Vec<[f32; 4]> {
+    use super::super::contract::directional_rebuild_band;
+    use super::super::shaders::{
+        DIRECTIONAL_MOMENTS_PIXEL_SOURCE, DIRECTIONAL_PIXEL_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
+    };
+    use super::directional_maps::{
+        begin_directional_generation_region, convert_directional_depth,
+        end_directional_generation_region,
+    };
+    use libpsycho::os::windows::directx9::{D3DFMT_A16B16G16R16F, D3DFMT_D24S8};
+    const SIZE: u32 = 64;
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    let compile = |name, source, target| {
+        crate::shaders::compile_hlsl_source_target(name, source, target).unwrap()
+    };
+    let vertex = device
+        .create_vertex_shader(&compile("band.vs", DIRECTIONAL_VERTEX_SOURCE, "vs_3_0"))
+        .unwrap();
+    let pixel = device
+        .create_pixel_shader(&compile("band.ps", DIRECTIONAL_PIXEL_SOURCE, "ps_3_0"))
+        .unwrap();
+    let conversion = device
+        .create_pixel_shader(&compile(
+            "band-moments.ps",
+            DIRECTIONAL_MOMENTS_PIXEL_SOURCE,
+            "ps_3_0",
+        ))
+        .unwrap();
+    let target = super::DirectionalDepthTarget::create(&device, SIZE, SIZE).unwrap();
+    let foreign_depth = device
+        .create_depth_stencil_surface(
+            SIZE,
+            SIZE,
+            D3DFMT_D24S8,
+            libpsycho::os::windows::directx9::D3DMULTISAMPLE_NONE,
+            0,
+            true,
+        )
+        .unwrap();
+    let published = device
+        .create_render_target_texture(SIZE, SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    // A wide far caster spans every band. A near caster lies only in the
+    // second band, so it is culled from later bands that still submit the far
+    // caster across it. A slanted caster crosses three band boundaries with
+    // partially covered edge texels.
+    let triangles: [[[f32; 3]; 3]; 3] = [
+        [[-0.95, -0.9, 0.8], [0.95, -0.95, 0.8], [0.1, 0.97, 0.8]],
+        [[-0.6, 0.45, 0.2], [0.55, 0.43, 0.2], [-0.05, 0.05, 0.2]],
+        [[-0.8, 0.7, 0.3], [0.3, -0.85, 0.6], [0.85, 0.2, 0.45]],
+    ];
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let full = super::ClipmapRect {
+        left: 0,
+        top: 0,
+        right: SIZE,
+        bottom: SIZE,
+    };
+    let regions: Vec<super::ClipmapRect> = match bands {
+        None => vec![full],
+        Some(count) => (0..count)
+            .map(|band| directional_rebuild_band(band, SIZE).unwrap())
+            .collect(),
+    };
+    for region in regions {
+        device.begin_scene().unwrap();
+        if bands.is_some() {
+            device
+                .set_depth_stencil_surface(Some(&foreign_depth))
+                .unwrap();
+        }
+        begin_directional_generation_region(&device, &target, full, region).unwrap();
+        device.set_fvf(D3DFVF_XYZ).unwrap();
+        device.set_vertex_shader(&vertex).unwrap();
+        device.set_pixel_shader(&pixel).unwrap();
+        device.set_vertex_shader_constant_f(0, &identity).unwrap();
+        device.set_vertex_shader_constant_f(4, &identity).unwrap();
+        device.set_vertex_shader_constant_f(8, &[[0.0; 4]]).unwrap();
+        device.set_pixel_shader_constant_f(0, &[[0.0; 4]]).unwrap();
+        // NDC row bounds of the region, matching the band culling planes.
+        let region_top = 1.0 - region.top as f32 * 2.0 / SIZE as f32;
+        let region_bottom = 1.0 - region.bottom as f32 * 2.0 / SIZE as f32;
+        // Submit the admitted casters in their original order as one draw.
+        // Primitive order inside a draw is preserved by D3D9, and a single
+        // submission keeps the fixture independent of the runtime's
+        // per-call upload of caller-owned vertices.
+        let admitted: Vec<PositionVertex> = triangles
+            .iter()
+            .filter(|triangle| {
+                let top = triangle
+                    .iter()
+                    .map(|vertex| vertex[1])
+                    .fold(f32::MIN, f32::max);
+                let bottom = triangle
+                    .iter()
+                    .map(|vertex| vertex[1])
+                    .fold(f32::MAX, f32::min);
+                bottom <= region_top && top >= region_bottom
+            })
+            .flatten()
+            .map(|&position| PositionVertex { position })
+            .collect();
+        unsafe {
+            device.draw_primitive_up(D3DPT_TRIANGLELIST, admitted.len() as u32 / 3, &admitted)
+        }
+        .unwrap();
+        // Wine's d3d9 runtime drops every other caster draw when user-pointer
+        // draws of consecutive bands are adjacent. A zero-area triangle covers
+        // no sample, so separating them leaves the generated image unchanged.
+        // Production casters are engine vertex-buffer draws.
+        let separator = [PositionVertex { position: [0.0; 3] }; 3];
+        unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &separator) }.unwrap();
+        end_directional_generation_region(&device).unwrap();
+        device.end_scene().unwrap();
+    }
+    let surface = published.surface_level(0).unwrap();
+    device.begin_scene().unwrap();
+    convert_directional_depth(&device, &conversion, &target, full, &surface, SIZE, 0, 0).unwrap();
+    device.end_scene().unwrap();
+    let staging = device
+        .create_system_memory_surface(SIZE, SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    device.copy_render_target_data(&surface, &staging).unwrap();
+    staging.read_rgba16f().unwrap()
+}
+
+#[test]
+fn depth_only_generation_keeps_four_raster_samples_per_texel() {
+    let map = generate_directional_regions(None);
+    let far = super::evsm4_moments(1.0, true).unwrap();
+    let caster = super::evsm4_moments(0.8, true).unwrap();
+    // Texels touched only by the wide far caster are an exact sample mean of
+    // caster and far moments. Every coverage count from zero to four must
+    // occur along its edges, which a single raster sample per texel cannot
+    // produce, and each must carry the caster's exact depth distribution.
+    let mut coverage_levels = [0usize; 5];
+    for texel in &map {
+        let fraction = (texel[0] - far[0]) / (caster[0] - far[0]);
+        let samples = (fraction * 4.0).round();
+        if !(0.0..=4.0).contains(&samples) {
+            continue;
+        }
+        let expected: [f32; 4] =
+            std::array::from_fn(|i| far[i] + (caster[i] - far[i]) * samples / 4.0);
+        if texel
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| (actual - expected).abs() <= expected.abs() * 2.0e-3)
+        {
+            coverage_levels[samples as usize] += 1;
+        }
+    }
+    assert!(
+        coverage_levels.iter().all(|&count| count > 0),
+        "far-caster coverage levels 0..=4 observed {coverage_levels:?}"
+    );
+}
+
+#[test]
+fn sliced_directional_rebuild_publishes_the_complete_map_exactly() {
+    use super::super::contract::DIRECTIONAL_REBUILD_BANDS;
+    let complete = generate_directional_regions(None);
+    let sliced = generate_directional_regions(Some(DIRECTIONAL_REBUILD_BANDS));
+    let mut distinct = complete.clone();
+    distinct.sort_by(|left, right| left.partial_cmp(right).unwrap());
+    distinct.dedup();
+    assert!(
+        distinct.len() > 8,
+        "fixture must exercise far fill, three depths, and multisampled edges"
+    );
+    for (index, (expected, actual)) in complete.iter().zip(&sliced).enumerate() {
+        assert_eq!(
+            expected.map(f32::to_bits),
+            actual.map(f32::to_bits),
+            "sliced texel {} {} differs from the complete rebuild",
+            index % 64,
+            index / 64
+        );
+    }
+}
+
+/// A moved static caster patched through the production strip path must
+/// leave the published quadrant identical to a complete rebuild.
+///
+/// The cascade uses the production projection builder, so patch rectangles
+/// come from the production footprint and region code. Only the root
+/// traversal is replaced by triangle submissions in camera-relative space.
+#[test]
+fn patched_directional_cascade_matches_complete_rebuild() {
+    use super::super::contract::{CascadeSplit, ClipmapRect, DirectionalPatchRegion};
+    use super::super::math::Sphere;
+    use super::super::shaders::{
+        DIRECTIONAL_MOMENTS_PIXEL_SOURCE, DIRECTIONAL_PIXEL_SOURCE, DIRECTIONAL_VERTEX_SOURCE,
+    };
+    use super::directional_maps::{
+        begin_directional_generation_region, convert_directional_depth,
+        end_directional_generation_region, render_directional_rect,
+    };
+    use libpsycho::os::windows::directx9::D3DFMT_A16B16G16R16F;
+    const SIZE: u32 = 64;
+    const ATLAS: u32 = SIZE * 2;
+    const QUADRANT: [u32; 2] = [SIZE, SIZE];
+    let camera = ShadowCamera {
+        near: 1.0,
+        far: 100_000.0,
+        frustum_left: -1.0,
+        frustum_right: 1.0,
+        frustum_bottom: -1.0,
+        frustum_top: 1.0,
+        translation: [0.0; 3],
+        fov_compensation: 1.0,
+        forward: [0.0, 1.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    // A zenith sun makes light-space X/Y the world X/Y axes, so the fixture
+    // can place casters by map position and depth.
+    let projection = cascade_projection(
+        camera,
+        CascadeSplit {
+            near: 1.0,
+            far: 100.0,
+        },
+        [0.0, 0.0, 1.0],
+        SIZE,
+    )
+    .unwrap();
+    let radius = projection.radius;
+    let world = |[x, y, depth]: [f32; 3]| [x * radius, y * radius, radius - 2.0 * radius * depth];
+    let far = [[-0.95, -0.9, 0.8], [0.95, -0.95, 0.8], [0.1, 0.97, 0.8]].map(world);
+    let slanted = [[-0.8, 0.7, 0.3], [0.3, -0.85, 0.6], [0.85, 0.2, 0.45]].map(world);
+    let near_before = [[-0.5, 0.42, 0.2], [-0.28, 0.4, 0.2], [-0.41, 0.22, 0.2]].map(world);
+    let near_after = near_before.map(|[x, y, z]| [x + 0.2 * radius, y - 0.45 * radius, z]);
+    let scene = |near: [[f32; 3]; 3]| {
+        [far, near, slanted]
+            .into_iter()
+            .flatten()
+            .map(|position| PositionVertex { position })
+            .collect::<Vec<_>>()
+    };
+    let (before, after) = (scene(near_before), scene(near_after));
+
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    let compile = |name, source, target| {
+        crate::shaders::compile_hlsl_source_target(name, source, target).unwrap()
+    };
+    let vertex = device
+        .create_vertex_shader(&compile("patch.vs", DIRECTIONAL_VERTEX_SOURCE, "vs_3_0"))
+        .unwrap();
+    let pixel = device
+        .create_pixel_shader(&compile("patch.ps", DIRECTIONAL_PIXEL_SOURCE, "ps_3_0"))
+        .unwrap();
+    let conversion = device
+        .create_pixel_shader(&compile(
+            "patch-moments.ps",
+            DIRECTIONAL_MOMENTS_PIXEL_SOURCE,
+            "ps_3_0",
+        ))
+        .unwrap();
+    let generation = super::DirectionalDepthTarget::create(&device, SIZE, SIZE).unwrap();
+    let horizontal = super::DirectionalDepthTarget::create(&device, SIZE, 8).unwrap();
+    let vertical = super::DirectionalDepthTarget::create(&device, 8, SIZE).unwrap();
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let draw_casters = |world_to_shadow: [[f32; 4]; 4], casters: &[PositionVertex]| {
+        device.set_fvf(D3DFVF_XYZ).unwrap();
+        device.set_vertex_shader(&vertex).unwrap();
+        device.set_pixel_shader(&pixel).unwrap();
+        device.set_vertex_shader_constant_f(0, &identity).unwrap();
+        device
+            .set_vertex_shader_constant_f(4, &world_to_shadow)
+            .unwrap();
+        device.set_vertex_shader_constant_f(8, &[[0.0; 4]]).unwrap();
+        device.set_pixel_shader_constant_f(0, &[[0.0; 4]]).unwrap();
+        unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, casters.len() as u32 / 3, casters) }
+            .unwrap();
+        // Wine's d3d9 runtime drops alternate adjacent user-pointer caster
+        // draws; a zero-area triangle covers no sample.
+        let separator = [PositionVertex { position: [0.0; 3] }; 3];
+        unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &separator) }.unwrap();
+    };
+    let full = ClipmapRect {
+        left: 0,
+        top: 0,
+        right: SIZE,
+        bottom: SIZE,
+    };
+    let complete = |casters: &[PositionVertex]| {
+        let atlas = device
+            .create_render_target_texture(ATLAS, ATLAS, D3DFMT_A16B16G16R16F)
+            .unwrap();
+        let surface = atlas.surface_level(0).unwrap();
+        device.begin_scene().unwrap();
+        device.set_render_target(0, &surface).unwrap();
+        device
+            .clear_attachments(D3DCLEAR_TARGET as u32, 0, 1.0, 0)
+            .unwrap();
+        begin_directional_generation_region(&device, &generation, full, full).unwrap();
+        draw_casters(projection.world_to_shadow, casters);
+        end_directional_generation_region(&device).unwrap();
+        convert_directional_depth(
+            &device,
+            &conversion,
+            &generation,
+            full,
+            &surface,
+            ATLAS,
+            QUADRANT[0],
+            QUADRANT[1],
+        )
+        .unwrap();
+        device.end_scene().unwrap();
+        (atlas, surface)
+    };
+    let read = |surface: &Surface9| {
+        let staging = device
+            .create_system_memory_surface(ATLAS, ATLAS, D3DFMT_A16B16G16R16F)
+            .unwrap();
+        device.copy_render_target_data(surface, &staging).unwrap();
+        staging.read_rgba16f().unwrap()
+    };
+
+    let mut region = DirectionalPatchRegion::default();
+    for triangle in [near_before, near_after] {
+        let center: [f32; 3] = std::array::from_fn(|axis| {
+            triangle.iter().map(|vertex| vertex[axis]).sum::<f32>() / 3.0
+        });
+        let bound = triangle
+            .iter()
+            .map(|vertex| {
+                (0..3)
+                    .map(|axis| (vertex[axis] - center[axis]).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+            })
+            .fold(0.0, f32::max);
+        let sphere = Sphere {
+            center,
+            radius: bound,
+        };
+        assert!(projection.contains(sphere));
+        region.add(projection.caster_texel_rect(sphere, SIZE).unwrap().unwrap());
+    }
+    assert!(region.is_economical(SIZE, 8), "{region:?}");
+
+    let (_patched, patched_surface) = complete(&before);
+    device.begin_scene().unwrap();
+    for rect in region.rects().iter().copied() {
+        render_directional_rect(
+            &device,
+            &conversion,
+            [&horizontal, &vertical],
+            projection,
+            SIZE,
+            rect,
+            &patched_surface,
+            ATLAS,
+            QUADRANT,
+            |tile| {
+                draw_casters(tile.world_to_shadow, &after);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    device.end_scene().unwrap();
+    let patched = read(&patched_surface);
+    let original = read(&complete(&before).1);
+    let expected = read(&complete(&after).1);
+
+    let quadrant = |map: &[[f32; 4]]| {
+        (0..SIZE)
+            .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+            .map(|(x, y)| map[((QUADRANT[1] + y) * ATLAS + QUADRANT[0] + x) as usize])
+            .collect::<Vec<_>>()
+    };
+    let (patched, original, expected) =
+        (quadrant(&patched), quadrant(&original), quadrant(&expected));
+    let moved = original
+        .iter()
+        .zip(&expected)
+        .filter(|(left, right)| left.map(f32::to_bits) != right.map(f32::to_bits))
+        .count();
+    assert!(
+        moved > 16,
+        "the fixture must move a visible caster ({moved} texels)"
+    );
+    for (index, (expected, actual)) in expected.iter().zip(&patched).enumerate() {
+        assert_eq!(
+            expected.map(f32::to_bits),
+            actual.map(f32::to_bits),
+            "patched texel {} {} differs from the complete rebuild",
+            index as u32 % SIZE,
+            index as u32 / SIZE
+        );
+    }
+}
+
+/// Production exterior sun receiver chain at the owner's 3440x1440 output.
+///
+/// Inputs are generated on the GPU in production formats: R32F scene depth of
+/// a ground plane with pillars and sky, an FP16 EVSM4 atlas with partially
+/// shadowed regions, and FP16 scene color. Times are medians of repeated
+/// draws on the local adapter; they rank passes, not game frame rates.
+#[test]
+#[ignore = "explicit exterior sun receiver GPU benchmark"]
+fn benchmark_exterior_sun_receiver_chain() {
+    use super::super::contract::nvr_contact_sample_offsets;
+    use super::super::shaders::{CONTACT_SOURCE, directional_composite_source};
+    use libpsycho::os::windows::directx9::{
+        D3DFMT_A16B16G16R16F, D3DFMT_G16R16F, D3DFMT_R32F, GpuTimer9,
+    };
+    libpsycho::logger::Logger::new()
+        .with_level(log::LevelFilter::Info)
+        .init()
+        .unwrap();
+    const WIDTH: u32 = 3440;
+    const HEIGHT: u32 = 1440;
+    let (near, far, height) = (5.0f32, 353_840.0f32, 120.0f32);
+    let frustum = [-1.19f32, 1.19, -0.5, 0.5];
+    let splits = [600.0f32, 1500.0, 3000.0, 6000.0];
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    let compile = |name: &str, source: &[u8]| {
+        let code = crate::shaders::compile_hlsl_source_target(name, source, "ps_3_0").unwrap();
+        device.create_pixel_shader(&code).unwrap()
+    };
+    let depth_fill = compile(
+        "bench-depth",
+        b"float4 Scene : register(c0); float4 Frustum : register(c1);
+        float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
+            float rx = lerp(Frustum.x, Frustum.y, uv.x);
+            float ry = lerp(Frustum.w, Frustum.z, uv.y);
+            float d = 1.0e9f;
+            if (ry < -0.0001f) d = Scene.z / -ry;
+            [unroll] for (int i = 0; i < 6; ++i) {
+                float pd = 400.0f * pow(1.7f, i);
+                float px = (i % 2 == 0 ? -0.35f : 0.3f) * pd;
+                float y = ry * pd;
+                if (abs(rx * pd - px) < 0.06f * pd && y > -Scene.z && y < 250.0f) d = min(d, pd);
+            }
+            if (d > Scene.y) return 1.0f;
+            return (Scene.y - Scene.x * Scene.y / d) / (Scene.y - Scene.x);
+        }",
+    );
+    let atlas_fill = compile(
+        "bench-atlas",
+        b"float4 Control : register(c0);
+        float4 M(float d) { float n = d * 2.0f - 1.0f; float2 w = float2(exp(5.54f * n), -exp(-5.0f * n)); return float4(w, w * w); }
+        float4 Main(float2 uv : TEXCOORD0) : COLOR0 {
+            float pattern = sin(uv.x * 157.0f) * sin(uv.y * 131.0f);
+            return pattern > Control.x ? M(0.3f) : M(1.0f);
+        }",
+    );
+    let copy = compile(
+        "bench-copy",
+        b"sampler2D S : register(s0); float4 Main(float2 uv : TEXCOORD0) : COLOR0 { return tex2Dlod(S, float4(uv, 0, 0)); }",
+    );
+    let contact = compile("bench-contact", CONTACT_SOURCE);
+    let composite = compile("bench-composite", &directional_composite_source());
+    let target = |w, h, format| {
+        let texture = device.create_render_target_texture(w, h, format).unwrap();
+        let surface = texture.surface_level(0).unwrap();
+        (texture, surface)
+    };
+    let (depth, depth_surface) = target(WIDTH, HEIGHT, D3DFMT_R32F);
+    let (source, source_surface) = target(WIDTH, HEIGHT, D3DFMT_A16B16G16R16F);
+    let (_output, output_surface) = target(WIDTH, HEIGHT, D3DFMT_A16B16G16R16F);
+    let (atlas, atlas_surface) = target(4096, 4096, D3DFMT_A16B16G16R16F);
+    let (contact_map, contact_surface) = target(WIDTH / 2, HEIGHT / 2, D3DFMT_G16R16F);
+    let fill = |surface: &Surface9,
+                w: u32,
+                h: u32,
+                shader: &super::PixelShader9,
+                constants: &[[f32; 4]]| {
+        device.begin_scene().unwrap();
+        bind_fullscreen_state(&device).unwrap();
+        device.set_render_target(0, surface).unwrap();
+        set_viewport(&device, 0, 0, w, h).unwrap();
+        device.set_pixel_shader(shader).unwrap();
+        device.set_pixel_shader_constant_f(0, constants).unwrap();
+        super::draw_quad(&device, 0, 0, w, h).unwrap();
+        device.end_scene().unwrap();
+    };
+    fill(
+        &depth_surface,
+        WIDTH,
+        HEIGHT,
+        &depth_fill,
+        &[[near, far, height, 0.0], frustum],
+    );
+    device.begin_scene().unwrap();
+    device.set_render_target(0, &source_surface).unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0xff80_7060, 1.0, 0)
+        .unwrap();
+    device.end_scene().unwrap();
+
+    let time = |label: &str, draw: &dyn Fn()| -> f64 {
+        let mut samples = Vec::new();
+        for round in 0..5 {
+            let mut timer = GpuTimer9::new(&device).unwrap();
+            device.begin_scene().unwrap();
+            timer.begin().unwrap();
+            for _ in 0..8 {
+                draw();
+            }
+            timer.end().unwrap();
+            device.end_scene().unwrap();
+            let started = std::time::Instant::now();
+            let seconds = loop {
+                if let Some(value) = timer.poll_seconds(true).unwrap() {
+                    break value;
+                }
+                assert!(started.elapsed().as_secs() < 20, "GPU timer timeout");
+                std::thread::yield_now();
+            };
+            if round != 0 {
+                samples.push(seconds / 8.0);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        let ms = samples[samples.len() / 2] * 1000.0;
+        log::info!("[SHADOWS] Sun receiver pass={label} ms={ms:.4}");
+        ms
+    };
+    let full_copy = || {
+        bind_fullscreen_state(&device).unwrap();
+        device.set_render_target(0, &output_surface).unwrap();
+        set_viewport(&device, 0, 0, WIDTH, HEIGHT).unwrap();
+        device.set_pixel_shader(&copy).unwrap();
+        device.set_texture(0, &source).unwrap();
+        set_point_clamp_sampler(&device, 0).unwrap();
+        super::draw_quad(&device, 0, 0, WIDTH, HEIGHT).unwrap();
+    };
+    let screen = [
+        WIDTH as f32,
+        HEIGHT as f32,
+        1.0 / WIDTH as f32,
+        1.0 / HEIGHT as f32,
+    ];
+    let linearize = [near * far, far - near, near, far];
+    let contact_pass = || {
+        bind_fullscreen_state(&device).unwrap();
+        device.set_render_target(0, &contact_surface).unwrap();
+        set_viewport(&device, 0, 0, WIDTH / 2, HEIGHT / 2).unwrap();
+        device.set_pixel_shader(&contact).unwrap();
+        device.set_texture(0, &depth).unwrap();
+        set_point_clamp_sampler(&device, 0).unwrap();
+        device
+            .set_pixel_shader_constant_f(0, &[screen, linearize, frustum])
+            .unwrap();
+        let sun = [0.3f32, 0.85, 0.4];
+        let length = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+        device
+            .set_pixel_shader_constant_f(
+                6,
+                &[
+                    [0.0, 180_000.0, 2_000.0, 20.0],
+                    [sun[0] / length, sun[1] / length, sun[2] / length, 0.0],
+                    nvr_contact_sample_offsets(),
+                    [1.0 / 16_777_216.0, 0.0, 0.0, 0.0],
+                ],
+            )
+            .unwrap();
+        super::draw_quad(&device, 0, 0, WIDTH / 2, HEIGHT / 2).unwrap();
+    };
+    let composite_pass = |contact_enabled: f32| {
+        bind_fullscreen_state(&device).unwrap();
+        device.set_render_target(0, &output_surface).unwrap();
+        set_viewport(&device, 0, 0, WIDTH, HEIGHT).unwrap();
+        device.set_pixel_shader(&composite).unwrap();
+        device.set_texture(0, &source).unwrap();
+        device.set_texture(1, &depth).unwrap();
+        device.set_texture(2, &atlas).unwrap();
+        device.set_texture(7, &contact_map).unwrap();
+        super::set_linear_clamp_sampler(&device, 0).unwrap();
+        set_point_clamp_sampler(&device, 1).unwrap();
+        super::set_linear_clamp_sampler(&device, 2).unwrap();
+        super::set_linear_clamp_sampler(&device, 7).unwrap();
+        device
+            .set_pixel_shader_constant_f(
+                0,
+                &[
+                    screen,
+                    linearize,
+                    frustum,
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ],
+            )
+            .unwrap();
+        for (index, split) in splits.iter().enumerate() {
+            let r = split * 1.25;
+            let c = split * 0.5;
+            device
+                .set_pixel_shader_constant_f(
+                    (6 + index * 4) as u32,
+                    &[
+                        [1.0 / r, 0.0, 0.0, 0.0],
+                        [0.0, 0.0, -0.5 / r, 0.0],
+                        [0.0, 1.0 / r, 0.0, 0.0],
+                        [0.0, -c / r, 0.5, 1.0],
+                    ],
+                )
+                .unwrap();
+        }
+        let texel = 1.0 / 2048.0;
+        device
+            .set_pixel_shader_constant_f(
+                22,
+                &[
+                    splits,
+                    [0.0, 1.0, 0.75, 0.0],
+                    splits.map(|split| split * 0.05),
+                    [0.5 * texel, 1.0 - 0.5 * texel, 0.75 * texel, 0.0],
+                    [1.0 / 65_536.0, 0.0, 0.0, 0.0],
+                    [0.3 / 1.03, 0.85 / 1.03, 0.4 / 1.03, 0.0],
+                    [0.0; 4],
+                    [0.0; 4],
+                    [0.0; 4],
+                    [0.0; 4],
+                    [0.5 / 1024.0, 1.0 - 0.5 / 1024.0, 0.0, 0.0],
+                    [contact_enabled, 0.0, 0.0, 0.0],
+                    [0.0, 0.75, 0.0, 0.0],
+                ],
+            )
+            .unwrap();
+        super::draw_quad(&device, 0, 0, WIDTH, HEIGHT).unwrap();
+    };
+    let stretch = || {
+        crate::render_state::copy_exact_color_surface_region(
+            &device,
+            &source_surface,
+            &output_surface,
+            None,
+        )
+        .unwrap();
+    };
+    time("reference fullscreen copy shader", &full_copy);
+    time("source capture copy", &stretch);
+    time("contact half-res", &contact_pass);
+    for (label, threshold) in [("lit", 2.0f32), ("mixed", 0.3), ("shadowed", -2.0)] {
+        fill(
+            &atlas_surface,
+            4096,
+            4096,
+            &atlas_fill,
+            &[[threshold, 0.0, 0.0, 0.0]],
+        );
+        time(&format!("composite {label} with contact"), &|| {
+            composite_pass(1.0)
+        });
+        time(&format!("composite {label} without contact"), &|| {
+            composite_pass(0.0)
+        });
+    }
+    libpsycho::logger::Logger::shutdown();
 }

@@ -37,6 +37,7 @@ mod distance;
 mod membership;
 mod metrics;
 mod native;
+mod refresh;
 mod scheduler;
 mod service;
 mod state;
@@ -395,6 +396,7 @@ fn install_handoff_hooks() -> anyhow::Result<()> {
     }
     membership::install(&mut transaction)?;
     coverage::install(&mut transaction)?;
+    refresh::install(&mut transaction)?;
     transaction.enable_inline(&statics::LOD_CELL_TEARDOWN_HOOK)?;
     transaction.enable_inline(&statics::LOD_CELL_READY_GATE_HOOK)?;
     transaction.apply_patch(&ALTERNATE_REMOVE_CALL_PATCH)?;
@@ -805,6 +807,7 @@ pub(super) fn dashboard_snapshot() -> DashboardSnapshot {
 pub(super) fn append_trace_report(out: &mut String) {
     state::append_trace_report(out);
     coverage::append_report(out);
+    refresh::append_report(out);
     service::append_report(out);
     task_observation::append_report(out);
     metrics::append_report(out);

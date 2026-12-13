@@ -63,11 +63,11 @@ output lens yield zero displacement across jitter phases.
 - **Fixed output grid:** the new color is the bilinear read of the jittered
   raster at `uv - jitter`. Alpha is the exact engine-owned raster pixel.
 - **Depth:** start at the closest raster texel to the reconstructed color.
-  If that point contains geometry, use the frontmost valid opaque depth in
-  the bilinear color footprint. Reconstruct the selected surface from its
-  texel center and publish its key in both history paths. Sky and invalid
-  center samples retain their own classification. A centered axis collapses
-  its footprint offset to zero.
+  Invalid centers stay invalid. For geometry or sky centers, select the
+  frontmost valid opaque depth in the bilinear color footprint. Reconstruct
+  the selected surface from its texel center and publish its key in both
+  history paths. If only sky contributes, retain the center ray and sky tag.
+  A centered axis collapses its footprint offset to zero.
 - **Reprojection:** camera-only. A 3x4 matrix maps the current view-space point
   to the previous view space; motion is the previous minus current projected
   UV, on the fixed grid.
@@ -82,15 +82,18 @@ output lens yield zero displacement across jitter phases.
   toward `min(0.99, configured_weight + 0.09)`, a moving pixel returns to the
   configured weight. This classifies camera-derived velocity. Independently
   moving geometry can still receive the static weight with a still camera.
-- **Depth-key agreement:** the expected logarithmic key is compared against the
-  **best depth match** among all four fetched corners (`PreviousDepth.z`
-  scales the tolerance), including corners with zero bilinear color weight.
-  The separate layer check covers contributing corners. Their geometry keys
-  can differ while the hardware still blends all their colors. This admits
-  smooth depth gradients and also permits color from different opaque
-  surfaces to share one history sample.
-- **Sharpening:** an unsharp residual against the neighborhood mean, clamped to
-  the neighborhood min/max, so it can never create a new radiance peak.
+- **Depth-key agreement:** retain the best of the four previous key matches
+  for sloped surfaces. Cap confidence using the bilinear color weights times
+  each nearer corner's positive key difference. The cap starts falling at
+  one key tolerance (`1 / PreviousDepth.z`) and reaches zero at two. This
+  rejects a previous occluder even if a corner with no color weight matches.
+  Farther geometry can still contribute to the foreground silhouette.
+  Any contributing sky/geometry mismatch or invalid key rejects history.
+- **Sharpening:** compare the reconstructed center's unsharp residual with
+  the residual centered on the original raster sample. Both use the same
+  four axial neighbors. Keep the smaller magnitude where their signs agree
+  and zero elsewhere, then bound the result by the neighborhood range.
+  Reuse the engine alpha fetch for raster RGB.
 
 Sky uses rotation-only reprojection and a separate depth tag. Invalid depth,
 a missing history pair, or an out-of-range history UV uses reconstructed
@@ -103,10 +106,11 @@ before it can be published again.
 instruction counts, texture-operation counts, sampler/temporary/constant
 bounds, and the absence of derivatives, `discard`, and dynamic loops. The
 ordinary, MRT, and fallback key shaders allow 410, 455, and 160 instructions
-and 15, 15, and four texture sites. GPU bytecode measured 404, 446, and 155
-instructions in the standalone tests. Three additional point-sample sites
-in each shader complete the current color depth footprint for geometry.
-The graph uses the existing passes, samplers, and target formats.
+and 15, 15, and four texture sites. Standalone Wine compilation measured
+407, 448, and 152 instructions. Sky centers now execute the same three
+neighboring depth reads as geometry in each active pass. This increases
+work in sky-heavy views within the existing worst-case budget. Passes,
+copies, samplers and target allocations are unchanged.
 
 ## Offline validation
 
@@ -114,6 +118,16 @@ The graph uses the existing passes, samplers, and target formats.
 shaders on a real D3D9 device with upload/readback oracles:
 
 - `fixed_grid_affine_radiance_is_invariant_over_jitter_and_history_weights`
+  includes maximum sharpening. On a linear ramp the old residual moved a
+  sample from 0.26953 to 0.26685. The bound is 0.001 per RGB channel.
+- `newly_exposed_wall_rejects_opaque_foreground_history` checks the first
+  revealed column at wall contributions of 0, 1/8 and 3/4. At zero the
+  old shader retained 0.5503 instead of 0.125. Both depth conventions and
+  both output paths must return wall radiance within 1/1024.
+- `sky_silhouette_stays_stable_through_projection_jitter` uses the same
+  pixel-area and full-contrast checks as the opaque depth break. The vertical
+  edge's peak-to-peak coverage error fell from 0.729 to 0.063 pixels. The
+  two diagonal edges stayed below 0.125 pixels.
 - `shipped_world_settings_reduce_thin_geometry_sampling_error`
 - `far_field_detail_stays_temporally_stable_under_the_shipped_jitter`: a still
   camera on a constant-depth far plane carrying a half-pixel-phase checker
@@ -143,6 +157,14 @@ shaders on a real D3D9 device with upload/readback oracles:
   peak-to-peak error drops from 0.732 and 0.829 pixels to 0.408 and 0.672.
   Mean edge position error drops from 0.329 and 0.284 pixels to 0.085 and
   0.176. The test bounds both the remaining jitter and edge lag.
+
+The wider motion probe shows a tradeoff. Across still, strafe and yaw
+sequences at two sky intensities, the mean absolute second difference of
+the pixel-area error fell from 0.891 to 0.735 on mixed sky edges. It rose
+from 0.171 to 0.184 on mixed opaque edges and from 0.085 to 0.107 in the
+probe's remaining foreground and sky regions. These are offline radiance
+metrics. Check thin geometry, flat regions beside bright sky and camera
+pans in game before accepting the change.
 
 ## Deliberately not implemented
 
@@ -175,7 +197,7 @@ key. The owner confirmed the fix in game.
 | Finding | What the evidence establishes |
 | --- | --- |
 | Weapon AA depends on final-color admission and depth coverage. | `first_person_aa_requested` and `first_person_aa_active` in `omv/src/screen/runtime/draw_passes.rs` require the Final Output master and current first-person depth. The frame graph disables that depth requirement for the world-only provider. `bloom_hdr_compose.hlsl` uses the center and four axial depth samples to gate Fast FXAA. It has single-frame color and can soften an edge visible in that frame. The selected provider, pass admission, and missing coverage in the reported session are open. |
-| The world resolve can accept incompatible opaque history. | `HistoryDepthAgreement` can use a zero-weight or barely contributing previous corner to give full depth confidence. The corresponding bilinear history read can come mostly from a different opaque surface. Current depth selection now considers the four raster contributors. Previous history still uses bilinear color and the existing depth agreement. |
+| The world resolve limits foreground trails on exposed surfaces. | `HistoryDepthAgreement` caps the best match using the nearer contributors to bilinear history. Symmetric weighting of all depth errors disrupted slope convergence and slow strafes. The cap is directional, so mixed history can still include farther surfaces. |
 | Geometry selection sees the jittered world lens. | `render_world_scene_graph_body` changes the live frustum before calling native world rendering. Existing [radare2 output](../analysis/radare2/output/fnv_omv_taa_contract_reconfirmation_20261007.txt) shows native culling consumes the frustum before the later raster projection upload. Any geometry dropped at selection is unavailable to the resolve. The same output establishes a candidate upload boundary and the remaining caller and restoration gaps. |
 | The temporal commit can miss its deadline. | Pre-world admission checks prepared history, projection and depth transport readiness. The later primary and pre-first-person retry each acquire the world/depth owners nonblockingly. A rejected or unavailable depth, target mismatch, or failed GPU operation can prevent copy-back after native jitter has already moved the raster. World-pipeline applied totals also include atmosphere work. They cannot establish a TAA commit on the reported frames. |
 | The compose graph can add detail outside TAA. | World TAA runs at the completed-world boundary. Coherent-world atmosphere when still pending, world-only AO when using its external-depth route, world motion blur in first-person mode, native hands/weapons, and final image effects can run afterward. Identify the first stage where the edge moves before changing effect order. |

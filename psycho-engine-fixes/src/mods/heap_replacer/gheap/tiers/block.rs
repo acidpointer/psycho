@@ -24,6 +24,11 @@
 //! engine-memory lifecycle holds its destruction barriers. Default-heap tail
 //! extents cannot be released independently and remain mapped.
 //!
+//! A new VirtualAlloc extent is reserved and committed by one Win32 call, with
+//! the previous reserve-then-lazy-commit sequence as its failure fallback.
+//! Filling a 1 MiB extent therefore makes one mapping call instead of up to
+//! sixteen 64 KiB commits.
+//!
 //! Frequent 1 MiB extents use normal OS placement, which clusters them without
 //! an address-map walk. The much rarer large extents use the OS top-down
 //! primitive so transition buffers preserve low/mid contiguous VAS through one
@@ -39,11 +44,11 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use libc::c_void;
+use libpsycho::os::windows::winapi::virtual_release;
 #[cfg(test)]
-use libpsycho::os::windows::winapi::{MemoryState, virtual_query};
-use libpsycho::os::windows::winapi::{
-    virtual_commit, virtual_release, virtual_reserve, virtual_reserve_top_down,
-};
+use libpsycho::os::windows::winapi::{MemoryState, virtual_commit, virtual_query, virtual_reserve};
+
+use super::mapping;
 use parking_lot::Mutex;
 
 /// Largest request handled by the medium tier.
@@ -708,7 +713,7 @@ impl Block {
         let target = round_up_usize(end, COMMIT_CHUNK).min(self.size as usize);
         let length = target - self.committed;
         let base = unsafe { self.base.add(self.committed) };
-        let success = unsafe { virtual_commit(base.cast(), length) == base.cast() };
+        let success = unsafe { mapping::commit(base.cast(), length) == base.cast() };
         if success {
             self.committed = target;
         }
@@ -957,20 +962,41 @@ impl BlockHeap {
             ExtentKind::Small => SMALL_EXTENT_SIZE,
             ExtentKind::Large => round_up_usize(request, EXTENT_GRANULARITY),
         };
-        self.reserve_block(kind, extent_size, shard, None, |base, backing| match kind {
-            ExtentKind::Small => Block::try_new(base, extent_size as u32, backing, kind, 0),
-            ExtentKind::Large => Some(Block::new_large(base, extent_size as u32, backing, 0)),
-        })
+        self.reserve_block(
+            kind,
+            extent_size,
+            shard,
+            None,
+            |base, backing, committed| match kind {
+                ExtentKind::Small => {
+                    Block::try_new(base, extent_size as u32, backing, kind, committed)
+                }
+                ExtentKind::Large => Some(Block::new_large(
+                    base,
+                    extent_size as u32,
+                    backing,
+                    committed,
+                )),
+            },
+        )
     }
 
     /// Reserve and publish backing storage with the shard lock held.
+    ///
+    /// New OS-backed extents are reserved and committed by one call. The
+    /// creating request commits a whole large or 64 KiB extent immediately,
+    /// so only a 1 MiB small extent commits earlier than its lazy schedule.
+    /// That moves commit charge forward, at most 960 KiB per extent. VAS
+    /// placement is unchanged, and untouched pages remain demand-zero. If the
+    /// combined call fails, the previous reserve-only order and lazy commit
+    /// run unchanged. `make_block` receives the committed prefix length.
     fn reserve_block(
         &mut self,
         kind: ExtentKind,
         extent_size: usize,
         shard: usize,
         exact_spill_admission: Option<bool>,
-        make_block: impl FnOnce(*mut u8, BlockBacking) -> Option<Block>,
+        make_block: impl FnOnce(*mut u8, BlockBacking, usize) -> Option<Block>,
     ) -> Option<u16> {
         let reserve_vas = exact_spill_admission.unwrap_or(true);
         if !reserve_vas && !self.allow_default_tail {
@@ -996,15 +1022,24 @@ impl BlockHeap {
             self.free_slots.push(slot);
             return None;
         }
+        let mut committed = 0;
         if pointer.is_null() {
+            // Win32 documents top-down placement as slower when allocation
+            // counts are high. Small-extent growth can create hundreds of
+            // reservations during load, so it uses normal clustered OS
+            // placement directly.
             pointer = match kind {
-                // Win32 documents top-down placement as slower when allocation
-                // counts are high. Small-extent growth can create hundreds of
-                // reservations during load, so it uses normal clustered OS
-                // placement directly.
-                ExtentKind::Small => reserve_extent(None, extent_size),
-                ExtentKind::Large => reserve_extent_top_down(extent_size),
+                ExtentKind::Small => unsafe { mapping::reserve_commit(None, extent_size) },
+                ExtentKind::Large => mapping::reserve_commit_top_down(extent_size),
             };
+            if !pointer.is_null() {
+                committed = extent_size;
+            } else {
+                pointer = match kind {
+                    ExtentKind::Small => reserve_extent(None, extent_size),
+                    ExtentKind::Large => reserve_extent_top_down(extent_size),
+                };
+            }
         }
         if pointer.is_null() && kind == ExtentKind::Large {
             pointer = reserve_extent(None, extent_size);
@@ -1020,7 +1055,7 @@ impl BlockHeap {
         }
 
         let base = pointer.cast::<u8>();
-        let Some(block) = make_block(base, backing) else {
+        let Some(block) = make_block(base, backing, committed) else {
             if backing == BlockBacking::VirtualAlloc {
                 let _ = unsafe { virtual_release(pointer) };
             }
@@ -1099,7 +1134,7 @@ impl BlockHeap {
                     growth.size,
                     shard,
                     Some(growth.reserve_vas),
-                    |base, backing| {
+                    |base, backing, committed| {
                         let state =
                             ExactState::try_new(growth.size as u32, class_index, item_size)?;
                         Some(Block::new_without_variable_cells(
@@ -1107,7 +1142,7 @@ impl BlockHeap {
                             growth.size as u32,
                             backing,
                             ExtentKind::Small,
-                            0,
+                            committed,
                             BlockMode::Exact(state),
                         ))
                     },
@@ -1507,7 +1542,8 @@ fn grow_pool_spill(preferred: usize, class_index: u8, item_size: u32) -> *mut c_
     // Include the requested out-of-band links in the admission estimate.
     // The live process map includes all already-reserved backing and metadata.
     let link_bytes = (SMALL_EXTENT_SIZE / item_size as usize) * std::mem::size_of::<u32>();
-    let full_extent_allowed = super::vas::spill_reservation_allowed(SMALL_EXTENT_SIZE + link_bytes);
+    let full_extent_allowed =
+        super::vas::check_overflow_headroom(SMALL_EXTENT_SIZE + link_bytes).is_ok();
 
     for growth in [
         ExactSpillGrowth {
@@ -1605,7 +1641,7 @@ fn preferred_shard(size: usize) -> usize {
 }
 
 fn reserve_extent(address: Option<*const c_void>, size: usize) -> *mut c_void {
-    unsafe { virtual_reserve(address, size) }
+    unsafe { mapping::reserve(address, size) }
 }
 
 /// Ask the OS to select the highest suitable extent atomically.
@@ -1616,7 +1652,7 @@ fn reserve_extent(address: Option<*const c_void>, size: usize) -> *mut c_void {
 /// reservation in one Win32 operation, preserving high placement without
 /// adding address-map work proportional to the current mapping count.
 fn reserve_extent_top_down(size: usize) -> *mut c_void {
-    virtual_reserve_top_down(size).unwrap_or(null_mut())
+    mapping::reserve_top_down(size)
 }
 
 #[cold]

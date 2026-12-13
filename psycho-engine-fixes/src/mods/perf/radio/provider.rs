@@ -7,6 +7,8 @@
 //!
 //! The admitted expansion preserves candidate enumeration, native node/queue
 //! ownership, geometry callbacks, scalar SSE arithmetic, and output ordering.
+//! Within one scan, a cell's enumerated doors and their teleport extra
+//! pointers are reused across queries (see [`memo`]).
 //! Owned enumeration rejects missing base forms under the native cell lock;
 //! only the proven unused policy temporary lifetime is otherwise omitted.
 //! Captured helper code has the normal xNVSE plugin lifetime (load through
@@ -27,6 +29,9 @@ use std::sync::{
 mod candidates;
 #[path = "provider_contract.rs"]
 mod contract;
+mod memo;
+
+pub(super) use memo::{MemoLease, ScanMemo};
 
 const DISPATCH: usize = 0x006F40D0;
 const ORIGINAL_DISPATCH: &[u8; 5] = &[0x8B, 0x42, 0x04, 0xFF, 0xD0];
@@ -116,6 +121,15 @@ pub(super) fn for_scan() -> Option<Bindings> {
         return None;
     }
     Some(bindings)
+}
+
+/// Whether every expansion of a radio query now reaches the inlined
+/// expansion: the dispatch bridge is ready and the query vtable still names
+/// the provider admitted for this scan.
+pub(super) fn expands_every_node(bindings: &Bindings) -> bool {
+    // SAFETY: process-lifetime native vtable cell.
+    READY.load(Ordering::Acquire)
+        && unsafe { (super::RADIO_QUERY_VTABLE as *const usize).add(1).read() } == bindings.provider
 }
 
 fn dispatch_owned() -> bool {
@@ -327,7 +341,7 @@ unsafe extern "C" fn dispatch_body(
     {
         // SAFETY: exact live query/compiled-provider contract; no outputs yet
         // changed, and the native caller retains every object until return.
-        return unsafe { expand(query, node, output, bindings) };
+        return unsafe { expand(query, node, output, bindings, context.memo) };
     }
     type Provider = unsafe extern "fastcall" fn(*mut u8, usize, *mut u8, *mut u8) -> u8;
     // SAFETY: chain the exact dynamic target with unchanged ECX/EDX/stack args.
@@ -352,7 +366,13 @@ unsafe fn store<T>(object: *mut u8, offset: usize, value: T) {
 /// Door/cell/extra pointers have the same lifetime/locking preconditions as the
 /// audited enumerator and original provider. No new Rust references are made;
 /// required virtual calls and native container operations retain their ABIs.
-unsafe fn expand(query: *mut u8, node: *mut u8, output: *mut u8, bindings: Bindings) -> u8 {
+unsafe fn expand(
+    query: *mut u8,
+    node: *mut u8,
+    output: *mut u8,
+    bindings: Bindings,
+    memo: *mut ScanMemo,
+) -> u8 {
     type Lookup = unsafe extern "thiscall" fn(*mut u8, u32) -> *mut u8;
     type GetCell = unsafe extern "thiscall" fn(*mut u8) -> *mut u8;
     type GetPosition = unsafe extern "thiscall" fn(*mut u8) -> *const u8;
@@ -367,24 +387,70 @@ unsafe fn expand(query: *mut u8, node: *mut u8, output: *mut u8, bindings: Bindi
         let get_node: GetNode = std::mem::transmute(0x006F3E30usize);
         let append: Append = std::mem::transmute(0x007CB2E0usize);
         store(query, 0x20AC, 0u32);
-        if field::<u8>(node, 8) != 0 {
+        // A worldspace node enumerates its persistent cell, if any; an
+        // interior node always enumerates its own cell.
+        let worldspace_node = field::<u8>(node, 8) != 0;
+        let cell = if worldspace_node {
             let world = field::<*mut u8>(node, 0xC);
-            let cell = field::<*mut u8>(world, 0x34);
-            if !cell.is_null() {
+            field::<*mut u8>(world, 0x34)
+        } else {
+            field::<*mut u8>(node, 0x10)
+        };
+        let recorded = if cell.is_null() {
+            // Unchanged handling: a worldspace without a persistent cell has
+            // no candidates; an interior node's cell is passed through as is.
+            if !worldspace_node {
                 candidates::enumerate(cell, query.add(0x20A4));
             }
+            None
+        } else if let Some(range) = memo.as_ref().and_then(|memo| memo.range(cell as usize)) {
+            Some(range)
         } else {
-            candidates::enumerate(field(node, 0x10), query.add(0x20A4));
-        }
+            candidates::enumerate(cell, query.add(0x20A4));
+            // The memo pointer is valid for the leased scan; the native
+            // array holds exactly the doors appended by this enumeration.
+            memo.as_mut().and_then(|memo| {
+                memo.record(
+                    cell as usize,
+                    field::<*const usize>(query, 0x20A8),
+                    field::<u32>(query, 0x20AC),
+                )
+            })
+        };
         let mut index = 0u32;
-        while index < field::<u32>(query, 0x20AC) {
-            let candidates = field::<*mut *mut u8>(query, 0x20A8);
-            let door = candidates.add(index as usize).read();
+        loop {
+            // Native candidates: reread the live count, as the provider does.
+            let (door, recorded_extra, slot) = match recorded {
+                Some((start, count)) => {
+                    if index >= count {
+                        break;
+                    }
+                    // Reborrow per use: a native call below may not retain it.
+                    let (door, extra) = (*memo).door(start + index);
+                    (door as *mut u8, extra as *mut u8, Some(start + index))
+                }
+                None => {
+                    if index >= field::<u32>(query, 0x20AC) {
+                        break;
+                    }
+                    let candidates = field::<*mut *mut u8>(query, 0x20A8);
+                    let door = candidates.add(index as usize).read();
+                    (door, std::ptr::null_mut(), None)
+                }
+            };
             index += 1;
             if field::<u32>(door, 8) & (1 << 11) != 0 {
                 continue;
             }
-            let extra = lookup(door.add(0x44), 0x2B);
+            let extra = if recorded_extra.is_null() {
+                let extra = lookup(door.add(0x44), 0x2B);
+                if let Some(slot) = slot {
+                    (*memo).set_extra(slot, extra as usize);
+                }
+                extra
+            } else {
+                recorded_extra
+            };
             let teleport = field::<*mut u8>(extra, 0xC);
             let linked = field::<*mut u8>(teleport, 0);
             let mut world = std::ptr::null_mut::<u8>();

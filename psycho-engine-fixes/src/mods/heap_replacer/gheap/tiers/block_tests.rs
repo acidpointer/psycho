@@ -1,5 +1,9 @@
 //! Behavioral coverage for medium extents, exact spills and shard dispatch.
 
+use super::super::super::game_heap;
+use super::super::allocator::Gheap;
+use super::super::mapping::{MappingCalls, count_mapping_calls, with_commit_limit_failures};
+use super::super::vas::test_support::AddressReservations;
 use super::*;
 
 const TEST_BLOCK_SIZE: usize = 64 * 1024;
@@ -420,45 +424,6 @@ fn existing_other_shard_capacity_is_reused_before_reservation() {
     retire_empty_after_engine_cleanup();
 }
 
-struct AddressReservations(Vec<*mut c_void>);
-
-impl AddressReservations {
-    fn reduce_free_vas_to(&mut self, limit: usize) -> super::super::vas::Summary {
-        use super::super::vas::sample;
-
-        let mut map = sample().expect("initial process map");
-        while map.total_free > limit {
-            let excess = map.total_free - limit;
-            let mut size = round_up_usize(excess, EXTENT_GRANULARITY)
-                .min(map.largest_free & !(EXTENT_GRANULARITY - 1));
-            loop {
-                assert!(size >= EXTENT_GRANULARITY, "unable to reserve VAS headroom");
-                let pointer = unsafe { virtual_reserve(None, size) };
-                if !pointer.is_null() {
-                    self.0.push(pointer);
-                    break;
-                }
-                size = (size / 2) & !(EXTENT_GRANULARITY - 1);
-            }
-            let next = sample().expect("process map after reservation");
-            assert!(
-                next.total_free < map.total_free,
-                "reservation must reduce free VAS"
-            );
-            map = next;
-        }
-        map
-    }
-}
-
-impl Drop for AddressReservations {
-    fn drop(&mut self) {
-        for pointer in self.0.drain(..) {
-            let _ = unsafe { virtual_release(pointer) };
-        }
-    }
-}
-
 #[test]
 #[ignore = "reserves address space throughout the test process; run alone"]
 fn exact_spill_survives_fragmentation_below_one_mib() {
@@ -532,12 +497,12 @@ fn exact_spill_survives_fragmentation_below_one_mib() {
     assert_eq!(free_if_owned(first), Some(true));
     assert_eq!(unsafe { first.cast::<u8>().read() }, 0xa5);
     assert_eq!(alloc_pool_spill(21, 448), first);
-    let grown = unsafe { super::super::allocator::realloc(first, 512) };
+    let grown = unsafe { game_heap::realloc::<Gheap>(first, 512) };
     assert!(!grown.is_null());
-    assert!(unsafe { super::super::allocator::msize(grown) } >= 512);
+    assert!(unsafe { game_heap::msize::<Gheap>(grown) } >= 512);
     assert_eq!(unsafe { grown.cast::<u8>().read() }, 0xa5);
     assert_eq!(live_size_if_owned(first), Some(None));
-    unsafe { super::super::allocator::free(grown) };
+    unsafe { game_heap::free::<Gheap>(grown) };
     assert_eq!(free_if_owned(second), Some(true));
     let retired = retire_empty_after_engine_cleanup();
     assert_eq!(retired.reserved_bytes, 2 * EXTENT_GRANULARITY);
@@ -650,4 +615,117 @@ fn concurrent_exact_spill_growth_shares_the_vas_headroom() {
         retired.reserved_bytes,
         SMALL_EXTENT_SIZE + EXTENT_GRANULARITY
     );
+}
+
+fn fill_bytes(pointer: *mut c_void, size: usize) {
+    unsafe { pointer.cast::<u8>().write_bytes(0xa5, size) };
+}
+
+#[test]
+fn filling_a_small_extent_maps_and_commits_it_once() {
+    const REQUEST: usize = 60 * 1024;
+    const COUNT: usize = SMALL_EXTENT_SIZE / (64 * 1024);
+    let mut heap = BlockHeap::without_default_tail();
+    let (allocations, calls) = count_mapping_calls(|| {
+        (0..COUNT)
+            .map(|_| {
+                let pointer = heap.alloc(REQUEST, 0);
+                assert!(!pointer.is_null());
+                fill_bytes(pointer, REQUEST);
+                pointer
+            })
+            .collect::<Vec<_>>()
+    });
+    let (_, slot) = owner_for_address(allocations[0]).expect("owned extent");
+    for &pointer in &allocations {
+        assert_eq!(owner_for_address(pointer), Some((0, slot)));
+    }
+    assert_eq!(
+        calls,
+        MappingCalls {
+            calls: 1,
+            succeeded: 1
+        },
+        "one combined call should map and commit the extent",
+    );
+    for pointer in allocations {
+        assert_eq!(heap.free_if_owned(slot, pointer), Some(true));
+    }
+    assert_eq!(heap.retire_empty(0).slots_retired, 1);
+}
+
+#[test]
+fn filling_an_exact_spill_extent_maps_and_commits_it_once() {
+    const CLASS: u8 = 21;
+    const ITEM: u32 = 448;
+    let mut heap = BlockHeap::without_default_tail();
+    let capacity = SMALL_EXTENT_SIZE / ITEM as usize;
+    let (cells, calls) = count_mapping_calls(|| {
+        (0..capacity)
+            .map(|_| {
+                let pointer = heap.alloc_exact(CLASS, ITEM, 0);
+                assert!(!pointer.is_null());
+                fill_bytes(pointer, ITEM as usize);
+                pointer
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        calls,
+        MappingCalls {
+            calls: 1,
+            succeeded: 1
+        }
+    );
+    let (_, slot) = owner_for_address(cells[0]).expect("owned spill extent");
+    for pointer in cells {
+        assert_eq!(heap.free_if_owned(slot, pointer), Some(true));
+    }
+    assert_eq!(heap.retire_empty(0).slots_retired, 1);
+}
+
+#[test]
+fn large_extent_is_mapped_and_committed_in_one_call() {
+    const REQUEST: usize = SMALL_EXTENT_SIZE + 17;
+    let mut heap = BlockHeap::without_default_tail();
+    let (allocation, calls) = count_mapping_calls(|| heap.alloc(REQUEST, 0));
+    assert!(!allocation.is_null());
+    fill_bytes(allocation, REQUEST);
+    assert_eq!(
+        calls,
+        MappingCalls {
+            calls: 1,
+            succeeded: 1
+        }
+    );
+    let (_, slot) = owner_for_address(allocation).expect("owned large extent");
+    assert_eq!(heap.free_if_owned(slot, allocation), Some(true));
+    assert_eq!(heap.retire_empty(0).slots_retired, 1);
+}
+
+#[test]
+fn commit_limit_failure_keeps_lazy_commit_growth() {
+    const REQUEST: usize = 60 * 1024;
+    let mut heap = BlockHeap::without_default_tail();
+    let ((small, large), calls) = count_mapping_calls(|| {
+        with_commit_limit_failures(|| {
+            let small = heap.alloc(REQUEST, 0);
+            let large = heap.alloc(SMALL_EXTENT_SIZE + 17, 0);
+            (small, large)
+        })
+    });
+    assert!(!small.is_null() && !large.is_null());
+    fill_bytes(small, REQUEST);
+    fill_bytes(large, SMALL_EXTENT_SIZE + 17);
+    // Each extent takes the old reserve and lazy commit path after one failed
+    // combined attempt.
+    assert_eq!(calls.succeeded, 4);
+    assert_eq!(calls.calls, 6);
+    let (_, small_slot) = owner_for_address(small).expect("owned small extent");
+    let small_block = heap.blocks[small_slot as usize].as_ref().expect("small");
+    assert_eq!(small_block.committed, COMMIT_CHUNK);
+    let (_, large_slot) = owner_for_address(large).expect("owned large extent");
+    assert_eq!(heap.free_if_owned(small_slot, small), Some(true));
+    assert_eq!(heap.free_if_owned(large_slot, large), Some(true));
+    assert_eq!(heap.retire_empty(0).slots_retired, 2);
 }

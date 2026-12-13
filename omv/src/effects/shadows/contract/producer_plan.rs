@@ -9,6 +9,39 @@ use super::*;
 /// that one translation can submit while preserving every 2048-square texel.
 pub(in crate::effects::shadows) const MAX_CLIPMAP_STRIP_WIDTH: u32 = 64;
 
+/// Presentations that rasterize one quality-only directional rebuild.
+///
+/// A complete cascade rasterizes terrain and every static caster into a
+/// 2048-square, four-sample A16B16G16R16F target, then resolves and copies it.
+/// That single-presentation cost is the periodic "Shadow maps" spike seen while
+/// the sun drifts. A quality refresh replaces a map that still covers every
+/// receiver, so it may be generated over several presentations: each step
+/// rasterizes one scissored band and a final step resolves and publishes.
+pub(in crate::effects::shadows) const DIRECTIONAL_REBUILD_BANDS: u32 = 4;
+
+/// Return the scissor band rasterized by one step of a sliced rebuild.
+///
+/// Bands are full-width row ranges that partition the map exactly. `None`
+/// means every band is complete and the step resolves and publishes the map.
+pub(in crate::effects::shadows) const fn directional_rebuild_band(
+    completed_bands: u32,
+    resolution: u32,
+) -> Option<ClipmapRect> {
+    if completed_bands >= DIRECTIONAL_REBUILD_BANDS
+        || resolution == 0
+        || resolution % DIRECTIONAL_REBUILD_BANDS != 0
+    {
+        return None;
+    }
+    let height = resolution / DIRECTIONAL_REBUILD_BANDS;
+    Some(ClipmapRect {
+        left: 0,
+        top: completed_bands * height,
+        right: resolution,
+        bottom: (completed_bands + 1) * height,
+    })
+}
+
 /// Inclusive-exclusive texel rectangle in one directional cascade.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::effects::shadows) struct ClipmapRect {
@@ -36,6 +69,141 @@ impl ClipmapRect {
     /// Number of owned texels.
     pub(in crate::effects::shadows) const fn area(self) -> u64 {
         self.width() as u64 * self.height() as u64
+    }
+
+    /// Smallest rectangle containing both rectangles.
+    pub(in crate::effects::shadows) fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
+/// Rectangles retained before a patch region collapses to their bounds.
+const MAX_DIRECTIONAL_PATCH_RECTS: usize = 8;
+
+/// Strip-sized tiles one patch may rasterize before a full rebuild is cheaper.
+///
+/// Every tile walks the cascade's root list against its cropped frustum, so
+/// the bound limits CPU submission work as the area bound limits fill.
+const MAX_DIRECTIONAL_PATCH_TILES: u32 = 16;
+
+/// Texels of one retained cascade whose static casters changed.
+///
+/// A changed caster can write only inside its old and new light-space
+/// footprints. Re-rasterizing every current caster inside those rectangles
+/// therefore reproduces the complete map there, while every other texel
+/// already holds complete-map content. Overlapping or touching rectangles
+/// merge; once the fixed capacity is reached the region collapses to one
+/// bounding rectangle, which is a superset and so remains exact.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::effects::shadows) struct DirectionalPatchRegion {
+    rects: [ClipmapRect; MAX_DIRECTIONAL_PATCH_RECTS],
+    len: u8,
+}
+
+impl DirectionalPatchRegion {
+    /// Add one rectangle that must be regenerated.
+    pub(in crate::effects::shadows) fn add(&mut self, rect: ClipmapRect) {
+        if rect.left >= rect.right || rect.top >= rect.bottom {
+            return;
+        }
+        let mut merged = rect;
+        let mut index = 0;
+        while index < self.len as usize {
+            let other = self.rects[index];
+            if merged.left <= other.right
+                && other.left <= merged.right
+                && merged.top <= other.bottom
+                && other.top <= merged.bottom
+            {
+                merged = merged.union(other);
+                self.len -= 1;
+                self.rects[index] = self.rects[self.len as usize];
+                // A grown rectangle can now touch one already visited.
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+        if self.len as usize == MAX_DIRECTIONAL_PATCH_RECTS {
+            for other in &self.rects {
+                merged = merged.union(*other);
+            }
+            self.len = 0;
+        }
+        self.rects[self.len as usize] = merged;
+        self.len += 1;
+    }
+
+    /// Disjoint rectangles to regenerate.
+    pub(in crate::effects::shadows) fn rects(&self) -> &[ClipmapRect] {
+        &self.rects[..self.len as usize]
+    }
+
+    /// Smallest rectangle containing every patch rectangle.
+    pub(in crate::effects::shadows) fn bounds(&self) -> ClipmapRect {
+        self.rects()
+            .iter()
+            .copied()
+            .reduce(ClipmapRect::union)
+            .unwrap_or_default()
+    }
+
+    /// Whether no texel needs regeneration.
+    pub(in crate::effects::shadows) const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Restrict every rectangle to rows above `bottom`.
+    pub(in crate::effects::shadows) fn above(self, bottom: u32) -> Self {
+        let mut region = Self::default();
+        for rect in self.rects() {
+            region.add(ClipmapRect {
+                bottom: rect.bottom.min(bottom),
+                ..*rect
+            });
+        }
+        region
+    }
+
+    /// Strip tiles needed when each rectangle uses its cheaper strip axis.
+    pub(in crate::effects::shadows) fn tile_count(&self, strip_width: u32) -> u32 {
+        if strip_width == 0 {
+            return u32::MAX;
+        }
+        self.rects()
+            .iter()
+            .map(|rect| {
+                rect.width()
+                    .div_ceil(strip_width)
+                    .min(rect.height().div_ceil(strip_width))
+            })
+            .fold(0_u32, u32::saturating_add)
+    }
+
+    /// Whether patching costs clearly less than a complete rebuild.
+    ///
+    /// A patch rasterizes at most a quarter of the map's texels and walks the
+    /// root list at most [`MAX_DIRECTIONAL_PATCH_TILES`] times; a complete
+    /// rebuild rasterizes every texel and walks the list once.
+    pub(in crate::effects::shadows) fn is_economical(
+        &self,
+        resolution: u32,
+        strip_width: u32,
+    ) -> bool {
+        let area = self
+            .rects()
+            .iter()
+            .copied()
+            .map(ClipmapRect::area)
+            .sum::<u64>();
+        !self.is_empty()
+            && area.saturating_mul(4) <= u64::from(resolution) * u64::from(resolution)
+            && self.tile_count(strip_width) <= MAX_DIRECTIONAL_PATCH_TILES
     }
 }
 

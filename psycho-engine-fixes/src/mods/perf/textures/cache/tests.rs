@@ -1,0 +1,544 @@
+//! Real-device tests: D3DX output against the cache's replayed output.
+//!
+//! These run the shipped `Cache` path with the platform `d3dx9_38.dll` and a
+//! hardware D3D9 device created with `D3DCREATE_MULTITHREADED`, as the
+//! engine's is. The main source is a single-level 1920x1080 DXT1 DDS, the
+//! layout of the slowest textures in the retained launch profile. The import
+//! slot is either D3DX's own export or a replacement that creates the same
+//! texture in the default pool through `D3DXCreateTextureFromFileInMemoryEx`,
+//! which cannot be read back.
+
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use libpsycho::os::windows::winapi::{get_desktop_window, get_proc_address, load_library_w};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct3D9::{
+    D3D_SDK_VERSION, D3DADAPTER_DEFAULT, D3DCREATE_MULTITHREADED,
+    D3DCREATE_SOFTWARE_VERTEXPROCESSING, D3DDEVTYPE_HAL, D3DPRESENT_PARAMETERS,
+    D3DSWAPEFFECT_DISCARD, Direct3DCreate9, IDirect3DDevice9, IDirect3DTexture9,
+};
+use windows::core::{BOOL, Interface};
+
+use super::entry::{Entry, Layout};
+use super::fpu::FloatState;
+use super::{Cache, Chain, CreateFn, ImageInfoFn, d3d, entry, key, store};
+
+fn device() -> IDirect3DDevice9 {
+    let direct3d = unsafe { Direct3DCreate9(D3D_SDK_VERSION) }.unwrap();
+    let window = HWND(get_desktop_window().unwrap());
+    let mut parameters = D3DPRESENT_PARAMETERS {
+        BackBufferWidth: 8,
+        BackBufferHeight: 8,
+        BackBufferCount: 1,
+        SwapEffect: D3DSWAPEFFECT_DISCARD,
+        hDeviceWindow: window,
+        Windowed: BOOL(1),
+        ..Default::default()
+    };
+    let mut device = None;
+    unsafe {
+        direct3d.CreateDevice(
+            D3DADAPTER_DEFAULT,
+            D3DDEVTYPE_HAL,
+            window,
+            (D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED) as u32,
+            &mut parameters,
+            &mut device,
+        )
+    }
+    .expect("these tests need a hardware D3D9 device");
+    device.unwrap()
+}
+
+fn export(name: &str) -> *mut c_void {
+    let module = load_library_w("d3dx9_38.dll").unwrap();
+    get_proc_address(module, name).unwrap()
+}
+
+fn d3dx_create() -> CreateFn {
+    unsafe {
+        std::mem::transmute::<*mut c_void, CreateFn>(export("D3DXCreateTextureFromFileInMemory"))
+    }
+}
+
+fn chain(create: CreateFn) -> Chain {
+    let image_info = export("D3DXGetImageInfoFromFileInMemory");
+    Chain {
+        create,
+        image_info: unsafe { std::mem::transmute::<*mut c_void, ImageInfoFn>(image_info) },
+        target: create as usize,
+    }
+}
+
+/// `D3DXCreateTextureFromFileInMemoryEx`.
+type CreateExFn = unsafe extern "system" fn(
+    *mut c_void,
+    *const c_void,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut c_void,
+    *mut c_void,
+    *mut *mut c_void,
+) -> i32;
+
+/// An import-slot replacement that creates the texture in the default pool,
+/// with D3DX's defaults otherwise, as a texture-memory plugin does.
+unsafe extern "system" fn default_pool_create(
+    device: *mut c_void,
+    data: *const c_void,
+    size: u32,
+    texture: *mut *mut c_void,
+) -> i32 {
+    static CREATE_EX: OnceLock<CreateExFn> = OnceLock::new();
+    const DEFAULT: u32 = u32::MAX; // D3DX_DEFAULT
+    let create = CREATE_EX.get_or_init(|| unsafe {
+        std::mem::transmute::<*mut c_void, CreateExFn>(export(
+            "D3DXCreateTextureFromFileInMemoryEx",
+        ))
+    });
+    unsafe {
+        create(
+            device,
+            data,
+            size,
+            DEFAULT,
+            DEFAULT,
+            DEFAULT,
+            0,
+            0, // D3DFMT_UNKNOWN
+            0, // D3DPOOL_DEFAULT
+            DEFAULT,
+            DEFAULT,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            texture,
+        )
+    }
+}
+
+/// A DDS of one `width` x `height` level of deterministic noise.
+fn noise(format: u32, width: u32, height: u32) -> Vec<u8> {
+    let layout = Layout {
+        format,
+        width,
+        height,
+        levels: 1,
+    };
+    let len = entry::payload_len(&layout.rows().unwrap()).unwrap();
+    let mut state = 0x2545_F491_u32 ^ format;
+    let payload = (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    entry::dds(&Entry { layout, payload }, 1).unwrap()
+}
+
+const DXT1: u32 = u32::from_le_bytes(*b"DXT1");
+
+struct Fixture {
+    device: IDirect3DDevice9,
+    chain: Chain,
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str, create: CreateFn) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "psycho-texture-cache-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        Self {
+            device: device(),
+            chain: chain(create),
+            root,
+        }
+    }
+
+    fn open(&self) -> Cache {
+        unsafe { Cache::open(&self.root, 1 << 30, self.device.as_raw(), d3dx_create()) }.unwrap()
+    }
+
+    fn call(&self, create: CreateFn, source: &[u8]) -> IDirect3DTexture9 {
+        let mut texture = std::ptr::null_mut();
+        let result = unsafe {
+            create(
+                self.device.as_raw(),
+                source.as_ptr().cast(),
+                source.len() as u32,
+                &mut texture,
+            )
+        };
+        assert!(result >= 0, "D3DX failed: {result:#x}");
+        unsafe { IDirect3DTexture9::from_raw(texture) }
+    }
+
+    /// D3DX itself, as the unmodified engine calls it.
+    fn reference(&self, source: &[u8]) -> Entry {
+        let texture = self.call(d3dx_create(), source);
+        unsafe { d3d::capture(texture.as_raw()) }.expect("lockable D3DX result")
+    }
+
+    fn through(&self, cache: &Cache, source: &[u8]) -> IDirect3DTexture9 {
+        let mut texture = std::ptr::null_mut();
+        let result = unsafe {
+            cache.create(
+                self.chain,
+                self.device.as_raw(),
+                source.as_ptr().cast(),
+                source.len() as u32,
+                &mut texture,
+            )
+        };
+        assert!(result >= 0, "cached creation failed: {result:#x}");
+        unsafe { IDirect3DTexture9::from_raw(texture) }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn contents(texture: &IDirect3DTexture9) -> Entry {
+    unsafe { d3d::capture(texture.as_raw()) }.expect("lockable texture")
+}
+
+fn layout(texture: &IDirect3DTexture9) -> Layout {
+    unsafe { d3d::describe(texture.as_raw()) }.unwrap()
+}
+
+fn wait_for(path: &std::path::Path, condition: impl Fn(&std::path::Path) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !condition(path) {
+        assert!(Instant::now() < deadline, "timed out on {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn entry_file(cache: &Cache, source: &[u8]) -> PathBuf {
+    entry_file_for(cache, source, FloatState::current())
+}
+
+fn entry_file_for(cache: &Cache, source: &[u8], state: FloatState) -> PathBuf {
+    store::entry_path(&cache.directory, key::source_hash(source, state))
+}
+
+/// The stored entry for `source`, decoded.
+fn stored(cache: &Cache, source: &[u8]) -> Option<Entry> {
+    let bytes = std::fs::read(entry_file(cache, source)).ok()?;
+    let key = entry::Source {
+        fingerprint: cache.fingerprint,
+        hash: key::source_hash(source, FloatState::current()),
+        len: source.len() as u32,
+    };
+    entry::decode(key, bytes).map(|stored| stored.entry)
+}
+
+#[test]
+fn reused_texture_is_identical_to_d3dx_output() {
+    let fixture = Fixture::new("reuse", d3dx_create());
+    let source = noise(DXT1, 1920, 1080);
+    let expected = fixture.reference(&source);
+    assert!(expected.layout.levels > 1, "D3DX generated no mip levels");
+
+    let cache = fixture.open();
+    assert_eq!(contents(&fixture.through(&cache, &source)), expected);
+    assert_eq!(cache.stats.stored.load(Ordering::Relaxed), 1);
+
+    wait_for(&entry_file(&cache, &source), |path| path.exists());
+    assert_eq!(contents(&fixture.through(&cache, &source)), expected);
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 1);
+
+    // A new process (a later launch) replays the same entry.
+    drop(cache);
+    let reopened = fixture.open();
+    assert_eq!(contents(&fixture.through(&reopened, &source)), expected);
+    assert_eq!(reopened.stats.reused.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn default_pool_import_replacement_is_cached_and_reused() {
+    let fixture = Fixture::new("default-pool", default_pool_create);
+    let source = noise(DXT1, 1920, 1080);
+    let expected = fixture.reference(&source);
+
+    let cache = fixture.open();
+    let generated = fixture.through(&cache, &source);
+    assert_eq!(layout(&generated), expected.layout);
+    assert_eq!(cache.stats.deferred.load(Ordering::Relaxed), 1);
+
+    // The writer stores D3DX's own output, not an unreadable texture.
+    wait_for(&entry_file(&cache, &source), |path| path.exists());
+    assert_eq!(stored(&cache, &source), Some(expected));
+
+    // Replay still goes through the replacement, which keeps its pool.
+    let replayed = fixture.through(&cache, &source);
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 1);
+    assert_eq!(layout(&replayed), layout(&generated));
+}
+
+#[test]
+fn damaged_entry_is_regenerated_and_replaced() {
+    let fixture = Fixture::new("damaged", d3dx_create());
+    let source = noise(DXT1, 1920, 1080);
+    let expected = fixture.reference(&source);
+    let cache = fixture.open();
+    drop(fixture.through(&cache, &source));
+    let path = entry_file(&cache, &source);
+    wait_for(&path, |path| path.exists());
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x5A;
+    std::fs::write(&path, &bytes).unwrap();
+
+    assert_eq!(contents(&fixture.through(&cache, &source)), expected);
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 0);
+    assert_eq!(cache.stats.generated.load(Ordering::Relaxed), 2);
+
+    wait_for(&path, |_| stored(&cache, &source).is_some());
+    assert_eq!(contents(&fixture.through(&cache, &source)), expected);
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn complete_power_of_two_sources_go_straight_to_d3dx() {
+    let fixture = Fixture::new("complete", d3dx_create());
+    let source = {
+        let generated = fixture.reference(&noise(DXT1, 300, 200));
+        entry::dds(&generated, generated.layout.levels).unwrap()
+    };
+    let expected = fixture.reference(&source);
+    let cache = fixture.open();
+    assert_eq!(contents(&fixture.through(&cache, &source)), expected);
+    assert_eq!(cache.stats.lookups.load(Ordering::Relaxed), 0);
+}
+
+/// A fixture shared with a second thread. The device was created with
+/// `D3DCREATE_MULTITHREADED`, so its runtime accepts calls from any thread.
+struct Shared<'a>(&'a Fixture, &'a Cache);
+unsafe impl Send for Shared<'_> {}
+
+impl<'a> Shared<'a> {
+    /// Taking `self` makes a closure capture the whole wrapper.
+    fn parts(self) -> (&'a Fixture, &'a Cache) {
+        (self.0, self.1)
+    }
+}
+
+/// D3DX's texels differ between threads with different floating-point
+/// state; each state gets its own entry holding exactly its own output.
+#[test]
+fn each_thread_float_state_gets_its_own_exact_entry() {
+    let fixture = Fixture::new("float-state", d3dx_create());
+    let source = noise(DXT1, 1920, 1080);
+    let cache = fixture.open();
+    let main_state = FloatState::current();
+    let main_expected = fixture.reference(&source);
+    let source = source.as_slice();
+
+    let shared = Shared(&fixture, &cache);
+    let (other_state, other_expected, other_generated) = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let (fixture, cache) = shared.parts();
+                let expected = fixture.reference(source);
+                let generated = contents(&fixture.through(cache, source));
+                (FloatState::current(), expected, generated)
+            })
+            .join()
+            .unwrap()
+    });
+    assert_ne!(other_state, main_state);
+    assert_ne!(
+        other_expected, main_expected,
+        "D3DX output did not depend on the state"
+    );
+    assert_eq!(other_generated, other_expected);
+    assert_eq!(contents(&fixture.through(&cache, &source)), main_expected);
+    assert_eq!(cache.stats.generated.load(Ordering::Relaxed), 2);
+
+    wait_for(&entry_file_for(&cache, &source, other_state), |path| {
+        path.exists()
+    });
+    wait_for(&entry_file_for(&cache, &source, main_state), |path| {
+        path.exists()
+    });
+    assert_eq!(contents(&fixture.through(&cache, &source)), main_expected);
+    let shared = Shared(&fixture, &cache);
+    let other_replayed = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let (fixture, cache) = shared.parts();
+                contents(&fixture.through(cache, source))
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(other_replayed, other_expected);
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 2);
+}
+
+/// Every format the cache can store: the engine receives exactly D3DX's
+/// output whether the entry is replayed or not, and the common formats are
+/// stored and replayed on the installed D3DX.
+#[test]
+fn every_format_is_exact_and_common_ones_are_reused() {
+    let fixture = Fixture::new("formats", d3dx_create());
+    let cache = fixture.open();
+    let formats = [
+        DXT1,
+        u32::from_le_bytes(*b"DXT2"),
+        u32::from_le_bytes(*b"DXT3"),
+        u32::from_le_bytes(*b"DXT4"),
+        u32::from_le_bytes(*b"DXT5"),
+        21,
+        22,
+        32,
+        33,
+        20,
+        23,
+        24,
+        25,
+        26,
+        30,
+        51,
+        50,
+        28,
+    ];
+    let mut reused = Vec::new();
+    for format in formats {
+        for (width, height) in [(300, 200), (700, 500)] {
+            let source = noise(format, width, height);
+            let expected = fixture.reference(&source);
+            let generated = contents(&fixture.through(&cache, &source));
+            assert_eq!(generated, expected, "format {format:#x} generated");
+            if cache.stats.stored.load(Ordering::Relaxed) as usize > reused.len() {
+                wait_for(&entry_file(&cache, &source), |path| path.exists());
+                let replayed = contents(&fixture.through(&cache, &source));
+                assert_eq!(replayed, expected, "format {format:#x} replayed");
+                reused.push(format);
+                assert_eq!(
+                    cache.stats.reused.load(Ordering::Relaxed) as usize,
+                    reused.len()
+                );
+            }
+        }
+    }
+    for required in [DXT1, u32::from_le_bytes(*b"DXT5"), 21] {
+        assert_eq!(
+            reused.iter().filter(|&&format| format == required).count(),
+            2,
+            "{required:#x} not reused"
+        );
+    }
+}
+
+/// `D3DXCreateTextureFromFileInMemoryEx` with defaults except `pool`.
+fn create_in_pool(fixture: &Fixture, source: &[u8], pool: u32) -> IDirect3DTexture9 {
+    const DEFAULT: u32 = u32::MAX;
+    let create = unsafe {
+        std::mem::transmute::<*mut c_void, CreateExFn>(export(
+            "D3DXCreateTextureFromFileInMemoryEx",
+        ))
+    };
+    let mut texture = std::ptr::null_mut();
+    let result = unsafe {
+        create(
+            fixture.device.as_raw(),
+            source.as_ptr().cast(),
+            source.len() as u32,
+            DEFAULT,
+            DEFAULT,
+            DEFAULT,
+            0,
+            0,
+            pool,
+            DEFAULT,
+            DEFAULT,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut texture,
+        )
+    };
+    assert!(result >= 0, "D3DX failed in pool {pool}: {result:#x}");
+    unsafe { IDirect3DTexture9::from_raw(texture) }
+}
+
+/// Saving verifies a replay in the managed pool. The stored replay loads the
+/// same texels in every pool that can be read back.
+#[test]
+fn stored_replays_do_not_depend_on_the_pool() {
+    let fixture = Fixture::new("pools", d3dx_create());
+    let cache = fixture.open();
+    for format in [DXT1, u32::from_le_bytes(*b"DXT5"), 21] {
+        for (width, height) in [(300, 200), (700, 500), (1920, 1080)] {
+            let source = noise(format, width, height);
+            let expected = contents(&fixture.through(&cache, &source));
+            wait_for(&entry_file(&cache, &source), |path| path.exists());
+            let bytes = std::fs::read(entry_file(&cache, &source)).unwrap();
+            let key = entry::Source {
+                fingerprint: cache.fingerprint,
+                hash: key::source_hash(&source, FloatState::current()),
+                len: source.len() as u32,
+            };
+            let stored = entry::decode(key, bytes).unwrap();
+            let dds = entry::dds(&stored.entry, stored.supplied).unwrap();
+            // D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DPOOL_SCRATCH
+            for pool in [1, 2, 3] {
+                let loaded = contents(&create_in_pool(&fixture, &dds, pool));
+                assert_eq!(
+                    loaded, expected,
+                    "format {format:#x} {width}x{height}, pool {pool}"
+                );
+            }
+        }
+    }
+}
+
+/// Wall time of D3DX generation against replay for the profiled layout.
+/// Run with `--ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore]
+fn reuse_versus_generation_benchmark() {
+    const ROUNDS: u32 = 8;
+    let fixture = Fixture::new("benchmark", d3dx_create());
+    let source = noise(DXT1, 1920, 1080);
+    let cache = fixture.open();
+    drop(fixture.through(&cache, &source));
+    wait_for(&entry_file(&cache, &source), |path| path.exists());
+
+    let started = Instant::now();
+    for _ in 0..ROUNDS {
+        drop(fixture.call(d3dx_create(), &source));
+    }
+    let generation = started.elapsed() / ROUNDS;
+    let started = Instant::now();
+    for _ in 0..ROUNDS {
+        drop(fixture.through(&cache, &source));
+    }
+    let reuse = started.elapsed() / ROUNDS;
+    assert_eq!(
+        cache.stats.reused.load(Ordering::Relaxed),
+        u64::from(ROUNDS)
+    );
+    println!("1920x1080 DXT1, {ROUNDS} rounds: D3DX {generation:?}, replay {reuse:?}");
+}

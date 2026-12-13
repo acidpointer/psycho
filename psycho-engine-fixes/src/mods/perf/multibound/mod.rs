@@ -1,0 +1,16 @@
+//! Compound and object-bounds visibility setup optimizations.
+//!
+//! Three independent startup-only patch sets for the native multibound
+//! visibility code: AABB/frustum predicate setup (`frustum`), compound and
+//! portal vertex setup (`vertex_setup`), and compound-loop bookkeeping
+//! (`loop_bookkeeping`). Each owns its signatures, transaction and failure
+//! policy; they share only this grouping. Contracts are recorded in
+//! `docs/fnv_location_performance_static_audit.md`.
+
+mod frustum;
+mod loop_bookkeeping;
+mod vertex_setup;
+
+pub(crate) use frustum::install as install_multibound_frustum_tests;
+pub(crate) use loop_bookkeeping::install as install_multibound_loop_bookkeeping;
+pub(crate) use vertex_setup::install as install_multibound_vertex_setup;

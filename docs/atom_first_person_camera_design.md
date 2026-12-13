@@ -1,5 +1,19 @@
 # Atom first-person camera design
 
+Status 2026-12-13: the 2026-12-12 weapon rig's look sway, movement weight,
+strain waver, and hit weapon jar on the hands camera are withdrawn. The user
+playtest reported that camera movement made the weapon jump instead of moving
+smoothly, that the motion competed with FNV's weapon animation, and that no
+inertia was felt. Rotating the hands camera moves arms and weapon as one rigid
+block about the eye, independent of the authored animation; static analysis
+also showed the look sway saturated near full deflection at about 1 rad/s of
+look rate and trailed the view by only about 30 ms, which reads as twitching,
+not weight. The hands camera now carries only per-shot recoil, and
+`fWeaponMotion` is no longer read. Weapon inertia is being redesigned on the
+first-person skeleton after animation; that research and its acceptance are
+pending. Sections below that describe sway, movement weight, waver, or
+`Weapon Motion` are historical.
+
 Status: the 2026-08-16 Atom-plus-OMV runtime exposed a graphics compatibility
 defect in Atom's render-hook installation order. Atom installed the five shared
 render callsites before OMV, so OMV became the outer wrapper. Atom consequently
@@ -20,6 +34,185 @@ owns weapon-relative motion. The close-up weapon camera no longer copies the
 world gait because its separate projection magnifies that transform and FNV's
 weapon graph already supplies locomotion. Positional world motion remains
 sub-unit and has no fore/aft component.
+
+## 2026-12-12 weapon rig candidate
+
+Status: offline-qualified candidate; runtime acceptance pending. It supersedes
+the viewmodel inertia, shot response, and authored-action suppression described
+in the 2026-08-16 stage below. Hooks, ownership gates, render transactions,
+and the world gait layer are unchanged.
+
+### Problem
+
+The earlier relative layer was effectively invisible. Look inertia hard-clamped
+at 0.012 rad yaw and 0.009 rad pitch (about 22 px at a 55-degree viewmodel FOV
+on a 1080p screen), saturated at roughly 0.67 rad/s of turn, and used a
+critically damped 17 rad/s spring with no overshoot. Every non-None native
+action reset it, which includes the whole attack sequence. The shot response
+was a single 0.29-degree head pulse identical for every weapon. FNV itself has
+no procedural bob, sway, or recoil kick: `TESObjectWEAP::Fire @0x00523150`
+computes spread and rumble only, and `PlayerCharacter::UpdateArmRotation
+@0x00952290` adds only a pitch-only hand-follow correction that is forced off
+while aiming or attacking.
+
+### Behavior
+
+`motion.rs` drives the hands/weapon camera with exactly integrated damped
+springs (`spring.rs`, closed form for a target held over one step, so 30, 60,
+120 Hz and uneven partitions agree):
+
+- look sway: underdamped (ratio 0.62) lag opposing look rate, with a tanh soft
+  limit instead of a hard clamp, weapon cant from yaw sway, and rotation about
+  a pivot 12 units ahead of the eye (`pose::pivot_offset`, which keeps that
+  point fixed through `compose_transform`);
+- movement weight: acceleration impulses from support-relative velocity
+  projected on the logical view yaw (forward `(sin, cos)`, right
+  `(cos, -sin)`), a steady strafe tilt, takeoff lag, landing lag, and a small
+  aim-entry settle. It is gated like gait: residual controller velocity with an
+  idle mover never moves the weapon;
+- recoil: one impulse per player shot to muzzle-rise, deterministic
+  golden-angle horizontal, kick-back, and world head-punch springs. Impulses
+  accumulate under automatic fire and the springs recover on their own. ADS
+  retains at least 45 percent of rise and removes 70 percent of kick-back so
+  sights stay off the near plane;
+- action classification: `-1` free, `2..=8` (attack phases, block, hit recoil)
+  keep the full rig, every other or unknown value attenuates it to 35 percent
+  through a 14/s envelope. Springs are never reset by an action, so the weapon
+  cannot pop.
+
+Bounds: weapon rotation 0.06/0.08/0.07 rad (roll/yaw/pitch), translation -1.0
+to 0.8 forward and 2.0 up/right; head pitch 0.035 rad; head landing translation
+-1.6 units. Idle springs snap to exact identity.
+
+### Weapon profile and evidence
+
+`weapon_profile.rs` derives a presentation mass in `[0.8, 2.2]` and a shot kick
+from data the engine authors and uses. `native::process_weapon_profile` reads
+the live form through process `+0x114` -> `+0x08` (the path third person
+already uses):
+
+| Field | Evidence |
+|---|---|
+| base weight, float `+0x90` | `GetWeightForForm @0x004BE380` passes `this + 0x8C` to `0x006B9130`, which loads `[ecx + 4]` |
+| type, signed byte `+0xF4` | `IsTwoHandedWeapon @0x00646CB0`; table bytes at `0x00646CF0` admit types 2, 5, 6, 8, 9 |
+| automatic, `+0x100 & 0x02` | `GetIsAutomaticWeapon @0x00524B40` |
+| effective projectile count | return of `GetNumProjectiles @0x00525B20` (reads `+0x11E`) at the existing count callsite `0x00524413` |
+
+Raw output: `analysis/radare2/output/atom_weapon_rig_20261212.txt`. The
+decompilation's claimed weight offset `+0xB8` is wrong for this executable;
+the base-class sizes (TESBoundObject 0x30 through TESValueForm 0x8) also place
+TESWeightForm at `+0x8C`. Character handling (mod-aware weight, Strength
+deficit, arm condition) is described in the next section.
+Ranged types 3..=9 are the established projectile group. The mass and kick
+curves are presentation tuning, not engine facts.
+
+The ballistics count detour passes the effective count to
+`camera::publish_player_shot`, which stores it before the sequence release.
+The first-person state converts the sequence delta into a shot count, so
+coalesced shots are no longer collapsed into one response.
+
+### Character handling
+
+`camera/handling.rs` replaces the base weight with the weight FNV itself shows
+and adds the engine's own handling penalties. It calls engine helpers in the
+same order and with the same conventions as their native callers; every
+address is checked with `validate_memory_access` at deferred admission, and a
+failed admission or invalid pointer falls back to the base weight and an
+unimpaired character.
+
+| Input | Evidence (VERIFIED-DISASM) |
+|---|---|
+| mod-aware weight | inventory entry process `+0x114` (`+0x08` must equal the weapon, form type `0x28`); `HasModEffectActive @0x004BDA70` thiscall(entry, 4), `ret 4`, AL; then `GetWeight @0x004BE380` thiscall(weapon, modded), `ret 4`, ST0 -- the HUD (`0x778115`) and inventory (`0x4D0A32`) idiom |
+| Strength | `GetClampedActorFloatValue @0x0066EF50` thiscall(owner `actor+0xA4`, AV 5), `ret 4`, ST0, truncated like the native `fistp` |
+| requirement and perk | dword `weapon+0x19C` (getter `0x00663B60`); `HandleEntryPoint @0x005E58F0` cdecl(0x35, actor, weapon, float*) on a zeroed float, truncated |
+| deficit | `0x00647810`: `str > req` (unsigned) gives 0, else `req - str - mod` clamped to `0..10` (`0x00647BA0`) |
+| arm condition | `0x00646800` cdecl(owner, AV, 0), ST0: 1.0 when the condition is above zero; AV `0x1B` left, `0x1C` right; AV 72 `IgnoreCrippledLimbs` (owner vtable `+0x08`) skips the arm terms |
+| grip rule | spread code `0x00646A75..0x00646B31`: both arms always count; one crippled arm counts for two-handed weapons, and for one-handed weapons only when it is the right arm |
+
+Raw output: `analysis/radare2/output/atom_weapon_handling_20261212.txt`.
+
+`GetExtraData` inside `HasModEffectActive` may take the recursive spin lock at
+`0x011C3920` and the perk evaluation is non-trivial, so the reader runs on the
+main-thread camera sample and caches its result per weapon/entry pair, refreshing
+every 15 samples (about four times per second at 60 Hz). An equip change
+invalidates the cache immediately.
+
+`WeaponProfile` turns the result into strain
+`clamp(0.65 * deficit/10 + 0.60 * arm_impairment, 0, 1)` (arm impairment 0,
+0.5, or 1 by the grip rule). Strain raises mass by up to 30 percent (bound 2.6)
+and kick by up to 45 percent (bound 1.8), and drives a slow, bounded two-axis
+waver (0.010 rad yaw, 0.008 rad pitch at full strain, incommensurate 0.47 to
+1.37 Hz sums, half retained in ADS) that blends in at 2.5/s and is integrated
+with exact time, so frame partitions agree. These curves are presentation
+tuning, not engine facts.
+
+### Hit reaction
+
+FNV clears the player's last-hit record (`process+0x240`) inside `HitMe`
+before returning, so a polled reader cannot see hits. Atom hooks the player's
+`HandleHealthDamage @0x009508F0` vtable slot `0x0108AEF4` (vtable `0x0108AA3C`
+`+0x4B8`), thiscall(Actor* attacker, float delta), `ret 8`. Player actor-value
+mutators such as `DamageModActorValueF @0x0093B7A0` call it only for Health
+(AV 16) with `delta < 0`; the attacker may be null. The call may run off the
+main thread (task queue `0x008C7AA0`).
+
+The detour publishes into a lock-free mailbox, then chains the predecessor:
+damage as a fraction of maximum Health (owner vtable `+0x20`, the same query
+the engine makes just before the call, `0x0093B91A..0x0093B929`) is added to a
+fixed-point total, and for a valid non-player attacker the world bearing
+`atan2(dx, dy)` from actor `+0x30/+0x34` is stored with a sequence number. The
+first-person state observes the mailbox once per accepted sample; the first
+observation of an epoch only seeds it, so damage taken in menus, third person,
+or before a reset never jolts later.
+
+The impulse strength is `sqrt(clamp((fraction - 0.005) / 0.195, 0, 1))`: chip
+damage is ignored and a fifth of maximum Health is a full jolt. Relative to the
+view, a frontal hit pitches the head up, a hit from behind pushes it down, and
+a side hit turns it away; sourceless damage flinches it down. Head springs run
+at 13 rad/s, damping 0.5, bounded to 0.05 rad yaw and 0.055 rad pitch on top of
+the existing 0.035 rad head pitch. The weapon jars through the sway springs
+(0.55 of the head impulse, opposite sign) with a kick-back reduced in ADS.
+
+Raw output: `analysis/radare2/output/atom_player_hit_20261212.txt`.
+
+### Configuration
+
+`FirstPerson:fHitMotion` (MCM `Hit Reaction`, `0..2`, default `1.0`) scales the
+hit jolt; zero removes it exactly.
+
+`FirstPerson:fWeaponMotion` now ranges `0..2` with default `1.0`.
+`FirstPerson:fRecoilMotion` (MCM `Recoil`, `0..2`, default `1.0`) scales recoil
+and, with `fCameraMotion`, the head punch. `fAimMotion` is the ADS fraction for
+sway and head punch. The feature remains disabled by default.
+
+### Validation and runtime acceptance
+
+Offline: `atom` unit and integration suites, including the weapon-rig tests in
+`atom/tests/first_person_camera_behavior.rs`, spring and pivot tests,
+formatting, and the 32-bit release build. The deslop-please scan was not run
+because the tool is not installed. Static tests do not establish feel, sign
+correctness on screen, or near-plane behavior.
+
+Runtime acceptance (user-only) must confirm, with First Person motion enabled:
+
+- turning with a pistol, rifle, and heavy weapon shows clearly visible,
+  mass-dependent sway that trails the turn and settles with a slight overshoot;
+- semi-automatic shots raise the weapon and kick it back, then recover; automatic
+  fire climbs and recovers; shotguns kick harder; melee never kicks;
+- ADS shots still visibly kick without the sights clipping the near plane;
+- strafing tilts the weapon, starting and stopping produce a short lag, jumps and
+  landings dip the weapon, and reload/equip motion never pops;
+- if any direction reads wrong on screen (for example the weapon leading a turn
+  instead of trailing it), report which one; signs follow the earlier design
+  and are not runtime-verified;
+- hits from the front, behind, and each side jolt the head away from the
+  attacker and recover; fall or poison damage flinches down; damage to
+  companions never jolts the player; `Hit Reaction = 0` removes it;
+- the same weapon feels heavier, kicks harder, and wavers slowly with Strength
+  below its requirement or crippled arms, and lighter with a weight-reduction
+  mod; the waver never reads as jitter;
+- startup: the new hit hook container must pass three cold Proton starts into
+  gameplay.
 
 ## Implemented safe stage (2026-08-16)
 

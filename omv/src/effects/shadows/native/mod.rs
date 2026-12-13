@@ -18,8 +18,8 @@ use super::{
         ALL_CUBE_FACES, CASCADE_COUNT, DirectionalRootSetSignature, POINT_LIGHT_CAPACITY,
         SceneKind, TraversalBudget, directional_actor_root_is_active,
         directional_form_type_is_enabled, point_light_influence_is_eligible, point_light_radii,
-        sphere_intersects_cube_face, sphere_intersects_point_light,
-        stable_point_light_distance_squared,
+        point_light_sphere_reaches_view, sphere_intersects_cube_face,
+        sphere_intersects_point_light, stable_point_light_distance_squared,
     },
     engine::{NativeBound, NativeLayout, read_world_bound},
     math::{ActorBounds, CascadeProjection, Sphere, dynamic_caster_cascade_mask},
@@ -64,6 +64,13 @@ pub(super) struct NativeScene {
     pub(super) first_person_root: *mut u8,
     /// Current player cell used for independent interior/exterior policy.
     pub(super) cell: *mut u8,
+    /// Identity of the coordinate and caster domain owning point cubes.
+    ///
+    /// Exterior cells share one worldspace frame: crossing a cell boundary
+    /// streams roots, which per-face static signatures already invalidate
+    /// regionally, but does not move any light or change world coordinates.
+    /// Interiors, and an exterior without a worldspace, use the cell itself.
+    pub(super) point_domain: usize,
     /// Renderer receiver used by native geometry submission helpers.
     pub(super) renderer: *mut c_void,
     /// Stable location classification.
@@ -374,6 +381,8 @@ impl PointStaticSpatialIndex {
     ///
     /// The caller supplies a freshly zeroed column. Only roots whose finite
     /// bounds intersect this light, plus every unbounded root, are classified.
+    /// Offline comparison helper for the exhaustive mask contract.
+    #[cfg(test)]
     pub(super) fn collect_face_masks_for_light(
         &self,
         roots: &[DirectionalRoot],
@@ -396,9 +405,8 @@ impl PointStaticSpatialIndex {
 
     /// Hash exact static ownership without materializing root-aligned masks.
     ///
-    /// Offline comparison helper. Production prepares signatures and
-    /// face masks together once for reuse and generation.
-    #[cfg(test)]
+    /// Production signature path: face generation walks its own casters, so
+    /// root-aligned masks would be written without a reader.
     pub(super) fn signatures_for_light(
         &self,
         roots: &[DirectionalRoot],
@@ -443,6 +451,7 @@ impl PointStaticSpatialIndex {
         })
     }
 
+    #[cfg(test)]
     fn collect_face_masks_for_light_with_observer(
         &self,
         roots: &[DirectionalRoot],
@@ -622,36 +631,223 @@ pub(super) fn regional_directional_root_set_signatures(
     roots: &[DirectionalRoot],
     maps: [Option<(CascadeProjection, [f32; 3], f32)>; CASCADE_COUNT],
 ) -> [DirectionalRootSetSignature; CASCADE_COUNT] {
-    let mut signatures = [DirectionalRootSetSignature::EMPTY; CASCADE_COUNT];
+    std::array::from_fn(|cascade| directional_root_set_signature(roots, cascade, maps[cascade]))
+}
+
+/// Return one cascade's static root-set identity for a candidate map.
+///
+/// `map` is `(projection, generation origin, minimum caster radius)`; `None`
+/// admits every enabled root. The signature is order-independent, so this is
+/// exactly the per-cascade entry of [`regional_directional_root_set_signatures`].
+/// A multi-presentation rebuild compares it against the value captured when
+/// the rebuild started, so every band rasterizes the same static scene.
+pub(super) fn directional_root_set_signature(
+    roots: &[DirectionalRoot],
+    cascade: usize,
+    map: Option<(CascadeProjection, [f32; 3], f32)>,
+) -> DirectionalRootSetSignature {
+    let mut signature = DirectionalRootSetSignature::EMPTY;
+    for root in roots
+        .iter()
+        .copied()
+        .filter(|root| !root.is_dynamic_actor() && root.enabled_for(cascade))
+    {
+        let intersects = map.is_none_or(|(projection, origin, minimum_radius)| {
+            root.world_bound.is_none_or(|bound| {
+                let sphere = Sphere {
+                    center: std::array::from_fn(|axis| bound[axis] - origin[axis]),
+                    radius: bound[3],
+                };
+                !sphere.center.into_iter().all(f32::is_finite)
+                    || ((root.is_land || sphere.radius >= minimum_radius)
+                        && projection.contains(sphere))
+            })
+        });
+        if intersects {
+            signature.include(
+                root.root,
+                root.signature_profile() ^ root.world_state.rotate_left(11),
+            );
+        }
+    }
+    signature
+}
+
+/// One static directional root that differs between two snapshots.
+///
+/// `previous` is absent for an admitted root and `current` for a removed
+/// root. Scalar copies only; no native pointer is dereferenced later.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DirectionalRootChange {
+    previous: Option<DirectionalRoot>,
+    current: Option<DirectionalRoot>,
+}
+
+/// Copy every static (non-actor) root into `snapshot` in traversal order.
+///
+/// Returns false without a partial snapshot when `snapshot` cannot hold the
+/// roots inside its reserved capacity, so the hot path never allocates.
+pub(super) fn snapshot_static_directional_roots(
+    roots: &[DirectionalRoot],
+    snapshot: &mut Vec<DirectionalRoot>,
+) -> bool {
+    snapshot.clear();
     for root in roots
         .iter()
         .copied()
         .filter(|root| !root.is_dynamic_actor())
     {
-        for (cascade, signature) in signatures.iter_mut().enumerate() {
-            if !root.enabled_for(cascade) {
-                continue;
-            }
-            let intersects = maps[cascade].is_none_or(|(projection, origin, minimum_radius)| {
-                root.world_bound.is_none_or(|bound| {
-                    let sphere = Sphere {
-                        center: std::array::from_fn(|axis| bound[axis] - origin[axis]),
-                        radius: bound[3],
-                    };
-                    !sphere.center.into_iter().all(f32::is_finite)
-                        || ((root.is_land || sphere.radius >= minimum_radius)
-                            && projection.contains(sphere))
+        if snapshot.len() == snapshot.capacity() {
+            snapshot.clear();
+            return false;
+        }
+        snapshot.push(root);
+    }
+    true
+}
+
+/// Collect the roots whose identity, profile, or world state changed.
+///
+/// Both snapshots come from [`snapshot_static_directional_roots`]. Cell
+/// traversal order is stable while nothing streams, so aligned snapshots are
+/// compared in place. Otherwise `previous` is sorted in place, which keeps it
+/// a valid set, and `current` is sorted through `sorted` so that it stays in
+/// traversal order for the next transaction's aligned comparison. `sorted`
+/// must already have room for `current`. Returns false when more than
+/// `capacity` roots changed or an identity repeats; the caller must then
+/// treat every region as dirty.
+pub(super) fn diff_static_directional_roots(
+    previous: &mut [DirectionalRoot],
+    current: &[DirectionalRoot],
+    sorted: &mut Vec<DirectionalRoot>,
+    changes: &mut Vec<DirectionalRootChange>,
+    capacity: usize,
+) -> bool {
+    changes.clear();
+    let unchanged = |before: &DirectionalRoot, after: &DirectionalRoot| {
+        before.world_state == after.world_state
+            && before.signature_profile() == after.signature_profile()
+            && before.world_bound.map(|bound| bound.map(f32::to_bits))
+                == after.world_bound.map(|bound| bound.map(f32::to_bits))
+    };
+    let mut record = |change: DirectionalRootChange| {
+        if changes.len() >= capacity || changes.len() == changes.capacity() {
+            return false;
+        }
+        changes.push(change);
+        true
+    };
+    if previous.len() == current.len()
+        && previous
+            .iter()
+            .zip(current.iter())
+            .all(|(before, after)| before.root == after.root)
+    {
+        for (before, after) in previous.iter().zip(current.iter()) {
+            if !unchanged(before, after)
+                && !record(DirectionalRootChange {
+                    previous: Some(*before),
+                    current: Some(*after),
                 })
-            });
-            if intersects {
-                signature.include(
-                    root.root,
-                    root.signature_profile() ^ root.world_state.rotate_left(11),
-                );
+            {
+                changes.clear();
+                return false;
             }
         }
+        return true;
     }
-    signatures
+    if sorted.capacity() < current.len() {
+        changes.clear();
+        return false;
+    }
+    sorted.clear();
+    sorted.extend_from_slice(current);
+    let current = sorted.as_mut_slice();
+    previous.sort_unstable_by_key(|root| root.root);
+    current.sort_unstable_by_key(|root| root.root);
+    // Repeated identities would make the merge ambiguous.
+    if previous.windows(2).any(|pair| pair[0].root == pair[1].root)
+        || current.windows(2).any(|pair| pair[0].root == pair[1].root)
+    {
+        changes.clear();
+        return false;
+    }
+    let (mut old, mut new) = (0_usize, 0_usize);
+    loop {
+        let change = match (previous.get(old), current.get(new)) {
+            (None, None) => break,
+            (Some(before), Some(after)) if before.root == after.root => {
+                old += 1;
+                new += 1;
+                if unchanged(before, after) {
+                    continue;
+                }
+                DirectionalRootChange {
+                    previous: Some(*before),
+                    current: Some(*after),
+                }
+            }
+            (Some(before), after) if after.is_none_or(|after| before.root < after.root) => {
+                old += 1;
+                DirectionalRootChange {
+                    previous: Some(*before),
+                    current: None,
+                }
+            }
+            (_, after) => {
+                new += 1;
+                DirectionalRootChange {
+                    previous: None,
+                    current: after.copied(),
+                }
+            }
+        };
+        if !record(change) {
+            changes.clear();
+            return false;
+        }
+    }
+    true
+}
+
+/// Texels of one retained map that the changed roots can affect.
+///
+/// `map` is the retained `(projection, generation origin, minimum radius)`.
+/// A side of a change contributes exactly when the map's root signature
+/// admits it and generation draws it: enabled for the cascade, land or at
+/// least the minimum radius, and inside the light frustum. Returns `None`
+/// when a contributing root has no usable bound or projection, because its
+/// footprint cannot be bounded.
+pub(super) fn directional_change_region(
+    changes: &[DirectionalRootChange],
+    cascade: usize,
+    map: (CascadeProjection, [f32; 3], f32),
+    resolution: u32,
+) -> Option<super::contract::DirectionalPatchRegion> {
+    let (projection, origin, minimum_radius) = map;
+    let mut region = super::contract::DirectionalPatchRegion::default();
+    for root in changes
+        .iter()
+        .flat_map(|change| [change.previous, change.current])
+        .flatten()
+        .filter(|root| root.enabled_for(cascade))
+    {
+        let bound = root.world_bound?;
+        let sphere = Sphere {
+            center: std::array::from_fn(|axis| bound[axis] - origin[axis]),
+            radius: bound[3],
+        };
+        if !sphere.center.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        if !((root.is_land || sphere.radius >= minimum_radius) && projection.contains(sphere)) {
+            continue;
+        }
+        if let Some(rect) = projection.caster_texel_rect(sphere, resolution).ok()? {
+            region.add(rect);
+        }
+    }
+    Some(region)
 }
 
 /// Return gameplay maps containing actor bounds whose pose can change now.
@@ -798,6 +994,21 @@ pub(super) struct PointLight {
     /// Cube-generation coverage, never smaller than the receiver radius.
     pub(super) cube_radius: f32,
     distance_squared: f32,
+    /// The influence sphere cannot reach the current view frustum.
+    offscreen: bool,
+}
+
+/// Current camera basis and tangent slopes used to rank point lights.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PointLightView {
+    /// World-space camera-right unit vector.
+    pub(super) right: [f32; 3],
+    /// World-space camera-up unit vector.
+    pub(super) up: [f32; 3],
+    /// World-space camera-forward unit vector.
+    pub(super) forward: [f32; 3],
+    /// Left, right, bottom, and top view tangent slopes.
+    pub(super) frustum: [f32; 4],
 }
 
 /// Fixed-capacity point-light selection shared by all six-face producers.
@@ -938,6 +1149,16 @@ pub(super) unsafe fn current_scene() -> Option<NativeScene> {
     } else {
         SceneKind::Interior
     };
+    let worldspace = if flags & CELL_INTERIOR == 0 {
+        unsafe { read::<*mut u8>(cell, NativeLayout::CELL_WORLDSPACE) }
+    } else {
+        core::ptr::null_mut()
+    };
+    let point_domain = if worldspace.is_null() {
+        cell as usize
+    } else {
+        worldspace as usize
+    };
     Some(NativeScene {
         tes,
         player,
@@ -945,6 +1166,7 @@ pub(super) unsafe fn current_scene() -> Option<NativeScene> {
             read::<*mut u8>(player, NativeLayout::PLAYER_FIRST_PERSON_NODE)
         },
         cell,
+        point_domain,
         renderer: renderer.cast(),
         kind,
     })
@@ -981,6 +1203,15 @@ pub(super) unsafe fn directional_fov_compensation() -> f32 {
 
 /// Select up to sixteen cube lights for one retained point-shadow family.
 ///
+/// Lights whose influence sphere can reach the view frustum rank before
+/// lights that cannot; distance orders each class. This only matters when
+/// more lights are eligible than the configured cube budget: an offscreen
+/// sphere has no visible receiver or volumetric ray, so its cube cannot
+/// change the frame, while a visible farther light would otherwise lose its
+/// shadow to a nearer source behind the camera. Retained identities keep the
+/// bounded distance hysteresis inside their class. Without a view every light
+/// is ranked by distance alone.
+///
 /// Equal-distance candidates use native pointer identity as a deterministic
 /// tiebreaker, so no light is lost through the float-key collision present in
 /// NVR's `std::map<float, ...>` path. Candidates beyond the configured limit
@@ -994,6 +1225,7 @@ pub(super) fn select_point_lights(
     scene_lights: &crate::fnv_local_lights::SceneLightFrame,
     camera_translation: [f32; 3],
     camera_forward: [f32; 3],
+    view: Option<PointLightView>,
     retained_identities: [usize; POINT_LIGHT_CAPACITY],
     shadow_limit: usize,
     radius_multiplier: f32,
@@ -1014,6 +1246,18 @@ pub(super) fn select_point_lights(
             radius_multiplier,
             draw_distance,
         ) {
+            if let Some(view) = view {
+                let relative = candidate.relative_position;
+                candidate.offscreen = !point_light_sphere_reaches_view(
+                    [
+                        dot3(relative, view.right),
+                        dot3(relative, view.up),
+                        dot3(relative, view.forward),
+                    ],
+                    candidate.receiver_radius,
+                    view.frustum,
+                );
+            }
             if retained_identities.contains(&candidate.identity) {
                 // Continuous bounded hysteresis lets a materially nearer
                 // source replace this cube while preventing tiny camera or
@@ -1159,6 +1403,7 @@ fn point_static_root_face_mask(
     })
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn include_point_static_root(
     root: DirectionalRoot,
@@ -1191,6 +1436,8 @@ fn include_point_static_root(
 /// Other light columns remain unchanged, allowing exact retained projections
 /// to skip their regional scan entirely. Failure reports incomplete capacity;
 /// the renderer then falls back to its conservative per-face root predicate.
+/// Offline comparison helper; production consumes only the signatures.
+#[cfg(test)]
 pub(super) fn collect_point_static_face_masks_for_light(
     roots: &[DirectionalRoot],
     light_position: [f32; 3],
@@ -1760,10 +2007,14 @@ fn point_light(
         receiver_radius,
         cube_radius,
         distance_squared,
+        offscreen: false,
     })
 }
 
 fn point_light_precedes(candidate: PointLight, current: PointLight) -> bool {
+    if candidate.offscreen != current.offscreen {
+        return current.offscreen;
+    }
     candidate.distance_squared < current.distance_squared
         || (candidate.distance_squared == current.distance_squared
             && candidate.identity < current.identity)

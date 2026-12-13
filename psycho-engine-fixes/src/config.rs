@@ -14,6 +14,7 @@ use libpsycho::config::Config;
 const CONFIG_PATH: &str = "syringe/psycho_engine_fixes.toml";
 /// Default generated occlusion-plane cache path, relative to the game directory.
 const DEFAULT_OCCLUSION_PLANES_CACHE_PATH: &str = "syringe/psycho_occlusion_planes.cache";
+const DEFAULT_TEXTURE_CACHE_PATH: &str = "syringe/psycho_texture_cache";
 const LEGACY_CONFIG_PATHS: &[&str] = &[
     "mods/psycho_engine_fixes.toml",
     "mods/psycho.toml",
@@ -62,7 +63,8 @@ impl<'de> Deserialize<'de> for PsychoConfig {
 
 #[derive(Debug, Serialize)]
 pub struct MemoryConfig {
-    /// 0 = vanilla heap, 1 = scrap_heap, 2 = gheap + scrap_heap.
+    /// 0 = vanilla heap, 1 = scrap_heap, 2 = gheap + scrap_heap,
+    /// 3 = mimalloc game heap + scrap_heap.
     pub allocator: u8,
     /// Optional legacy full PDD purge. Keep off unless testing.
     pub gheap_periodic_pdd_purge: bool,
@@ -287,6 +289,16 @@ pub struct PerformanceConfig {
     pub scene_root_admission: bool,
     /// Fold constant row indices in native unskinned inverse-world expansion.
     pub inverse_world_index_setup: bool,
+    /// Run the 2D texture fast path outside the renderer source-data lock so
+    /// loading threads create textures in parallel.
+    pub parallel_texture_creation: bool,
+    /// Store D3DX-generated texture levels on disk and reuse them for the
+    /// same source bytes, device, and D3DX.
+    pub texture_cache: bool,
+    /// Texture cache directory, relative to the game directory or absolute.
+    pub texture_cache_path: String,
+    /// Disk budget of the texture cache in MiB (64 to 65536).
+    pub texture_cache_max_mib: u32,
     /// Inject occlusion planes for cells without authored data.
     pub occlusion_planes: bool,
     /// Maximum injected occlusion planes. Candidates from the loaded neighbor
@@ -319,6 +331,10 @@ impl Default for PerformanceConfig {
             multibound_loop_bookkeeping: true,
             scene_root_admission: true,
             inverse_world_index_setup: true,
+            parallel_texture_creation: true,
+            texture_cache: true,
+            texture_cache_path: DEFAULT_TEXTURE_CACHE_PATH.to_string(),
+            texture_cache_max_mib: 4096,
             occlusion_planes: true,
             occlusion_planes_max_per_cell: 128,
             occlusion_planes_grid_radius: 0,
@@ -369,6 +385,15 @@ impl PerformanceConfig {
             inverse_world_index_setup: raw
                 .inverse_world_index_setup
                 .unwrap_or(default.inverse_world_index_setup),
+            parallel_texture_creation: raw
+                .parallel_texture_creation
+                .unwrap_or(default.parallel_texture_creation),
+            texture_cache: raw.texture_cache.unwrap_or(default.texture_cache),
+            texture_cache_path: raw.texture_cache_path.unwrap_or(default.texture_cache_path),
+            texture_cache_max_mib: raw
+                .texture_cache_max_mib
+                .unwrap_or(default.texture_cache_max_mib)
+                .clamp(64, 65_536),
             occlusion_planes: raw.occlusion_planes.unwrap_or(default.occlusion_planes),
             occlusion_planes_max_per_cell: raw
                 .occlusion_planes_max_per_cell
@@ -745,6 +770,10 @@ struct RawPerformanceConfig {
     multibound_loop_bookkeeping: Option<bool>,
     scene_root_admission: Option<bool>,
     inverse_world_index_setup: Option<bool>,
+    parallel_texture_creation: Option<bool>,
+    texture_cache: Option<bool>,
+    texture_cache_path: Option<String>,
+    texture_cache_max_mib: Option<u32>,
     occlusion_planes: Option<bool>,
     occlusion_planes_max_per_cell: Option<u16>,
     occlusion_planes_grid_radius: Option<u8>,

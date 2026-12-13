@@ -285,20 +285,21 @@ fn directional_scatter_amount(
 }
 
 #[cfg(test)]
-fn bounded_shaft_visibility(field: f32, edge_fade: f32, strength: f32) -> f32 {
+fn bounded_shaft_visibility(field: f32, projection_fade: f32, strength: f32) -> f32 {
     let field = finite(field, 1.0).clamp(0.0, 1.0);
-    let influence = finite(edge_fade, 0.0).clamp(0.0, 1.0) * finite(strength, 0.0).clamp(0.0, 1.0);
+    let influence =
+        finite(projection_fade, 0.0).clamp(0.0, 1.0) * finite(strength, 0.0).clamp(0.0, 1.0);
     1.0 + (field - 1.0) * influence
 }
 
 #[cfg(test)]
 fn shaft_visibility_from_blocked_fraction(
     blocked_fraction: f32,
-    edge_fade: f32,
+    projection_fade: f32,
     strength: f32,
 ) -> f32 {
     let field = (-12.0 * finite(blocked_fraction, 0.0).clamp(0.0, 1.0)).exp();
-    bounded_shaft_visibility(field, edge_fade, strength)
+    bounded_shaft_visibility(field, projection_fade, strength)
 }
 
 #[cfg(test)]

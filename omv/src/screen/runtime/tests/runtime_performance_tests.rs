@@ -335,6 +335,181 @@ fn present_menu_draws_to_swapchain_and_restores_offscreen_attachments() {
 }
 
 #[test]
+fn idle_master_skips_present_catalog_queries() {
+    let _execution = RUNTIME_EXECUTION
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let _menu = RestoreMenu(MENU_OPEN.swap(false, Ordering::AcqRel));
+    let window = get_desktop_window().unwrap();
+    let owner = create_direct3d9()
+        .unwrap()
+        .create_windowed_device(window, 128, 96, D3DDEVTYPE_HAL)
+        .unwrap();
+    let device = owner.as_ref();
+    let mut runtime = ScreenShaderRuntime::default();
+    let config = &mut runtime.settings.menu_config;
+    config.screen_space_shaders = true;
+    config.native_pbr.enabled = false;
+    config.embedded_effects.blooming_hdr.enabled = false;
+    config.embedded_effects.color_grade.enabled = false;
+    config.embedded_effects.depth_of_field.enabled = false;
+    config.embedded_effects.motion_blur.enabled = false;
+    runtime.settings.depth_provider = DepthProvider::FalloutNewVegas;
+    runtime.device_ptr = device.as_raw() as usize;
+    runtime.imgui_hwnd = window as usize;
+    // SAFETY: the serialized context is dropped before the device on this thread.
+    runtime.imgui =
+        Some(unsafe { psycho_imgui::Dx9Context::new(window, device.as_raw()).unwrap() });
+    // SAFETY: this thread retains the live window and HAL device throughout Present.
+    unsafe { runtime.apply_present_frame(device.as_raw(), window, false) }.unwrap();
+    assert!(runtime.imgui.is_some());
+    assert_eq!(runtime.present_catalog_queries, 0);
+    runtime
+        .settings
+        .menu_config
+        .embedded_effects
+        .color_grade
+        .enabled = true;
+    unsafe { runtime.apply_present_frame(device.as_raw(), window, false) }.unwrap();
+    assert_eq!(runtime.present_catalog_queries, 1);
+}
+
+#[test]
+fn packaged_cas_skips_world_color_until_a_sampler_three_consumer_loads() {
+    let Some(_workspace) = crate::test_workspace::isolated(
+        "runtime::performance_tests::packaged_cas_skips_world_color_until_a_sampler_three_consumer_loads",
+    ) else {
+        return;
+    };
+    let dir = std::path::Path::new(shaders::SHADER_DIR);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("01_depth_aware_cas.hlsl"),
+        include_bytes!("../../../../shaders/runtime/01_depth_aware_cas.hlsl"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("01_depth_aware_cas.toml"),
+        include_bytes!("../../../../shaders/runtime/01_depth_aware_cas.toml"),
+    )
+    .unwrap();
+    let owner = create_direct3d9()
+        .unwrap()
+        .create_windowed_device(get_desktop_window().unwrap(), 32, 24, D3DDEVTYPE_HAL)
+        .unwrap();
+    let device = owner.as_ref();
+    let world = device
+        .create_render_target_texture(32, 24, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let surface = world.surface_level(0).unwrap();
+    device.set_render_target(0, &surface).unwrap();
+    let mut runtime = ScreenShaderRuntime::default();
+    runtime.settings.menu_config.screen_space_shaders = true;
+    runtime
+        .settings
+        .menu_config
+        .embedded_effects
+        .temporal_aa
+        .enabled = false;
+    runtime.settings.depth_provider = DepthProvider::FalloutNewVegas;
+    runtime.deferred_scene_admission_ready = true;
+    let mut capture = |count| {
+        runtime.sources = shaders::scan_screen_shaders(&runtime.sources)
+            .unwrap()
+            .sources;
+        assert_eq!(runtime.sources.len(), count);
+        for source in &runtime.sources {
+            assert!(
+                source.enabled && source.bytecode().is_some(),
+                "{:?}",
+                source.shader_error
+            );
+        }
+        runtime.publish_fnv_scene_requirements();
+        assert!(needs_fnv_depth_capture(backend::DepthResolveSlot::World));
+        assert!(needs_fnv_depth_capture(
+            backend::DepthResolveSlot::FirstPerson
+        ));
+        // SAFETY: the device and FP16 world target are live on this thread.
+        unsafe { runtime.capture_fnv_world_color(device.as_raw()) }.unwrap();
+        (
+            needs_fnv_world_color_capture(),
+            runtime.world_color_captured_this_frame,
+            runtime.world_color_copy.is_some(),
+        )
+    };
+    let cas_only = capture(1);
+    // Load another shipped pixel shader through the same loose shader catalog.
+    // Its coverage-mask fetch exercises the public s3 binding.
+    std::fs::write(
+        dir.join("sunshafts_blur.hlsl"),
+        include_bytes!("../../../../shaders/embedded/sunshafts_blur.hlsl"),
+    )
+    .unwrap();
+    assert_eq!(capture(2), (true, true, true));
+    assert_eq!(cas_only, (false, false, false));
+}
+
+#[test]
+fn idle_master_releases_neutral_screen_depth_requests() {
+    let Some(_workspace) = crate::test_workspace::isolated(
+        "runtime::performance_tests::idle_master_releases_neutral_screen_depth_requests",
+    ) else {
+        return;
+    };
+    use EmbeddedEffectKind::*;
+    let mut runtime = ScreenShaderRuntime::default();
+    runtime.settings.menu_config.screen_space_shaders = true;
+    runtime.settings.depth_provider = DepthProvider::FalloutNewVegas;
+    runtime.deferred_scene_admission_ready = true;
+    let mut demand = |config: crate::config::EmbeddedEffectsConfig, kind| {
+        runtime.settings.menu_config.embedded_effects = config;
+        runtime.sources = shaders::merge_embedded_sources(&config, Vec::new());
+        runtime
+            .sources
+            .retain(|s| s.embedded_effect_kind() == Some(kind));
+        assert!(runtime.sources[0].enabled);
+        runtime.publish_fnv_scene_requirements();
+        (
+            needs_fnv_depth_capture(backend::DepthResolveSlot::World),
+            needs_fnv_depth_capture(backend::DepthResolveSlot::FirstPerson),
+        )
+    };
+    let mut config = crate::config::EmbeddedEffectsConfig::default();
+    config.temporal_aa.enabled = false;
+    config.fast_ao.enabled = true;
+    config.contact_ao.enabled = true;
+    config.sunshafts.enabled = true;
+    config.depth_of_field.enabled = true;
+    config.motion_blur.enabled = true;
+    let families = [
+        FastAmbientOcclusion,
+        ContactAmbientOcclusion,
+        Sunshafts,
+        DepthOfField,
+        MotionBlur,
+    ];
+    let active = families.map(|kind| demand(config, kind));
+    assert_eq!(&active[..4], &[(true, true); 4]);
+    assert_eq!(active[4], (true, false));
+    config.fast_ao.strength = 0.0;
+    config.contact_ao.strength = 0.0;
+    config.sunshafts.intensity = 0.0;
+    config.depth_of_field.near_radius_pixels = 0.0;
+    config.depth_of_field.far_radius_pixels = 0.0;
+    config.motion_blur.shutter_angle = 0.0;
+    assert_eq!(
+        families.map(|kind| demand(config, kind)),
+        [(false, false); 5]
+    );
+    config.sunshafts.intensity = 1.0;
+    config.sunshafts.first_person_occlusion = 0.0;
+    assert_eq!(demand(config, Sunshafts), (true, false));
+    config.sunshafts.first_person_occlusion = 0.0005;
+    assert_eq!(demand(config, Sunshafts), (true, true));
+}
+
+#[test]
 fn empty_screen_graph_does_not_request_depth_captures() {
     let _execution = RUNTIME_EXECUTION
         .lock()

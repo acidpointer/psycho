@@ -74,26 +74,38 @@ float3 RelativeWorldPosition(float2 uv, float depth) {
     return float3(dot(ViewToWorld0, view), dot(ViewToWorld1, view), dot(ViewToWorld2, view));
 }
 
-// Select a face explicitly and sample inside its texel, avoiding ambiguous
-// hardware face selection on equal major axes. The basis follows the six
-// production right-handed cube views after the receiver's (-x,-y,+z) mapping.
-float3 PointCubeSampleDirection(float3 direction, out float3 rasterRay) {
-    float3 axis = abs(direction);
-    float major = max(axis.x, max(axis.y, axis.z));
-    float xFace = axis.x >= axis.y && axis.x >= axis.z ? 1.0f : 0.0f;
-    float yFace = xFace == 0.0f && axis.y >= axis.z ? 1.0f : 0.0f;
-    float zFace = 1.0f - xFace - yFace;
-    float3 faceMask = float3(xFace, yFace, zFace);
-    float3 side = direction >= 0.0f ? 1.0f : -1.0f;
-    float3 orientation = float3(lerp(1.0f, side.z, zFace), -1.0f, lerp(side.y, -side.x, xFace));
-    float3 projected = direction / major;
-    float3 texel = clamp(floor((projected * orientation * 0.5f + 0.5f) * PointControl.w), 0.0f, PointControl.w - 1.0f);
-    // D3D9 generation uses integer pixel centers; texture addressing uses
-    // half-integer centers. Restore the major axis after quantizing the two
-    // face coordinates so sampling cannot select a different face at a tie.
+// Compare one generation texel with the receiver's local plane. `texel`
+// holds the tap's integer face coordinates in its two minor components; the
+// stored radial depth belongs to the integer-center generation ray at those
+// coordinates, while the sample address is the texel center. Only a positive
+// intersection inside the native cube volume replaces the radial comparison;
+// parallel, opposite, or out-of-volume intersections keep its bounded
+// distance-scaled bias. Empty (one) and invalid (zero) texels are visible.
+float PointTapVisibility(
+    samplerCUBE shadowCube,
+    float3 texel,
+    float3 projected,
+    float3 orientation,
+    float3 faceMask,
+    float3 normal,
+    float normalDotLight,
+    float normalizedRadialDistance,
+    float cubeRadius)
+{
     float3 raster = texel * (2.0f / PointControl.w) - 1.0f;
-    rasterRay = lerp(raster * orientation, projected, faceMask) * float3(-1.0f, -1.0f, 1.0f);
-    return lerp((raster + 1.0f / PointControl.w) * orientation, projected, faceMask);
+    float3 rasterRay = lerp(raster * orientation, projected, faceMask) * float3(-1.0f, -1.0f, 1.0f);
+    float3 cubeDirection = lerp((raster + 1.0f / PointControl.w) * orientation, projected, faceMask);
+    float normalizedCubeDistance = normalizedRadialDistance;
+    float planeDenominator = dot(normal, rasterRay);
+    float planeNumerator = normalDotLight * length(rasterRay);
+    float planeScale = planeDenominator * cubeRadius;
+    if (planeDenominator > 0.0f && planeScale < 3.402823466e+38f && planeNumerator < planeScale)
+        normalizedCubeDistance = planeNumerator / planeScale;
+    float casterDepth = texCUBElod(shadowCube, float4(cubeDirection, 0.0f)).r;
+    float visible = casterDepth
+            + PointControl.z * normalizedCubeDistance >= normalizedCubeDistance
+        ? 1.0f : 0.0f;
+    return lerp(1.0f, visible, casterDepth > 0.0f && casterDepth < 1.0f);
 }
 
 struct LightEnergy {
@@ -135,24 +147,42 @@ LightEnergy EvaluateLight(
     float diffuse = saturate(normalDotLight / distance);
     float3 contribution = radial * diffuse * lightColorIntensity.rgb;
     if (!any(contribution > 0.0f)) return empty;
-    float3 rasterRay;
-    float3 cubeDirection = PointCubeSampleDirection(toLight * float3(-1.0f, -1.0f, 1.0f), rasterRay);
-    float normalizedCubeDistance = distance / lightPositionRadius.w;
-    float planeDenominator = dot(normal, rasterRay);
-    float planeNumerator = normalDotLight * length(rasterRay);
-    // Intersect the receiver's local plane with the ray which generated the
-    // sampled radial depth. Only a positive intersection inside the native
-    // cube volume replaces the original comparison; parallel, opposite, or
-    // out-of-volume intersections keep its bounded distance-scaled bias.
-    float planeScale = planeDenominator * lightPositionRadius.w;
-    if (planeDenominator > 0.0f && planeScale < 3.402823466e+38f && planeNumerator < planeScale)
-        normalizedCubeDistance = planeNumerator / planeScale;
-    float casterDepth = texCUBElod(shadowCube, float4(cubeDirection, 0.0f)).r;
-    float shadowVisibility = casterDepth
-            + PointControl.z * normalizedCubeDistance >= normalizedCubeDistance
-        ? 1.0f : 0.0f;
-    shadowVisibility = lerp(
-        1.0f, shadowVisibility, casterDepth > 0.0f && casterDepth < 1.0f);
+    // Percentage-closer filtering over the 2x2 generation rays that bracket
+    // the receiver direction. Cube texel k stores the integer-center ray at
+    // face position k, so the bilinear weights come from the continuous face
+    // position itself. Each tap performs its own exact receiver-plane
+    // comparison; filtered depth is never compared. At the positive face edge
+    // the second tap clamps to the last texel (clamp-to-edge), which keeps
+    // every comparison on its exact generation ray across cube seams.
+    float3 receiverDirection = toLight * float3(-1.0f, -1.0f, 1.0f);
+    float3 axis = abs(receiverDirection);
+    float major = max(axis.x, max(axis.y, axis.z));
+    float xFace = axis.x >= axis.y && axis.x >= axis.z ? 1.0f : 0.0f;
+    float yFace = xFace == 0.0f && axis.y >= axis.z ? 1.0f : 0.0f;
+    float zFace = 1.0f - xFace - yFace;
+    float3 faceMask = float3(xFace, yFace, zFace);
+    float3 side = receiverDirection >= 0.0f ? 1.0f : -1.0f;
+    float3 orientation = float3(lerp(1.0f, side.z, zFace), -1.0f, lerp(side.y, -side.x, xFace));
+    float3 projected = receiverDirection / major;
+    float3 facePosition = (projected * orientation * 0.5f + 0.5f) * PointControl.w;
+    float3 lowTexel = clamp(floor(facePosition), 0.0f, PointControl.w - 1.0f);
+    float3 highTexel = min(lowTexel + 1.0f, PointControl.w - 1.0f);
+    float3 fraction = saturate(facePosition - lowTexel);
+    float3 minorA = float3(1.0f - xFace, xFace, 0.0f);
+    float3 minorB = float3(0.0f, zFace, 1.0f - zFace);
+    float weightA = dot(fraction, minorA);
+    float weightB = dot(fraction, minorB);
+    float3 texelA = lerp(lowTexel, highTexel, minorA);
+    float3 texelB = lerp(lowTexel, highTexel, minorB);
+    float normalizedRadialDistance = distance / lightPositionRadius.w;
+    float visibility00 = PointTapVisibility(shadowCube, lowTexel, projected, orientation, faceMask, normal, normalDotLight, normalizedRadialDistance, lightPositionRadius.w);
+    float visibility10 = PointTapVisibility(shadowCube, texelA, projected, orientation, faceMask, normal, normalDotLight, normalizedRadialDistance, lightPositionRadius.w);
+    float visibility01 = PointTapVisibility(shadowCube, texelB, projected, orientation, faceMask, normal, normalDotLight, normalizedRadialDistance, lightPositionRadius.w);
+    float visibility11 = PointTapVisibility(shadowCube, highTexel, projected, orientation, faceMask, normal, normalDotLight, normalizedRadialDistance, lightPositionRadius.w);
+    float shadowVisibility = lerp(
+        lerp(visibility00, visibility10, weightA),
+        lerp(visibility01, visibility11, weightA),
+        weightB);
     float outerEnvelope = 1.0f - smoothstep(0.8f, 1.0f, normalizedReceiverDistance);
     // These presentation weights belong only to subtractable occluded energy.
     // Applying them to `total` as well makes deficit/total cancel every fade.
@@ -186,6 +216,25 @@ PointOutput Main(PixelInput input) {
         return empty;
     }
     float3 worldPosition = RelativeWorldPosition(centerUv, depth);
+    // Scissor rectangles bound each sphere's screen projection, so their
+    // corners and the background behind small spheres reach no batch light.
+    // Skip normal reconstruction there. The radius test is a slightly
+    // conservative superset of EvaluateLight's own admission. An all-zero
+    // write is the neutral MRT value: it adds no RGB energy, no depth key and
+    // no batch count, so the compositor rejects it exactly like an accepted
+    // zero deficit and zero total.
+    float reached = 0.0f;
+    [unroll] for (int candidate = 0; candidate < OMV_POINT_CAPACITY; ++candidate) {
+        float3 candidateRay = LightPositionRadius[candidate].xyz - worldPosition;
+        float limit = LightMetadata[candidate].x * 1.001f;
+        reached += (float)candidate < PointControl.y && dot(candidateRay, candidateRay) < limit * limit;
+    }
+    [branch] if (reached == 0.0f) {
+        PointOutput empty;
+        empty.deficit = 0.0f;
+        empty.total = 0.0f;
+        return empty;
+    }
     float3 normal = ShadowReceiverWorldNormal(centerUv, depth);
     float3 total = 0.0f;
     float3 deficit = 0.0f;

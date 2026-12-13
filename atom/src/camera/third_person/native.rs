@@ -506,6 +506,24 @@ pub(super) unsafe fn write_framing(values: NativeFraming) -> bool {
     true
 }
 
+/// Publish a new shoulder side only while Atom still owns the current value.
+///
+/// Returns `false` without writing when the live value no longer matches
+/// `owned` (another owner changed it) or `value` is not finite.
+///
+/// # Safety
+///
+/// The framing contract and game-thread requirements of [`write_framing`]
+/// apply.
+pub(super) unsafe fn write_owned_side_offset(owned: f32, value: f32) -> bool {
+    let address = OVER_SHOULDER_X_SETTING + FLOAT_SETTING_VALUE;
+    if !value.is_finite() || unsafe { read_f32_volatile(address) }.to_bits() != owned.to_bits() {
+        return false;
+    }
+    unsafe { write_f32_volatile(address, value) };
+    true
+}
+
 /// Restore only framing values which still match Atom's last publication.
 ///
 /// # Safety

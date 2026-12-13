@@ -1,0 +1,274 @@
+# Fallout New Vegas multithreaded rendering contract
+
+Psycho Engine Fixes enables the engine's own multithreaded scene culling
+(`bMTRendering`) on every installation. This document records the native
+mechanism, the obligations it places on code that hooks the render frame, and
+the static audit of Psycho, OMV and Atom against it.
+
+Evidence comes from radare2 on the supported `FalloutNV.exe`. Decompiled
+source under `.research/fnv_decomp` was used only to locate functions; every
+fact below was confirmed against disassembly. Raw call-graph and RTTI
+products are not retained.
+
+## Setting and activation
+
+- `bMTRendering:Display` is a `Setting` at `0x011C710C`. Its initializer at
+  `0x00F40FC0` passes a default of 0. The constructor `0x0045CF30` registers
+  it in the collection returned by `0x0044F560`; that object's RTTI is
+  `INISettingCollection` (vtable `0x0101772C`). The launcher never writes
+  the key.
+- `Renderer_Init` `0x004DA670` copies the value to the runtime flag
+  `0x011F94B4` at `0x004DBE59`. A search of executable sections finds no
+  other writer. Readers: DrawScene (`0x008733B1`, `0x008741E6`) and the
+  `MTRenderingSystem` functions at `0x00BA2D80..0x00BA3722`.
+- Startup order: `0x0086B028` reaches `Renderer_Init` through
+  `TESMain_InitRenderer` `0x0086D500`; `0x0086B071` then calls
+  `Main::InitSceneGraph` `0x0086D590`, whose call at `0x0086D695` reaches
+  `BSShaderManager::Initialize` `0x00B57420`. That function calls
+  `MTRenderingSystem::CreateThreads` `0x00BA3720` at `0x00B57750`.
+- `CreateThreads` creates one worker, "Rendering Task Thread 2", when the flag
+  is set. Its entry is `MTRenderingSystem::TaskThreadCallback` `0x00BA3190`.
+  The hardware-thread hint (`iRenderingThread2HWThread:General`, default 1)
+  is passed to `0x00AA6550`, which is an empty stub on PC (`ret 4`). The
+  thread is created at normal priority.
+
+**Psycho activation.** `psycho-engine-fixes/src/mods/perf/mt_rendering/mod.rs`
+replaces `mov dl,[eax]; mov [0x011F94B4],dl` at `0x004DBE57` with
+`mov byte [0x011F94B4],1; nop`. The patch is applied at the pre-CRT barrier,
+which precedes `Renderer_Init`. It has no configuration switch, and an INI
+value of 0 is overridden. A signature mismatch leaves the INI value in force.
+The setting object itself is unchanged, so console `GetINISetting` still
+reports the INI value.
+
+## Worker protocol
+
+`MTRenderingSystem` is the static at `0x01200088`; `0x004EA970` returns it.
+
+| Function | Address | ABI | Effect while the flag is set |
+| --- | --- | --- | --- |
+| `AddAccumTask` | `0x00BA3390` | thiscall, 9 args | Stores the task in slot `stage`. The compound frustum is copied (`0x00C477F0`) so that the worker owns its active-plane state. When the flag is clear, the task is culled immediately on the caller. |
+| `SetThreadStage` | `0x00BA30F0` | thiscall(system, thread, stage), `ret 8` | Releases one token on semaphore `thread`. The stage argument is not used. The main thread signals with `thread` 0. |
+| `WaitOnThreadStage` | `0x00BA3130` | thiscall(system, thread, stage), `ret 8` | Acquires from semaphore `thread` until its consumed count reaches `stage`. The worker waits with `thread` 0 (`0x00BA31D7`); the main thread waits on completions with `thread` 1. |
+| `StartThreads` | `0x00BA2F30` | thiscall | Resets both counters and releases the worker. |
+| `WaitForThreads` | `0x00BA2FA0` | thiscall | Waits for the worker to finish its stage loop. |
+
+The worker runs stages 1 through 23 (slots `0x012000F0` to `0x012003D0` in
+`0x20` steps). For each stage `i` it waits until it has consumed `i` tokens,
+culls the task in slot `i` if one is present, clears the slot, and then
+releases one completion (`0x00BA3355`). Signals are counted rather than
+labelled, and both semaphores keep their counts across brackets; only the
+consumed counters are reset by `StartThreads`. Each frame bracket must
+therefore issue exactly one signal per stage, in order:
+
+- A missing signal blocks the worker, and the bracket's final wait, or the
+  next main-thread wait, never returns.
+- An extra signal starts the next bracket's worker one stage early. It then
+  culls each slot before or while the main thread writes it, and it
+  accumulates into lists that the main thread is rendering. The surplus
+  persists for the rest of the session.
+
+`Main::Swap` `0x0086FF70` calls `StartThreads` unconditionally (`0x00870063`)
+and `WaitForThreads` unconditionally (`0x00870426`). Before the final wait it
+pads the stages through `0x17` (`0x008702D8`/`0x008702EA`). The loading
+menu, the menu background and save screenshots each have their own bracket.
+Outside these brackets the worker is idle, including during `Main::OnIdle`
+gameplay updates and `TES::UpdateMultiBoundVisibility`.
+
+### Stage map
+
+| Stages | Producer (signal) | Consumer (wait) | Worker work |
+| --- | --- | --- | --- |
+| up to `0x10` | `TESWaterSystem::MTSetup*` (`0x004EA830`, `0x004EAF30`, `0x004EB1EE`, `0x004EC784`); padding with immediate waits in `DrawWorld_UpdateWater` (`0x00872908`) | `MTRender*` water functions; padding waits | Water reflection and depth scenes |
+| `0x11`-`0x14` | `ShadowSceneLight::MTSetupFrustumDepthMap` (`0x00B9E74A`); padding `0x0087196C`; shadowless branch `0x008719B4` (signal and wait) | `MTRenderFrustumDepthMap` (`0x00B9F7C2`) | Shadow-map casters |
+| `0x15` | DrawScene `0x00874047` | DrawScene `0x00874105` | Half of the exterior scene, culled in parallel with the main thread's half |
+| `0x16` | `DrawWorld_MTSetup1stPerson` `0x008750AC` | `MTRender1stPerson` `0x00875188`; standard route also `0x00870F5E` | First-person scene |
+| `0x17` | `InterfaceManager::Accumulate` `0x00713FA7`; screenshot and menu paths | `DrawInterface_Screen`; `Main::Swap` padding | Interface 3D |
+
+All shadow branches in the native prefix `0x00871290` issue exactly stages
+`0x11`-`0x14` and then call the tail `0x00871A50`.
+
+DrawScene's partition for stage `0x15` is recorded in
+`docs/fnv_runtime_occlusion_plane_implementation_plan.md` section 17. The
+worker list and the main list are disjoint. Both cull with the ShadowSceneNode
+compound frustum, so occlusion planes reject statics in MT mode. Both
+accumulate into one `BSShaderAccumulator`. The accumulator separates them by
+the batch-renderer index in TLS `+0x2BC`: the worker uses the task value, and
+DrawScene sets 0 (`0x0087405B`). Accumulator admission holds the
+accumulator's `+0x200` critical section.
+
+### World accumulator batch renderers
+
+The stage-`0x15` task passes batch index 1 (`0x00873FFA`). Every other
+producer passes 0: water, shadow maps (`0x00B9E6B3`), first person
+(`0x00875061`) and interface (`0x00713F68`). The worker copies the index into
+TLS `+0x2BC` (`0x00BA31FC`), and registration reads
+`accumulator[+0x174 + 4 * index]` without a bounds check (`0x00B642F3`
+through `0x00B64389`).
+
+The accumulator is the world accumulator `Main+0x88`. Its only constructor
+call is in the `Main` constructor at `0x0086C2BA`. Teardown at `0x0086CC73`
+is the only other writer, and it stores null. All 20 calls to the
+`BSShaderAccumulator` constructor `0x00B660D0` pass a count of 1. The
+constructor creates batch renderer 1 (`+0x178`) only when the count
+(`+0x18C`) is 2 (`0x00B6634A`). Nothing else constructs a batch renderer into
+an accumulator: `0x00B9A5B0` has one other caller, `0x00B9AC39`, and it
+stores into its own object.
+
+With the flag forced alone, the first frame that takes the partition
+therefore faults on the worker. The fault is at `0x00B642FA`,
+`mov ebp,[ecx]` with `ecx = 0`. The owner's crash log shows exactly this:
+"Rendering Task Thread 2" right after loading a save, with
+`BSCullingProcess` and the cell's geometry on the stack.
+
+The two-renderer path is native in the PC binary:
+
+- `0x00B650F0` and `0x00B65155` branch on a count of 2.
+- `RenderBatches` `0x00B63770` merges every renderer by pass and bucket.
+- Clearing and sorting loops are bounded by `+0x18C`.
+- Modulo-indexed dispatch is at `0x00B630A7`, `0x00B6352A` and
+  `0x00B640B4`.
+
+Psycho therefore patches `push 1` to `push 2` at `0x0086C2B3`, in the same
+transaction as the flag patch. If either signature fails, neither patch is
+applied.
+
+## Native signalling defects
+
+The PC build does not keep the signal count exact. These paths are harmless
+while the flag is clear, because every protocol function then returns at
+once:
+
+| Path | Evidence | Effect with MT on |
+| --- | --- | --- |
+| `Main::Swap` with no player scene node and no blocking menu | `0x00870290` calls `PlayerCharacter` vtable `+0x1D0` (`0x00950B60`, first- or third-person node); null jumps from `0x00870294` to `0x008703F1`, skipping `DrawWorld` and the padding loop | Only stage `0x17` is signalled; `WaitForThreads` `0x00870426` never returns |
+| `DrawInterface_Screen` with `bUseImageSpaceMenuFX:InterfaceFX` (`0x011D8BA0`) or `bUsePipboyMode:Pipboy` (`0x011DB2CC`) clear | Only the branch for both set signals `0x17` when the interface was not accumulated (`0x007136CA`) | Stage `0x17` is never signalled in menus and the Pip-Boy |
+| Stale interface flag | `InterfaceManager+0x148` is set by `Accumulate` (`0x00713F0C`) and cleared only by the interface render at the end of `Main::Swap` (`0x0070292F`); screenshots accumulate without that render | The next loading-menu bracket waits on `0x17` without signalling it (`0x0071353A`) |
+| Save screenshot | `DrawWorld_ImageSpace` may accumulate and signal the interface (`0x0087607C`, `0x00713FA7`); the screenshot then signals `0x17` again (`0x008791B5`) | One surplus token |
+| Interface rendered outside a bracket | Modal message pump `0x00704114`; `StartMenu::ChooseExitGame` `0x007D0C33` | One surplus token per render |
+
+## Stage ledger
+
+`psycho-engine-fixes/src/mods/perf/mt_rendering/stage_ledger.rs` hooks
+`StartThreads`, `SetThreadStage`, `WaitOnThreadStage` and `WaitForThreads`.
+It is installed in the same transaction as the flag patch, so the flag is
+never forced without it. The ledger counts the tokens issued in the open
+bracket:
+
+- A main signal for stage `s` releases the tokens still missing through `s`.
+  A duplicate signal, or one outside a bracket, releases none.
+- A main wait for stage `s` first releases the tokens through `s`, because no
+  producer can signal while its own thread blocks. Outside a bracket it
+  returns at once, because the worker runs only inside brackets.
+- `WaitForThreads` releases the remaining tokens, waits natively, and then
+  consumes the completions that nobody waited for.
+
+Every bracket therefore ends with both semaphores at zero. Native producers
+signal stages in increasing order, so for them the ledger reproduces the
+native token sequence. A slot is released to the worker only after its
+producer signalled it, or after a later stage was requested. Worker waits
+pass through unchanged.
+
+`Main::Swap`, `RenderMenuBackground` and `LoadingMenu::ShowChanges` hold the
+renderer lock (`0x004A0370`, `renderer+0x80`) across their brackets. Swap
+holds it from `0x0086FF94` to `0x00870594`. One bracket is therefore open at
+a time, as the shared semaphores already require.
+
+## Obligations for render hooks
+
+1. **Signal what you bypass.** A hook that bypasses native code containing
+   `SetThreadStage` should issue the same signals itself. The ledger keeps
+   the count exact either way, but without the signal the worker starts that
+   stage only at the next wait. A hook that chains its predecessor already
+   satisfies this.
+2. **Do not mutate culling inputs inside a stage window.** Between a stage's
+   signal and its wait, the worker reads that stage's camera, scene graph,
+   transforms and bounds. When MT is off, the same culling ran synchronously
+   inside `AddAccumTask`. A hook that writes those inputs inside the window
+   must first wait for the stage. Waiting is deadlock-free only where the
+   native code already waits on that stage, with no signal in between.
+3. **Keep culling-path hooks reentrant.** Code reachable from `AccumulateScene`
+   `0x00B6BEE0`, `AccumulateSceneList` `0x00B6BFC0`, `NiAVObject::Cull`
+   `0x00A59E00`, the culler and accumulator virtuals, or any `OnVisible`
+   override (`NiAVObject` vtable slot `0xD4`) runs on both threads at the same
+   time.
+
+## Audit
+
+| Component | Finding | Resolution |
+| --- | --- | --- |
+| OMV native-shadow replacement (`omv/src/world/fnv_local_lights`) | `ReplacementThenTail` and `TailOnly` called the tail `0x00871A50` directly, skipping stages `0x11`-`0x14`. | Before the tail, the bypass issues the shadowless-branch sequence (signal, then wait, for `0x11`-`0x14`). Replacement is admitted only while the getter bytes and the signal and wait bodies match. The bodies are checked past their first instruction, `cmp byte [0x011F94B4], 0` (7 bytes), which the ledger's hooks own. |
+| Atom first-person pose (`atom/src/camera`) | It wraps `MTRender1stPerson` at `0x0087093D`, `0x00870B21` and `0x00870F74`. It writes the first-person camera and the viewmodel world transforms before calling the predecessor. On the special and wireframe routes, the worker can still be culling stage `0x16` from those objects. | Before posing, Atom waits on stage `0x16`. `0x00875110` waits on the same stage at `0x00875188` with no branch or signal before it, and the standard route already waits at `0x00870F5E`. |
+| Atom world-route pose | It wraps the whole route at `0x0087074B`/`0x0087075E`. At route entry no stage is outstanding; at exit, stages up to `0x16` have been waited. | None needed. |
+| OMV world, water, image-space, depth, PBR, sky, grass and geometry hooks | They run on the main thread at draw, bind or route boundaries, and chain their predecessors. Around its predecessor, the water hook publishes only OMV state. The local-shadow slot hook calls its predecessor, which contains the slot's wait, before reading. | None needed. |
+| Psycho culling-path hooks (fade linked-owner guard, accumulator admission, multibound code patches, lighting candidates) | Their shared statics are atomics, `OnceLock`s and hook containers fixed at startup; per-call state is on the stack. Accumulator admission runs inside the native lock. | None needed. |
+| Psycho occlusion planes | Injection and maintenance run in `TES::UpdateMultiBoundVisibility`, outside the frame bracket. | None needed. The single-threaded parity bridge (section 17, C1) is removed, because its path is unreachable once MT is forced. |
+| World accumulator | PC builds it with one batch renderer, and stage `0x15` registers into renderer 1. | Built with two renderers whenever MT is forced; see "World accumulator batch renderers". |
+| Native signalling | Missing, duplicate and out-of-bracket stage signals (see "Native signalling defects"). | Stage ledger. |
+| Allocator | Engine threads already allocate concurrently. Scrap-heap identities are per thread, and gheap serializes each pool. | None needed. |
+
+### Reachability check
+
+A whole-executable radare2 call graph was built with every annotated
+function and every vtable slot as a seed. Its roots were:
+
+- the worker callback `0x00BA3190`, `AccumulateScene` and
+  `AccumulateSceneList`, and `NiAVObject::Cull`;
+- the `BSCullingProcess` slots that culling invokes: `+0x44` `Process`
+  `0x00C4EE90`, `+0x48` `0x00C4F070` and `+0x4C` `Append` `0x00C4F1D0`;
+- slot `+0xD4` (`OnVisible`) of every `NiAVObject` descendant;
+- slot `+0x98` (registration) of every `NiAccumulator` descendant.
+
+Classes were recovered from MSVC RTTI and from Gamebryo `NiRTTI`
+initializers (`call 0x00A7B610`). `BSFadeNode` (vtable `0x010A8F90`) and
+`BSShaderAccumulator` (vtable `0x010ADFF8`) carry only `NiRTTI`. The engine
+allocator entries were treated as leaves, because their out-of-memory
+handler `0x00866A90` would otherwise pull in the whole game, and Psycho
+replaces that path.
+
+The direct-call closure from these roots reaches 290 functions. The only
+Psycho hook or patch sites inside it are:
+
+- the multibound loop patches in `BSCompoundFrustum`;
+- the fade linked-owner guard callsite `0x00B4E772` in
+  `BSFadeNode::OnVisible`;
+- the scrap-heap thread lookup.
+
+No OMV or Atom hook site is reachable. Virtual calls below the first level,
+such as multibound shapes and shader properties, are not expanded. That is
+why accumulator admission and the multibound frustum predicates, which are
+known culling-path hooks, are absent from the closure. Those modules were
+reviewed individually; the audit table records the result.
+
+## Unknowns and acceptance
+
+- The reason the PC build ships with the default 0 is not recorded anywhere
+  in the executable.
+- Other plugins' hooks inside a stage window are outside this audit. Psycho
+  adds no compatibility path for them. Plugins that render through native
+  functions get the same exact signalling as native callers.
+- The save screenshot bracket takes no renderer lock. Nothing proves that it
+  cannot overlap a loading-menu bracket on the loading thread.
+- The periodic hitches seen in the first MT playtest have no proven cause.
+  Surplus tokens, which the ledger removes, make the worker cull while the
+  main thread renders, but no evidence ties them to the hitches.
+- The performance gain has not been measured. The worker takes half of the
+  exterior culling, all shadow-map culling, and the water, first-person and
+  interface culling.
+
+Runtime acceptance is pending the owner's playtest:
+
+- Cold start to gameplay. The log shows
+  `[MT_RENDERING] Multithreaded scene culling enabled`.
+- Load a save directly into a cell (exterior, and an interior with rooms) and
+  play. Expected: no crash on "Rendering Task Thread 2", and no missing or
+  duplicated objects in the parallel half of the scene.
+- Exteriors, interiors, water, VATS, menus with a world background, the
+  Pip-Boy, save screenshots and loading screens: no hang, no missing objects
+  and no flicker.
+- Quicksave in gameplay, then open the Pip-Boy, including in power armor
+  with interface mods such as a holo Pip-Boy panel. Expected: no freeze, and
+  the Pip-Boy and HUD render completely.
+- Set `bUsePipboyMode=0` under `[Pipboy]` and open the Pip-Boy. Expected: no
+  freeze.
+- OMV native shadows enabled and disabled per location, and Atom third person.
+- FPS at fixed exterior spots, compared with a build that lacks this patch.

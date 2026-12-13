@@ -23,7 +23,14 @@ impl ScreenShaderRuntime {
         }
 
         if self.settings.menu_config.screen_space_shaders {
-            if self.final_color_shaders.is_none() {
+            let effects = &self.settings.menu_config.embedded_effects;
+            if self.final_color_shaders.is_none()
+                && (effects.blooming_hdr.enabled || effects.color_grade.enabled)
+            {
+                #[cfg(test)]
+                {
+                    self.present_catalog_queries += 1;
+                }
                 self.final_color_shaders = blooming_hdr::prepared_bytecode();
             }
             if self.settings.menu_config.native_pbr.enabled {
@@ -52,8 +59,20 @@ impl ScreenShaderRuntime {
             // drawing, so perf summaries can be interpreted accordingly.
             crate::graphics_diagnostics::add(crate::graphics_diagnostics::Counter::MenuFrame, 1);
         }
-        let pbr_preparation = pbr::preparation_status();
-        let preparation_overlay = !menu_open && pbr_preparation.active() && self.imgui.is_some();
+        // Status scans the template catalog and reads device resource counts.
+        // Only the closed-menu preparation overlay consumes this snapshot.
+        let preparation_overlay = (!menu_open
+            && self.imgui.is_some()
+            && self.settings.menu_config.screen_space_shaders
+            && self.settings.menu_config.native_pbr.enabled)
+            .then(|| {
+                #[cfg(test)]
+                {
+                    self.present_catalog_queries += 1;
+                }
+                pbr::preparation_status()
+            })
+            .filter(|status| status.active());
         // xNVSE reports loading-screen presentation explicitly. FinalImageSpace
         // is a gameplay fallback when no depth-stage route exists, so applying
         // it to a loading screen would reuse scene assumptions across an
@@ -63,7 +82,7 @@ impl ScreenShaderRuntime {
         let has_shader_work = can_apply_at_present
             && !self.applied_phases.is_applied(ShaderPhase::FinalImageSpace)
             && self.has_enabled_shader_for_phase(ShaderPhase::FinalImageSpace);
-        if !menu_open && !has_shader_work && !preparation_overlay {
+        if !menu_open && !has_shader_work && preparation_overlay.is_none() {
             return Ok(());
         }
 
@@ -72,7 +91,7 @@ impl ScreenShaderRuntime {
         }
 
         let has_drawable_shader = self.has_drawable_shader();
-        if !menu_open && !has_drawable_shader && !preparation_overlay {
+        if !menu_open && !has_drawable_shader && preparation_overlay.is_none() {
             return Ok(());
         }
 
@@ -111,12 +130,12 @@ impl ScreenShaderRuntime {
             }
         })();
 
-        if !menu_open && !preparation_overlay && shader_target.is_err() {
+        if !menu_open && preparation_overlay.is_none() && shader_target.is_err() {
             // With no overlay to service, retain the cheap failed-preflight
             // exit instead of capturing state for an empty transaction.
             return shader_target.map(|_| ());
         }
-        if matches!(shader_target, Ok(None)) && !menu_open && !preparation_overlay {
+        if matches!(shader_target, Ok(None)) && !menu_open && preparation_overlay.is_none() {
             if has_shader_work {
                 self.applied_phases
                     .mark_applied(ShaderPhase::FinalImageSpace);
@@ -142,7 +161,7 @@ impl ScreenShaderRuntime {
                 Ok(None) => Ok(()),
                 Err(err) => Err(err),
             };
-            let menu_result = if menu_open || preparation_overlay {
+            let menu_result = if menu_open || preparation_overlay.is_some() {
                 // ImGui sets draw state and its viewport, but does not bind
                 // RT0. A cropped graph commits by StretchRect and can leave
                 // its scratch attachment bound. UI always owns the swapchain,
@@ -151,10 +170,10 @@ impl ScreenShaderRuntime {
                     let backbuffer = device.back_buffer(0, 0)?;
                     render_target_slots.prepare_target_change(&device)?;
                     device.set_render_target(0, &backbuffer)?;
-                    if menu_open {
-                        runtime.draw_menu()
-                    } else {
+                    if let Some(pbr_preparation) = preparation_overlay {
                         runtime.draw_pbr_preparation(pbr_preparation)
+                    } else {
+                        runtime.draw_menu()
                     }
                 })()
             } else {

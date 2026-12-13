@@ -22,6 +22,8 @@ pub mod game_guard;
 mod geometry;
 pub mod hang;
 pub mod hooks;
+#[path = "tiers/mapping.rs"]
+mod mapping;
 pub mod memory_lifecycle;
 pub mod model_task_fix;
 #[path = "tiers/pool.rs"]

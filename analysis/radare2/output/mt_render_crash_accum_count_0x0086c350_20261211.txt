@@ -1,0 +1,33 @@
+Psycho radare2 evidence
+UTC: 2026-12-11T16:02:16+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=1200 -c pd 22 @ 0x0086c350 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 22 @ 0x0086c350
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x0086c350      ff6a01         jmp [edx + 1]               ; 1
+            0x0086c353      8b4dbc         mov ecx, dword [ebp - 0x44]
+            0x0086c356      81c18c000000   add ecx, 0x8c               ; 140
+            0x0086c35c      e8efd0ceff     call 0x559450
+            0x0086c361      8bc8           mov ecx, eax
+            0x0086c363      e838a70c00     call 0x936aa0
+            0x0086c368      6880020000     push 0x280                  ; 640
+            0x0086c36d      e86e502300     call 0xaa13e0
+            0x0086c372      83c404         add esp, 4
+            0x0086c375      8945d8         mov dword [ebp - 0x28], eax
+            0x0086c378      c645fc0c       mov byte [ebp - 4], 0xc
+            0x0086c37c      837dd800       cmp dword [ebp - 0x28], 0
+        ┌─< 0x0086c380      7416           je 0x86c398
+        │   0x0086c382      68f7020000     push 0x2f7                  ; 759
+        │   0x0086c387      6a01           push 1                      ; 1
+        │   0x0086c389      6a63           push 0x63                   ; 'c' ; 99
+        │   0x0086c38b      8b4dd8         mov ecx, dword [ebp - 0x28]
+        │   0x0086c38e      e83d9d2f00     call 0xb660d0
+        │   0x0086c393      8945b0         mov dword [ebp - 0x50], eax
+       ┌──< 0x0086c396      eb07           jmp 0x86c39f
+       │└─> 0x0086c398      c745b00000..   mov dword [ebp - 0x50], 0
+       └──> 0x0086c39f      8b4db0         mov ecx, dword [ebp - 0x50]

@@ -170,8 +170,10 @@ The verified autosave owner `0x00850A40` calls the same main-save owner at
 `0x00850A7C`. The native and selected runtime evidence is preserved in the
 [pause investigation](../analysis/radare2/output/native_list_pause_save_calls_and_presence_20261020.txt).
 
-The correction shares one mapping reader through each uninterrupted entry walk
-and retains four recently used mapping capabilities. Cache eviction simply
+The correction shares one mapping reader through each uninterrupted entry walk.
+The [inventory save reader](save_integrity.md#structural-inventory-save-admission)
+retains eight recently used mapping capabilities. Other walks retain four.
+Cache eviction simply
 queries again; it never rejects a valid list or imposes a length limit. Every
 copy still executes the guarded process reader, every first mapping admission
 still checks its page policy, and read/write capabilities remain distinct.

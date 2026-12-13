@@ -12,6 +12,7 @@
 //! to the live chained predecessor if their fixed nonblocking state lease is
 //! unavailable.
 
+mod aim_framing;
 mod diagnostics;
 mod framing;
 mod hooks;
@@ -42,6 +43,9 @@ pub use super::movement::{
     step_heading, wrap_angle,
 };
 pub use super::third_person_config::{ThirdPersonConfig, ThirdPersonConfigError};
+pub use aim_framing::{
+    ChaseRecovery, FramingDynamics, FramingInput, FramingOutput, ShoulderBinding, compose_aim_dolly,
+};
 pub use look::{
     HeadingContinuity, HeadingContinuityEvent, LookRoute, actor_heading_handoff_target,
     advance_actor_pitch_ownership, advance_logical_pitch, compensated_camera_heading_offset,
@@ -66,7 +70,7 @@ pub(crate) use scope::{
     CameraUpdateScope, MovementScope, enter_camera_update_scope, enter_movement_scope,
     fallback_camera_pitch, fallback_movement_override, leave_camera_update_scope,
     leave_movement_scope, movement_override, scoped_camera_heading, scoped_camera_pitch,
-    scoped_follow_offset, scoped_motion_offset,
+    scoped_follow_offset, scoped_framing, scoped_motion_offset,
 };
 pub(crate) use targeting::{prepare_spawn, prepare_view_cast};
 
@@ -76,8 +80,9 @@ use motion::MotionGenerator;
 use ownership::{MAX_DT, bounded_delta};
 use presentation::{camera_motion_to_world, dropped_axial_units};
 use scope::{
-    CAMERA_SCOPE_FOLLOW_ACTIVE, CAMERA_SCOPE_MOTION_ACTIVE, CAMERA_SCOPE_VIEW_ACTIVE,
-    FacingCallScope, clear_camera_scope, clear_movement_scope, invalidate_safe_pitch,
+    CAMERA_SCOPE_FOLLOW_ACTIVE, CAMERA_SCOPE_FRAMING_ACTIVE, CAMERA_SCOPE_MOTION_ACTIVE,
+    CAMERA_SCOPE_VIEW_ACTIVE, FacingCallScope, clear_camera_scope, clear_movement_scope,
+    invalidate_safe_pitch,
 };
 use targeting::CombatAimSample;
 
@@ -641,7 +646,7 @@ pub(super) fn render_camera_pose() -> Option<super::CameraPose> {
         return None;
     }
     let config = CONFIG.load();
-    if !config.motion_enabled() || config.motion_strength() == 0.0 {
+    if !config.motion_enabled() || (config.motion_strength() == 0.0 && config.hit_motion() == 0.0) {
         return None;
     }
     let controls = *CONTROLS.get()?;
@@ -689,6 +694,7 @@ pub(crate) fn request_reset() {
     clear_camera_scope();
     clear_movement_scope();
     clear_zoom_residual();
+    aim_framing::reset_chase_recovery();
     publish_hip_fire_pose(core::ptr::null_mut(), false);
     if RUNTIME.with_mut(RuntimeState::reset).is_some() {
         RESET_REQUESTED.store(false, Ordering::Release);
@@ -1036,6 +1042,9 @@ struct RuntimeState {
     retained_follow_offset: Vec3,
     retained_motion_offset: Vec3,
     retained_spatial_flags: u32,
+    retained_framing: FramingOutput,
+    framing: FramingDynamics,
+    framing_frame: u32,
     render_motion_rotation: Vec3,
     last_camera_frame: u32,
     manual_idle_seconds: f32,
@@ -1078,6 +1087,9 @@ impl RuntimeState {
             retained_follow_offset: Vec3::new(0.0, 0.0, 0.0),
             retained_motion_offset: Vec3::new(0.0, 0.0, 0.0),
             retained_spatial_flags: 0,
+            retained_framing: FramingOutput::NEUTRAL,
+            framing: FramingDynamics::new(),
+            framing_frame: 0,
             render_motion_rotation: Vec3::new(0.0, 0.0, 0.0),
             last_camera_frame: 0,
             manual_idle_seconds: 0.0,
@@ -1095,6 +1107,7 @@ impl RuntimeState {
     fn reset(&mut self) {
         *self = Self::new();
         presentation::reset_recovery();
+        aim_framing::reset_chase_recovery();
     }
 
     fn clear_hip_fire_pose(&mut self) {
@@ -1214,6 +1227,10 @@ impl RuntimeState {
         self.retained_follow_offset = Vec3::default();
         self.retained_motion_offset = Vec3::default();
         self.retained_spatial_flags = 0;
+        self.retained_framing = FramingOutput::NEUTRAL;
+        self.framing.reset();
+        self.framing_frame = 0;
+        aim_framing::reset_chase_recovery();
         self.render_motion_rotation = Vec3::default();
         self.last_camera_frame = 0;
         self.manual_idle_seconds = 0.0;
@@ -1247,6 +1264,10 @@ impl RuntimeState {
         self.retained_follow_offset = Vec3::default();
         self.retained_motion_offset = Vec3::default();
         self.retained_spatial_flags = 0;
+        self.retained_framing = FramingOutput::NEUTRAL;
+        self.framing.reset();
+        self.framing_frame = 0;
+        aim_framing::reset_chase_recovery();
         self.render_motion_rotation = Vec3::default();
         self.manual_idle_seconds = 0.0;
         self.recenter_speed = 0.0;
@@ -1673,9 +1694,14 @@ impl RuntimeState {
             return None;
         }
 
+        let framing = framing_enabled.then(|| self.advance_framing(frame, config));
         let mut flags = 0;
         if movement_enabled {
             flags |= CAMERA_SCOPE_VIEW_ACTIVE;
+        }
+        if framing.is_some() && FOLLOW_ACTIVE.load(Ordering::Acquire) {
+            // Aim dolly and eased recovery run inside the native follow call.
+            flags |= CAMERA_SCOPE_FRAMING_ACTIVE;
         }
         if follow_enabled {
             flags |= CAMERA_SCOPE_FOLLOW_ACTIVE;
@@ -1688,8 +1714,11 @@ impl RuntimeState {
         // procedural motion with the next completed native position.
         self.retained_follow_offset = follow_offset;
         self.retained_motion_offset = self.motion_offset;
-        self.retained_spatial_flags =
-            flags & (CAMERA_SCOPE_FOLLOW_ACTIVE | CAMERA_SCOPE_MOTION_ACTIVE);
+        self.retained_spatial_flags = flags
+            & (CAMERA_SCOPE_FOLLOW_ACTIVE
+                | CAMERA_SCOPE_MOTION_ACTIVE
+                | CAMERA_SCOPE_FRAMING_ACTIVE);
+        self.retained_framing = framing.unwrap_or(FramingOutput::NEUTRAL);
         Some(PreparedCameraFrame {
             flags,
             frame_id: frame.frame_id,
@@ -1701,7 +1730,39 @@ impl RuntimeState {
             motion_offset: self.motion_offset,
             motion_sample,
             hip_fire_release,
+            framing,
+            dolly_floor: config.minimum_distance(),
         })
+    }
+
+    /// Advance aim dolly and shoulder blend once per native camera frame.
+    fn advance_framing(
+        &mut self,
+        frame: native::NativeFrame,
+        config: ThirdPersonConfig,
+    ) -> FramingOutput {
+        if self.framing_frame == frame.frame_id {
+            return self.retained_framing;
+        }
+        let delta_seconds = if self.framing_frame == 0 {
+            0.0
+        } else {
+            bounded_delta(frame.delta_seconds)
+        };
+        self.framing_frame = frame.frame_id;
+        let gameplay =
+            crate::input::latest_action_header().context() == crate::input::ActionContext::Gameplay;
+        let swap_held = ShoulderBinding::from_index(config.shoulder_key())
+            .is_down(&crate::input::latest_input_frame());
+        self.framing.update(
+            FramingInput {
+                delta_seconds,
+                aiming: self.motion_aiming,
+                swap_held,
+                gameplay,
+            },
+            config.aim_zoom(),
+        )
     }
 
     fn advance_camera_temporal(
@@ -1814,6 +1875,13 @@ impl RuntimeState {
                             // aim byte is ignored during the debounced session.
                             aiming: self.motion_aiming,
                             desired_distance: distance,
+                            // SAFETY: `frame.player` is the live receiver of
+                            // this UpdateCamera invocation on the main thread.
+                            weapon: unsafe { super::native::player_weapon_profile(frame.player) },
+                            shot_sequence: super::player_shot_sequence(),
+                            projectiles: super::latest_shot_projectiles(),
+                            view_yaw: self.view_yaw,
+                            hits: super::hit::latest_mailbox(),
                         },
                         config,
                     );
@@ -1854,6 +1922,8 @@ struct PreparedCameraFrame {
     motion_offset: Vec3,
     motion_sample: Option<super::NativeMotionCarrier>,
     hip_fire_release: Option<HipFireReleaseCommand>,
+    framing: Option<FramingOutput>,
+    dolly_floor: f32,
 }
 
 #[derive(Clone, Copy)]

@@ -3,8 +3,9 @@
 //! When multiple CRT heaps coexist (game's embedded CRT, system CRT,
 //! plugin CRTs), freeing a pointer through the wrong heap causes
 //! corruption. Mode 2 caches process heap handles before publishing its
-//! hooks. Native allocator modes take the same snapshot on the first
-//! Windows-heap size query after their native ownership checks miss.
+//! hooks. Lifetime-guard installers fill the same snapshot during core
+//! startup, before the game's CRT heap exists, so the native allocator modes'
+//! classifier also checks heaps created after it.
 
 use std::sync::OnceLock;
 
@@ -59,6 +60,34 @@ pub unsafe fn heap_validated_size(ptr: *const c_void) -> usize {
     }
 
     usize::MAX
+}
+
+/// Windows-heap ownership step of the native allocator modes' classifier.
+/// Returns usize::MAX if no current process heap owns it.
+///
+/// The cached snapshot is taken during core startup at the GetStartupInfoA
+/// barrier (`0x00ECC372`). The game's own CRT creates its heap afterwards in
+/// `_heap_init` (`0x00ECC3CB`), and later plugins may create more heaps. A
+/// cache miss therefore re-enumerates the process heaps and validates only
+/// handles the snapshot lacks. This is for cold lifetime guards: a miss
+/// allocates one handle list, and HeapValidate is expensive. Mode 2's
+/// foreign-pointer paths keep the unchanged snapshot.
+pub unsafe fn native_mode_heap_validated_size(ptr: *const c_void) -> usize {
+    let size = unsafe { heap_validated_size(ptr) };
+    if size != usize::MAX || ptr.is_null() {
+        return size;
+    }
+
+    let cached = process_heap_handles();
+    let current = winapi::get_process_heaps();
+    let late_heaps: Vec<isize> = current
+        .into_iter()
+        .filter(|heap| !cached.contains(heap))
+        .collect();
+    match winapi::find_owning_heap(&late_heaps, ptr) {
+        Some(heap) => unsafe { winapi::heap_size(heap, ptr) },
+        None => usize::MAX,
+    }
 }
 
 /// Realloc a pointer through the correct Windows heap.

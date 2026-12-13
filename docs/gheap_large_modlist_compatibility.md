@@ -645,10 +645,12 @@ into one 64 KiB commit unit. If all 1024 shared extent slots held these smaller
 spills, their user VA would total 64 MiB. They compete with the existing
 medium and large extents for the same slots. A cold growth lock serializes
 spill reservations so the next sample observes prior mappings, including
-any whose release fails. A live query of a previously observed large hole can
-prove sufficient free VAS for a 1 MiB spill. If the hole no longer provides
-enough room on its own, growth checks total free VAS with a full scan. Both
-checks run outside the shard locks.
+any whose release fails. Pool overflow and exact-spill growth both use a
+previously observed large hole as the address for a single live query. The
+probe leaves room for high-address pool growth and low-address block growth
+to shrink the hole. If the live range cannot prove the required headroom on
+its own, admission checks total free VAS with a full scan. Spill admission
+stays outside the shard locks.
 
 ### UAF protection
 
@@ -682,9 +684,47 @@ The watchdog retains a light five-second process-accounting poll for commit grow
 and failed-reservation retry state. Full `VirtualQuery` enumeration, allocator
 snapshots, class sorting, and detailed log writes run once per 60 seconds.
 Full VAS scans also run during baseline calibration, on an explicit dashboard
-request, on pool overflow, and when exact-spill growth cannot verify headroom
-with a single live query. Normal dashboard chart sampling reads the published
+request, and when pool overflow or exact-spill growth cannot verify headroom
+with a single live query. In the standalone allocator, growing two pool
+overflow slabs required 661 VAS queries before the change and two afterward.
+The same test exercises refusal at the existing threshold with a contiguous
+hole still available. Normal dashboard chart sampling reads the published
 VAS and process caches without starting either operation.
+
+Steady-state pool and block allocation, free, and size queries make no Win32
+calls. Win32 work occurs when a tier grows. `tiers/mapping.rs` owns every pool
+and block `VirtualAlloc` call. Each new range uses one
+`MEM_RESERVE | MEM_COMMIT` call when it must be committed:
+
+- A pool subpool is at most 1 MiB. Its first `grow` commits all user and link
+  pages in the same allocation, so commit timing is unchanged.
+- A large extent and a 64 KiB exact spill were committed in full by the
+  request that created them. Their commit timing is also unchanged.
+- A 1 MiB small extent now takes its commit charge when it is created instead
+  of in up to sixteen 64 KiB steps. This moves at most 960 KiB of commit charge
+  forward per extent. Reservation size, placement, and VAS are unchanged, and
+  untouched pages remain demand-zero. Commit growth is reported but does not
+  drive allocator admission or pressure relief, which use VAS samples.
+- If a combined call fails for any reason other than an occupied exact
+  address, the previous reserve-only order and lazy commit run unchanged.
+  Under Wine, an occupied pool candidate reports `ERROR_INVALID_ADDRESS`,
+  the Win32 mapping of `STATUS_CONFLICTING_ADDRESSES`. If an occupied address
+  reports another error, the only cost is one redundant reserve-only call.
+
+In the standalone allocator, this cut the Win32 calls per growth event:
+
+| Growth event | Calls before | Calls after |
+|---|---|---|
+| Fill one 1 MiB variable extent | 16 | 1 |
+| Fill one exact spill extent | 17 | 1 |
+| Create a large extent | 2 | 1 |
+| First pool subpool (successful calls) | 4 | 2 |
+
+The same tests exercise the injected commit-limit fallback.
+Failed exact-address pool candidates still cost one call each, and their
+count depends on the process map. The December 10 session ended with 405
+block extents and 309 MiB of pool subpools. These figures are a deterministic
+work budget, not a frame-time measurement.
 Pressure-state output also forwards one request to the main-thread lifecycle;
 allocator admission still samples actual VAS when it needs a decision.
 Peak/max telemetry adds relaxed atomics only to allocations larger than 16
@@ -1410,10 +1450,12 @@ unknown. The coverage omission is proven independently of those allocations.
 The new `native_large_state.rs` reader participates in classification, bounded
 field reads, and mutation. It runs only in modes `0` and `1`, after SBM and
 before Windows heaps. Mode `2` retains its existing ownership boundary.
-In native modes, the first Windows-heap size fallback takes a process heap
-snapshot. This restores the existing classifier path at the point of use.
-Subsequent queries use the cached snapshot and still require caller-owned
-object lifetime across reads and mutations.
+In native modes, the Windows-heap step uses the cached process heap snapshot
+and, on a miss, the heaps created after it. That snapshot is taken during core
+startup, before the game's CRT heap exists; see the
+[December 11 correction](#december-11-2026-native-allocator-mode-ownership-correction).
+Queries still require caller-owned object lifetime across reads and
+mutations.
 The relevant native contract is:
 
 | Property | Verified contract |
@@ -1549,6 +1591,131 @@ The durable follow-up plan remains evidence-driven:
 
 No game run, deployment, packaging, or commit was performed. Runtime acceptance
 is explicitly unverified under the owner's reproduction exception.
+
+## December 11, 2026 native allocator-mode ownership correction
+
+### Report and evidence boundary
+
+The owner relays user reports that the game crashes in allocator modes `0`
+and `1`. No log, crash report, save, or modlist accompanies them, so the cause
+of those specific crashes is not established. The change below fixes two
+statically and offline-proven defects in the only mode-0/1-specific engine
+path found. One of them is linked by an archived runtime log to a load failure
+followed by a crash.
+
+The [November 5 mode-1 session](../.reports/20261105-johnny-mainloop-crash/psycho-engine-fixes-latest.log)
+shows the chain. `ActorAllocation(Unowned)` and `FormCount ... Unowned`
+classifications made the actor-container guard detach containers and reject
+the save, and the load owner was forced to fail. The process then crashed in
+the documented [unresolved radio reference path](save_integrity.md#2026-11-05-quicksave-load-crash-unresolved-radio-formids-escape-rejection).
+Both captured actor-container crashes that justify rejecting unowned storage
+(July 24 and August 15) were mode-2 sessions.
+
+The static review found no other mode-0/1-specific defect. It covered
+allocator preflight and installation, the direct native allocation callers
+(zero-allocation providers and the BSFile cache, which pass the native
+GameHeap `this` and context), the vanilla SBM lock snapshot (matching the
+native recursive spinlock at `0x0040FBF0`), and the Default/File reader.
+
+### Proven defects
+
+1. **Stale Windows-heap snapshot.** In the supported executable,
+   `__tmainCRTStartup` calls `GetStartupInfoA` at `0x00ECC372`. That call is
+   Syringe's pre-CRT barrier, where Psycho's core starts. It then calls
+   `_heap_init` at `0x00ECC3CB` (`0x00EDDB6A`), whose `HeapCreate` at
+   `0x00EDDB7F` publishes `_crtheap` at `0x012705BC`. CRT `malloc`
+   (`0x00ECD1C7`) allocates from that heap, and so does the native GameHeap
+   fallback `0x00AA4290`. The actor-container, save-integrity, and
+   controller-sequence installers fill the `OnceLock` process heap snapshot
+   during core startup, so it never contains the game's CRT heap or later
+   plugin heaps. In modes `0` and `1`, every such live allocation classified as
+   `Unowned`.
+2. **Static Heap not classified.** The native dispatcher at
+   `0x00AA3E40` chooses `[GameHeap + context * 4 + 0x0C]`. Slots `+0x0C`,
+   `+0x18`, and `+0x30` (contexts `0`, `3`, `9`) hold Static Heap, constructed
+   at `0x00866F08` by `0x00AA7400`. Its 0x183800-byte backing is one block
+   obtained through `0x00AA4290`, so objects inside it are interior pointers
+   that HeapValidate cannot admit. Whether gameplay objects use those contexts
+   was not established.
+   The native-mode classifier had no Static Heap tier, so its live blocks were
+   `Unowned`. The actor-container guard detached on `Unowned` at retirement
+   and rejected the whole save load on it.
+
+### Correction
+
+The guards keep their full rejection policy in every allocator mode. Native
+modes now classify every native GameHeap provider, matching mode 2's coverage:
+
+| Provider | Native evidence | Classification |
+|---|---|---|
+| SBM pools | table `0x011F63B8`, pool lock `+0x20` | existing cell geometry and free-list snapshot |
+| Default / File | slots `+0x110` / `+0x68`, constructor `0x00AA78A0` | existing physical block-chain walk |
+| Static Heap | slots `+0x0C`/`+0x18`/`+0x30`, constructor `0x00AA7400`, vtable `0x010A2884` | new header-chain walk |
+| CRT fallback | `0x00AA4290` -> `malloc` `0x00ECD1C7` -> `_crtheap` | Windows heaps, including heaps created after the snapshot |
+
+The constructor call sites prove there is exactly one Default (`0x00866EA7`),
+File (`0x00866F90`), and Static (`0x00866F08`) heap.
+
+- **Static Heap.** It is append-only. Allocation `0x00AA7530` stores a size
+  header at the cursor (`+0x10`) and then advances the cursor, both under the
+  lock at `+0x20`. Free `0x00AA75E0` is empty, size `0x00AA7780` reads
+  `[ptr-4]`, and the destructor runs at teardown. Blocks below a cursor
+  snapshot are therefore published, live, and immutable. The walk from base
+  (`+0x0C`) within capacity (`+0x04`) needs no lock and admits only exact
+  payload starts. Interior, unissued, and inconsistent chains are rejected.
+- **Windows heaps.** `heap_validate::native_mode_heap_validated_size` checks the
+  startup snapshot first. On a miss it re-enumerates process heaps and
+  validates only handles absent from the snapshot. Mode 2's foreign-pointer
+  free, size, and realloc paths keep the unchanged snapshot.
+- **Exhaustiveness.** `allocation_state::ownership_is_exhaustive()` is true in
+  mode 2. In modes `0` and `1` it is true while the native dispatcher
+  `0x00AA3E40` and CRT `malloc` `0x00ECD1C7` keep their verified prologues.
+  Then `Unowned` proves the storage is not a live GameHeap object, exactly as
+  in mode 2.
+- **Redirected provider.** If either entry was redirected,
+  allocations may come from an unknown provider. Only then, and only for an
+  `Unowned` pointer, the actor-container guard reads the required fields
+  through `RegionReader`. The whole span must be committed, accessible, and
+  free of guard pages before a fault-contained copy. Structural, registry
+  identity, and aliasing checks still apply, and unreadable storage is still
+  rejected. This proves readability, not allocation identity, so it never
+  replaces exact classification.
+
+Containers are never abstained from in any mode. The cost is a cold Static
+Heap walk only for pointers inside its 0x183800-byte region, one heap-handle
+enumeration on a snapshot miss, and two short prologue comparisons on an
+`Unowned` result. Allocation hot paths are unchanged in every mode.
+
+### Qualification
+
+All executable-backed tests relocate the verified supported executable and
+run unchanged native routines; no game entrypoint runs.
+
+- `native_mode_windows_step_recognizes_game_crt_heap_created_after_core_startup`
+  snapshots process heaps, then runs native `_heap_init` and CRT `malloc`.
+  Before the correction the native-mode step returned `usize::MAX` (so the
+  pointer was `Unowned`) for the live 640-byte allocation. It now returns
+  `640`.
+- `native_static_heap_blocks_classify_exactly` runs the native Static Heap
+  constructor, allocator, and size routine. The previous last classifier
+  step still returns `usize::MAX` for those blocks. The new walk reports each
+  block live with the native size, and it rejects interior, header, unissued,
+  and corrupt-chain addresses.
+- `native_provider_entries_match_the_supported_executable` ties the
+  exhaustiveness prologues to the executable.
+- `foreign_words_require_readable_non_guard_storage` exercises the fallback
+  reader on real pages: accepted, out-of-span, uncommitted, no-access, and
+  guard pages. The guard bit is preserved.
+- The affected crate suite, the supported 32-bit release build, formatting,
+  and diff checks pass.
+
+Runtime acceptance is pending. In each of modes `0`, `1`, and `2`, start a
+fresh process, load a save that contains dynamic NPCs or creatures, play
+through a cell transition, then quickload. The expected result is no
+`[SAVE] Malformed save data rejected` and no `[ACTOR_CONTAINER] Detached`
+line for an `Unowned` actor, FormCount, or node. If a mode-0/1 crash persists,
+its `CrashLogger.log` and `psycho-engine-fixes-latest.log` are required,
+because this correction does not prove the cause of the relayed reports.
 
 ## Validation matrix for an extreme setup
 

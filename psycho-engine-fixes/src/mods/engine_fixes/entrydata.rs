@@ -24,7 +24,7 @@ use libpsycho::{ffi::fnptr::FnPtr, os::windows::winapi::virtual_query};
 
 use super::{
     inventory_save_guard,
-    list_validation::{Access, MemoryFailure, RegionReader},
+    list_validation::{Access, InventoryReader, MemoryFailure},
     statics,
 };
 
@@ -129,7 +129,7 @@ pub unsafe extern "thiscall" fn hook_entrydata_list_save(
 /// within structural admission's existing walk. Every dereference is a fresh
 /// guarded copy; only mapping capabilities are reused until the provider call.
 fn admit_legacy_entry(
-    reader: &mut RegionReader,
+    reader: &mut InventoryReader,
     entry: usize,
     image: &[u8; 12],
     form_image: Option<&[u8; 16]>,
@@ -338,7 +338,7 @@ mod tests {
     struct Pages(*mut c_void);
     impl Drop for Pages {
         fn drop(&mut self) {
-            unsafe { virtual_release(self.0) };
+            unsafe { virtual_release(self.0) }.expect("release owned fixture pages");
         }
     }
 
@@ -365,7 +365,7 @@ mod tests {
                     Some(Pages(page))
                 }
             });
-        let mut reader = RegionReader::default();
+        let mut reader = InventoryReader::default();
         let mut vtable = None;
         let mut invalid_vtable = None;
         for address in (FNV_RDATA_START..FNV_RDATA_END).step_by(4096) {

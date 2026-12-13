@@ -29,11 +29,14 @@
 //!   per-class hint, and tries that class's subpools. If the selected
 //!   subpool is still `POOL_STATE_NOT_INIT`, a CAS transitions it to
 //!   `POOL_STATE_INITING`, the winning thread scans `addr_to_pool` from
-//!   high addresses downward for a free slot, reserves user and link VA via
-//!   `VirtualAlloc(MEM_RESERVE)`, and publishes `POOL_STATE_INIT`. Losers
-//!   busy-wait. Neither range is committed by initialization.
+//!   high addresses downward for a free slot, maps user and link VA, and
+//!   publishes `POOL_STATE_INIT`. Losers busy-wait. Each subpool is at most
+//!   1 MB, and the first `grow` in the same allocation exposes all of it, so
+//!   each range uses one `MEM_RESERVE | MEM_COMMIT` call. If that call fails
+//!   for any reason other than an occupied address, the range is reserved
+//!   only and `grow` commits it lazily as before.
 //! - Subsequent allocs skip the ensure-init path (single Acquire load).
-//! - A subpool commits user memory in 1 MB chunks. Virgin cells are handed
+//! - A subpool exposes user memory in 1 MB chunks. Virgin cells are handed
 //!   out by a monotonically increasing index; only returned cells enter the
 //!   FIFO reuse queue. This keeps refill constant-work instead of constructing
 //!   a link for every cell in the new chunk.
@@ -72,7 +75,9 @@ use std::sync::atomic::{
 };
 
 use libc::c_void;
-use libpsycho::os::windows::winapi::{virtual_commit, virtual_release, virtual_reserve};
+use libpsycho::os::windows::winapi::virtual_release;
+
+use super::mapping;
 
 // Per-pool lifecycle states. Enables lazy VA reservation: the pool
 // transitions NotInit -> Initing -> Init on success. Resource failures are
@@ -129,15 +134,14 @@ const NO_CLASS: u8 = u8::MAX;
 const NO_POOL: u16 = u16::MAX;
 
 #[cold]
-fn log_overflow_refusal(class_index: u8, item_size: u32, reason: &'static str, value_mb: usize) {
+fn log_overflow_refusal(class_index: u8, item_size: u32, free_vas: usize) {
     let count = OVERFLOW_REFUSALS.fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
         log::warn!(
-            "[POOL] Refused an overflow allocation for class #{} ({}B): {}, {}MB requested, {} total refused",
+            "[POOL] Refused an overflow allocation for class #{} ({}B): vas_pressure, {}MB free, {} total refused",
             class_index,
             item_size,
-            reason,
-            value_mb,
+            free_vas / super::vas::MB,
             count,
         );
     }
@@ -321,6 +325,11 @@ struct Pool {
     next_virgin_cell: UnsafeCell<u32>,
     /// Number of complete cells backed by committed user and metadata pages.
     committed_cell_count: UnsafeCell<u32>,
+    /// The user reservation was committed when it was created. `grow` then
+    /// publishes the same prefix without another commit call.
+    user_precommitted: UnsafeCell<bool>,
+    /// The link reservation was committed when it was created.
+    metadata_precommitted: UnsafeCell<bool>,
 
     /// Diagnostics: live cell count.
     live_cells: AtomicU32,
@@ -385,6 +394,8 @@ impl Pool {
             free_tail: UnsafeCell::new(ptr::null_mut()),
             next_virgin_cell: UnsafeCell::new(0),
             committed_cell_count: UnsafeCell::new(0),
+            user_precommitted: UnsafeCell::new(false),
+            metadata_precommitted: UnsafeCell::new(false),
             live_cells: AtomicU32::new(0),
             committed_bytes: AtomicU32::new(0),
             metadata_bytes: AtomicU32::new(0),
@@ -446,14 +457,25 @@ impl Pool {
 
     /// Install the reservation selected by the heap before it publishes slots.
     ///
+    /// `user_committed` and `metadata_committed` report whether each complete
+    /// mapping was committed when reserved.
+    ///
     /// SAFETY: The caller owns the pool's INITING state and both mappings.
     /// No allocation or lookup may access the storage before INIT is published.
-    unsafe fn install_reservation(&self, base: *mut u8, links: *mut FreeLink) {
+    unsafe fn install_reservation(
+        &self,
+        base: *mut u8,
+        links: *mut FreeLink,
+        user_committed: bool,
+        metadata_committed: bool,
+    ) {
         unsafe {
             *self.base.get() = base;
             *self.committed_end.get() = base;
             *self.end.get() = base.add(self.max_size as usize);
             *self.cell_links.get() = links;
+            *self.user_precommitted.get() = user_committed;
+            *self.metadata_precommitted.get() = metadata_committed;
         }
         // Empty descriptors already have an empty queue and zero committed
         // counters. Reservation failures occur before this operation.
@@ -481,9 +503,10 @@ impl Pool {
     ///
     /// Metadata pages are committed before the matching user pages. State is
     /// published only after both commits succeed, so a failed user commit can
-    /// be retried safely. Virgin cells need no initialization: committed
-    /// metadata pages are zero-filled and a zero link becomes the live-cell
-    /// state when its virgin cell is issued.
+    /// be retried safely. A range committed with its reservation needs no call;
+    /// the prefix and counters advance on the same schedule. Virgin cells need
+    /// no initialization: committed metadata pages are zero-filled and a zero
+    /// link becomes the live-cell state when its virgin cell is issued.
     unsafe fn grow(&self) -> GrowResult {
         let (block_start, end) = unsafe { (*self.committed_end.get(), *self.end.get()) };
         if block_start >= end {
@@ -501,12 +524,12 @@ impl Pool {
             (committed_cell_count * std::mem::size_of::<FreeLink>()).div_ceil(0x1000) * 0x1000;
         let metadata_committed = self.metadata_bytes.load(Ordering::Relaxed) as usize;
 
-        if metadata_required > metadata_committed {
+        if metadata_required > metadata_committed && !unsafe { *self.metadata_precommitted.get() } {
             let metadata_delta = metadata_required - metadata_committed;
             let metadata_start = unsafe {
                 ((*self.cell_links.get()) as *mut u8).add(metadata_committed) as *const c_void
             };
-            let metadata_commit = unsafe { virtual_commit(metadata_start, metadata_delta) };
+            let metadata_commit = unsafe { mapping::commit(metadata_start, metadata_delta) };
             if metadata_commit.is_null() {
                 log::error!(
                     "[POOL] Metadata commit failed: pool={} item_size={} addr=0x{:08x} size={}",
@@ -517,12 +540,15 @@ impl Pool {
                 );
                 return GrowResult::CommitFailed;
             }
+        }
+        if metadata_required > metadata_committed {
             self.metadata_bytes
                 .store(metadata_required as u32, Ordering::Relaxed);
         }
 
-        let user_commit = unsafe { virtual_commit(block_start as *const c_void, commit_size) };
-        if user_commit.is_null() {
+        if !unsafe { *self.user_precommitted.get() }
+            && unsafe { mapping::commit(block_start as *const c_void, commit_size) }.is_null()
+        {
             log::error!(
                 "[POOL] Commit failed: pool={} item_size={} addr=0x{:08x} size={}",
                 self.index,
@@ -1051,14 +1077,8 @@ impl PoolHeap {
                 );
             }
 
-            let free_vas = super::vas::current_free_vas();
-            if !super::vas::overflow_reservation_allowed(free_vas, reservation_bytes) {
-                log_overflow_refusal(
-                    class_index,
-                    item_size,
-                    "vas_pressure",
-                    free_vas.unwrap_or(0) / 1024 / 1024,
-                );
+            if let Err(free_vas) = super::vas::check_overflow_headroom(reservation_bytes) {
+                log_overflow_refusal(class_index, item_size, free_vas);
                 return ReserveResult::Retryable;
             }
         }
@@ -1077,6 +1097,7 @@ impl PoolHeap {
         let mut reserved_base: *mut u8 = ptr::null_mut();
         let mut claim_slot: usize = 0;
         let mut default_tail_backing = false;
+        let mut user_committed = false;
 
         // High-fit scan. The game, Havok, and D3D still make their own
         // contiguous VA reservations during streaming. Keeping gheap's
@@ -1095,10 +1116,16 @@ impl PoolHeap {
             return ReserveResult::Permanent;
         }
 
-        // Reserve metadata before consuming a user range. Metadata remains
-        // uncommitted until grow() exposes the matching cells, avoiding the
-        // multi-megabyte first-touch commit previously paid here.
-        let metadata_ptr = unsafe { virtual_reserve(None, metadata_reserved_bytes) };
+        // Reserve metadata before consuming a user range. The first grow()
+        // commits every link page of a 1 MB subpool in this same allocation,
+        // so one combined call replaces reserve plus commit. A commit failure
+        // falls back to the reserve-only path and grow()'s lazy commit.
+        let mut metadata_committed = true;
+        let mut metadata_ptr = unsafe { mapping::reserve_commit(None, metadata_reserved_bytes) };
+        if metadata_ptr.is_null() {
+            metadata_committed = false;
+            metadata_ptr = unsafe { mapping::reserve(None, metadata_reserved_bytes) };
+        }
         if metadata_ptr.is_null() {
             log::error!(
                 "[POOL] #{} link metadata reservation failed ({} KB)",
@@ -1164,11 +1191,21 @@ impl PoolHeap {
                     clear = false;
                 }
                 if clear {
-                    let hint = (slot * POOL_ALIGN) as *mut c_void;
-                    let ptr = unsafe { virtual_reserve(Some(hint), max_size as usize) };
+                    // The first grow() commits the whole subpool in this same
+                    // allocation. An occupied candidate fails the combined
+                    // call exactly as it fails a reservation; only another
+                    // failure, such as the commit limit, retries reserve-only.
+                    let hint = (slot * POOL_ALIGN) as *const c_void;
+                    let mut committed = true;
+                    let mut ptr = unsafe { mapping::reserve_commit(Some(hint), max_size as usize) };
+                    if ptr.is_null() && !mapping::last_failure_was_address_conflict() {
+                        committed = false;
+                        ptr = unsafe { mapping::reserve(Some(hint), max_size as usize) };
+                    }
                     if !ptr.is_null() && (ptr as usize) == slot * POOL_ALIGN {
                         reserved_base = ptr as *mut u8;
                         claim_slot = slot;
+                        user_committed = committed;
                         break;
                     }
                     if !ptr.is_null() {
@@ -1191,7 +1228,14 @@ impl PoolHeap {
         }
 
         // SAFETY: This thread owns INITING and both complete reservations.
-        unsafe { pool.install_reservation(reserved_base, metadata_ptr.cast()) };
+        unsafe {
+            pool.install_reservation(
+                reserved_base,
+                metadata_ptr.cast(),
+                user_committed,
+                metadata_committed,
+            )
+        };
 
         // Claim addr_to_pool slots. Readers on the hot path will see
         // our writes once state flips to INIT (Release pair in
@@ -1693,6 +1737,110 @@ pub fn overflow_metadata_reserved_bytes() -> usize {
 mod tests {
     use super::*;
     use std::{sync::Barrier, thread};
+
+    #[test]
+    #[ignore = "reserves address space throughout the test process; run alone"]
+    fn pool_overflow_revalidates_live_vas_headroom() {
+        use super::super::vas::{
+            VAS_CRITICAL_REMAINING, count_region_queries, sample, test_support::AddressReservations,
+        };
+
+        super::super::vanilla_large_heap::disable_default_tail_for_tests();
+        let heap = PoolHeap::create().expect("pool heap shell");
+        let size = 448;
+        let (class, item_size) = heap.class_for_size(size).expect("size class");
+        let start = heap.class_start[class as usize] as usize;
+        let base_slabs = subpool_count_for(POOL_DESC[class as usize].max_size);
+        let slab_cells = heap.pools[start + base_slabs].max_cell_count as usize;
+        let base_cells = heap.pools[start..start + base_slabs]
+            .iter()
+            .map(|pool| pool.max_cell_count as usize)
+            .sum::<usize>();
+        let mut cells = Vec::with_capacity(base_cells + 2 * slab_cells);
+        for _ in 0..base_cells {
+            let pointer = heap.alloc(size);
+            assert!(!pointer.is_null());
+            cells.push(pointer);
+        }
+        let before = heap.reserved_bytes();
+        let map = sample().expect("process map before overflow growth");
+        assert!(map.largest_free > VAS_CRITICAL_REMAINING + 3 * POOL_ALIGN);
+
+        let ((), queries) = count_region_queries(|| {
+            for _ in 0..2 * slab_cells {
+                let pointer = heap.alloc(size);
+                assert_eq!(heap.size_if_owned(pointer), Some(item_size as usize));
+                cells.push(pointer);
+            }
+        });
+        assert_eq!(heap.reserved_bytes() - before, 2 * POOL_ALIGN);
+
+        let mut pressure = AddressReservations(Vec::new());
+        let pressured_map = pressure.reduce_free_vas_to(VAS_CRITICAL_REMAINING);
+        assert!(pressured_map.largest_free >= 2 * POOL_ALIGN);
+        let (refused, refusal_queries) = count_region_queries(|| heap.alloc(size));
+        assert!(refused.is_null());
+        assert!(refusal_queries > 1, "refusal must check total free VAS");
+        assert_eq!(heap.reserved_bytes() - before, 2 * POOL_ALIGN);
+        for pointer in cells {
+            assert!(heap.free(pointer));
+        }
+        assert_eq!(
+            queries, 2,
+            "one live VAS query should admit each overflow slab"
+        );
+    }
+
+    /// Allocate every cell of the first slab in `size`'s class and write each
+    /// one, returning the cells and the `VirtualAlloc` calls made.
+    fn fill_first_slab(
+        heap: &PoolHeap,
+        size: usize,
+    ) -> (Vec<*mut c_void>, super::super::mapping::MappingCalls) {
+        let (class, item_size) = heap.class_for_size(size).expect("size class");
+        let start = heap.class_start[class as usize] as usize;
+        let cells = heap.pools[start].max_cell_count as usize;
+        super::super::mapping::count_mapping_calls(|| {
+            (0..cells)
+                .map(|_| {
+                    let pointer = heap.alloc(size);
+                    assert!(!pointer.is_null());
+                    unsafe { pointer.cast::<u8>().write_bytes(0xa5, item_size as usize) };
+                    pointer
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn first_slab_maps_and_commits_user_and_metadata_once_each() {
+        super::super::vanilla_large_heap::disable_default_tail_for_tests();
+        let heap = PoolHeap::create().expect("pool heap shell");
+        let (cells, calls) = fill_first_slab(&heap, 448);
+        assert_eq!(heap.reserved_bytes(), POOL_ALIGN);
+        assert_eq!(heap.committed_bytes(), POOL_BLOCK_SIZE);
+        // Failed exact-address candidates depend on the process map; every
+        // successful call creates one complete committed range.
+        assert_eq!(calls.succeeded, 2);
+        for pointer in cells {
+            assert!(heap.free(pointer));
+        }
+    }
+
+    #[test]
+    fn commit_limit_failure_keeps_lazy_pool_commit() {
+        super::super::vanilla_large_heap::disable_default_tail_for_tests();
+        let heap = PoolHeap::create().expect("pool heap shell");
+        let (cells, calls) =
+            super::super::mapping::with_commit_limit_failures(|| fill_first_slab(&heap, 448));
+        assert_eq!(heap.reserved_bytes(), POOL_ALIGN);
+        assert_eq!(heap.committed_bytes(), POOL_BLOCK_SIZE);
+        // Reserve and later commit both ranges, as before the combined path.
+        assert_eq!(calls.succeeded, 4);
+        for pointer in cells {
+            assert!(heap.free(pointer));
+        }
+    }
 
     #[test]
     fn rejects_out_of_range_sizes_before_class_lookup() {

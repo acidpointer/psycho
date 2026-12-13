@@ -14,7 +14,7 @@ use std::ffi::{CStr, CString, NulError, OsStr};
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
 use libc::c_void;
 use thiserror::Error;
@@ -615,6 +615,58 @@ impl BorrowedCriticalSection {
         unsafe { EnterCriticalSection(self.ptr.as_ptr().cast()) };
         CriticalSectionGuard { section: self }
     }
+
+    /// How many times the calling thread currently owns this section.
+    ///
+    /// Reads the public `RTL_CRITICAL_SECTION` owner and recursion fields with
+    /// atomic loads. Only the owner writes them while it holds the section, so
+    /// a non-zero result is stable for the caller until it leaves the section.
+    /// Any other thread observes 0: the owner field never holds its thread id.
+    pub fn current_thread_depth(self) -> u32 {
+        let base = self.ptr.as_ptr().cast::<u8>();
+        // SAFETY: `from_raw` requires a live CRITICAL_SECTION. Both fields are
+        // naturally aligned 32-bit words in the documented i686 layout and
+        // are only read atomically here.
+        let (owner, recursion) = unsafe {
+            let owner = &*base
+                .add(offset_of!(CRITICAL_SECTION, OwningThread))
+                .cast::<AtomicUsize>();
+            let recursion = &*base
+                .add(offset_of!(CRITICAL_SECTION, RecursionCount))
+                .cast::<AtomicI32>();
+            (
+                owner.load(Ordering::Relaxed),
+                recursion.load(Ordering::Relaxed),
+            )
+        };
+        if owner == get_current_thread_id() as usize {
+            u32::try_from(recursion).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// Release one ownership level held by the caller until the guard drops.
+    ///
+    /// # Safety
+    ///
+    /// The calling thread must own the section, and the state it protects must
+    /// not be touched by the caller until the returned guard re-enters it.
+    pub unsafe fn suspend_ownership(self) -> SuspendedOwnership {
+        unsafe { LeaveCriticalSection(self.ptr.as_ptr().cast()) };
+        SuspendedOwnership { section: self }
+    }
+}
+
+/// Re-acquires a borrowed critical section released by `suspend_ownership`.
+pub struct SuspendedOwnership {
+    section: BorrowedCriticalSection,
+}
+
+impl Drop for SuspendedOwnership {
+    fn drop(&mut self) {
+        unsafe { EnterCriticalSection(self.section.ptr.as_ptr().cast()) };
+    }
 }
 
 /// Releases a borrowed critical section when dropped.
@@ -1024,6 +1076,64 @@ mod tests {
         assert_eq!(tls_get_value(slot.0), pointer);
         assert_eq!(get_last_error_code(), 5);
         unsafe { TlsSetValue(slot.0, None) }.expect("clear real TLS payload");
+    }
+
+    #[test]
+    fn critical_section_ownership_and_suspension_follow_the_real_lock() {
+        use windows::Win32::System::Threading::{DeleteCriticalSection, TryEnterCriticalSection};
+
+        struct Section(Box<CRITICAL_SECTION>);
+        impl Drop for Section {
+            fn drop(&mut self) {
+                unsafe { DeleteCriticalSection(&mut *self.0) };
+            }
+        }
+        let mut storage = Section(Box::new(unsafe { std::mem::zeroed() }));
+        unsafe { initialize_critical_section(&mut *storage.0) }.expect("initialize section");
+        let raw = (&mut *storage.0 as *mut CRITICAL_SECTION).cast::<c_void>();
+        let section = unsafe { BorrowedCriticalSection::from_raw(raw) }.expect("live section");
+        let address = raw as usize;
+        let other_thread_can_enter = move || {
+            std::thread::spawn(move || {
+                let section = address as *mut CRITICAL_SECTION;
+                let entered = unsafe { TryEnterCriticalSection(section) }.as_bool();
+                if entered {
+                    unsafe { LeaveCriticalSection(section) };
+                }
+                entered
+            })
+            .join()
+            .expect("probe thread")
+        };
+
+        assert_eq!(section.current_thread_depth(), 0);
+        let outer = section.enter();
+        assert_eq!(section.current_thread_depth(), 1);
+        assert!(!other_thread_can_enter());
+
+        let held_elsewhere = std::thread::spawn(move || {
+            let section = unsafe { BorrowedCriticalSection::from_raw(address as *mut c_void) }
+                .expect("live section");
+            section.current_thread_depth()
+        })
+        .join()
+        .expect("observer thread");
+        assert_eq!(held_elsewhere, 0);
+
+        let inner = section.enter();
+        assert_eq!(section.current_thread_depth(), 2);
+        drop(inner);
+        assert_eq!(section.current_thread_depth(), 1);
+
+        let suspended = unsafe { section.suspend_ownership() };
+        assert_eq!(section.current_thread_depth(), 0);
+        assert!(other_thread_can_enter());
+        drop(suspended);
+        assert_eq!(section.current_thread_depth(), 1);
+        assert!(!other_thread_can_enter());
+        drop(outer);
+        assert_eq!(section.current_thread_depth(), 0);
+        assert!(other_thread_can_enter());
     }
 
     struct TestDirectory(PathBuf);

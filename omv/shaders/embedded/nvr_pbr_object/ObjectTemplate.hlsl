@@ -284,7 +284,13 @@ VS_OUTPUT main(VS_INPUT IN) {
     #endif
     
     OUT.lightDir.w = LightData[0].w;
-    OUT.lightDir.xyz = mul(tbn, light);
+    #if defined(DIFFUSE) || defined(POINT) || defined(ONLY_SPECULAR)
+        OUT.lightDir.xyz = mul(tbn, light);
+    #else
+        // Native sunlight is normalized per vertex. Its interpolated length
+        // is part of the incidence response on curved and coarse geometry.
+        OUT.lightDir.xyz = StableNormalize(mul(tbn, light));
+    #endif
 
     #ifdef DIFFUSE
         OUT.lightAttenuation = objectAttenuationCoords(light, LightData[0].w);
@@ -432,7 +438,7 @@ VS_OUTPUT main(VS_INPUT IN) {
     
     #ifndef OPT
         OUT.lightDir.w = viewDir.x;
-        OUT.lightDir.xyz = mul(tbn, LightData[0].xyz);
+        OUT.lightDir.xyz = StableNormalize(mul(tbn, LightData[0].xyz));
     #else
         lightUsed = 0 < lightsThreshold ? 1.0 : 0.0;
         OUT.lightDir.xyz = lightUsed * mul(tbn, LightData[lightOffset + 0].xyz - position.xyz);
@@ -450,7 +456,7 @@ VS_OUTPUT main(VS_INPUT IN) {
     #if defined(SPECULAR)
         const float3 stableViewDir = StableNormalize(viewDir);
         #ifndef OPT
-            OUT.nativeHalfway = StableHalfway(stableViewDir, StableNormalize(OUT.lightDir.xyz));
+            OUT.nativeHalfway = StableHalfway(stableViewDir, OUT.lightDir.xyz);
         #else
             OUT.nativeHalfway = (0 < lightsThreshold ? 1.0 : 0.0)
                 * StableHalfway(stableViewDir, StableNormalize(OUT.lightDir.xyz));
@@ -678,7 +684,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         // emitters when the user increases the PBR object light scale. The base
         // texture supplies alpha only for this pass in the native bytecode.
         float3 lighting = AmbientColor.rgb;
-        lighting += shades(normal.xyz, StableNormalize(IN.lightDir.xyz)) * PSLightColor[0].rgb * shadowMultiplier;
+        lighting += shades(normal.xyz, IN.lightDir.xyz) * PSLightColor[0].rgb * shadowMultiplier;
         #ifdef SI
             lighting += tex2D(GlowMap, IN.uv.xy).rgb * EmittanceColor.rgb;
         #endif
@@ -849,7 +855,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     
     #ifndef OPT
         #if defined(SPECULAR)
-            float3 lighting = getBoundedLightingWithNativeCeiling(IN.lightDir.xyz, IN.nativeHalfway, 1.0, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
+            float3 lighting = getBoundedLightingWithNativeCeiling(IN.lightDir.xyz, IN.nativeHalfway, 1.0, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight, true);
             float3 nativeLightingCeiling = nativeLight;
         #else
             float3 lighting = getSunLighting(IN.lightDir.xyz, PSLightColor[0].rgb, viewDir, normal.xyz, pbrSurface);

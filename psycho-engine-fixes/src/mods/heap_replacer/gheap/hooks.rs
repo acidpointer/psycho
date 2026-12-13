@@ -1,7 +1,8 @@
-//! Hook wrappers that delegate to gheap::allocator.
+//! Engine lifecycle hooks installed with a GameHeap replacement.
 //!
-//! Game-heap allocation hooks are pure forwarders. Frame-level orchestration
-//! is limited to things that are not allocator-state dependent:
+//! The GameHeap entry points themselves live in `game_heap`. Frame-level
+//! orchestration here is limited to things that are not allocator-state
+//! dependent:
 //!   - main-thread id capture on the first Phase 7 frame
 //!   - vanilla per-frame PDD drain pass-through
 //!   - optional legacy full PDD drain (10 s cooldown)
@@ -19,54 +20,11 @@ use std::{mem::size_of, ptr};
 use libc::c_void;
 use libpsycho::os::windows::winapi::is_readable_ptr;
 
-use super::allocator;
 use super::engine::globals;
 use super::game_guard;
 use super::hang::{self, Site};
 use super::pressure::PressureRelief;
 use super::statics;
-
-// ---- Game heap alloc/free/msize/realloc ----
-
-/// GameHeap::Allocate hook (thiscall). Forwards to [`allocator::alloc`].
-pub unsafe extern "thiscall" fn hook_gheap_alloc(_this: *mut c_void, size: usize) -> *mut c_void {
-    unsafe { allocator::alloc(size) }
-}
-
-/// GameHeap::Free hook (thiscall). Forwards to [`allocator::free`].
-pub unsafe extern "thiscall" fn hook_gheap_free(_this: *mut c_void, ptr: *mut c_void) {
-    unsafe { allocator::free(ptr) }
-}
-
-/// GameHeap::Msize hook (thiscall). Forwards to [`allocator::msize`].
-pub unsafe extern "thiscall" fn hook_gheap_msize(_this: *mut c_void, ptr: *mut c_void) -> usize {
-    unsafe { allocator::msize(ptr) }
-}
-
-/// GameHeap::Reallocate overload at 0x00AA4150.
-pub unsafe extern "thiscall" fn hook_gheap_realloc_without_context(
-    _this: *mut c_void,
-    ptr: *mut c_void,
-    new_size: usize,
-) -> *mut c_void {
-    unsafe { allocator::realloc(ptr, new_size) }
-}
-
-/// Resize through the 0x00AA4200 overload, which cleans up five stack arguments.
-///
-/// # Safety
-///
-/// A non-null pointer must name a live allocation accepted by the game heap.
-pub unsafe extern "thiscall" fn hook_gheap_realloc(
-    _this: *mut c_void,
-    ptr: *mut c_void,
-    new_size: usize,
-    _file: u32,
-    _line: u32,
-    _function: u32,
-) -> *mut c_void {
-    unsafe { allocator::realloc(ptr, new_size) }
-}
 
 /// Phase 7: per-frame queue drain (before AI_START).
 ///
@@ -346,73 +304,4 @@ pub unsafe extern "thiscall" fn hook_oom_stage_exec(
 
     unsafe { *done = 1 };
     stage + 1
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mods::heap_replacer::gheap::{pool, vanilla_large_heap};
-    use core::{arch::asm, ptr::null_mut};
-
-    // Invoke the real detour using the native caller's five stack arguments.
-    // Restore the caller's stack even if the detour used the wrong cleanup.
-    unsafe fn context_realloc(ptr: *mut c_void, size: usize) -> (*mut c_void, bool) {
-        let result;
-        let balanced: u32;
-        unsafe {
-            asm!(
-                "push esi",
-                "sub esp, 8",
-                "mov esi, esp",
-                "push 0",
-                "push 0",
-                "push 0",
-                "push edx",
-                "push eax",
-                "call {realloc}",
-                "cmp esp, esi",
-                "sete dl",
-                "movzx edx, dl",
-                "mov esp, esi",
-                "add esp, 8",
-                "pop esi",
-                realloc = sym hook_gheap_realloc,
-                inlateout("eax") ptr => result,
-                inlateout("edx") size => balanced,
-                in("ecx") null_mut::<c_void>(),
-                clobber_abi("C"),
-            );
-        }
-        (result, balanced != 0)
-    }
-
-    #[test]
-    fn context_realloc_preserves_stack_and_allocation() {
-        vanilla_large_heap::disable_default_tail_for_tests();
-        assert!(pool::init());
-        let (ptr, balanced) = unsafe { context_realloc(null_mut(), 16) };
-        assert!(
-            balanced,
-            "realloc did not clean up all five stack arguments"
-        );
-        assert!(!ptr.is_null());
-        unsafe { ptr.cast::<u8>().write_bytes(0xa5, 16) };
-
-        let (grown, balanced) = unsafe { context_realloc(ptr, 32) };
-        assert!(balanced);
-        assert!(!grown.is_null());
-        assert_eq!(
-            unsafe { core::slice::from_raw_parts(grown.cast::<u8>(), 16) },
-            &[0xa5; 16]
-        );
-
-        assert_eq!(unsafe { context_realloc(grown, 8) }, (grown, true));
-        assert_eq!(
-            unsafe { context_realloc(grown, usize::MAX) },
-            (null_mut(), true)
-        );
-        assert_eq!(unsafe { grown.cast::<u8>().read() }, 0xa5);
-        assert_eq!(unsafe { context_realloc(grown, 0) }, (null_mut(), true));
-        assert!(pool::ptr_info(grown.cast_const()).unwrap().is_free);
-    }
 }

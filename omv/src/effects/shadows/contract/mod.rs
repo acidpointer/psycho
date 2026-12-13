@@ -12,8 +12,11 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 mod producer_plan;
+#[cfg(test)]
+pub(super) use producer_plan::DIRECTIONAL_REBUILD_BANDS;
 pub(super) use producer_plan::{
-    ClipmapRect, ClipmapScroll, MAX_CLIPMAP_STRIP_WIDTH, ShadowMapUpdate, clipmap_texel_delta,
+    ClipmapRect, ClipmapScroll, DirectionalPatchRegion, MAX_CLIPMAP_STRIP_WIDTH, ShadowMapUpdate,
+    clipmap_texel_delta, directional_rebuild_band,
 };
 #[cfg(test)]
 pub(super) use producer_plan::{ProducerResourcePlan, ShadowFramePlan, TransactionState};
@@ -763,6 +766,16 @@ impl CascadeDirty {
     pub(super) const fn contains(self, cascade: usize) -> bool {
         cascade < CASCADE_COUNT && self.mask & (1 << cascade) != 0
     }
+
+    /// Return whether no cascade is dirty.
+    pub(super) const fn is_empty(self) -> bool {
+        self.mask == 0
+    }
+
+    /// Remove the cascades selected by `mask`.
+    pub(super) const fn without(self, mask: u8) -> Self {
+        Self::from_mask(self.mask & !mask)
+    }
 }
 
 /// Allocation-free identity of the roots submitted to directional maps.
@@ -884,11 +897,17 @@ impl CascadeScheduler {
     /// presentations, at most one still-valid quality refresh is added with
     /// rotating priority so sustained camera or sun motion cannot starve an
     /// outer map or compound an already expensive validity frame.
+    ///
+    /// `in_progress` names a quality rebuild that is being generated over
+    /// several presentations. While it is still pending it keeps the single
+    /// quality slot, because its partial image owns the shared generation
+    /// target; the rotation resumes after it. Mandatory work ignores it.
     pub(super) fn plan_refreshes_at_millis(
         self,
         mandatory: CascadeDirty,
         quality: CascadeDirty,
         _now_millis: u64,
+        in_progress: Option<usize>,
     ) -> CascadePlan {
         if self.gameplay_maps_invalid {
             return self.plan_at_millis(CascadeDirty::all(), 0);
@@ -905,8 +924,11 @@ impl CascadeScheduler {
             0
         };
         let mut selected_quality = None;
+        let first = in_progress
+            .filter(|&index| index < CASCADE_COUNT && pending & (1 << index) != 0)
+            .unwrap_or(usize::from(self.quality_cursor));
         for offset in 0..CASCADE_COUNT {
-            let index = (usize::from(self.quality_cursor) + offset) % CASCADE_COUNT;
+            let index = (first + offset) % CASCADE_COUNT;
             if pending & (1 << index) != 0 {
                 render_mask |= 1 << index;
                 selected_quality = Some(index as u8);
@@ -919,6 +941,16 @@ impl CascadeScheduler {
                 (index + 1) % CASCADE_COUNT as u8
             }),
         }
+    }
+
+    /// Return whether a committed plan produced this cascade's current map.
+    ///
+    /// Only such a map may stay published while its replacement is generated
+    /// over several presentations.
+    pub(super) const fn cascade_is_valid(self, cascade: usize) -> bool {
+        !self.gameplay_maps_invalid
+            && cascade < CASCADE_COUNT
+            && self.valid_cascades & (1 << cascade) != 0
     }
 
     /// Commit a plan only after every requested map and state restore succeeds.
@@ -1372,6 +1404,48 @@ pub(super) fn point_light_influence_is_eligible(
     let _ = camera_forward;
     distance - radius <= max_distance
 }
+
+/// Return whether a point light's influence sphere can reach the view frustum.
+///
+/// `view_position` is camera-relative in (right, up, forward) coordinates and
+/// `frustum` holds the left, right, bottom, and top tangent slopes. Every
+/// receiver a cube can shadow lies inside its sphere, and every visible
+/// receiver and volumetric ray lies inside the frustum, so a sphere wholly
+/// outside the frustum has no visible effect this frame. The radius is
+/// inflated by a guard band so a light approaching the frame edge competes
+/// as visible before its first receiver appears. Invalid inputs answer
+/// `true`, which never lowers a light's priority.
+pub(super) fn point_light_sphere_reaches_view(
+    view_position: [f32; 3],
+    radius: f32,
+    frustum: [f32; 4],
+) -> bool {
+    let [left, right, bottom, top] = frustum;
+    if !view_position.into_iter().all(f32::is_finite)
+        || !frustum.into_iter().all(f32::is_finite)
+        || !radius.is_finite()
+        || radius <= 0.0
+        || right <= left
+        || top <= bottom
+    {
+        return true;
+    }
+    let guarded = radius * POINT_VIEW_GUARD_SCALE;
+    let [x, y, z] = view_position;
+    if z + guarded <= 0.0 {
+        return false;
+    }
+    // Signed distances to the four side planes through the eye; positive is
+    // outside. A sphere is rejected only when wholly outside one plane.
+    let outside = |numerator: f32, slope: f32| numerator / (1.0 + slope * slope).sqrt() > guarded;
+    !(outside(x - right * z, right)
+        || outside(left * z - x, left)
+        || outside(y - top * z, top)
+        || outside(bottom * z - y, bottom))
+}
+
+/// Influence-sphere scale used when ranking lights by view relevance.
+const POINT_VIEW_GUARD_SCALE: f32 = 1.25;
 
 /// Evaluate one coverage-aware actor-overlay edge sample.
 ///

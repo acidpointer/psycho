@@ -22,6 +22,7 @@
 //! scan bridge, DeferredInit does not inspect or publish optional capabilities.
 
 mod music;
+mod open_list;
 mod provider;
 
 use std::{
@@ -124,6 +125,12 @@ struct ScanContext {
     depth: u32,
     provider: Option<provider::Bindings>,
     native_policy: bool,
+    /// Enumeration memo leased by the outermost scan; null when unavailable.
+    /// Valid while that scan's [`RadioScanScope`] is alive.
+    memo: *mut provider::ScanMemo,
+    /// Open-list state leased by the outermost scan; null when unavailable.
+    /// Valid while that scan's [`RadioScanScope`] is alive.
+    queue: *mut open_list::OpenQueue,
 }
 
 impl ScanContext {
@@ -131,22 +138,42 @@ impl ScanContext {
         depth: 0,
         provider: None,
         native_policy: false,
+        memo: std::ptr::null_mut(),
+        queue: std::ptr::null_mut(),
     };
 }
 
 struct RadioScanScope {
     previous: ScanContext,
     previous_pending: (usize, usize),
+    /// Held by the outermost scope only; dropped after the context is restored.
+    _memo: Option<provider::MemoLease>,
+    _queue: Option<open_list::QueueLease>,
 }
 
 impl RadioScanScope {
     fn enter() -> Self {
         let previous = RADIO_SCAN_CONTEXT.with(Cell::get);
+        let mut memo = None;
+        let mut queue = None;
         let current = if previous.depth == 0 {
+            let provider = provider::for_scan();
+            // Both serve only searches expanded by the verified expansion;
+            // they are not leased when that capability is unavailable.
+            if provider.is_some() {
+                memo = provider::MemoLease::acquire();
+                queue = open_list::QueueLease::acquire();
+            }
             ScanContext {
                 depth: 1,
-                provider: provider::for_scan(),
+                provider,
                 native_policy: POLICY_READY.load(Ordering::Acquire) && native_policy_owned(),
+                memo: memo
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), provider::MemoLease::as_ptr),
+                queue: queue
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), open_list::QueueLease::as_ptr),
             }
         } else {
             ScanContext {
@@ -159,6 +186,8 @@ impl RadioScanScope {
         Self {
             previous,
             previous_pending,
+            _memo: memo,
+            _queue: queue,
         }
     }
 }
@@ -235,6 +264,7 @@ pub fn install_radio_scan_fix() -> anyhow::Result<()> {
     if let Err(error) = provider::install() {
         log::warn!("[RADIO] Expansion bridge unavailable; original provider retained: {error:#}");
     }
+    open_list::install_logged();
 
     Ok(())
 }

@@ -1,0 +1,120 @@
+# LOD manager refresh gate evidence (FalloutNV 1.4.0.525)
+# sha256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+## PlayerCharacter::UpdateCamera LOD gate (0x0094AE40)
+            0x0094c18a      0fb64d0c       movzx ecx, byte [ebp + 0xc]
+            0x0094c18e      85c9           test ecx, ecx
+        ┌─< 0x0094c190      0f851c010000   jne 0x94c2b2
+        │   0x0094c196      8b8decfbffff   mov ecx, dword [ebp - 0x414]
+        │   0x0094c19c      e8cf9bc2ff     call 0x575d70
+        │   0x0094c1a1      85c0           test eax, eax
+       ┌──< 0x0094c1a3      0f8409010000   je 0x94c2b2
+       ││   0x0094c1a9      8b8decfbffff   mov ecx, dword [ebp - 0x414]
+       ││   0x0094c1af      e8bc9bc2ff     call 0x575d70
+       ││   0x0094c1b4      8bc8           mov ecx, eax
+       ││   0x0094c1b6      e8b59fc3ff     call 0x586170
+       ││   0x0094c1bb      8bc8           mov ecx, eax
+       ││   0x0094c1bd      e8ce8b0200     call 0x974d90
+       ││   0x0094c1c2      0fb6d0         movzx edx, al
+       ││   0x0094c1c5      85d2           test edx, edx
+      ┌───< 0x0094c1c7      7437           je 0x94c200
+      │││   0x0094c1c9      6a0f           push 0xf                    ; 15
+      │││   0x0094c1cb      8b85ecfbffff   mov eax, dword [ebp - 0x414]
+      │││   0x0094c1d1      8b10           mov edx, dword [eax]
+      │││   0x0094c1d3      8b8decfbffff   mov ecx, dword [ebp - 0x414]
+      │││   0x0094c1d9      8b82f4010000   mov eax, dword [edx + 0x1f4]
+      │││   0x0094c1df      ffd0           call eax
+      │││   0x0094c1e1      50             push eax
+      │││   0x0094c1e2      8b8decfbffff   mov ecx, dword [ebp - 0x414]
+      │││   0x0094c1e8      e8839bc2ff     call 0x575d70
+      │││   0x0094c1ed      8bc8           mov ecx, eax
+      │││   0x0094c1ef      e87c9fc3ff     call 0x586170
+      │││   0x0094c1f4      8bc8           mov ecx, eax
+      │││   0x0094c1f6      e89508dbff     call 0x6fca90
+     ┌────< 0x0094c1fb      e982000000     jmp 0x94c282
+     │└───> 0x0094c200      d94594         fld dword [ebp - 0x6c]
+     │ ││   0x0094c203      dc1d38830201   fcomp qword [0x1028338]
+     │ ││   0x0094c209      dfe0           fnstsw ax
+     │ ││   0x0094c20b      f6c441         test ah, 0x41               ; 65
+     │┌───< 0x0094c20e      7408           je 0x94c218
+     ││││   0x0094c210      0fb64d08       movzx ecx, byte [ebp + 8]
+     ││││   0x0094c214      85c9           test ecx, ecx
+    ┌─────< 0x0094c216      746a           je 0x94c282
+    ││└───> 0x0094c218      6a0f           push 0xf                    ; 15
+    ││ ││   0x0094c21a      8b95ecfbffff   mov edx, dword [ebp - 0x414]
+    ││ ││   0x0094c220      8b02           mov eax, dword [edx]
+    ││ ││   0x0094c222      8b8decfbffff   mov ecx, dword [ebp - 0x414]
+    ││ ││   0x0094c228      8b90f4010000   mov edx, dword [eax + 0x1f4]
+    ││ ││   0x0094c22e      ffd2           call edx
+    ││ ││   0x0094c230      50             push eax
+    ││ ││   0x0094c231      8b8decfbffff   mov ecx, dword [ebp - 0x414]
+
+## per-frame callers PlayerCharacter::Update -> UpdateCamera(0,0)
+            0x0093fa01      6a00           push 0
+            0x0093fa03      6a00           push 0
+            0x0093fa05      8b4de8         mov ecx, dword [ebp - 0x18]
+            0x0093fa08      e833b40000     call 0x94ae40
+            0x00940143      6a00           push 0
+            0x00940145      6a00           push 0
+            0x00940147      8b4de8         mov ecx, dword [ebp - 0x18]
+            0x0094014a      e8f1ac0000     call 0x94ae40
+
+## BGSTerrainManager::GetNeedsImmediateUpdate 0x00974D90 / SetNeedsImmediateUpdate 0x00929260
+            0x00974d90      55             push ebp
+            0x00974d91      8bec           mov ebp, esp
+            0x00974d93      51             push ecx
+            0x00974d94      894dfc         mov dword [ebp - 4], ecx
+            0x00974d97      8b45fc         mov eax, dword [ebp - 4]
+            0x00974d9a      8a4028         mov al, byte [eax + 0x28]
+            0x00974d9d      8be5           mov esp, ebp
+            0x00974d9f      5d             pop ebp
+            0x00974da0      c3             ret
+            0x00929260      55             push ebp
+            0x00929261      8bec           mov ebp, esp
+            0x00929263      51             push ecx
+            0x00929264      894dfc         mov dword [ebp - 4], ecx
+            0x00929267      8b45fc         mov eax, dword [ebp - 4]
+            0x0092926a      8a4d08         mov cl, byte [ebp + 8]
+            0x0092926d      884828         mov byte [eax + 0x28], cl
+            0x00929270      8be5           mov esp, ebp
+            0x00929272      5d             pop ebp
+            0x00929273      c20400         ret 4
+
+## SetNeedsImmediateUpdate callers
+(nofunc) 0x548911 [CALL:--x] call 0x929260
+(nofunc) 0x54bcc0 [CALL:--x] call 0x929260
+(nofunc) 0x551a62 [CALL:--x] call 0x929260
+(nofunc) 0x551ae0 [CALL:--x] call 0x929260
+(nofunc) 0x5575aa [CALL:--x] call 0x929260
+(nofunc) 0x5f3db9 [CALL:--x] call 0x929260
+(nofunc) 0x6f741a [CALL:--x] call 0x929260
+(nofunc) 0x6f88fd [CALL:--x] call 0x929260
+(nofunc) 0x6faa1d [CALL:--x] call 0x929260
+(nofunc) 0x928fb4 [CALL:--x] call 0x929260
+(nofunc) 0x929108 [CALL:--x] call 0x929260
+(nofunc) 0x974c95 [CALL:--x] call 0x929260
+
+## TESObjectCELL::Detach -> FadeToLowDetail
+(nofunc) 0x552c09 [CALL:--x] call 0x557c40
+            0x00557c70      94             xchg esp, eax
+            0x00557c71      b618           mov dh, 0x18                ; 24
+            0x00557c73      01d9           add ecx, ebx
+            0x00557c75      99             cdq
+            0x00557c76      c8000000       enter 0, 0
+            0x00557c7a      8b55ec         mov edx, dword [ebp - 0x14]
+
+## Object block Attach is reached only from UpdateBlock
+(nofunc) 0x6fe0e3 [CALL:--x] call 0x6f5ca0
+## UpdateBlock refresh: Attach then mask-0x02 visibility
+            0x006fe0d8      c885c974       enter 0xffffffffffffc985, 0x74
+            0x006fe0dc      0b8b55d48b4a   or ecx, dword [ebx + 0x4a8bd455] ; [0x4a8bd455:4]=-1
+            0x006fe0e2      14e8           adc al, 0xe8                ; 232
+            0x006fe0e4      b87bffff0f     mov eax, 0xfffff7b
+            0x006fe0e9      b645           mov dh, 0x45                ; 'E' ; 69
+            0x006fe0eb      0c85           or al, 0x85                 ; 133
+            0x006fe0ed      c0740a6a00     sal byte [edx + ecx + 0x6a], 0
+            0x006fe0f2      8b4dd4         mov ecx, dword [ebp - 0x2c]
+            0x006fe0f5      e8960d0000     call 0x6fee90
+            0x006fe0fa      8b4dd4         mov ecx, dword [ebp - 0x2c]
+            0x006fe0fd      83791400       cmp dword [ecx + 0x14], 0
+        ┌─< 0x006fe101      0f849a000000   je 0x6fe1a1

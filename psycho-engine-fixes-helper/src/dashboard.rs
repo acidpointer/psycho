@@ -816,7 +816,7 @@ impl DashboardRuntime {
             ACCENT,
             format!("{} live pool cells", core.pool_live_cells),
             width,
-            "Which main memory allocator Psycho selected at startup. Vanilla uses the original heaps, scrap-only replaces temporary heaps, and full gheap replaces both.",
+            "Which main memory allocator Psycho selected at startup. Vanilla uses the original heaps, scrap-only replaces temporary heaps, full gheap replaces both, and mimalloc replaces both with mimalloc as the main heap.",
         );
         ui.same_line();
         metric_card(
@@ -2246,7 +2246,12 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         (
             2,
             "Full gheap + scrap heap",
-            "Replaces the main and temporary heaps with Psycho's fast allocators. Best performance; test with your modlist.",
+            "Default. Replaces the main and temporary heaps with Psycho's own allocators. Careful with 32-bit address space.",
+        ),
+        (
+            3,
+            "mimalloc + scrap heap",
+            "Experimental, but worth trying. mimalloc owns the main heap; freed memory stays readable until up to 64 MB of later frees push it out, and returns to Windows only at the game's own cleanup points.",
         ),
     ] {
         if index != 0 {
@@ -2902,6 +2907,7 @@ fn allocator_name(mode: u32) -> &'static str {
         0 => "VANILLA",
         1 => "SCRAP ONLY",
         2 => "FULL GHEAP",
+        3 => "MIMALLOC",
         _ => "STARTING",
     }
 }

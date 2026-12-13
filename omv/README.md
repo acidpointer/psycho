@@ -200,10 +200,10 @@ extinction, and the lighting-only optical-depth response is a lower bound, so
 enabling fog cannot weaken directional scattering. A deterministic
 quarter-resolution depth mask and fixed
 24/40/56-sample blocker-sensitive radial field provide conservative
-screen-space shaft visibility. If that optional field is unavailable or the
-sun approaches the screen boundary, directional scattering follows the same
-continuous edge fade as its visibility field and reaches zero at or beyond the
-projection edge. Fog remains valid independently. Legacy
+screen-space shaft visibility. The field keeps full weight while a forward
+sun is offscreen, marching only visible depth, and fades only near the
+projection singularity about 83 degrees from the view axis. Base directional
+scattering does not depend on the field. Fog remains valid independently. Legacy
 Sunshafts remain an independent, complementary later pass and keep their own
 toggle, but now use the same captured-camera/native-sun projection and native
 sun color instead of a separate live screen position and scene-brightness

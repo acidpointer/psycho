@@ -60,18 +60,30 @@ const GAME_HEAP_REALLOC_1: CodeSignature = site!(
 
 const REALLOC_1_JUMP_OFFSETS: [usize; 2] = [0, 2];
 
+/// `MemoryPool::FreeUnusedPagesForAllPools`: cdecl, no arguments. The mimalloc
+/// heap replaces its five entry bytes, so it requires the vanilla prologue.
+const PAGE_RELEASE_ENTRY: CodeSignature = site!(
+    "SBM page release",
+    0x00AA7030,
+    [0x55, 0x8B, 0xEC, 0x51, 0xA1, 0xD0, 0x6B, 0x1F]
+);
+
 const SCRAP_TLS_ACCESSOR: CodeSignature = site!(
     "scrap TLS accessor",
     0x00AA42E0,
     [0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68, 0x9B, 0xEC]
 );
 
-pub const GHEAP_PATCHES: &[OwnedCodePatch] = &[
+/// Native-provider suppression shared by every GameHeap replacement.
+///
+/// `0x00AA7030` (`MemoryPool::FreeUnusedPagesForAllPools`) is not listed:
+/// gheap disables it with [`GHEAP_PAGE_RELEASE_PATCH`], while the mimalloc
+/// heap replaces it with its engine page-release hook.
+pub const GAME_HEAP_PROVIDER_PATCHES: &[OwnedCodePatch] = &[
     provider_ret_patch!("SBM stats reset", 0x00AA6840),
     provider_ret_patch!("SBM config init", 0x00866770),
     provider_ret_patch!("SBM heap construction", 0x00866E00),
     provider_ret_patch!("ScrapHeapManager lazy getter", 0x00866D10),
-    provider_ret_patch!("SBM global cleanup", 0x00AA7030),
     provider_ret_patch!("SBM deallocate arenas", 0x00AA5C80),
     provider_ret_patch!("ScrapHeapManager eager constructor", 0x00AA58D0),
     provider_ret_patch!("SBM purge arenas", 0x00AA6F90),
@@ -105,6 +117,10 @@ pub const GHEAP_PATCHES: &[OwnedCodePatch] = &[
     ),
 ];
 
+/// Gheap keeps the vanilla pool page-release entry inert.
+pub const GHEAP_PAGE_RELEASE_PATCH: OwnedCodePatch =
+    provider_ret_patch!("SBM global cleanup", 0x00AA7030);
+
 // There is intentionally no `HeapSingleton + 0x129 = 0` data patch. Ghidra
 // shows that the constructor runs after this pre-CRT activation and writes the
 // flag back to one. The complete GameHeap allocation-entry hook bypasses that
@@ -133,7 +149,7 @@ pub struct AllocatorPatchPlan {
     /// entry. Another allocator may already own the first entry. Ghidra shows
     /// the vanilla body delegates to the required msize, allocate, free, and
     /// CRT realloc hooks, so leaving that body in place is still coherent.
-    pub hook_gheap_realloc_1: bool,
+    pub hook_game_heap_realloc_1: bool,
 }
 
 /// Validate every required runtime modification before reserving allocator VAS.
@@ -148,9 +164,18 @@ pub fn preflight(mode: AllocatorMode) -> anyhow::Result<AllocatorPatchPlan> {
     verify_patches(SHEAP_PATCHES)?;
 
     let mut plan = AllocatorPatchPlan::default();
-    if mode == AllocatorMode::GheapAndScrapHeap {
-        verify_patches(GHEAP_PATCHES)?;
-        plan.hook_gheap_realloc_1 = optional_realloc_1_is_available();
+    match mode {
+        AllocatorMode::GheapAndScrapHeap => {
+            verify_patches(GAME_HEAP_PROVIDER_PATCHES)?;
+            GHEAP_PAGE_RELEASE_PATCH.verify()?;
+            plan.hook_game_heap_realloc_1 = optional_realloc_1_is_available();
+        }
+        AllocatorMode::Mimalloc => {
+            verify_patches(GAME_HEAP_PROVIDER_PATCHES)?;
+            PAGE_RELEASE_ENTRY.verify()?;
+            plan.hook_game_heap_realloc_1 = optional_realloc_1_is_available();
+        }
+        AllocatorMode::ScrapHeap | AllocatorMode::Disabled => {}
     }
     log::info!("[MEMORY] Allocator patch plan accepted: {}", mode.name());
     Ok(plan)

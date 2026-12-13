@@ -18,12 +18,18 @@
 [memory]
 
 # Allocator mode:
-#   2 = Full gheap + scrap heap. Best performance. Recommended.
+#   3 = mimalloc game heap + scrap heap. Experimental, but worth trying: can
+#       feel faster than mode 2. Freed memory stays readable until up to
+#       64 MB of later frees push it out (at least two AI cycles), and double
+#       frees are ignored. Frees memory pages back to Windows only where the
+#       vanilla game does (load screens, cell changes, low-memory cleanup).
+#   2 = Full gheap + scrap heap. Default. Psycho's own allocator; reserves
+#       memory carefully to reduce 32-bit address-space fragmentation.
 #   1 = Scrap heap only. Safer fallback; leaves the main object heap vanilla.
 #   0 = Vanilla allocators. Diagnostic only; disables both replacements.
 #
-# The game is 32-bit. Mode 2 reserves memory carefully to reduce address-space
-# fragmentation. If mode 2 seems involved in a crash, test mode 1, then mode 0.
+# If mode 3 seems involved in a crash, return to mode 2. If mode 2 seems
+# involved, test mode 1, then mode 0.
 allocator = 2
 
 # Experimental: force the game's cleanup queue to fully drain every 10 seconds
@@ -280,6 +286,19 @@ multibound_loop_bookkeeping = true
 scene_root_admission = true
 # Remove redundant index work when building object transforms.
 inverse_world_index_setup = true
+
+# Build textures on several loading threads at once instead of one at a time.
+# Loaded textures are unchanged. Set false to restore one-at-a-time creation.
+parallel_texture_creation = true
+
+# Save textures the game has to resize or add mipmaps to, and reuse them on
+# later loads instead of rebuilding them. Saved textures are identical to
+# rebuilt ones. A new driver, GPU, or graphics runtime starts a fresh cache.
+texture_cache = true
+# Cache folder, relative to the game folder or absolute.
+texture_cache_path = "syringe/psycho_texture_cache"
+# Disk space limit in MiB (64 to 65536). When full, new textures are not saved.
+texture_cache_max_mib = 4096
 
 # Add invisible occluders to cells without authored visibility data, so hidden
 # objects behind large solid buildings are rejected earlier.

@@ -226,7 +226,7 @@ impl EditableConfig {
                 (_, Some(true)) => 1,
                 _ => defaults.allocator,
             })
-            .clamp(0, 2);
+            .clamp(0, 3);
 
         Self {
             allocator,
@@ -631,7 +631,7 @@ impl EditableConfig {
 
     fn sanitized(mut self) -> Self {
         self.hitch_profiling = false;
-        self.allocator = self.allocator.clamp(0, 2);
+        self.allocator = self.allocator.clamp(0, 3);
         self.occlusion_planes_max_per_cell = self.occlusion_planes_max_per_cell.clamp(1, 256);
         self.occlusion_planes_grid_radius = self.occlusion_planes_grid_radius.clamp(0, 2);
         self.object_prefetch_multiplier = finite_clamp(self.object_prefetch_multiplier, 1.35);

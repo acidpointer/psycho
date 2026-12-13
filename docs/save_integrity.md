@@ -19,6 +19,62 @@ The feature is controlled by `engine_fixes.save_integrity_fix` in
 `psycho_engine_fixes.toml`. The early-loaded core DLL owns all implementation.
 The helper DLL does not initialize or load it.
 
+## Recovery after content removal
+
+The existing changed-record guard skips records whose saved owner resolves
+to FormID zero or whose required base is unavailable. After a successful
+load that skipped at least one such record, `save_integrity/recovery.rs`
+archives the on-disk input before a later save can replace it. This also
+covers missing bases without a plugin removal. A missing-plugin prompt alone,
+a rejected load, and removals that skip no records do not trigger a copy.
+No mod names or load-order indices are involved.
+
+On the executable identified below, the serialized `thiscall` load owner
+at `0x00847DF0` receives the open file and a mode byte at `0x00850846`.
+The caller consumes AL immediately afterwards and can close the file at
+`0x008508F8`. The file factory at `0x00850030` passes the resolved path to
+`0x00846520`. The constructor stores the BSFile pointer at file +0x104
+at `0x008462A0`. BSFile copies the ANSI path into its 260-byte field at
++0x44 at `0x00B00371`. See the [load path disassembly](../analysis/radare2/output/save_recovery_load_path_20261213.txt).
+Recovery uses guarded copies while the load owner still holds the file.
+No pointer is retained or sent to a worker. The hook preserves the load
+decision even if recovery fails.
+
+For an ordinary `.fos`, xNVSE's `Serialization.cpp::ConvertSaveFileName`
+uses an adjacent `.nvse`. Both existing inputs are opened for shared reading
+with writes and deletion excluded during copying. This preserves the bytes
+found on disk. It cannot establish that an existing co-save was produced by
+the same save operation. A missing co-save produces a warning and a main-file
+copy only. A busy co-save fails recovery. The original files are never
+renamed, rewritten or deleted.
+
+The names are `<slot>.fos.psycho-N` and `<slot>.nvse.psycho-N`. The first
+vacant generation from 1 through 32 is used unless both the bytes and
+co-save presence already match an existing generation. The limit bounds
+directory probes and comparisons per slot. The main file is staged as
+`.part`. Both copies are flushed, then the main file is published with a
+write-through, no-replace rename. Orphaned co-saves and staging files
+reserve their generation. Full archives, unsupported paths (including
+ambiguous `.bak` names), and I/O failures log an error and allow the load
+to continue. There is no automatic eviction. This synchronous work costs
+up to 32 comparisons and one copy per input on an affected load only.
+Ordinary save validation, promotion and backup rotation live in
+`save_integrity/commit.rs` and do not consult this archive.
+
+To restore, close the game, restore the corresponding mod set, and copy
+both files from one completed generation under a fresh common stem with
+the normal `.fos` and `.nvse` extensions. Never mix generations or use a
+lone archived co-save. Permanent actor-value changes on surviving forms
+carry no author identity. Recovery leaves them and all surviving script
+state intact. It cannot undo changes in an already resaved game.
+
+Runtime acceptance is pending. With a separate copy of a pre-removal save
+pair, confirm a successful load that reports skipped records produces an
+identical generation in the active profile. Reloading the same original
+should reuse it. Save to a new slot, reload, then check an unaffected load
+creates no archive. This checks native file sharing and MO2 routing that
+standalone file tests cannot establish.
+
 ## Structural inventory-save admission
 
 The separate `engine_fixes.inventory_list_save_guard` setting enables
@@ -58,9 +114,10 @@ it does not validate every subtype payload, allocation identity or arbitrary
 external writer. The complete addresses, ABI, scope, evidence, costs and
 remaining gates are in [the native-list contract](native_list_hardening_plan.md).
 
-The admission reader is shared across one uninterrupted list walk and caches
-four recently used mapping capabilities, with a fresh guarded copy for every
-read through a followed pointer. On x86 the shared reader uses libpsycho's
+The inventory admission reader caches eight recently used mapping
+capabilities per uninterrupted walk. Other shared readers retain four.
+Hits move indices instead of copying region descriptors. Every read
+through a followed pointer still makes a fresh guarded copy. On x86 the shared reader uses libpsycho's
 stack-scoped local fault boundary to avoid a process-reader call per field;
 mapping and guard-page admission still precede the copy. Its [contract and
 measured cost](native_list_hardening_plan.md#populated-list-snapshot-copy-cost)
@@ -97,6 +154,15 @@ admission total, measured at whole-operation boundaries; no per-entry timing
 or logging is added. The native-owned-root and
 nested-reader correction, measured costs and remaining runtime limits are in
 [the native-list contract](native_list_hardening_plan.md#native-owned-record-and-embedded-header-cost).
+
+The reported autosave spent 395.352 ms of 544.140 ms in inventory checks,
+including 286.925 ms in 7,976 list admissions. The standalone 32-bit release
+benchmark `production_fragmented_list_admission_timing` runs that many calls
+to the production validator with 16 entries across eight independent
+reservations. Its five-round median fell from 170.46 to 86.11 ms. Short
+contiguous lists changed little. The game log does not establish the
+distribution of mappings. Compare repeated saves of the same gameplay state
+using total, inventory and commit times before attributing a runtime benefit.
 
 ## Proven engine contract
 

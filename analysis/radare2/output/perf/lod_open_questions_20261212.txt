@@ -1,0 +1,191 @@
+# LOD open-question evidence (FalloutNV 1.4.0.525)
+# sha256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+## Cell +0xA8 (enrolled VWD total) word writers
+0x00541731       668981a8000000  mov word [ecx + 0xa8], ax
+0x0054827f       668981a8000000  mov word [ecx + 0xa8], ax
+0x0054cac4       668990a8000000  mov word [eax + 0xa8], dx
+0x0054cd3e       668981a8000000  mov word [ecx + 0xa8], ax
+0x005508e5       668981a8000000  mov word [ecx + 0xa8], ax
+0x0055e1e8       66898aa8000000  mov word [edx + 0xa8], cx
+0x00cb4d8a       66898aa8000000  mov word [edx + 0xa8], cx
+0x00cb6951       668990a8000000  mov word [eax + 0xa8], dx
+0x00d071f3       668990a8000000  mov word [eax + 0xa8], dx
+0x00d4f2ec       668981a8000000  mov word [ecx + 0xa8], ax
+0x00d4ffa5       668988a8000000  mov word [eax + 0xa8], cx
+
+## Cell +0xAA (ready credits) word writers
+0x004523a8       66898aaa000000  mov word [edx + 0xaa], cx
+0x0054173d       668990aa000000  mov word [eax + 0xaa], dx
+0x005508f1       668990aa000000  mov word [eax + 0xaa], dx
+
+## IncLoadedRefsWithVisibleDistantCount 0x00452390 (only increment) and its TES::AttachModel caller
+            0x00452390      55             push ebp
+            0x00452391      8bec           mov ebp, esp
+            0x00452393      51             push ecx
+            0x00452394      894dfc         mov dword [ebp - 4], ecx
+            0x00452397      8b45fc         mov eax, dword [ebp - 4]
+            0x0045239a      668b88aa00..   mov cx, word [eax + 0xaa]
+            0x004523a1      6683c101       add cx, 1
+            0x004523a5      8b55fc         mov edx, dword [ebp - 4]
+            0x004523a8      66898aaa00..   mov word [edx + 0xaa], cx
+            0x004523af      8be5           mov esp, ebp
+            0x004523b1      5d             pop ebp
+            0x004523b2      c3             ret
+(nofunc) 0x4520c4 [CALL:--x] call 0x452390
+
+## AddReference enrollment (VWD 0x564E60 and not 0x440DA0) then persistent branch 0x5516C0 -> prepend 0x5482AB
+            0x00548250      8b4d08         mov ecx, dword [ebp + 8]
+            0x00548253      e808cc0100     call 0x564e60
+            0x00548258      0fb6c0         movzx eax, al
+            0x0054825b      85c0           test eax, eax
+        ┌─< 0x0054825d      7427           je 0x548286
+        │   0x0054825f      8b4d08         mov ecx, dword [ebp + 8]
+        │   0x00548262      e8398befff     call 0x440da0
+        │   0x00548267      0fb6c8         movzx ecx, al
+        │   0x0054826a      85c9           test ecx, ecx
+       ┌──< 0x0054826c      7518           jne 0x548286
+       ││   0x0054826e      8b55e4         mov edx, dword [ebp - 0x1c]
+       ││   0x00548271      668b82a800..   mov ax, word [edx + 0xa8]
+       ││   0x00548278      6683c001       add ax, 1
+       ││   0x0054827c      8b4de4         mov ecx, dword [ebp - 0x1c]
+       ││   0x0054827f      668981a800..   mov word [ecx + 0xa8], ax
+       └└─> 0x00548286      8b4de4         mov ecx, dword [ebp - 0x1c]
+            0x00548289      e832940000     call 0x5516c0
+            0x0054828e      0fb6d0         movzx edx, al
+            0x00548291      85d2           test edx, edx
+        ┌─< 0x00548293      747c           je 0x548311
+        │   0x00548295      8b4de4         mov ecx, dword [ebp - 0x1c]
+        │   0x00548298      e82398ffff     call 0x541ac0
+        │   0x0054829d      8d4508         lea eax, [ebp + 8]
+        │   0x005482a0      50             push eax
+        │   0x005482a1      8b4de4         mov ecx, dword [ebp - 0x1c]
+        │   0x005482a4      e847824100     call 0x9604f0
+        │   0x005482a9      8bc8           mov ecx, eax
+        │   0x005482ab      e820610600     call 0x5ae3d0
+        │   0x005482b0      8b4de4         mov ecx, dword [ebp - 0x1c]
+        │   0x005482b3      e82898ffff     call 0x541ae0
+
+## IsCellPersistent 0x005516C0 (form flags & 0x400)
+            0x005516c0      55             push ebp
+            0x005516c1      8bec           mov ebp, esp
+            0x005516c3      51             push ecx
+            0x005516c4      894dfc         mov dword [ebp - 4], ecx
+            0x005516c7      8b4dfc         mov ecx, dword [ebp - 4]
+            0x005516ca      e8f1c6efff     call 0x44ddc0
+            0x005516cf      2500040000     and eax, 0x400              ; 1024
+        ┌─< 0x005516d4      7406           je 0x5516dc
+        │   0x005516d6      b001           mov al, 1
+       ┌──< 0x005516d8      eb04           jmp 0x5516de
+      ┌───< 0x005516da      eb02           jmp 0x5516de
+      ││└─> 0x005516dc      32c0           xor al, al
+      └└──> 0x005516de      8be5           mov esp, ebp
+            0x005516e0      5d             pop ebp
+
+## GetCellAtGridPosition 0x005875A0 reads worldspace +0x30 cell map
+            0x005875e8      0fb7450c       movzx eax, word [ebp + 0xc]
+            0x005875ec      50             push eax
+            0x005875ed      0fb74d08       movzx ecx, word [ebp + 8]
+            0x005875f1      51             push ecx
+            0x005875f2      e819feffff     call 0x587410
+            0x005875f7      83c408         add esp, 8
+            0x005875fa      8945f8         mov dword [ebp - 8], eax
+            0x005875fd      c745fc0000..   mov dword [ebp - 4], 0
+            0x00587604      8d55fc         lea edx, [ebp - 4]
+            0x00587607      52             push edx
+            0x00587608      8b45f8         mov eax, dword [ebp - 8]
+            0x0058760b      50             push eax
+            0x0058760c      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x0058760f      8b4930         mov ecx, dword [ecx + 0x30]
+            0x00587612      e819bb2c00     call 0x853130
+            0x00587617      0fb6d0         movzx edx, al
+            0x0058761a      85d2           test edx, edx
+        ┌─< 0x0058761c      7405           je 0x587623
+        │   0x0058761e      8b45fc         mov eax, dword [ebp - 4]
+       ┌──< 0x00587621      eb02           jmp 0x587625
+       │└─> 0x00587623      33c0           xor eax, eax
+       └──> 0x00587625      8be5           mov esp, ebp
+            0x00587627      5d             pop ebp
+            0x00587628      c20800         ret 8
+            0x0058762b      cc             int3
+            0x0058762c      cc             int3
+            0x0058762d      cc             int3
+            0x0058762e      cc             int3
+            0x0058762f      cc             int3
+            0x00587630      55             push ebp
+            0x00587631      8bec           mov ebp, esp
+            0x00587633      83ec08         sub esp, 8
+            0x00587636      894df8         mov dword [ebp - 8], ecx
+            0x00587639      c745fc0000..   mov dword [ebp - 4], 0
+
+## UpdateManagedNodes callers (interior cell / GridCellArray only)
+(nofunc) 0x453608 [CALL:--x] call 0x551890
+(nofunc) 0x4baa98 [CALL:--x] call 0x551890
+
+## Demand metric 0x006FE830 returns sqrt via 0x004019D0 -> CRT 0x00EC6054
+            0x006fe8ee      d945f0         fld dword [ebp - 0x10]
+            0x006fe8f1      d84df0         fmul dword [ebp - 0x10]
+            0x006fe8f4      d945f4         fld dword [ebp - 0xc]
+            0x006fe8f7      d84df4         fmul dword [ebp - 0xc]
+            0x006fe8fa      dec1           faddp st(1)
+            0x006fe8fc      d95dd8         fstp dword [ebp - 0x28]
+            0x006fe8ff      d945d8         fld dword [ebp - 0x28]
+            0x006fe902      51             push ecx
+            0x006fe902      51             push ecx
+            0x006fe903      d91c24         fstp dword [esp]
+            0x006fe906      e8c530d0ff     call 0x4019d0
+            0x006fe90b      83c404         add esp, 4
+            0x006fe90e      8be5           mov esp, ebp
+            0x006fe910      5d             pop ebp
+            0x004019d0      55             push ebp
+            0x004019d1      8bec           mov ebp, esp
+            0x004019d3      51             push ecx
+            0x004019d4      d94508         fld dword [ebp + 8]
+            0x004019d7      83ec08         sub esp, 8
+            0x004019da      dd1c24         fstp qword [esp]
+            0x004019dd      e87246ac00     call 0xec6054
+            0x004019e2      83c408         add esp, 8
+            0x004019e5      d95dfc         fstp dword [ebp - 4]
+
+## ShouldLoadBlock compare with fBlockLoadDistance 0x011D877C
+            0x006fe696      e895010000     call 0x6fe830
+            0x006fe69b      d95df4         fstp dword [ebp - 0xc]
+            0x006fe69e      b97c871d01     mov ecx, 0x11d877c
+            0x006fe6a3      e87857d0ff     call 0x403e20
+            0x006fe6a8      d945f4         fld dword [ebp - 0xc]
+            0x006fe6ab      d900           fld dword [eax]
+            0x006fe6ad      ded9           fcompp
+            0x006fe6af      dfe0           fnstsw ax
+            0x006fe6b1      f6c441         test ah, 0x41               ; 65
+        ┌─< 0x006fe6b4      7504           jne 0x6fe6ba
+        │   0x006fe6b6      b001           mov al, 1
+       ┌──< 0x006fe6b8      eb02           jmp 0x6fe6bc
+
+## [TerrainManager] setting initializers
+            0x00f8bbfd      68b0e50601     push str.fBlockLoadDistance:TerrainManager ; 0x106e5b0 ; "fBlockLoadDistance:TerrainManager"
+            0x00f8bc02      b97c871d01     mov ecx, 0x11d877c
+            0x00f8bc2d      68d8e50601     push 0x106e5d8              ; "fDefaultBlockLoadDistanceLow:TerrainManager"
+            0x00f8bc32      b90c871d01     mov ecx, 0x11d870c
+            0x00f8bc5d      6804e60601     push str.fLowBlockLoadDistanceLow:TerrainManager ; 0x106e604 ; "fLowBlockLoadDistanceLow:TerrainManager"
+            0x00f8bc62      b9c4861d01     mov ecx, 0x11d86c4
+            0x00f8bc8d      6830e60601     push 0x106e630              ; "fHighBlockLoadDistanceLow:TerrainManager"
+            0x00f8bc92      b9ec861d01     mov ecx, 0x11d86ec
+            0x00f8bcfd      6888e60601     push str.fDefaultTreeLoadDistance:TerrainManager ; 0x106e688 ; "fDefaultTreeLoadDistance:TerrainManager"
+            0x00f8bd02      b970871d01     mov ecx, 0x11d8770
+            0x00f8bd2d      68b0e60601     push str.fLowTreeLoadDistance:TerrainManager ; 0x106e6b0 ; "fLowTreeLoadDistance:TerrainManager"
+            0x00f8bd32      b934871d01     mov ecx, 0x11d8734
+            0x00f8bd5d      68d4e60601     push str.fHighTreeLoadDistance:TerrainManager ; 0x106e6d4 ; "fHighTreeLoadDistance:TerrainManager"
+            0x00f8bd62      b918871d01     mov ecx, 0x11d8718
+            0x00f8bd83      b970871d01     mov ecx, 0x11d8770
+            0x00f8bd93      6800e70601     push 0x106e700              ; "fTreeLoadDistance:TerrainManager"
+            0x00f8bd98      b988871d01     mov ecx, 0x11d8788
+            0x00f8bb6d      683ce50601     push str.fSplitDistanceMult:TerrainManager ; 0x106e53c ; "fSplitDistanceMult:TerrainManager"
+            0x00f8bb72      b9e0861d01     mov ecx, 0x11d86e0
+            0x00f8b975      6898e30601     push str.bUseNewTerrainSystem:TerrainManager ; 0x106e398 ; "bUseNewTerrainSystem:TerrainManager"
+            0x00f8b97a      b9ac861d01     mov ecx, 0x11d86ac
+            0x00f8b9a5      68bce30601     push str.bUseDistantObjectBlocks:TerrainManager ; 0x106e3bc ; "bUseDistantObjectBlocks:TerrainManager"
+            0x00f8b9aa      b99c861d01     mov ecx, 0x11d869c
+            0x00f8b9d5      68e4e30601     push str.bUseDistantTrees:TerrainManager ; 0x106e3e4 ; "bUseDistantTrees:TerrainManager"
+            0x00f8b9da      b980861d01     mov ecx, 0x11d8680
+            0x00f3f195      6800070201     push str.uGridsToLoad:General ; 0x1020700 ; "uGridsToLoad:General"
+            0x00f3f19a      b9cc631c01     mov ecx, 0x11c63cc

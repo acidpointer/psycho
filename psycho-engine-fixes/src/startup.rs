@@ -17,16 +17,19 @@ use crate::{
         },
         heap_replacer::{
             AllocatorMode, AllocatorPatchPlan, decide_mode, initialize_gheap_runtime,
-            initialize_mimalloc, initialize_sheap_runtime, install_gheap_and_sheap_hooks,
-            install_sheap_hooks, preflight, prepare_gheap_hooks, prepare_sheap_hooks,
+            initialize_mimalloc, initialize_mimalloc_heap_runtime, initialize_sheap_runtime,
+            install_gheap_and_sheap_hooks, install_mimalloc_and_sheap_hooks, install_sheap_hooks,
+            preflight, prepare_gheap_hooks, prepare_mimalloc_hooks, prepare_sheap_hooks,
             set_active_mode,
         },
         perf::{
-            install_inverse_world_index_setup, install_light_property_score_reuse,
+            TextureCacheSettings, install_inverse_world_index_setup,
+            install_light_property_score_reuse, install_mt_rendering,
             install_multibound_frustum_tests, install_multibound_loop_bookkeeping,
             install_multibound_vertex_setup, install_occlusion_planes,
-            install_post_load_reconciliation_prepass, install_radio_scan_fix, install_rng_hook,
-            install_scene_light_sequential_scan, install_scene_root_admission,
+            install_parallel_texture_creation, install_post_load_reconciliation_prepass,
+            install_radio_scan_fix, install_rng_hook, install_scene_light_sequential_scan,
+            install_scene_root_admission, install_texture_cache,
         },
         zlib::install_zlib_hooks,
     },
@@ -114,6 +117,7 @@ fn initialize_memory(memory: &MemoryConfig) -> anyhow::Result<()> {
 
     let result = match requested {
         AllocatorMode::GheapAndScrapHeap => initialize_gheap_and_scrap_heap(patch_plan),
+        AllocatorMode::Mimalloc => initialize_mimalloc_and_scrap_heap(patch_plan),
         AllocatorMode::ScrapHeap => initialize_scrap_heap(),
         AllocatorMode::Disabled => {
             log::info!("[MEMORY] Heap allocator replacement disabled");
@@ -141,7 +145,7 @@ fn initialize_memory(memory: &MemoryConfig) -> anyhow::Result<()> {
 fn initialize_gheap_and_scrap_heap(patch_plan: AllocatorPatchPlan) -> anyhow::Result<()> {
     // Prove every instruction boundary before reserving allocator VAS or
     // starting the scrap-heap collector thread.
-    let realloc_1_ready = prepare_gheap_hooks(patch_plan.hook_gheap_realloc_1)?;
+    let realloc_1_ready = prepare_gheap_hooks(patch_plan.hook_game_heap_realloc_1)?;
     prepare_sheap_hooks()?;
 
     // Establish both fallible allocator reservations before mimalloc takes its
@@ -150,6 +154,21 @@ fn initialize_gheap_and_scrap_heap(patch_plan: AllocatorPatchPlan) -> anyhow::Re
     initialize_sheap_runtime()?;
     initialize_mimalloc();
     install_gheap_and_sheap_hooks(realloc_1_ready, log_allocator_hang)?;
+
+    Ok(())
+}
+
+fn initialize_mimalloc_and_scrap_heap(patch_plan: AllocatorPatchPlan) -> anyhow::Result<()> {
+    // Prove every instruction boundary before reserving any allocator VAS.
+    let realloc_1_ready = prepare_mimalloc_hooks(patch_plan.hook_game_heap_realloc_1)?;
+    prepare_sheap_hooks()?;
+
+    // The page policy must precede the first mimalloc allocation. ScrapHeap
+    // then takes its mandatory fixed reserve; mimalloc arenas are reserved on
+    // demand by the first game allocation after activation.
+    initialize_mimalloc_heap_runtime();
+    initialize_sheap_runtime()?;
+    install_mimalloc_and_sheap_hooks(realloc_1_ready)?;
 
     Ok(())
 }
@@ -260,9 +279,42 @@ fn install_runtime_hooks(
         log::info!("[SCENE_ROOT_ADMISSION] Single-search admission disabled by config");
     }
 
+    // Texture creation owns five native windows; it needs no event admission.
+    if performance.parallel_texture_creation {
+        if let Err(error) = install_parallel_texture_creation() {
+            log::warn!(
+                "[TEXTURE_CREATION] Parallel creation unavailable; native locked creation retained: {error:#}"
+            );
+        }
+    } else {
+        log::info!("[TEXTURE_CREATION] Parallel creation disabled by config");
+    }
+
+    if performance.texture_cache {
+        let settings =
+            std::path::absolute(&performance.texture_cache_path).map(|root| TextureCacheSettings {
+                root,
+                budget: u64::from(performance.texture_cache_max_mib) << 20,
+            });
+        let installed = settings
+            .map_err(anyhow::Error::from)
+            .and_then(install_texture_cache);
+        if let Err(error) = installed {
+            log::warn!(
+                "[TEXTURE_CACHE] Unavailable; textures are generated on every load: {error:#}"
+            );
+        }
+    } else {
+        log::info!("[TEXTURE_CACHE] Disabled by config");
+    }
+
     // Prepare the native plane-publication bridges at the pre-CRT barrier.
     // World/cache activation still waits for DeferredInit.
     install_occlusion_planes(performance);
+    // Not configurable: every installation runs the native MT renderer.
+    if let Err(error) = install_mt_rendering() {
+        log::warn!("[MT_RENDERING] Unavailable; the INI bMTRendering value remains: {error:#}");
+    }
 
     if performance.rng {
         install_rng_hook()?;

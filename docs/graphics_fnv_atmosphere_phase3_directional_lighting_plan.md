@@ -118,6 +118,61 @@ FPS loss is a runtime observation and this change makes no FPS claim. The world
 cascade god-ray appearance and screen-space fallback appearance were not run in
 game.
 
+## Offscreen-sun shaft continuity (2026-12-12)
+
+Owner report: screen-space godrays faded smoothly but disappeared a few
+degrees after the sun left the screen. The cause was the shared projection
+weight. `project_world_direction` faded the atmosphere radial field to zero
+once the projected sun was 12% of the viewport beyond an edge. At a
+90-degree view, that is about 6 degrees of camera turn. The shipped default
+(`directional_occlusion = "screen_space"`) multiplies directional
+in-scattering by that field, so the shafts vanished while the base haze glow
+remained.
+
+Behavior:
+
+- `SunProjectionFrame::projection_fade` depends only on the view-axis cosine.
+  It is one for every forward sun and falls smoothly to zero only as the
+  cosine drops below 0.12, about 83 degrees from the view axis. That is
+  where the perspective projection approaches its singularity. It is the
+  facing weight the legacy Sunshafts pass already used, so that pass is
+  unchanged.
+- `resolve_projected_shaft_light` admits the radial subpass for any forward
+  sun with a nonzero weight. A sun behind the camera still has no field.
+- `atmosphere_shaft_radial.hlsl` clips each pixel's march to the viewport
+  boundary along the projected sun direction, as Sunshafts already does. All
+  samples read visible depth instead of mostly unknown offscreen texels. An
+  onscreen sun gives a unit clip scale and the unchanged step. Offscreen
+  geometry remains unknown and is never treated as opaque.
+- Angular falloff away from the sun comes from the existing directional phase
+  term in integration. No additional artificial fade is applied.
+
+Limits: this remains a screen-space field. Geometry that has left the screen
+casts no shaft. Its contribution shrinks continuously as its visible footprint
+leaves the viewport, so no history target is needed. The legacy Sunshafts
+receiver radius was not converted to an angular radius. Its image-plane
+distance already reaches farther off-center than the equivalent angle would.
+
+Cost: the mask and radial passes now also run while a forward sun is
+offscreen, at the same cost as an onscreen sun. The radial variants add 13
+per-pixel instruction tokens outside the unchanged sample loop.
+
+Evidence: the GPU regression
+`screen_space_godrays_continue_after_the_sun_leaves_the_viewport` runs the
+complete shipped atmosphere path. It places a central blocker and a sun at
+the right edge and at 1.3, 2.0 and 4.0 frustum half-widths, the last 31
+degrees past the edge. It requires a blocker wedge on the side away from the
+sun and no darkening toward the sun. The unchanged code produced the wedge
+only at the edge and exactly zero contrast beyond it. The CPU projection test
+requires full weight beyond all four edges and a corner, and a fade only near
+the singularity.
+
+Runtime acceptance is pending. Outdoors in daylight with Volumetric Lighting
+on, look toward the sun through trees or buildings, then turn slowly until
+the sun is well off screen. The rays should stay and weaken gradually. They
+should not vanish within a few degrees. With the sun on screen, rays should
+look unchanged.
+
 ## Directional source availability (2026-10-18)
 
 Root cause of the owner-reported temporary "directional sun light off while the
@@ -694,10 +749,9 @@ projection describes only the radial shaft mask, while medium scattering is a
 view-independent response to the native sun direction and color.
 
 Base directional scattering remains available when the sun is behind or outside
-the viewport. The screen-space atmosphere shaft field uses the projected sun
-at full strength through each viewport edge. Beyond the edge its influence
-falls smoothly across the existing 12% transition width. Once that weight
-reaches zero the radial subpass is skipped. Radial sampling excludes offscreen
+the viewport. The screen-space atmosphere shaft field originally faded across
+a 12% viewport transition beyond each edge; the offscreen-sun continuity
+section below supersedes that fade. Radial sampling excludes offscreen
 samples from both occlusion and normalization. The offscreen transition can
 therefore use visible blockers without treating unseen geometry as opaque.
 

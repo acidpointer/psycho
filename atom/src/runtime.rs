@@ -248,6 +248,22 @@ fn initialize_inner(
                     }
                 };
                 if complete_camera_entry {
+                    if camera::admit_weapon_handling() {
+                        log::info!("[CAMERA] Weapon handling weight is available");
+                    } else {
+                        log::warn!(
+                            "[CAMERA] Weapon handling targets are unavailable. Camera weight uses base weapon data"
+                        );
+                    }
+                    match camera::install_hit_reaction() {
+                        Ok(predecessor) => {
+                            log::info!("[CAMERA] Player hit reactions installed");
+                            log::debug!("[CAMERA] Hit reaction predecessor: 0x{predecessor:08X}");
+                        }
+                        Err(error) => log::warn!(
+                            "[CAMERA] Player hit reactions are unavailable: {error:#}. Camera motion remains active"
+                        ),
+                    }
                     match camera::install_fov_system() {
                         Ok(fov_hooks) => {
                             log::info!("[CAMERA] Native camera FOV base ownership installed");
@@ -602,10 +618,11 @@ fn apply_config(config: AtomConfig, process_summary_request: bool, report_unchan
     }
     if camera_config != previous_camera || report_unchanged {
         log::info!(
-            "[CONFIG] First-person settings active: enabled={}, camera_motion={:.2}, weapon_motion={:.2}, landing_motion={:.2}, aim_motion={:.2}",
+            "[CONFIG] First-person settings active: enabled={}, camera_motion={:.2}, recoil_motion={:.2}, hit_motion={:.2}, landing_motion={:.2}, aim_motion={:.2}",
             camera_config.enabled(),
             camera_config.camera_motion(),
-            camera_config.weapon_motion(),
+            camera_config.recoil_motion(),
+            camera_config.hit_motion(),
             camera_config.landing_motion(),
             camera_config.aim_motion(),
         );

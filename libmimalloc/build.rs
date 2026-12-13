@@ -4,12 +4,25 @@ use std::process;
 fn main() {
     println!("cargo:rerun-if-changed=c_src/mimalloc/include");
     println!("cargo:rerun-if-changed=c_src/mimalloc/src");
+    println!("cargo:rerun-if-changed=c_src/psycho_static.c");
 
     let mut build = cc::Build::new();
 
     build.include("c_src/mimalloc/include");
     build.include("c_src/mimalloc/src");
-    build.file("c_src/mimalloc/src/static.c");
+    // `psycho_static.c` includes upstream `static.c` unchanged and adds the
+    // exact block queries used by Psycho's mimalloc game heap.
+    build.file("c_src/psycho_static.c");
+    // Checked free validates every freed pointer against the page map and
+    // committed capacity, and precomputes the reciprocal used for exact
+    // block-start tests without a division. The block-start query requires it.
+    build.define("MI_FREE_IS_CHECKED", "1");
+    // Keyed free-list links: a free block's first word is a link only its page
+    // can decode. A stale write over a released block then truncates the list
+    // instead of redirecting the next allocation, and Psycho's block query can
+    // recognize a block that is already free. MI_SECURE is not used: level 2
+    // and above adds guard pages that fragment 32-bit address space.
+    build.define("MI_ENCODE_FREELIST", "1");
 
     let target_os = require_env("CARGO_CFG_TARGET_OS");
     let target_family = require_env("CARGO_CFG_TARGET_FAMILY");
@@ -29,11 +42,6 @@ fn main() {
 
     if env::var_os("CARGO_FEATURE_SECURE").is_some() {
         build.define("MI_SECURE", "4");
-    } else if env::var_os("CARGO_FEATURE_ENCODED_FREELIST").is_some() {
-        // Enable only freelist pointer encoding. Do not use MI_SECURE=2:
-        // this mimalloc version adds guard pages around every mimalloc page,
-        // which is hostile to 32-bit VAS fragmentation.
-        build.define("MI_ENCODE_FREELIST", "1");
     }
 
     let dynamic_tls = env::var("CARGO_FEATURE_LOCAL_DYNAMIC_TLS").is_ok();

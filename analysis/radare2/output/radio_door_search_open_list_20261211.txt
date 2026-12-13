@@ -1,0 +1,576 @@
+Radio door-search open list: raw radare2 evidence (FalloutNV.exe, SHA-256 below).
+
+Decoded facts (each backed by the raw sections that follow):
+- 0x006F3BD0 AStarSearch<ParentSpaceNode,TeleportLink> ctor constructs the open
+  list at search+0x1FF4 with 0x006B9470, which stores the float at 0x01012054
+  (bytes 000080bf = -1.0) as the fitness range and zeroes 20 bucket heads.
+- 0x006F4790 bucket index: if range > fitness then trunc(fitness*19.0/range)
+  (0x010356E8 = 19.0) else 19. With range -1.0 every fitness >= -1.0 selects
+  bucket 19; NaN takes the computed branch.
+- 0x006F4390 insert walks the selected bucket from its head while the new
+  fitness is greater than the node's (x87 helper 0x006B9710 = g + h, stored
+  as f32), then links before the first node that is not cheaper.
+- 0x006F46F0 pop returns the head of the first non-empty bucket and zeroes
+  its links (+0x28 slot address, +0x2C next); 0x006F4430 unlinks a node and
+  is a no-op for null links.
+- Callers: insert 0x006F3D65 (AddStartNode), 0x006F4166 (StepSearch);
+  unlink 0x006F3E97, 0x006F3F0A (GetOrCreateAStarNode), 0x006F4116
+  (StepSearch); pop 0x006F3FFC, 0x006F41E2 (StepSearch). A whole-image scan
+  found no other rel32 or absolute reference to these three functions, and no
+  write of search+0x1FF4 other than the constructor.
+
+=================== func 0x006B9470
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:00+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c s 0x006B9470 -c af -c afi -c pdf -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x006B9470 | af | afi | pdf
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x006b9470
+name: fcn.006b9470
+size: 44
+is-pure: false
+realsz: 44
+stackframe: 20
+callconv: cdecl
+cyclic-cost: 22
+cyclomatic-complexity: 1
+bits: 32
+type: fcn [NEW]
+num-bbs: 1
+num-instrs: 18
+edges: 0
+minaddr: 0x006b9470
+maxaddr: 0x006b949c
+is-lineal: true
+end-bbs: 1
+maxbbins: 18
+midbbins: 18.00
+ratbbins: 1.00
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 1
+locals: 1
+args: 0
+
+┌ 44: fcn.006b9470 ();
+│ afv: vars(1:sp[0x8..0x8])
+│           0x006b9470      55             push ebp
+│           0x006b9471      8bec           mov ebp, esp
+│           0x006b9473      51             push ecx
+│           0x006b9474      894dfc         mov dword [var_4h], ecx
+│           0x006b9477      8b45fc         mov eax, dword [var_4h]
+│           0x006b947a      d90554200101   fld dword [0x1012054]
+│           0x006b9480      d918           fstp dword [eax]
+│           0x006b9482      6a50           push 0x50                   ; 'P' ; 80
+│           0x006b9484      6a00           push 0
+│           0x006b9486      8b4dfc         mov ecx, dword [var_4h]
+│           0x006b9489      83c104         add ecx, 4
+│           0x006b948c      51             push ecx
+│           0x006b948d      e89ea8d4ff     call fcn.00403d30
+│           0x006b9492      83c40c         add esp, 0xc
+│           0x006b9495      8b45fc         mov eax, dword [var_4h]
+│           0x006b9498      8be5           mov esp, ebp
+│           0x006b949a      5d             pop ebp
+└           0x006b949b      c3             ret
+=================== func 0x006F4790
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:01+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c s 0x006F4790 -c af -c afi -c pdf -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x006F4790 | af | afi | pdf
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x006f4790
+name: fcn.006f4790
+size: 93
+is-pure: false
+realsz: 91
+stackframe: 28
+callconv: cdecl
+cyclic-cost: 37
+cyclomatic-complexity: 2
+bits: 32
+type: fcn [NEW]
+num-bbs: 4
+num-instrs: 31
+edges: 4
+minaddr: 0x006f4790
+maxaddr: 0x006f47ed
+is-lineal: false
+end-bbs: 1
+maxbbins: 14
+midbbins: 7.75
+ratbbins: 1.81
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 1
+locals: 4
+args: 1
+
+┌ 91: fcn.006f4790 (int32_t arg_8h);
+│ `- args(sp[0x4..0x4]) vars(4:sp[0xc..0x1c])
+│           0x006f4790      55             push ebp
+│           0x006f4791      8bec           mov ebp, esp
+│           0x006f4793      83ec18         sub esp, 0x18
+│           0x006f4796      894df8         mov dword [var_8h], ecx
+│           0x006f4799      8b4d08         mov ecx, dword [arg_8h]
+│           0x006f479c      e86f4ffcff     call 0x6b9710
+│           0x006f47a1      d95dfc         fstp dword [ebp - 4]
+│           0x006f47a4      d945fc         fld dword [ebp - 4]
+│           0x006f47a7      8b45f8         mov eax, dword [var_8h]
+│           0x006f47aa      d900           fld dword [eax]
+│           0x006f47ac      ded9           fcompp
+│           0x006f47ae      dfe0           fnstsw ax
+│           0x006f47b0      f6c441         test ah, 0x41               ; 65
+│       ┌─< 0x006f47b3      7a09           jp 0x6f47be
+│       │   0x006f47b5      b813000000     mov eax, 0x13               ; 19
+│      ┌──< 0x006f47ba      eb2b           jmp 0x6f47e7
+..
+│     ││└─> 0x006f47be      d945fc         fld dword [ebp - 4]
+│     ││    0x006f47c1      dc0de8560301   fmul qword [0x10356e8]      ; [0x10356e8:8]=0x4033000000000000
+│     ││    0x006f47c7      8b4df8         mov ecx, dword [var_8h]
+│     ││    0x006f47ca      d831           fdiv dword [ecx]
+│     ││    0x006f47cc      d97df6         fnstcw word [ebp - 0xa]
+│     ││    0x006f47cf      0fb745f6       movzx eax, word [var_ah]
+│     ││    0x006f47d3      0d000c0000     or eax, 0xc00               ; 3072
+│     ││    0x006f47d8      8945f0         mov dword [var_10h], eax
+│     ││    0x006f47db      d96df0         fldcw word [ebp - 0x10]
+│     ││    0x006f47de      df7de8         fistp qword [ebp - 0x18]
+│     ││    0x006f47e1      d96df6         fldcw word [ebp - 0xa]
+│     ││    0x006f47e4      8b45e8         mov eax, dword [var_18h]
+│     ││    ; CODE XREF from fcn.006f4790 @ 0x6f47ba(x)
+│     └└──> 0x006f47e7      8be5           mov esp, ebp
+│           0x006f47e9      5d             pop ebp
+└           0x006f47ea      c20400         ret 4
+=================== func 0x006F4390
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:02+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c s 0x006F4390 -c af -c afi -c pdf -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x006F4390 | af | afi | pdf
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x006f4390
+name: fcn.006f4390
+size: 151
+is-pure: true
+realsz: 151
+stackframe: 32
+callconv: cdecl
+cyclic-cost: 66
+cyclomatic-complexity: 4
+bits: 32
+type: fcn [NEW]
+num-bbs: 7
+num-instrs: 54
+edges: 9
+minaddr: 0x006f4390
+maxaddr: 0x006f4427
+is-lineal: true
+end-bbs: 1
+maxbbins: 15
+midbbins: 7.71
+ratbbins: 1.94
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 3
+locals: 4
+args: 1
+
+┌ 151: fcn.006f4390 (int32_t arg_8h);
+│ `- args(sp[0x4..0x4]) vars(4:sp[0x8..0x14])
+│           0x006f4390      55             push ebp
+│           0x006f4391      8bec           mov ebp, esp
+│           0x006f4393      83ec18         sub esp, 0x18
+│           0x006f4396      894df0         mov dword [var_10h], ecx
+│           0x006f4399      8b4508         mov eax, dword [arg_8h]
+│           0x006f439c      50             push eax
+│           0x006f439d      8b4df0         mov ecx, dword [var_10h]
+│           0x006f43a0      e8eb030000     call 0x6f4790
+│           0x006f43a5      8945f8         mov dword [var_8h], eax
+│           0x006f43a8      8b4df8         mov ecx, dword [var_8h]
+│           0x006f43ab      8b55f0         mov edx, dword [var_10h]
+│           0x006f43ae      8d448a04       lea eax, [edx + ecx*4 + 4]
+│           0x006f43b2      8945fc         mov dword [var_4h], eax
+│           0x006f43b5      8b4dfc         mov ecx, dword [var_4h]
+│           0x006f43b8      894df4         mov dword [var_ch], ecx
+│           ; CODE XREF from fcn.006f4390 @ 0x6f43ed(x)
+│       ┌─> 0x006f43bb      8b55f4         mov edx, dword [var_ch]
+│       ╎   0x006f43be      833a00         cmp dword [edx], 0
+│      ┌──< 0x006f43c1      742c           je 0x6f43ef
+│      │╎   0x006f43c3      8b45f4         mov eax, dword [var_ch]
+│      │╎   0x006f43c6      8b08           mov ecx, dword [eax]
+│      │╎   0x006f43c8      e84353fcff     call 0x6b9710
+│      │╎   0x006f43cd      8b4d08         mov ecx, dword [arg_8h]
+│      │╎   0x006f43d0      dd5de8         fstp qword [ebp - 0x18]
+│      │╎   0x006f43d3      e83853fcff     call 0x6b9710
+│      │╎   0x006f43d8      dc5de8         fcomp qword [ebp - 0x18]
+│      │╎   0x006f43db      dfe0           fnstsw ax
+│      │╎   0x006f43dd      f6c441         test ah, 0x41               ; 65
+│     ┌───< 0x006f43e0      750d           jne 0x6f43ef
+│     ││╎   0x006f43e2      8b4df4         mov ecx, dword [var_ch]
+│     ││╎   0x006f43e5      8b11           mov edx, dword [ecx]
+│     ││╎   0x006f43e7      83c22c         add edx, 0x2c               ; 44
+│     ││╎   0x006f43ea      8955f4         mov dword [var_ch], edx
+│     ││└─< 0x006f43ed      ebcc           jmp 0x6f43bb
+│     └└──> 0x006f43ef      8b45f4         mov eax, dword [var_ch]
+│           0x006f43f2      833800         cmp dword [eax], 0
+│       ┌─< 0x006f43f5      740e           je 0x6f4405
+│       │   0x006f43f7      8b4d08         mov ecx, dword [arg_8h]
+│       │   0x006f43fa      83c12c         add ecx, 0x2c               ; 44
+│       │   0x006f43fd      8b55f4         mov edx, dword [var_ch]
+│       │   0x006f4400      8b02           mov eax, dword [edx]
+│       │   0x006f4402      894828         mov dword [eax + 0x28], ecx
+│       └─> 0x006f4405      8b4d08         mov ecx, dword [arg_8h]
+│           0x006f4408      8b55f4         mov edx, dword [var_ch]
+│           0x006f440b      8b02           mov eax, dword [edx]
+│           0x006f440d      89412c         mov dword [ecx + 0x2c], eax
+│           0x006f4410      8b4d08         mov ecx, dword [arg_8h]
+│           0x006f4413      8b55f4         mov edx, dword [var_ch]
+│           0x006f4416      895128         mov dword [ecx + 0x28], edx
+│           0x006f4419      8b45f4         mov eax, dword [var_ch]
+│           0x006f441c      8b4d08         mov ecx, dword [arg_8h]
+│           0x006f441f      8908           mov dword [eax], ecx
+│           0x006f4421      8be5           mov esp, ebp
+│           0x006f4423      5d             pop ebp
+└           0x006f4424      c20400         ret 4
+=================== func 0x006F46F0
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:03+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c s 0x006F46F0 -c af -c afi -c pdf -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x006F46F0 | af | afi | pdf
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x006f46f0
+name: fcn.006f46f0
+size: 149
+is-pure: true
+realsz: 149
+stackframe: 20
+callconv: cdecl
+cyclic-cost: 58
+cyclomatic-complexity: 4
+bits: 32
+type: fcn [NEW]
+num-bbs: 10
+num-instrs: 49
+edges: 12
+minaddr: 0x006f46f0
+maxaddr: 0x006f4785
+is-lineal: true
+end-bbs: 1
+maxbbins: 11
+midbbins: 4.90
+ratbbins: 2.24
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 0
+locals: 4
+args: 0
+
+┌ 149: fcn.006f46f0 ();
+│ afv: vars(4:sp[0x8..0x14])
+│           0x006f46f0      55             push ebp
+│           0x006f46f1      8bec           mov ebp, esp
+│           0x006f46f3      83ec10         sub esp, 0x10
+│           0x006f46f6      894df0         mov dword [var_10h], ecx
+│           0x006f46f9      c745fc0000..   mov dword [var_4h], 0
+│           0x006f4700      c745f80000..   mov dword [var_8h], 0
+│       ┌─< 0x006f4707      eb09           jmp 0x6f4712
+│       │   ; CODE XREF from fcn.006f46f0 @ 0x6f477c(x)
+│      ┌──> 0x006f4709      8b45f8         mov eax, dword [var_8h]
+│      ╎│   0x006f470c      83c001         add eax, 1
+│      ╎│   0x006f470f      8945f8         mov dword [var_8h], eax
+│      ╎│   ; CODE XREF from fcn.006f46f0 @ 0x6f4707(x)
+│      ╎└─> 0x006f4712      837df814       cmp dword [var_8h], 0x14
+│      ╎┌─< 0x006f4716      7366           jae 0x6f477e
+│      ╎│   0x006f4718      8b4df8         mov ecx, dword [var_8h]
+│      ╎│   0x006f471b      8b55f0         mov edx, dword [var_10h]
+│      ╎│   0x006f471e      8d448a04       lea eax, [edx + ecx*4 + 4]
+│      ╎│   0x006f4722      8945f4         mov dword [var_ch], eax
+│      ╎│   0x006f4725      8b4df4         mov ecx, dword [var_ch]
+│      ╎│   0x006f4728      833900         cmp dword [ecx], 0
+│     ┌───< 0x006f472b      744f           je 0x6f477c
+│     │╎│   0x006f472d      8b55f4         mov edx, dword [var_ch]
+│     │╎│   0x006f4730      8b02           mov eax, dword [edx]
+│     │╎│   0x006f4732      8945fc         mov dword [var_4h], eax
+│     │╎│   0x006f4735      8b4df4         mov ecx, dword [var_ch]
+│     │╎│   0x006f4738      8b11           mov edx, dword [ecx]
+│     │╎│   0x006f473a      837a2c00       cmp dword [edx + 0x2c], 0
+│    ┌────< 0x006f473e      741d           je 0x6f475d
+│    ││╎│   0x006f4740      8b45f4         mov eax, dword [var_ch]
+│    ││╎│   0x006f4743      8b08           mov ecx, dword [eax]
+│    ││╎│   0x006f4745      8b512c         mov edx, dword [ecx + 0x2c]
+│    ││╎│   0x006f4748      8b45f4         mov eax, dword [var_ch]
+│    ││╎│   0x006f474b      894228         mov dword [edx + 0x28], eax
+│    ││╎│   0x006f474e      8b4df4         mov ecx, dword [var_ch]
+│    ││╎│   0x006f4751      8b11           mov edx, dword [ecx]
+│    ││╎│   0x006f4753      8b45f4         mov eax, dword [var_ch]
+│    ││╎│   0x006f4756      8b4a2c         mov ecx, dword [edx + 0x2c]
+│    ││╎│   0x006f4759      8908           mov dword [eax], ecx
+│   ┌─────< 0x006f475b      eb09           jmp 0x6f4766
+│   │└────> 0x006f475d      8b55f4         mov edx, dword [var_ch]
+│   │ │╎│   0x006f4760      c70200000000   mov dword [edx], 0
+│   │ │╎│   ; CODE XREF from fcn.006f46f0 @ 0x6f475b(x)
+│   └─────> 0x006f4766      8b45fc         mov eax, dword [var_4h]
+│     │╎│   0x006f4769      c740280000..   mov dword [eax + 0x28], 0
+│     │╎│   0x006f4770      8b4dfc         mov ecx, dword [var_4h]
+│     │╎│   0x006f4773      c7412c0000..   mov dword [ecx + 0x2c], 0
+│    ┌────< 0x006f477a      eb02           jmp 0x6f477e
+│    │└└──< 0x006f477c      eb8b           jmp 0x6f4709
+│    │  │   ; CODE XREF from fcn.006f46f0 @ 0x6f477a(x)
+│    └──└─> 0x006f477e      8b45fc         mov eax, dword [var_4h]
+│           0x006f4781      8be5           mov esp, ebp
+│           0x006f4783      5d             pop ebp
+└           0x006f4784      c3             ret
+=================== func 0x006F4430
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:03+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c s 0x006F4430 -c af -c afi -c pdf -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x006F4430 | af | afi | pdf
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x006f4430
+name: fcn.006f4430
+size: 80
+is-pure: true
+realsz: 80
+stackframe: 8
+callconv: cdecl
+cyclic-cost: 31
+cyclomatic-complexity: 3
+bits: 32
+type: fcn [NEW]
+num-bbs: 5
+num-instrs: 27
+edges: 6
+minaddr: 0x006f4430
+maxaddr: 0x006f4480
+is-lineal: true
+end-bbs: 1
+maxbbins: 7
+midbbins: 5.40
+ratbbins: 1.30
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 0
+locals: 1
+args: 1
+
+┌ 80: fcn.006f4430 (int32_t arg_8h);
+│ `- args(sp[0x4..0x4]) vars(1:sp[0x8..0x8])
+│           0x006f4430      55             push ebp
+│           0x006f4431      8bec           mov ebp, esp
+│           0x006f4433      51             push ecx
+│           0x006f4434      894dfc         mov dword [var_4h], ecx
+│           0x006f4437      8b4508         mov eax, dword [arg_8h]
+│           0x006f443a      83782800       cmp dword [eax + 0x28], 0
+│       ┌─< 0x006f443e      740e           je 0x6f444e
+│       │   0x006f4440      8b4d08         mov ecx, dword [arg_8h]
+│       │   0x006f4443      8b5128         mov edx, dword [ecx + 0x28]
+│       │   0x006f4446      8b4508         mov eax, dword [arg_8h]
+│       │   0x006f4449      8b482c         mov ecx, dword [eax + 0x2c]
+│       │   0x006f444c      890a           mov dword [edx], ecx
+│       └─> 0x006f444e      8b5508         mov edx, dword [arg_8h]
+│           0x006f4451      837a2c00       cmp dword [edx + 0x2c], 0
+│       ┌─< 0x006f4455      740f           je 0x6f4466
+│       │   0x006f4457      8b4508         mov eax, dword [arg_8h]
+│       │   0x006f445a      8b482c         mov ecx, dword [eax + 0x2c]
+│       │   0x006f445d      8b5508         mov edx, dword [arg_8h]
+│       │   0x006f4460      8b4228         mov eax, dword [edx + 0x28]
+│       │   0x006f4463      894128         mov dword [ecx + 0x28], eax
+│       └─> 0x006f4466      8b4d08         mov ecx, dword [arg_8h]
+│           0x006f4469      c741280000..   mov dword [ecx + 0x28], 0
+│           0x006f4470      8b5508         mov edx, dword [arg_8h]
+│           0x006f4473      c7422c0000..   mov dword [edx + 0x2c], 0
+│           0x006f447a      8be5           mov esp, ebp
+│           0x006f447c      5d             pop ebp
+└           0x006f447d      c20400         ret 4
+=================== func 0x006F3BD0
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:04+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c s 0x006F3BD0 -c af -c afi -c pdf -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: s 0x006F3BD0 | af | afi | pdf
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+#
+addr: 0x006f3bd0
+name: fcn.006f3bd0
+size: 168
+is-pure: false
+realsz: 168
+stackframe: 24
+callconv: cdecl
+cyclic-cost: 50
+cyclomatic-complexity: 1
+bits: 32
+type: fcn [NEW]
+num-bbs: 1
+num-instrs: 42
+edges: 0
+minaddr: 0x006f3bd0
+maxaddr: 0x006f3c78
+is-lineal: true
+end-bbs: 1
+maxbbins: 42
+midbbins: 42.00
+ratbbins: 1.00
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 3
+locals: 3
+args: 0
+
+┌ 168: fcn.006f3bd0 ();
+│ afv: vars(3:sp[0x8..0x14])
+│           0x006f3bd0      55             push ebp
+│           0x006f3bd1      8bec           mov ebp, esp
+│           0x006f3bd3      6aff           push 0xffffffffffffffff
+│           0x006f3bd5      68e625f000     push 0xf025e6
+│           0x006f3bda      64a100000000   mov eax, dword fs:[0]
+│           0x006f3be0      50             push eax
+│           0x006f3be1      51             push ecx
+│           0x006f3be2      a1bc161c01     mov eax, dword [0x11c16bc]  ; [0x11c16bc:4]=0xbb40e64e
+│           0x006f3be7      33c5           xor eax, ebp
+│           0x006f3be9      50             push eax
+│           0x006f3bea      8d45f4         lea eax, [var_ch]
+│           0x006f3bed      64a300000000   mov dword fs:[0], eax
+│           0x006f3bf3      894df0         mov dword [var_10h], ecx
+│           0x006f3bf6      8b45f0         mov eax, dword [var_10h]
+│           0x006f3bf9      c7000cd90601   mov dword [eax], 0x106d90c  ; [0x106d90c:4]=0x6f3f80
+│           0x006f3bff      8b4df0         mov ecx, dword [var_10h]
+│           0x006f3c02      83c104         add ecx, 4
+│           0x006f3c05      e816070000     call fcn.006f4320
+│           0x006f3c0a      c745fc0000..   mov dword [var_4h], 0
+│           0x006f3c11      8b4df0         mov ecx, dword [var_10h]
+│           0x006f3c14      83c114         add ecx, 0x14               ; 20
+│           0x006f3c17      e8c401fcff     call fcn.006b3de0
+│           0x006f3c1c      c645fc01       mov byte [var_4h], 1
+│           0x006f3c20      8b4df0         mov ecx, dword [var_10h]
+│           0x006f3c23      81c1f41f0000   add ecx, 0x1ff4
+│           0x006f3c29      e84258fcff     call fcn.006b9470
+│           0x006f3c2e      8b4df0         mov ecx, dword [var_10h]
+│           0x006f3c31      c781482000..   mov dword [ecx + 0x2048], 0
+│           0x006f3c3b      8b55f0         mov edx, dword [var_10h]
+│           0x006f3c3e      c7824c2000..   mov dword [edx + 0x204c], 0
+│           0x006f3c48      8b45f0         mov eax, dword [var_10h]
+│           0x006f3c4b      c780502000..   mov dword [eax + 0x2050], 0
+│           0x006f3c55      8b4df0         mov ecx, dword [var_10h]
+│           0x006f3c58      c681542000..   mov byte [ecx + 0x2054], 0
+│           0x006f3c5f      c745fcffff..   mov dword [var_4h], 0xffffffff ; -1
+│           0x006f3c66      8b45f0         mov eax, dword [var_10h]
+│           0x006f3c69      8b4df4         mov ecx, dword [var_ch]
+│           0x006f3c6c      64890d0000..   mov dword fs:[0], ecx
+│           0x006f3c73      59             pop ecx
+│           0x006f3c74      8be5           mov esp, ebp
+│           0x006f3c76      5d             pop ebp
+└           0x006f3c77      c3             ret
+=================== callers 0x006F4390
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:07+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c aar -c axt 0x006F4390 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: aar | axt 0x006F4390
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+(nofunc) 0x6f3d65 [CALL:--x] call 0x6f4390
+(nofunc) 0x6f4166 [CALL:--x] call 0x6f4390
+=================== callers 0x006F4430
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:10+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c aar -c axt 0x006F4430 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: aar | axt 0x006F4430
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+(nofunc) 0x6f3e97 [CALL:--x] call 0x6f4430
+(nofunc) 0x6f3f0a [CALL:--x] call 0x6f4430
+(nofunc) 0x6f4116 [CALL:--x] call 0x6f4430
+=================== callers 0x006F46F0
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:13+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c aar -c axt 0x006F46F0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: aar | axt 0x006F46F0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+(nofunc) 0x6f3ffc [CALL:--x] call 0x6f46f0
+(nofunc) 0x6f41e2 [CALL:--x] call 0x6f46f0
+=================== bytes 0x01012054 4
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:14+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c p8 4 @ 0x01012054 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: p8 4 @ 0x01012054
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+000080bf
+=================== bytes 0x010356E8 8
+Psycho radare2 evidence
+UTC: 2026-12-11T23:14:15+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=600 -c p8 8 @ 0x010356E8 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: p8 8 @ 0x010356E8
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+0000000000003340

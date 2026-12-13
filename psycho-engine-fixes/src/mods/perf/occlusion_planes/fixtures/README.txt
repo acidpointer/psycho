@@ -44,3 +44,14 @@ stored IEEE coordinates, using det(a-d,b-d,c-d). This exercises both the small
 certified binary64 filter and full fixed-width integer fallback; it is not an engine
 visibility or rendering oracle. Extraction and raw provenance are retained in
 .reports/20261105-occlusion-plan/.
+
+seam_wall.bin is record 91 (289 vertices, 477 triangles) of the owner's
+revision-11 local cache, written by the production capture path from a live
+static mesh. Format as woodshack_blackvoid.bin. The source NIF path is not
+recorded by the cache. Its vertices repeat at UV/normal seams across the
+solid +Y/-Y walls; index-keyed boundary detection fitted a 119x84 rectangle
+there. The expected rectangles were checked by an independent exact sweep in
+Python Fraction: open slabs between all vertex and edge-crossing abscissae,
+each midline covered by the union of closed near-face triangles. Both
+published 90% rectangles are fully covered. Cache copy, extraction and sweep
+scripts are retained in .reports/20261211-occlusion-seams/.

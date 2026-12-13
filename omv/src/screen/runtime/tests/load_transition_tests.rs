@@ -41,7 +41,7 @@ fn nvse_configuration_preserves_preparation_and_stages_only_new_admission() {
 
     // The plugin-load configuration must keep the staged admission gate
     // closed while preparation bookkeeping runs.
-    assert!(!RUNTIME.lock().first_person_motion_blur_admission_ready);
+    assert!(!RUNTIME.lock().deferred_scene_admission_ready);
     assert!(!PRESENT_FRAME_TIMING_NEEDED.load(Ordering::Acquire));
 
     // DeferredInit activation opens both the staged admission gate and
@@ -51,14 +51,14 @@ fn nvse_configuration_preserves_preparation_and_stages_only_new_admission() {
         active: crate::backend::DepthProvider::FalloutNewVegas,
         fallback: None,
     });
-    assert!(RUNTIME.lock().first_person_motion_blur_admission_ready);
+    assert!(RUNTIME.lock().deferred_scene_admission_ready);
     assert!(PRESENT_FRAME_TIMING_NEEDED.load(Ordering::Acquire));
 
     // A failed installer pass must clear only the new gate; the Present
     // clock re-evaluates from the staged configuration, which keeps it
     // open only for the configured DOF/adaptive consumers.
     abandon_deferred_first_person_motion_blur_admission();
-    assert!(!RUNTIME.lock().first_person_motion_blur_admission_ready);
+    assert!(!RUNTIME.lock().deferred_scene_admission_ready);
     // With first-person DOF disabled in the staged settings, the
     // re-evaluation closes the clock again; with DOF enabled it stays.
     assert_eq!(

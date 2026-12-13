@@ -35,7 +35,45 @@ fn point(identity: usize, distance_squared: f32) -> PointLight {
         receiver_radius: 512.0,
         cube_radius: 512.0,
         distance_squared,
+        offscreen: false,
     }
+}
+
+#[test]
+fn visible_far_lights_win_cube_slots_from_nearer_offscreen_lights() {
+    // Twelve nearer lamps sit behind the camera; two farther lamps are in
+    // view. Distance-only ranking gave every cube to the hidden lamps.
+    let mut selection = PointLightSelection::with_shadow_limit(12);
+    for identity in 1..=12 {
+        selection.insert(PointLight {
+            offscreen: true,
+            ..point(identity, identity as f32)
+        });
+    }
+    selection.insert(point(201, 400.0));
+    selection.insert(point(202, 300.0));
+    let shadowed: Vec<_> = selection
+        .shadowed()
+        .iter()
+        .map(|light| light.identity)
+        .collect();
+    assert_eq!(shadowed, [202, 201, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+}
+
+#[test]
+fn view_relevance_rejects_only_spheres_wholly_outside_the_frustum() {
+    use crate::effects::shadows::contract::point_light_sphere_reaches_view as reaches;
+    let frustum = [-0.75, 0.75, -0.5, 0.5];
+    // In front, behind, enclosing the camera, and just beyond a side plane.
+    assert!(reaches([0.0, 0.0, 1_000.0], 100.0, frustum));
+    assert!(!reaches([0.0, 0.0, -1_000.0], 100.0, frustum));
+    assert!(reaches([0.0, 0.0, -50.0], 100.0, frustum));
+    assert!(!reaches([2_000.0, 0.0, 1_000.0], 100.0, frustum));
+    // The guard band admits a sphere about to cross the right edge.
+    let edge = 750.0 + 100.0 * (1.0f32 + 0.75 * 0.75).sqrt() * 1.1;
+    assert!(reaches([edge, 0.0, 1_000.0], 100.0, frustum));
+    // Invalid inputs never lower priority.
+    assert!(reaches([f32::NAN, 0.0, 0.0], 100.0, frustum));
 }
 
 #[test]
@@ -716,4 +754,161 @@ fn point_static_face_signatures_dirty_departed_and_arrived_directions() {
         changed, 0b00_0101,
         "moving one caster did not invalidate exactly its departed +X and arrived +Y faces"
     );
+}
+
+/// A changed static root must dirty exactly the light-space texels it can
+/// write: both footprints of a moved root, nothing for a root outside the
+/// map or below the caster minimum, and no scoping for an unbounded root.
+#[test]
+fn directional_root_changes_patch_only_their_light_space_footprints() {
+    use super::{DirectionalRootChange, diff_static_directional_roots, directional_change_region};
+    use crate::effects::shadows::math::{ShadowCamera, Sphere, cascade_projection};
+    const RESOLUTION: u32 = 2048;
+    let camera = ShadowCamera {
+        near: 1.0,
+        far: 100_000.0,
+        frustum_left: -1.0,
+        frustum_right: 1.0,
+        frustum_bottom: -1.0,
+        frustum_top: 1.0,
+        translation: [0.0; 3],
+        fov_compensation: 1.0,
+        forward: [0.0, 1.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    let projection = cascade_projection(
+        camera,
+        super::super::contract::CascadeSplit {
+            near: 1.0,
+            far: 1000.0,
+        },
+        [0.4, 0.3, 0.866_025_4],
+        RESOLUTION,
+    )
+    .unwrap();
+    let root = |identity: usize, state: u32, bound: Option<[f32; 4]>| DirectionalRoot {
+        root: identity,
+        form_type: None,
+        is_land: false,
+        is_lod: false,
+        world_state: state,
+        world_bound: bound,
+    };
+    let still = root(0x1000, 1, Some([10.0, 20.0, 0.0, 40.0]));
+    let moved_before = root(0x2000, 2, Some([200.0, -150.0, 30.0, 25.0]));
+    let moved_after = root(0x2000, 3, Some([260.0, -90.0, 30.0, 25.0]));
+    let outside_before = root(0x3000, 4, Some([90_000.0, 0.0, 0.0, 25.0]));
+    let outside_after = root(0x3000, 5, Some([90_100.0, 0.0, 0.0, 25.0]));
+    let tiny_before = root(0x4000, 6, Some([-100.0, 50.0, 0.0, 0.25]));
+    let tiny_after = root(0x4000, 7, Some([-90.0, 50.0, 0.0, 0.25]));
+    let previous = [still, moved_before, outside_before, tiny_before];
+    let current = [still, moved_after, outside_after, tiny_after];
+
+    let mut changes: Vec<DirectionalRootChange> = Vec::with_capacity(16);
+    let mut sorted = Vec::with_capacity(16);
+    let mut aligned = previous;
+    assert!(diff_static_directional_roots(
+        &mut aligned,
+        &current,
+        &mut sorted,
+        &mut changes,
+        16
+    ));
+    assert_eq!(changes.len(), 3, "only changed roots are reported");
+    let region =
+        directional_change_region(&changes, 0, (projection, [0.0; 3], 1.0), RESOLUTION).unwrap();
+
+    // The traversal order changed: the merge path must find the same roots.
+    let mut reordered = [tiny_before, outside_before, still, moved_before];
+    let shuffled = [moved_after, tiny_after, still, outside_after];
+    assert!(diff_static_directional_roots(
+        &mut reordered,
+        &shuffled,
+        &mut sorted,
+        &mut changes,
+        16
+    ));
+    assert_eq!(changes.len(), 3);
+    assert_eq!(
+        directional_change_region(&changes, 0, (projection, [0.0; 3], 1.0), RESOLUTION),
+        Some(region)
+    );
+    // The current snapshot keeps its traversal order for the next diff.
+    assert_eq!(shuffled[0].root, 0x2000);
+
+    // Every texel either footprint of the moved root rasterizes into lies in
+    // the region; the outside and sub-minimum roots contribute nothing.
+    let texel = |point: [f32; 3]| {
+        let m = projection.world_to_shadow;
+        let column = |axis: usize| {
+            point[0] * m[0][axis] + point[1] * m[1][axis] + point[2] * m[2][axis] + m[3][axis]
+        };
+        [
+            (column(0) * 0.5 + 0.5) * RESOLUTION as f32,
+            (0.5 - column(1) * 0.5) * RESOLUTION as f32,
+        ]
+    };
+    let mut covered_area = 0_u64;
+    for rect in region.rects() {
+        covered_area += rect.area();
+    }
+    for bound in [moved_before.world_bound, moved_after.world_bound].map(Option::unwrap) {
+        assert!(projection.contains(Sphere {
+            center: [bound[0], bound[1], bound[2]],
+            radius: bound[3],
+        }));
+        for step in 0..64 {
+            let angle = step as f32 * core::f32::consts::TAU / 64.0;
+            for elevation in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
+                let ring = (1.0 - elevation * elevation).sqrt();
+                let point = [
+                    bound[0] + bound[3] * ring * angle.cos(),
+                    bound[1] + bound[3] * ring * angle.sin(),
+                    bound[2] + bound[3] * elevation,
+                ];
+                let [x, y] = texel(point);
+                assert!(
+                    region.rects().iter().any(|rect| {
+                        x >= rect.left as f32
+                            && x <= rect.right as f32
+                            && y >= rect.top as f32
+                            && y <= rect.bottom as f32
+                    }),
+                    "footprint texel {x} {y} escaped {region:?}"
+                );
+            }
+        }
+    }
+    let footprint_texels = (2.0 * 25.0 * RESOLUTION as f32 / (2.0 * projection.radius)).ceil();
+    assert!(
+        covered_area <= 4 * ((footprint_texels as u64 + 8).pow(2)),
+        "region must stay near the two footprints, covered {covered_area}"
+    );
+    assert!(region.is_economical(RESOLUTION, super::super::contract::MAX_CLIPMAP_STRIP_WIDTH));
+
+    // A changed root without a bound cannot be scoped.
+    let unbounded = [root(0x2000, 9, None)];
+    let mut aligned = [moved_before];
+    assert!(diff_static_directional_roots(
+        &mut aligned,
+        &unbounded,
+        &mut sorted,
+        &mut changes,
+        16
+    ));
+    assert_eq!(
+        directional_change_region(&changes, 0, (projection, [0.0; 3], 1.0), RESOLUTION),
+        None
+    );
+
+    // Overflowing the change capacity reports an unscoped difference.
+    let mut aligned = previous;
+    assert!(!diff_static_directional_roots(
+        &mut aligned,
+        &current,
+        &mut sorted,
+        &mut changes,
+        2
+    ));
 }

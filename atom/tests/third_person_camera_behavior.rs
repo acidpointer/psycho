@@ -3,14 +3,15 @@
 use core::f32::consts::{FRAC_PI_2, PI};
 
 use atom::camera::third_person::{
-    AimAngles, FacingPolicy, FollowSolver, HeadingContinuity, HeadingContinuityEvent, LookRoute,
-    MovementIntent, NativeHandoffGuard, OwnershipInput, OwnershipMachine, OwnershipState,
-    SpringAxis, ThirdPersonConfig, Vec3, actor_heading_handoff_target,
-    advance_actor_pitch_ownership, advance_logical_pitch, axial_follow_offset,
-    camera_relative_heading, compensated_camera_heading_offset, compose_follow_camera,
-    converge_angles, horizontal_look_route, linear_zoom_delta, logical_heading_after_native_look,
-    remap_movement, reticle_and_convergence_admission, step_heading, third_person_view_ray,
-    vertical_look_route, view_cast_no_hit_outputs, view_direction, view_reach_interval, wrap_angle,
+    AimAngles, ChaseRecovery, FacingPolicy, FollowSolver, FramingDynamics, FramingInput,
+    HeadingContinuity, HeadingContinuityEvent, LookRoute, MovementIntent, NativeHandoffGuard,
+    OwnershipInput, OwnershipMachine, OwnershipState, ShoulderBinding, SpringAxis,
+    ThirdPersonConfig, Vec3, actor_heading_handoff_target, advance_actor_pitch_ownership,
+    advance_logical_pitch, axial_follow_offset, camera_relative_heading,
+    compensated_camera_heading_offset, compose_aim_dolly, compose_follow_camera, converge_angles,
+    horizontal_look_route, linear_zoom_delta, logical_heading_after_native_look, remap_movement,
+    reticle_and_convergence_admission, step_heading, third_person_view_ray, vertical_look_route,
+    view_cast_no_hit_outputs, view_direction, view_reach_interval, wrap_angle,
 };
 
 fn fnv_world_vector(local: Vec3, actor_yaw: f32) -> Vec3 {
@@ -1054,4 +1055,204 @@ fn configuration_is_coherent_bounded_and_strict_for_invalid_values() {
     assert!(ThirdPersonConfig::from_ini("[Camera]\nfZoomStep=NaN\n").is_err());
     assert!(ThirdPersonConfig::from_ini("[Camera]\nfMinDistance=NaN\n").is_err());
     assert!(ThirdPersonConfig::from_ini("[Camera]\nfMotionStrength=NaN\n").is_err());
+}
+
+fn framing_step(aiming: bool, swap_held: bool, gameplay: bool) -> FramingInput {
+    FramingInput {
+        delta_seconds: 1.0 / 60.0,
+        aiming,
+        swap_held,
+        gameplay,
+    }
+}
+
+#[test]
+fn aiming_dollies_in_smoothly_without_overshoot_and_releases_back() {
+    let mut framing = FramingDynamics::new();
+    let first = framing.update(framing_step(false, false, true), 0.3);
+    assert_eq!(first.distance_scale, 1.0);
+    let mut previous = 1.0_f32;
+    let mut scale = 1.0_f32;
+    for _ in 0..60 {
+        scale = framing
+            .update(framing_step(true, false, true), 0.3)
+            .distance_scale;
+        assert!(scale <= previous + 1.0e-6, "dolly must move monotonically");
+        assert!(
+            scale >= 0.7 - 1.0e-4,
+            "critically damped dolly overshot: {scale}"
+        );
+        assert!(
+            previous - scale < 0.05,
+            "dolly stepped: {previous} -> {scale}"
+        );
+        previous = scale;
+    }
+    assert!(
+        (scale - 0.7).abs() < 1.0e-3,
+        "dolly did not settle: {scale}"
+    );
+    for _ in 0..60 {
+        scale = framing
+            .update(framing_step(false, false, true), 0.3)
+            .distance_scale;
+    }
+    assert!((scale - 1.0).abs() < 1.0e-3);
+    // Invalid or excessive zoom requests stay inside the safe range.
+    let mut extreme = FramingDynamics::new();
+    extreme.update(framing_step(true, false, true), f32::NAN);
+    let nan = extreme.update(framing_step(true, false, true), f32::NAN);
+    assert_eq!(nan.distance_scale, 1.0);
+    let mut deep = FramingDynamics::new();
+    let mut deepest = 1.0_f32;
+    for _ in 0..120 {
+        deepest = deep
+            .update(framing_step(true, false, true), 5.0)
+            .distance_scale;
+    }
+    assert!(deepest >= 0.4);
+}
+
+#[test]
+fn the_shoulder_swaps_only_on_a_gameplay_press_and_blends_without_popping() {
+    // The swap choice is process-global; this is the only test that toggles it.
+    let mut framing = FramingDynamics::new();
+    // A key already held when the epoch starts never swaps.
+    let start = framing
+        .update(framing_step(false, true, true), 0.3)
+        .shoulder;
+    assert_eq!(start.abs(), 1.0);
+    let held = framing
+        .update(framing_step(false, true, true), 0.3)
+        .shoulder;
+    assert_eq!(held, start);
+    // Release, then a press outside gameplay is ignored.
+    framing.update(framing_step(false, false, true), 0.3);
+    framing.update(framing_step(false, true, false), 0.3);
+    let ignored = framing
+        .update(framing_step(false, false, true), 0.3)
+        .shoulder;
+    assert_eq!(ignored, start);
+    // A real press blends smoothly to the other shoulder.
+    let mut previous = start;
+    let mut shoulder = start;
+    for frame in 0..120 {
+        shoulder = framing
+            .update(framing_step(false, frame < 5, true), 0.3)
+            .shoulder;
+        assert!((shoulder - previous).abs() < 0.12, "shoulder popped");
+        assert!(shoulder.abs() <= 1.0);
+        previous = shoulder;
+    }
+    assert!(
+        (shoulder + start).abs() < 1.0e-3,
+        "swap did not settle: {shoulder}"
+    );
+    // A reset adopts the current choice immediately instead of replaying.
+    framing.reset();
+    let adopted = framing
+        .update(framing_step(false, false, true), 0.3)
+        .shoulder;
+    assert_eq!(adopted, -start);
+    // Swap back so the process-global choice ends where it started.
+    framing.update(framing_step(false, true, true), 0.3);
+    for _ in 0..120 {
+        shoulder = framing
+            .update(framing_step(false, false, true), 0.3)
+            .shoulder;
+    }
+    assert!((shoulder - start).abs() < 1.0e-3);
+}
+
+#[test]
+fn shoulder_bindings_follow_the_shipped_list() {
+    assert_eq!(ShoulderBinding::from_index(0), ShoulderBinding::Off);
+    assert_eq!(ShoulderBinding::from_index(1), ShoulderBinding::Mouse(2));
+    assert_eq!(ShoulderBinding::from_index(4), ShoulderBinding::Key(0x10));
+    assert_eq!(ShoulderBinding::from_index(10), ShoulderBinding::Key(0x23));
+    assert_eq!(ShoulderBinding::from_index(11), ShoulderBinding::Off);
+    let idle = atom::input::InputFrame::default();
+    for index in 0..=ShoulderBinding::MAX_INDEX {
+        assert!(!ShoulderBinding::from_index(index).is_down(&idle));
+    }
+}
+
+#[test]
+fn aim_dolly_only_shortens_the_native_ray_and_respects_the_floor() {
+    let pivot = Vec3::new(10.0, 20.0, 100.0);
+    let desired = Vec3::new(10.0, -150.0, 130.0);
+    let length = (desired - pivot).length();
+    let dollied = compose_aim_dolly(desired, pivot, 0.7, 30.0).expect("valid dolly");
+    assert!(((dollied - pivot).length() - 0.7 * length).abs() < 1.0e-3);
+    // The direction is the exact native ray.
+    let along = (dollied - pivot) * (1.0 / (dollied - pivot).length());
+    let native = (desired - pivot) * (1.0 / length);
+    assert_vec3_close(along, native);
+    // Neutral scale is exact identity.
+    assert_eq!(compose_aim_dolly(desired, pivot, 1.0, 30.0), Some(desired));
+    // The floor limits the dolly but never lengthens a short request.
+    let floored = compose_aim_dolly(desired, pivot, 0.4, 150.0).unwrap();
+    assert!(((floored - pivot).length() - 150.0).abs() < 1.0e-3);
+    let short = pivot + native * 20.0;
+    let kept = compose_aim_dolly(short, pivot, 0.5, 150.0).unwrap();
+    assert!(((kept - pivot).length() - 20.0).abs() < 1.0e-3);
+    // Degenerate and invalid geometry chains native values.
+    assert_eq!(compose_aim_dolly(pivot, pivot, 0.5, 0.0), None);
+    assert_eq!(compose_aim_dolly(desired, pivot, f32::NAN, 0.0), None);
+}
+
+#[test]
+fn collision_recovery_is_eased_but_never_leaves_the_cleared_segment() {
+    let mut recovery = ChaseRecovery::new();
+    let dt = 1.0 / 60.0;
+    recovery.resolve(170.0, 170.0, dt);
+    // Clip, then the native solver re-expands linearly at 300 units/s.
+    assert_eq!(recovery.resolve(170.0, 50.0, dt), 50.0);
+    let mut native = 50.0_f32;
+    let mut presented = 50.0_f32;
+    let mut velocity = 0.0_f32;
+    let mut max_acceleration = 0.0_f32;
+    let mut reached = false;
+    for _ in 0..180 {
+        native = (native + 5.0).min(170.0);
+        let next = recovery.resolve(170.0, native, dt);
+        assert!(next <= native, "recovery passed the native result");
+        assert!(next >= presented, "recovery moved toward the player");
+        let next_velocity = (next - presented) / dt;
+        max_acceleration = max_acceleration.max(((next_velocity - velocity) / dt).abs());
+        velocity = next_velocity;
+        presented = next;
+        reached |= next == 170.0;
+    }
+    assert!(reached && !recovery.recovering());
+    // The native ramp starts at 300 units/s in one frame (18000 units/s^2);
+    // the eased presentation changes speed far more gently.
+    assert!(
+        max_acceleration < 4000.0,
+        "recovery is not eased: {max_acceleration}"
+    );
+    // A new clip during recovery is honored the same frame.
+    recovery.resolve(170.0, 40.0, dt);
+    assert!(recovery.resolve(170.0, 60.0, dt) <= 60.0);
+    assert_eq!(recovery.resolve(170.0, 30.0, dt), 30.0);
+    // Growth without a clip (zoom or dolly release) stays native.
+    let mut free = ChaseRecovery::new();
+    free.resolve(120.0, 120.0, dt);
+    assert_eq!(free.resolve(170.0, 125.0, dt), 125.0);
+}
+
+#[test]
+fn framing_configuration_is_validated_and_bounded() {
+    let parse = |extra: &str| ThirdPersonConfig::from_ini(&format!("[Camera]\n{extra}"));
+    let defaults = ThirdPersonConfig::default();
+    assert_eq!(defaults.aim_zoom(), 0.3);
+    assert_eq!(defaults.shoulder_key(), 0);
+    assert_eq!(defaults.hit_motion(), 1.0);
+    assert_eq!(parse("fAimZoom=2").unwrap().aim_zoom(), 0.6);
+    assert_eq!(parse("fAimZoom=-1").unwrap().aim_zoom(), 0.0);
+    assert_eq!(parse("fHitMotion=7").unwrap().hit_motion(), 2.0);
+    assert_eq!(parse("iShoulderKey=10").unwrap().shoulder_key(), 10);
+    assert!(parse("iShoulderKey=11").is_err());
+    assert!(parse("fAimZoom=nan").is_err());
+    assert!(parse("fHitMotion=inf").is_err());
 }

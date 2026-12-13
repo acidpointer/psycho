@@ -143,16 +143,21 @@ pub(crate) fn view_from_camera_mode(third_person: Option<bool>) -> Option<Motion
     })
 }
 
+/// Whether the configured shutter can consume world depth in either camera mode.
+pub(crate) fn requires_depth(config: MotionBlurConfig) -> bool {
+    let settings = MotionBlurSettings::from_config(config);
+    settings.enabled
+        && settings.shutter_fraction > f32::EPSILON
+        && settings.max_blur_pixels > f32::EPSILON
+}
+
 /// Returns whether world inputs and global controls can advance temporal work.
 ///
 /// This preflight intentionally does not require a previous camera. The first
 /// accepted frame must reach [`MotionBlurTemporalState::prepare_frame`] to
 /// prime that temporal state, but it still performs no copy or draw.
 pub(crate) fn should_prepare(frame_inputs: &FrameInputs, config: MotionBlurConfig) -> bool {
-    let settings = MotionBlurSettings::from_config(config);
-    settings.enabled
-        && settings.shutter_fraction > f32::EPSILON
-        && settings.max_blur_pixels > f32::EPSILON
+    requires_depth(config)
         && frame_inputs.depth.texture.is_some()
         && frame_inputs.depth.world_projection.reversed_depth.is_some()
         && camera_supports_reprojection(frame_inputs.depth.world_projection.camera)

@@ -305,7 +305,8 @@ asks. Report only the minimum result needed.
 
 - Runtime config: `psycho-engine-fixes/config/psycho_engine_fixes.toml`,
   deployed to `syringe/psycho_engine_fixes.toml` under the game root.
-  `memory.allocator`: `0` off, `1` scrap heap, `2` gheap plus scrap heap.
+  `memory.allocator`: `0` off, `1` scrap heap, `2` gheap plus scrap heap
+  (default), `3` mimalloc plus scrap heap (experimental).
 - Logs: `psycho-engine-fixes-latest.log`, `CrashLogger.log`, `omv-latest.log`,
   `atom-latest.log`. Paths vary. Use `psycho_env.py` or `PSYCHO_*`; never assume
   a developer path.

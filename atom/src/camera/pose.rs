@@ -129,6 +129,30 @@ pub fn compose_transform(base: CameraTransform, pose: CameraPose) -> Option<Came
     result.is_finite().then_some(result)
 }
 
+/// Return the camera-local translation that makes `rotation` pivot about a
+/// point `forward_distance` units ahead of the camera.
+///
+/// `compose_transform` rotates about the camera origin. Rotating about pivot
+/// `p = [d, 0, 0]` instead is the same rotation plus translation `p - R p`,
+/// where `R = yaw * pitch * roll` is the exact local matrix that function
+/// applies. Roll leaves the forward axis unchanged, so `R p` is
+/// `d * [cos(yaw) cos(pitch), sin(pitch), -sin(yaw) cos(pitch)]`. Points at the
+/// pivot depth stay fixed on screen while nearer and farther points swing.
+pub fn pivot_offset(rotation: [f32; 3], forward_distance: f32) -> Option<[f32; 3]> {
+    if !rotation.into_iter().all(f32::is_finite) || !forward_distance.is_finite() {
+        return None;
+    }
+    let [_, yaw, pitch] = rotation;
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = pitch.sin_cos();
+    let offset = [
+        forward_distance * (1.0 - cos_yaw * cos_pitch),
+        -forward_distance * sin_pitch,
+        forward_distance * sin_yaw * cos_pitch,
+    ];
+    offset.into_iter().all(f32::is_finite).then_some(offset)
+}
+
 fn multiply3(left: [[f32; 3]; 3], right: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let mut result = [[0.0; 3]; 3];
     for row in 0..3 {
@@ -143,7 +167,7 @@ fn multiply3(left: [[f32; 3]; 3], right: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{CameraPose, CameraTransform, compose_transform};
+    use super::{CameraPose, CameraTransform, compose_transform, pivot_offset};
 
     const IDENTITY: CameraTransform = CameraTransform::new(
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -181,6 +205,32 @@ mod tests {
             IDENTITY.rotation.map(|row| row[0])
         );
         assert_eq!(transformed.translation, IDENTITY.translation);
+    }
+
+    #[test]
+    fn pivot_offset_keeps_the_forward_pivot_fixed_through_composition() {
+        let base = CameraTransform::new(
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [10.0, 20.0, 30.0],
+        );
+        let distance = 12.0;
+        let pivot_world = |transform: CameraTransform| {
+            std::array::from_fn::<f32, 3, _>(|axis| {
+                transform.translation[axis] + transform.rotation[axis][0] * distance
+            })
+        };
+        let expected = pivot_world(base);
+        for rotation in [[0.03, 0.05, -0.04], [-0.05, -0.07, 0.06], [0.0, 0.08, 0.0]] {
+            let offset = pivot_offset(rotation, distance).expect("finite pivot");
+            let composed =
+                compose_transform(base, CameraPose::new(offset, rotation)).expect("finite pose");
+            let actual = pivot_world(composed);
+            for axis in 0..3 {
+                assert!((actual[axis] - expected[axis]).abs() < 1.0e-4, "{actual:?}");
+            }
+        }
+        assert_eq!(pivot_offset([0.0; 3], distance), Some([0.0, -0.0, 0.0]));
+        assert!(pivot_offset([f32::NAN, 0.0, 0.0], distance).is_none());
     }
 
     #[test]

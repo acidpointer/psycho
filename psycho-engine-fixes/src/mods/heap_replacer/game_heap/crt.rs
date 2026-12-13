@@ -1,10 +1,11 @@
 //! Inline hooks for the CRT allocator implementations linked into FalloutNV.exe.
 //!
-//! Dispatch on each hook:
-//!   1. Our tiers (pool / block / va_alloc) -- new allocations created
-//!      after hooks activated land here, so most frees hit this path.
+//! Every hook is generic over the active [`GameHeapBackend`], so modes 2 and
+//! 3 share one routing policy. Dispatch on each hook:
+//!   1. The backend's ownership domain -- new allocations created after
+//!      hooks activated land here, so most frees hit this path.
 //!   2. Mimalloc -- a defensive cross-domain route for pointers created by
-//!      Psycho's mimalloc-backed subsystems.
+//!      Psycho's mimalloc-backed subsystems while gheap is the backend.
 //!   3. Original CRT trampoline (FREE_HOOK.original, etc.) -- pre-hook
 //!      allocations that the game made before we installed hooks still
 //!      live in the game's original msvcrt heap. They must be freed
@@ -13,7 +14,7 @@
 //!   4. heap_validate fallback -- last-resort HeapValidate walk across
 //!      all process heaps for pointers we can't identify.
 //!
-//! New allocations from `malloc` / `calloc` always go to our allocator.
+//! New allocations from `malloc` / `calloc` always go to the backend.
 
 use std::ptr::null_mut;
 use std::sync::LazyLock;
@@ -25,8 +26,8 @@ use libpsycho::os::windows::{
     types::{CallocFn, FreeFn, MallocFn, MsizeFn, ReallocFn, RecallocFn},
 };
 
-use super::gheap::{allocator, block, pool, va_alloc};
-use super::heap_validate;
+use super::super::heap_validate;
+use super::{self as game_heap, GameHeapBackend};
 
 // ---- Addresses ----
 
@@ -69,13 +70,6 @@ pub static FREE_HOOK: LazyLock<InlineHookContainer<FreeFn>> =
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn is_our_ptr(ptr: *const c_void) -> bool {
-    pool::size_if_owned(ptr).is_some()
-        || block::size_of(ptr).is_some()
-        || va_alloc::size_of(ptr).is_some()
-}
-
-#[inline]
 fn is_mimalloc_ptr(ptr: *const c_void) -> bool {
     unsafe { mi_is_in_heap_region(ptr) }
 }
@@ -84,35 +78,38 @@ fn is_mimalloc_ptr(ptr: *const c_void) -> bool {
 // Hook implementations
 // ---------------------------------------------------------------------------
 
-pub unsafe extern "C" fn hook_malloc(size: usize) -> *mut c_void {
-    unsafe { allocator::alloc(size) }
+pub unsafe extern "C" fn hook_malloc<B: GameHeapBackend>(size: usize) -> *mut c_void {
+    unsafe { B::alloc(size) }
 }
 
-pub unsafe extern "C" fn hook_calloc(count: usize, size: usize) -> *mut c_void {
+pub unsafe extern "C" fn hook_calloc<B: GameHeapBackend>(count: usize, size: usize) -> *mut c_void {
     let Some(total) = count.checked_mul(size) else {
         return null_mut();
     };
     // The game CRT attempts an allocation even when the product is zero.
-    let ptr = unsafe { allocator::alloc(total) };
+    let ptr = unsafe { B::alloc(total) };
     if !ptr.is_null() {
         unsafe { std::ptr::write_bytes(ptr as *mut u8, 0, total) };
     }
     ptr
 }
 
-pub unsafe extern "C" fn hook_realloc(ptr: *mut c_void, size: usize) -> *mut c_void {
+pub unsafe extern "C" fn hook_realloc<B: GameHeapBackend>(
+    ptr: *mut c_void,
+    size: usize,
+) -> *mut c_void {
     if ptr.is_null() {
-        return unsafe { allocator::alloc(size) };
+        return unsafe { B::alloc(size) };
     }
     if size == 0 {
-        unsafe { hook_free(ptr) };
+        unsafe { hook_free::<B>(ptr) };
         return null_mut();
     }
 
-    // Our tier: use the unified realloc which does alloc+copy+free
-    // with correct tier-aware size detection.
-    if is_our_ptr(ptr as *const c_void) {
-        return unsafe { allocator::realloc(ptr, size) };
+    // Backend domain: the shared resize keeps backend ownership and its
+    // exact usable-size rules.
+    if B::owned_size(ptr as *const c_void).is_some() {
+        return unsafe { game_heap::realloc::<B>(ptr, size) };
     }
 
     // Defensive cross-domain mimalloc pointer.
@@ -134,7 +131,11 @@ pub unsafe extern "C" fn hook_realloc(ptr: *mut c_void, size: usize) -> *mut c_v
     null_mut()
 }
 
-pub unsafe extern "C" fn hook_recalloc(ptr: *mut c_void, count: usize, size: usize) -> *mut c_void {
+pub unsafe extern "C" fn hook_recalloc<B: GameHeapBackend>(
+    ptr: *mut c_void,
+    count: usize,
+    size: usize,
+) -> *mut c_void {
     let new_total = match count.checked_mul(size) {
         Some(t) => t,
         None => return null_mut(),
@@ -144,7 +145,7 @@ pub unsafe extern "C" fn hook_recalloc(ptr: *mut c_void, count: usize, size: usi
         if new_total == 0 {
             return null_mut();
         }
-        let np = unsafe { allocator::alloc(new_total) };
+        let np = unsafe { B::alloc(new_total) };
         if !np.is_null() {
             unsafe { std::ptr::write_bytes(np as *mut u8, 0, new_total) };
         }
@@ -152,14 +153,17 @@ pub unsafe extern "C" fn hook_recalloc(ptr: *mut c_void, count: usize, size: usi
     }
 
     if new_total == 0 {
-        unsafe { hook_free(ptr) };
+        unsafe { hook_free::<B>(ptr) };
         return null_mut();
     }
 
-    // Our tier: alloc new, copy, zero tail, free old.
-    if is_our_ptr(ptr as *const c_void) {
-        let old_size = unsafe { allocator::msize(ptr) };
-        let np = unsafe { allocator::alloc(new_total) };
+    // Backend domain: alloc new, copy, zero tail, free old. An in-domain
+    // address that is not an allocation start cannot be resized.
+    if let Some(old_size) = B::owned_size(ptr as *const c_void) {
+        if old_size == 0 {
+            return null_mut();
+        }
+        let np = unsafe { B::alloc(new_total) };
         if np.is_null() {
             return null_mut();
         }
@@ -171,7 +175,7 @@ pub unsafe extern "C" fn hook_recalloc(ptr: *mut c_void, count: usize, size: usi
             if new_total > copy_len {
                 std::ptr::write_bytes((np as *mut u8).add(copy_len), 0, new_total - copy_len);
             }
-            allocator::free(ptr);
+            game_heap::free::<B>(ptr);
         }
         return np;
     }
@@ -189,19 +193,13 @@ pub unsafe extern "C" fn hook_recalloc(ptr: *mut c_void, count: usize, size: usi
     null_mut()
 }
 
-pub unsafe extern "C" fn hook_msize(ptr: *mut c_void) -> usize {
+pub unsafe extern "C" fn hook_msize<B: GameHeapBackend>(ptr: *mut c_void) -> usize {
     if ptr.is_null() {
         return 0;
     }
 
-    if let Some(size) = pool::size_if_owned(ptr as *const c_void) {
+    if let Some(size) = B::owned_size(ptr as *const c_void) {
         return size;
-    }
-    if let Some(size) = block::size_of(ptr as *const c_void) {
-        return size;
-    }
-    if let Some(sz) = va_alloc::size_of(ptr as *const c_void) {
-        return sz;
     }
 
     if is_mimalloc_ptr(ptr as *const c_void) {
@@ -224,19 +222,12 @@ pub unsafe extern "C" fn hook_msize(ptr: *mut c_void) -> usize {
     0
 }
 
-pub unsafe extern "C" fn hook_free(ptr: *mut c_void) {
+pub unsafe extern "C" fn hook_free<B: GameHeapBackend>(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
     }
 
-    // Our tiers.
-    if pool::free(ptr) {
-        return;
-    }
-    if block::free_if_owned(ptr).is_some() {
-        return;
-    }
-    if unsafe { va_alloc::free(ptr) } {
+    if unsafe { B::free_owned(ptr) } {
         return;
     }
 
@@ -261,7 +252,7 @@ pub unsafe extern "C" fn hook_free(ptr: *mut c_void) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::gheap::vanilla_large_heap;
+    use super::super::super::gheap::{allocator::Gheap, pool, vanilla_large_heap};
     use super::*;
 
     #[test]
@@ -269,19 +260,19 @@ mod tests {
         vanilla_large_heap::disable_default_tail_for_tests();
         assert!(pool::init());
         for (count, size) in [(0, 16), (16, 0), (0, 0)] {
-            let ptr = unsafe { hook_calloc(count, size) };
+            let ptr = unsafe { hook_calloc::<Gheap>(count, size) };
             assert!(!ptr.is_null(), "calloc({count}, {size}) returned null");
-            assert!(unsafe { hook_msize(ptr) } >= 1);
-            unsafe { hook_free(ptr) };
+            assert!(unsafe { hook_msize::<Gheap>(ptr) } >= 1);
+            unsafe { hook_free::<Gheap>(ptr) };
         }
 
-        let ptr = unsafe { hook_calloc(4, 4) };
+        let ptr = unsafe { hook_calloc::<Gheap>(4, 4) };
         assert!(!ptr.is_null());
         assert_eq!(
             unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), 16) },
             &[0u8; 16]
         );
-        unsafe { hook_free(ptr) };
-        assert!(unsafe { hook_calloc(usize::MAX, 2) }.is_null());
+        unsafe { hook_free::<Gheap>(ptr) };
+        assert!(unsafe { hook_calloc::<Gheap>(usize::MAX, 2) }.is_null());
     }
 }

@@ -742,6 +742,34 @@ contract and avoiding both undefined arithmetic and unnecessary BRDF work.
 
 See `docs/graphics_fnv_pbr_object_temporal_instability_audit.md` for the complete source, bytecode, formula, and fix audit.
 
+An object can also jump in brightness with PBR active throughout the approach.
+The native base/LOD, specular and only-light vertex rows normalize sunlight
+in tangent space before interpolation (`SLS2000/2001`, `SLS2012` and `SLS2028` write
+`TEXCOORD1`, `SLS2022/2025` write `TEXCOORD2`). The corresponding pixel rows
+dot the interpolated vector against the normal map. The same contract appears
+in all 16 archived shader packages for these rows. Sunlight directions can
+partly cancel across a triangle. Renormalizing that short vector in the pixel
+shader amplified the incident light on coarse surfaces when the camera moved
+through the interpolation region. OMV now preserves the interpolated vector
+for sunlight incidence in the base, LOD, ordinary specular, high-light and
+only-light rows. The PBR half-vector and Fresnel still use a unit light
+direction. Point-light attenuation and the native specular fade retain their
+existing inputs. Standalone specular rows such as `SLS2047.pso` normalize
+`TEXCOORD1` in the pixel shader and retain that convention. This adds vertex
+ALU for directional incidence without new interpolators, texture reads, or
+passes.
+
+`BSShaderPPLightingProperty::GetRenderPasses` (`0x00B67BE0`) separately uses
+camera distance to the geometry bound to invalidate cached passes at fade
+thresholds. Pass rebuilding can call `SortShadowSceneLights` (`0x00B70390`),
+which ranks lights via `GetLuminanceToBound` (`0x00B9DBE0`). See the
+[supported executable disassembly](../analysis/radare2/output/fnv_pbr_object_light_selection.txt).
+The shader correction leaves these decisions with the engine. The offline
+regression compares the native VS0/PS2 draw with the shipped LOD, ordinary
+specular, and high-light replacements across subpixel positions at zero
+specular fade. Confirm the lighting on the affected object in-game while
+walking toward and away from it across the original transition.
+
 Do not repeat:
 
 - Do not call object PBR complete after one visible nearby family works.

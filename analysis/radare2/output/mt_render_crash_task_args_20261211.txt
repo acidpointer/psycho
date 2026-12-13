@@ -1,0 +1,100 @@
+== call 0x4ea815
+            0x004ea7d0      55             push ebp
+            0x004ea7db      50             push eax
+            0x004ea7dc      6a04           push 4                      ; 4
+            0x004ea7e7      e864ec0600     call 0x559450
+            0x004ea7ec      50             push eax
+            0x004ea7f3      51             push ecx
+            0x004ea7fa      52             push edx
+            0x004ea7fb      6a00           push 0
+            0x004ea7fd      6a00           push 0
+            0x004ea808      e843ec0600     call 0x559450
+            0x004ea80d      50             push eax
+            0x004ea80e      e85d010000     call 0x4ea970
+            0x004ea815      e8768b6b00     call 0xba3390
+== call 0x4eaf18
+            0x004eaedb      e880072800     call 0x76b660
+            0x004eaee0      6a00           push 0
+            0x004eaeea      50             push eax
+            0x004eaeeb      6a04           push 4                      ; 4
+            0x004eaef2      e859e50600     call 0x559450
+            0x004eaef7      50             push eax
+            0x004eaef8      68807b1c01     push 0x11c7b80
+            0x004eaefd      68e47c1c01     push 0x11c7ce4
+            0x004eaf02      6a00           push 0
+            0x004eaf04      6a00           push 0
+            0x004eaf0b      e840e50600     call 0x559450
+            0x004eaf10      50             push eax
+            0x004eaf11      e85afaffff     call 0x4ea970
+            0x004eaf18      e873846b00     call 0xba3390
+== call 0x4eb1d7
+            0x004eb199      e8c2042800     call 0x76b660
+            0x004eb19e      6a00           push 0
+            0x004eb1a9      52             push edx
+            0x004eb1aa      6a04           push 4                      ; 4
+            0x004eb1b1      e89ae20600     call 0x559450
+            0x004eb1b6      50             push eax
+            0x004eb1b7      68307c1c01     push 0x11c7c30
+            0x004eb1bc      68cc7b1c01     push 0x11c7bcc
+            0x004eb1c1      6a00           push 0
+            0x004eb1c3      6a00           push 0
+            0x004eb1ca      e881e20600     call 0x559450
+            0x004eb1cf      50             push eax
+            0x004eb1d0      e89bf7ffff     call 0x4ea970
+            0x004eb1d7      e8b4816b00     call 0xba3390
+== call 0x4ec769
+            0x004ec72e      6a00           push 0
+            0x004ec739      e812cd0600     call 0x559450
+            0x004ec73e      50             push eax
+            0x004ec747      50             push eax
+            0x004ec74e      51             push ecx
+            0x004ec74f      6a00           push 0
+            0x004ec751      6a00           push 0
+            0x004ec75c      e8efcc0600     call 0x559450
+            0x004ec761      50             push eax
+            0x004ec762      e809e2ffff     call 0x4ea970
+            0x004ec769      e8226c6b00     call 0xba3390
+== call 0x87509c
+     │└───> 0x00875061      6a00           push 0
+     │ ││   0x00875063      6a16           push 0x16                   ; 22
+     │ ││   0x00875065      6a00           push 0
+     │ ││   0x00875073      e8d843ceff     call 0x559450
+     │ ││   0x00875078      50             push eax
+     │ ││   0x00875079      6a00           push 0
+     │ ││   0x0087507b      6a00           push 0
+     │ │    0x00875080      50             push eax
+     │ │    0x00875081      6a00           push 0
+     │ │    0x0087508f      e8bc43ceff     call 0x559450
+     │ │    0x00875094      50             push eax
+     │ │    0x00875095      e8d658c7ff     call 0x4ea970
+     │ │    0x0087509c      e8efe23200     call 0xba3390
+== call 0xb9e6cb
+            0x00b9e692      52             push edx
+            0x00b9e693      e85814edff     call 0xa6faf0
+            0x00b9e69e      53             push ebx
+            0x00b9e69f      e82ce9ffff     call 0xb9cfd0
+            0x00b9e6b3      6a00           push 0
+            0x00b9e6b8      50             push eax
+            0x00b9e6bb      6a00           push 0
+            0x00b9e6bd      51             push ecx
+            0x00b9e6be      6a00           push 0
+            0x00b9e6c0      6a00           push 0
+            0x00b9e6c2      52             push edx
+            0x00b9e6c3      6a00           push 0
+            0x00b9e6c5      50             push eax
+            0x00b9e6cb      e8c04c0000     call 0xba3390
+== call 0x713f97
+        │   0x00713f60      e81bedfeff     call 0x702c80
+        └─> 0x00713f68      6a00           push 0
+            0x00713f6a      6a17           push 0x17                   ; 23
+            0x00713f6c      6a01           push 1                      ; 1
+            0x00713f77      e8d454e4ff     call 0x559450
+            0x00713f7c      50             push eax
+            0x00713f7d      6a00           push 0
+            0x00713f7f      6a00           push 0
+            0x00713f84      52             push edx
+            0x00713f85      6a00           push 0
+            0x00713f8a      e861eaf4ff     call 0x6629f0
+            0x00713f8f      50             push eax
+            0x00713f90      e8db69ddff     call 0x4ea970
+            0x00713f97      e8f4f34800     call 0xba3390

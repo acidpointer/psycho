@@ -242,6 +242,7 @@ pub enum AllocationType {
     Reserve,
     ReserveTopDown,
     CommitReserve,
+    CommitReserveTopDown,
 }
 
 impl From<AllocationType> for VIRTUAL_ALLOCATION_TYPE {
@@ -251,6 +252,9 @@ impl From<AllocationType> for VIRTUAL_ALLOCATION_TYPE {
             AllocationType::Reserve => MEM_RESERVE,
             AllocationType::ReserveTopDown => VIRTUAL_ALLOCATION_TYPE(MEM_RESERVE.0 | MEM_TOP_DOWN),
             AllocationType::CommitReserve => MEM_COMMIT | MEM_RESERVE,
+            AllocationType::CommitReserveTopDown => {
+                VIRTUAL_ALLOCATION_TYPE(MEM_COMMIT.0 | MEM_RESERVE.0 | MEM_TOP_DOWN)
+            }
         }
     }
 }
@@ -388,6 +392,25 @@ pub unsafe fn virtual_release(address: *mut c_void) -> WinapiResult<()> {
 pub fn virtual_reserve_top_down(size: usize) -> WinapiResult<*mut c_void> {
     unsafe { virtual_alloc(None, size, AllocationType::ReserveTopDown, PAGE_READWRITE) }
 }
+
+/// Reserve and commit address space near the top of the process VAS.
+///
+/// Placement follows [`virtual_reserve_top_down`]; the committed pages are
+/// demand-zero and consume no physical memory until first touch.
+pub fn virtual_reserve_commit_top_down(size: usize) -> WinapiResult<*mut c_void> {
+    unsafe {
+        virtual_alloc(
+            None,
+            size,
+            AllocationType::CommitReserveTopDown,
+            PAGE_READWRITE,
+        )
+    }
+}
+
+/// `GetLastError` value for an exact-address mapping that overlaps another
+/// mapping (`STATUS_CONFLICTING_ADDRESSES`).
+pub const ERROR_ADDRESS_CONFLICT: u32 = windows::Win32::Foundation::ERROR_INVALID_ADDRESS.0;
 
 // ---------------------------------------------------------------------------
 // Virtual memory primitives
