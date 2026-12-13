@@ -33,14 +33,11 @@ OMV_SHADER_SOURCE_DIR="$WORKSPACE_DIR/omv/shaders/runtime"
 OMV_LUT_SOURCE_DIR="$WORKSPACE_DIR/omv/luts"
 ATOM_MCM_PATH="$WORKSPACE_DIR/atom/mcm/$ATOM_MCM_FILE"
 ATOM_LOOT_RULES_DIR="$WORKSPACE_DIR/atom/config/LootRules"
-PSYCHO_SCRIPTS_DIR="$WORKSPACE_DIR/psycho-scripts/Data/NVSE/plugins/scripts"
 
 CORE_ARCHIVE="psycho-engine-fixes-$VERSION.zip"
 HELPER_ARCHIVE="psycho-engine-fixes-nvse-helper-$VERSION.zip"
 OMV_ARCHIVE="omv-nvse-$VERSION.zip"
 ATOM_ARCHIVE="atom-nvse-$VERSION.zip"
-SCRIPTS_ARCHIVE="psycho-scripts-$VERSION.zip"
-archives=("$CORE_ARCHIVE" "$HELPER_ARCHIVE" "$OMV_ARCHIVE" "$ATOM_ARCHIVE")
 
 echo "Building GitHub release artifacts ($TARGET, $VERSION)..."
 cargo build --release --target "$TARGET" -p syringe -p psycho-engine-fixes -p psycho-engine-fixes-helper -p omv -p atom
@@ -67,8 +64,7 @@ rm -f \
     "$RELEASE_DIR/$CORE_ARCHIVE" \
     "$RELEASE_DIR/$HELPER_ARCHIVE" \
     "$RELEASE_DIR/$OMV_ARCHIVE" \
-    "$RELEASE_DIR/$ATOM_ARCHIVE" \
-    "$RELEASE_DIR/$SCRIPTS_ARCHIVE"
+    "$RELEASE_DIR/$ATOM_ARCHIVE"
 
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
@@ -118,14 +114,6 @@ cp "$ATOM_MCM_PATH" "$STAGING/atom/Data/MCM/$ATOM_MCM_FILE"
 cp "$ATOM_LOOT_RULES_DIR"/*.toml "$STAGING/atom/Data/config/Atom/LootRules/"
 pack_dir "$STAGING/atom" "$ATOM_ARCHIVE"
 
-scripts=("$PSYCHO_SCRIPTS_DIR"/*.txt)
-if [[ -f "${scripts[0]:-}" ]]; then
-    mkdir -p "$STAGING/psycho-scripts/Data/NVSE/plugins/scripts"
-    cp "${scripts[@]}" "$STAGING/psycho-scripts/Data/NVSE/plugins/scripts/"
-    pack_dir "$STAGING/psycho-scripts" "$SCRIPTS_ARCHIVE"
-    archives+=("$SCRIPTS_ARCHIVE")
-fi
-
 if zipinfo -1 "$RELEASE_DIR/$OMV_ARCHIVE" \
     | grep -Eiq '(^|/)(cache/|.*\.(cso|pso)$)'; then
     echo "ERROR: OMV release contains generated shader bytecode or a cache directory" >&2
@@ -133,7 +121,7 @@ if zipinfo -1 "$RELEASE_DIR/$OMV_ARCHIVE" \
 fi
 
 echo "Release archives:"
-for archive in "${archives[@]}"; do
+for archive in "$CORE_ARCHIVE" "$HELPER_ARCHIVE" "$OMV_ARCHIVE" "$ATOM_ARCHIVE"; do
     size="$(du -h "$RELEASE_DIR/$archive" | cut -f1)"
     echo "  $RELEASE_DIR/$archive ($size)"
 done
