@@ -435,8 +435,7 @@ unsafe fn post_destruction_restore(state: &mut [u8; 12]) {
     unsafe { restore(state.as_mut_ptr() as *mut c_void) };
 }
 
-/// Run the standard deferred cleanup sequence (PDD + async flush + cleanup).
-/// The param byte comes from state[5] of the pre_destruction_setup output.
+/// Run FreeReleasedObjects with the FaceGen lock result from BeginMemoryFree.
 ///
 /// Safety: must be called between pre/post_destruction on the main thread.
 unsafe fn deferred_cleanup_small(param: u8) {
@@ -456,17 +455,6 @@ pub unsafe fn pdd_purge() {
         unsafe { FnPtr::<types::PDDFn>::from_address_unchecked(super::super::statics::PDD_ADDR) }
             .as_fn();
     unsafe { purge(0) }; // blocking purge
-}
-
-/// Preserve the existing radio transitions while cleanup ownership is reviewed.
-unsafe fn set_radio_enabled(enabled: u8) {
-    let set_enabled = unsafe {
-        FnPtr::<types::RadioSetEnabledFn>::from_address_unchecked(
-            super::super::statics::RADIO_SET_ENABLED_ADDR,
-        )
-    }
-    .as_fn();
-    unsafe { set_enabled(enabled) };
 }
 
 /// Prevent new IO dequeues and wait for active BSTaskManagerThread iterations.
@@ -620,6 +608,10 @@ pub fn io_barrier_diagnostic_counts() -> (u64, u64) {
 }
 
 /// Owns the IO barrier and native scene teardown interval.
+///
+/// As in the native memory-free sequence at 0x008782B0, playback belongs
+/// to the game. Toggling the radio here destroys sound handles and can
+/// enable a station the player left off. It supplies no worker exclusion.
 pub(crate) struct Destruction {
     _io_barrier: IoDequeueBarrier,
     state: Option<[u8; 12]>,
@@ -632,7 +624,6 @@ impl Destruction {
     /// The caller owns the recovery transaction on the engine main thread.
     pub(crate) unsafe fn begin(wait_limit_ms: u32) -> Option<Self> {
         let io_barrier = unsafe { acquire_io_dequeue_barrier(wait_limit_ms)? };
-        unsafe { set_radio_enabled(0) };
         let state = unsafe { pre_destruction_setup() };
         Some(Self {
             _io_barrier: io_barrier,
@@ -656,12 +647,11 @@ impl Destruction {
         }
     }
 
-    /// Restore scene state and enable the radio. The IO guard remains owned
+    /// Restore scene state and resume IO. The dequeue guard remains owned
     /// until drop so callers can finish the transaction's diagnostics.
     pub(crate) fn restore(&mut self) {
         if let Some(mut state) = self.state.take() {
             unsafe { post_destruction_restore(&mut state) };
-            unsafe { set_radio_enabled(1) };
         }
     }
 }

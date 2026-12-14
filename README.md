@@ -66,6 +66,12 @@ gamble.
 `FalloutNV.exe`), [xNVSE](https://github.com/xNVSE/NVSE), and a mod manager such
 as Mod Organizer 2. A 4 GB-aware executable is strongly recommended.
 
+> [!WARNING]
+> **Pause OMV v2.1.0 installation and redistribution.** Eight vendors flagged
+> the official OMV ZIP in the [VirusTotal report](https://www.virustotal.com/gui/file/1fa2ac37105871d343f60fd00cc9784af41ab485ac3ea742842dc94646724d3f).
+> The cause is unresolved. Keep antivirus protection enabled and see the
+> [OMV security notice](omv/README.md#security-notice-for-omv-v210).
+
 Download only the parts you want:
 
 | Archive | Where it goes |

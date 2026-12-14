@@ -1,7 +1,7 @@
 //! Bounded publication of the cell ledger's current handoff decision.
 //!
 //! The ledger serializes writers and invalidates cell identities before native
-//! teardown or reset. Geometry reads the address, mode and permission together
+//! teardown. Geometry reads the address, mode and permission together
 //! without taking the ledger lock. Capacity failure leaves no publication.
 //! Native selection reads a decision only when the manager refreshes. A write
 //! that starts or ends an ordinary veto therefore requests that refresh.
@@ -61,6 +61,12 @@ fn slot(cell: usize, create: bool) -> Option<&'static Slot> {
 
 /// Publish under the ledger lock. No engine pointers are retained or followed.
 pub(in super::super) fn publish(cell: usize, mode: u32, allowed: bool) {
+    // Neutral cells use native selection. Holding their slots across detach
+    // can exhaust an entire probe window before a live fade can publish.
+    if mode == 0 {
+        invalidate(cell);
+        return;
+    }
     let Some(slot) = slot(cell, true) else {
         OVERFLOW.fetch_add(1, Ordering::Relaxed);
         return;
@@ -90,15 +96,6 @@ fn vetoes(decision: u64) -> bool {
     decision as u32 != 0 && ((decision >> 32) & 3) as u32 == ORDINARY && decision & (1 << 34) == 0
 }
 
-/// Clear publications at the worldspace boundary under the ledger lock.
-pub(super) fn reset() {
-    if let Some(table) = TABLE.get() {
-        for slot in table {
-            slot.decision.store(0, Ordering::Release);
-        }
-    }
-}
-
 /// Read one coherent lifecycle mode and retirement decision without locking.
 pub(in super::super) fn snapshot(cell: usize) -> Option<(u32, bool)> {
     if cell == 0 {
@@ -123,6 +120,59 @@ pub(in super::super) fn snapshot(cell: usize) -> Option<(u32, bool)> {
 mod tests {
     use super::*;
     use crate::mods::engine_fixes::lod::refresh::{take_for_test, test_lock};
+
+    #[test]
+    fn active_fade_recovers_after_a_full_probe_window_reopens() {
+        use crate::mods::engine_fixes::lod::state;
+        let _guard = test_lock();
+        initialize();
+        let stride = CAPACITY << 4;
+        let mut words = [0u16; 0xAC / 2];
+        words[0xAA / 2] = 1;
+        let cell = words.as_mut_ptr() as usize;
+        let owner = cell as *mut libc::c_void;
+        let neighbor = |i: usize| cell.wrapping_add(i * stride);
+        for i in 1..=PROBES {
+            publish(neighbor(i), ORDINARY, false);
+        }
+        state::reconcile(cell, &[], 0);
+        state::set_mode(cell, ORDINARY);
+        // A fade that has already started skips the start splice on retry.
+        // Its last enrollment can leave during the fade, yielding zero total.
+        state::ready_gate(owner, 0, 1, true);
+        assert_eq!(snapshot(cell), None);
+        invalidate(neighbor(1));
+        assert!(!state::ready_gate(owner, 0, 1, false));
+        assert_eq!(snapshot(cell), None);
+        assert!(state::ready_gate(owner, 0, 1, true));
+        let verdict = snapshot(cell);
+        state::discard_cell(cell);
+        for i in 2..=PROBES {
+            invalidate(neighbor(i));
+        }
+        take_for_test();
+        assert_eq!(verdict, Some((ORDINARY, true)));
+    }
+
+    #[test]
+    fn neutral_cells_cannot_crowd_out_an_ordinary_completion() {
+        let _guard = test_lock();
+        initialize();
+        // Exercise one full probe window with different cell keys. Detached
+        // cells have returned to native selection and need no verdict.
+        let stride = CAPACITY << 4;
+        for i in 1..=PROBES {
+            publish(i * stride, ORDINARY, true);
+            publish(i * stride, 0, true);
+        }
+        let active = (PROBES + 1) * stride;
+        publish(active, ORDINARY, true);
+        let verdict = snapshot(active);
+        for i in 1..=PROBES + 1 {
+            invalidate(i * stride);
+        }
+        assert_eq!(verdict, Some((ORDINARY, true)));
+    }
 
     #[test]
     fn only_ordinary_veto_transitions_request_a_manager_refresh() {

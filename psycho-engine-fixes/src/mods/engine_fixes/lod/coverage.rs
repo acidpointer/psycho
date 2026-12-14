@@ -249,7 +249,7 @@ unsafe extern "C" fn complete() {
         "2:", "popad", "popfd", "push 0x551B0C", "ret", sym complete_body);
 }
 fn completion_allowed(native_ready: bool, publication: Option<(u32, bool)>) -> bool {
-    native_ready && publication.is_some_and(|(_, allowed)| allowed)
+    native_ready && publication == Some((ORDINARY, true))
 }
 
 unsafe extern "fastcall" fn complete_body(cell: *mut c_void) -> u8 {
@@ -386,6 +386,7 @@ mod tests {
     }
     #[test]
     fn completion_rechecks_the_current_publication_after_native_readiness() {
+        assert!(!completion_allowed(true, Some((FORCED, true))));
         assert!(!completion_allowed(true, Some((ORDINARY, false))));
         assert!(!completion_allowed(true, None));
         assert!(!completion_allowed(false, Some((ORDINARY, true))));

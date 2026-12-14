@@ -3,8 +3,8 @@
 //! The core installs transactional hooks at its existing startup boundary.
 //! Native managers continue to own blocks, tasks, dependencies, visibility,
 //! scene publication, and destruction; this module extends eligible demand
-//! and observes real membership/readiness transitions. Worldspace and cell
-//! resets invalidate sidecar identity. Invalid geometry retains native demand;
+//! and observes real membership/readiness transitions. Cell reload and
+//! destruction invalidate identity. Invalid geometry retains native demand;
 //! ambiguous handoff membership keeps coverage. Demand hooks allocate nothing,
 //! take no locks, and do no IO or scene mutation.
 
@@ -378,6 +378,12 @@ fn install_handoff_hooks() -> anyhow::Result<()> {
     prepare_alternate_remove_callsite()?;
     prepare_ready_callsite()?;
     unsafe {
+        // The scalar deleting destructor calls the common cell destructor
+        // with ECX = this and tests the deallocation flag only on return.
+        patching::verify_bytes(
+            0x5417E7,
+            &[0x8B, 0x4D, 0xFC, 0xE8, 0x21, 0, 0, 0, 0x8B, 0x45, 8],
+        )?;
         statics::LOD_CELL_READY_GATE_HOOK.init(
             "lod_cell_ready_gate",
             statics::LOD_CELL_READY_GATE_ADDR as *mut c_void,
@@ -599,7 +605,7 @@ fn setting_distance(setting_address: usize) -> Option<f32> {
 
 unsafe extern "fastcall" fn hook_worldspace_reset(owner: *mut c_void) {
     scheduler::reset_speculative();
-    state::reset_worldspace();
+    state::observe_manager_unload();
     task_observation::reset();
     metrics::reset();
     if let Ok(original) = statics::LOD_WORLDSPACE_RESET_HOOK.original() {
@@ -608,14 +614,16 @@ unsafe extern "fastcall" fn hook_worldspace_reset(owner: *mut c_void) {
 }
 
 unsafe extern "fastcall" fn hook_cell_teardown(cell: *mut c_void) {
+    // 0x541810 owns both branches, including the one that skips the
+    // reference drain at 0x54CD20. No engine calls under the ledger lock.
+    let key = cell as usize;
     state::teardown_cell(
         cell,
         read_cell_counter(cell, CELL_VWD_TOTAL_OFFSET).unwrap_or(i16::MIN),
         read_cell_counter(cell, CELL_VWD_READY_OFFSET).unwrap_or(i16::MIN),
     );
-    if let Ok(original) = statics::LOD_CELL_TEARDOWN_HOOK.original() {
-        unsafe { original(cell) };
-    }
+    unsafe { native::original(&statics::LOD_CELL_TEARDOWN_HOOK)(cell) };
+    state::discard_cell(key);
 }
 
 unsafe extern "fastcall" fn hook_cell_ready_gate(cell: *mut c_void) -> u8 {

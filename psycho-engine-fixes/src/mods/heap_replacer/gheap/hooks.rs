@@ -11,8 +11,8 @@
 //!   - native OOM retry with safe BSTaskManagerThread semaphore release
 //!
 //! The AI and IO counters are diagnostic. The pressure call runs before
-//! the frame's AI join on the multi-threaded path. The current destruction
-//! transaction's radio calls do not establish AI or Havok quiescence.
+//! the frame's AI join on the multi-threaded path. Neither the IO guard
+//! nor the native scene setup establishes AI or Havok quiescence.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{mem::size_of, ptr};
@@ -264,7 +264,7 @@ pub unsafe extern "thiscall" fn hook_oom_stage_exec(
         }
         if let Ok(original) = statics::OOM_STAGE_EXEC_HOOK.original() {
             let guarded = unsafe {
-                super::memory_lifecycle::run_guarded_oom_stage(|| {
+                super::memory_lifecycle::run_guarded_oom_stage(stage, || {
                     original(heap_singleton, primary_heap, stage, done)
                 })
             };

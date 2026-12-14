@@ -1,6 +1,6 @@
-//! Offline game-heap backend benchmark for the mimalloc-only mode decision.
+//! Offline game-heap comparisons and isolated gheap shard measurements.
 //!
-//! Both backends receive the same seeded allocation stream through the
+//! The backend comparison gives both backends the same seeded stream through the
 //! production GameHeap allocate entry and `game_heap::free`, with the mimalloc
 //! heap configured by its production page policy. Each run reports time per
 //! allocate/free pair and the process-wide VAS deltas from `gheap::vas`.
@@ -255,6 +255,13 @@ fn run<B: Backend>(threads: usize) {
 
 fn nanos(duration: Duration) -> f64 {
     duration.as_nanos() as f64
+}
+
+#[test]
+#[ignore = "benchmark; reserves process-wide gheap state; run alone in release mode"]
+fn gheap_routing() {
+    Gheap::initialize();
+    block::benchmark::run();
 }
 
 #[test]

@@ -119,8 +119,8 @@ counts, parent pointers, intrusive references, scene state, or task ownership.
 Its lock order is cell reference lock followed by ledger lock; ledger
 consumers do not call native engine functions while holding the ledger lock.
 Ledger allocation occurs at lifecycle observations, outside demand predicates.
-Counter retirement, physical removal, readiness, reload/teardown and worldspace
-invalidation retain their installed providers.
+Counter retirement, physical removal, readiness, reload/teardown and manager
+unload retain their installed providers.
 Concurrent or unobserved lifecycle changes leave the ledger fail-closed; this
 candidate does not recover unidentified external mutations by guessing
 ownership or credits. The full-flow contracts below define the accounting
@@ -790,7 +790,7 @@ different facts. The next ledger must record them separately:
 | Canonical removal `0x0054CA90` | VWD counter decrement precedes CellRefLock. Actual first-match removal is call `0x0054CB2C -> 0x00905330`. | Observe that cell-specific list mutation under its existing lock. Caller cell is `[EBP-0x1C]`; reference is `[EBP+0x08]`. |
 | Disable enrollment retirement `0x0055DE32` | The reference initialization branch tests disabled mask `0x800`, VWD eligibility and parent cell, then decrements the parent's counter through `0x0055E1D0`. It does not remove the list member. | Retire counter enrollment while preserving physical membership. Replace the current interpretation as physical removal. |
 | Reload `0x005508B0` | Resets `+0xA8/+0xAA` under CellRefLock at `0x005508E5/0x005508F1`, removes some members and deliberately retains others. | Publish a resetting phase before the native stores; finish the new epoch after the locked retained-member transaction. |
-| Teardown `0x0054CD20` | Resets counters and drains membership under CellRefLock. | Invalidate the entire cell epoch rather than applying reload retention. |
+| Teardown `0x00541810` | The common destructor conditionally calls the locked reference drain at `0x0054CD20`. | Invalidate the entire cell epoch on both branches. |
 | Attachment credit `0x004520C4 -> 0x00452390` | Increments `+0xAA` after the attachment path has obtained and configured real 3D, before its remaining scene/physics tail. | Observe a genuine identity credit; do not replace it with a non-null pointer test. |
 
 The embedded list at cell `+0xAC` has item and next words. CellRefLock is
@@ -807,9 +807,9 @@ old physical occurrence. Reserve the new pending token before the increment,
 remove the old occurrence's enrollment at its actual removal, then bind the
 reserved token at the locked publication. A single reference-key overwrite
 would lose the new enrollment again. The native insertion frame identifies
-this live invocation; retain it only as a temporary correlation key, never as
-a pointer to dereference after that callback. Failed or unexplained publication
-keeps the reservation uncertain until reconciliation or lifecycle invalidation.
+this live invocation. Keep it only as a temporary correlation key. A failed
+prepend ends its reservation and leaves the cell uncertain until reconciliation
+or lifecycle invalidation. A later insertion can reuse the same frame.
 
 Reload retention is a proven native exemption from the new counter epoch.
 References retained by the loop advance through `0x00550AC7` without a new
@@ -860,8 +860,7 @@ a timeout, `+0xAA`, or a scene pointer.
 
 ### Forward and reverse coverage
 
-Readiness authorizes a transition start, but ordinary completion currently
-does not repeat it:
+Ordinary completion rechecks readiness after the transition starts.
 
 | Boundary | Contract and implementation |
 |---|---|
@@ -1504,10 +1503,10 @@ longer.
 
 ### Reset behavior
 
-Observe the distant-manager worldspace reset at `0x006FCE00`. It clears LOD
-diagnostic epochs and all handoff sidecar state before chaining the native
-reset. No prefetched task is directly cancelled or released by Psycho; native
-worldspace teardown retains ownership.
+Observe the distant-manager unload at `0x006FCE00`. It clears demand marks,
+task associations and diagnostic correlations before chaining the native
+unload. Cell membership and visibility decisions survive this operation.
+Native code retains ownership of all prefetched tasks.
 
 ## Change 2: identity-correct real-object handoff
 
@@ -1594,10 +1593,8 @@ occur after or outside this start decision; full-flow coverage remains open.
 - At `0x005508B0`, advance and clear the cell generation before vanilla
   resets counters and conditionally removes or retains references. The
   retained-member recovery contract is addressed in the follow-up above.
-- At `0x0054CD20`, erase the cell entry during teardown so a reused cell
-  address cannot inherit readiness.
-- At `0x006FCE00`, advance the global epoch and clear every cell entry before
-  the native worldspace reset.
+- At `0x00541810`, erase the cell entry on destruction so a reused address
+  cannot inherit readiness. The manager unload has no cell lifetime authority.
 
 A cancelled or failed current reference remains pending. Prefetch gives normal
 slow work more lead time, while terminal failure safely retains distant
@@ -1615,14 +1612,14 @@ contexts, captured providers, and bridge signatures.
 | Terrain demand | `0x006FE550` | predecessor-chaining predicate hook |
 | Object demand | `0x006FE620` | predecessor-chaining predicate hook |
 | Tree demand | `0x006FE780` | predecessor-chaining predicate hook |
-| Worldspace LOD reset | `0x006FCE00` | clear sidecar, then chain |
+| Manager unload | `0x006FCE00` | reset streaming and timing state, preserve cells, then chain |
 | Cell reference insertion | `0x005482AB`, `0x00548344` | observe native list publication before attachment |
 | Cell reference removal | `0x0054CA90` | observe native counter delta |
 | Alternate reference removal | current `0x0055E1D0`; repair `0x0055DE32` | replace function hook with exact-identity call thunk |
 | Ready publication call | `0x004520C4` | exact `E8 rel32` thunk patch |
 | Readiness gate | `0x005495A0` | sidecar decision hook |
 | Cell reload reset | `0x005508B0` | advance generation, then chain |
-| Cell teardown | `0x0054CD20` | erase identity, then chain |
+| Cell teardown | `0x00541810` | erase identity, chain, discard reentrant records before storage release |
 
 Do not hook `0x006FCA90`, the LOD block constructors/finalizers, task vtables,
 the IO manager, the global completed queue, `0x0043FC40`, or generic scene
@@ -1700,7 +1697,7 @@ The implementation is acceptable only with all of these properties:
 - no engine call while the handoff ledger lock is held;
 - no per-frame scan of every tracked cell or reference;
 - spatially bounded residency through finite request and retention distances;
-- immediate sidecar erasure on cell/worldspace teardown;
+- immediate cell record erasure on cell destruction and streaming reset on manager unload;
 - no verbose log on a valid hot path.
 
 Prefetch intentionally trades additional temporary RAM/VRAM and IO work for
@@ -2874,6 +2871,93 @@ INI values, worldspace bounds, and the 16-bit cell coordinate range.
 requests a manager update, and the next frame attaches the block. Visible LOD
 arrives as soon as IO and decode finish. Faster display needs IO throughput,
 not earlier attachment.
+
+## Cell handoff across distant block unloads
+
+The [supported executable disassembly](../analysis/radare2/output/perf/lod_cell_lifetime_20261214.txt)
+confirms the lifetime boundaries in the matching decompilation of
+`tes.cpp`, `bgsterrainmanager.cpp`, `bgsterrainnode.cpp` and `tesobjectcell.cpp`.
+
+### Manager and cell lifetimes
+
+`BGSTerrainManager::Update` publishes the new manager at `0x006FCB39` before
+calling `UnloadAll` on the old one at `0x006FCB42`. The other callers are
+grid reload (`0x0045133D`), oldest buffered cell eviction (`0x00453DA8`)
+and exterior buffer release (`0x00455318`). The last two test the first
+exterior buffer slot. None establishes that every tracked cell was destroyed.
+`0x006FCE00` receives the manager in ECX and, given a root at +4, invokes
+the terrain node recursion at `0x006FD980` with mask 7.
+
+Clearing the ledger here lost enrollment identities and pending vetoes for
+live cells. Subsequent attachment credits could no longer match. Even when
+the signed native counters passed `0x005495A0`, the ordinary gate rejected
+the cell. A manager unload now leaves cell generations, readiness tokens
+and published decisions intact. The existing reset counter still counts
+manager unloads. Its trace event has no cell generation.
+
+The reload stores at `0x005508E5/0x005508F1` still start a fresh epoch.
+For destruction, the scalar deleting destructor calls `0x00541810` at
+`0x005417EA` with ECX holding the cell and no stack arguments. The callee
+returns with plain `ret`. The caller checks its own flag before freeing
+storage at `0x005417FB`. The former observer at `0x0054CD20` only ran when
+the test of cell +8 bit `0x4000` allowed the drain at `0x00541870`.
+The handoff transaction checks the caller bytes and uses its existing
+detour on the common destructor. It invalidates the cell and removes its
+record under the ledger lock. It releases the lock before freeing the
+reference maps or chaining the destructor, then checks the address key once
+more for reentrant records. The second pass reads no destroyed object.
+Identity storage follows live cells, including buffered cells. Each key is
+non-owning. Unloading distant blocks no longer walks or frees the ledger.
+
+### Enrollment during reload
+
+The [insertion instructions](../analysis/radare2/output/perf/lod_streaming_membership_publication_audit.txt)
+place enrollment before the cell lock and both list prepends. Each live
+reservation carries the reference and counter generation. A locked reload
+preserves outstanding invocations until their own prepend returns. A
+reservation from an older generation cannot grant either an enrollment or
+an exemption. A failed canonical prepend discards its own reservation so
+a later non-enrolling insertion cannot bind it through a reused stack frame.
+
+The locked survivor snapshot preserves the classification of insertions
+observed during reset. A duplicate followed by a first-match removal can
+leave one occurrence with ambiguous identity. Both immediate and delayed
+recovery keep that occurrence unresolved. Physical removal with complete
+reconciliation or a subsequent verified reload can restore certainty.
+
+### Visibility slot lifetime
+
+Neutral cells use native selection. Previously they kept slots after detach
+and could occupy all 32 probes for a ready cell, blocking ordinary completion.
+The reverse transition at `0x00557C7A` now releases its slot. Ordinary and
+forced decisions retain the single-word publication contract.
+
+The [fade and completion instructions](../analysis/radare2/output/perf/lod_streaming_full_flow_followup_audit.txt)
+show that an active fade skips the start store at `0x00557AB7`. If all
+probes are occupied, waiting for another start can block completion
+indefinitely. A successful ordinary readiness check retries a missing
+publication under the ledger lock. A full window still blocks completion.
+The final check requires an allowed ordinary slot. A forced publication
+cannot authorize that branch. Forced native selection remains unchanged.
+
+The gate requires provider agreement and current signed counters satisfying
+`0 <= total <= ready`. It checks the exact enrollment count, unique physical
+occurrences and individual credits. Repeated calls from `UpdateManagedNodes`
+reuse a successful membership scan until insertion, removal, enrollment
+retirement, uncertainty or reload. Every call still checks the counters,
+ready count, pending reservations, active publications and reset state.
+Geometry readers keep the same bounded lock-free lookup.
+
+### Qualification and limits
+
+Offline regressions exercise the Rust ledger, readiness gate, teardown and
+bounded publication table across unload, reload, slot pressure, frame reuse
+and detach. The reported
+`C0000005` has no fault address or stack. Its relationship to these defects
+remains unknown. Runtime acceptance is pending. With handoff enabled, switch
+worldspaces, revisit buffered exteriors and quickload. Wait for real objects
+to finish loading without moving the camera. Check for doubled objects,
+holes on reverse travel and crashes during repeated block loads.
 
 ## Research authority
 

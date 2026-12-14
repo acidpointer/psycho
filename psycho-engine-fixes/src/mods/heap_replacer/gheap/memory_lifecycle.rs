@@ -18,6 +18,7 @@ use libc::c_void;
 
 use super::block;
 use super::engine::globals::{self, Destruction};
+use super::engine::recovery_log;
 
 static PRESSURE_REQUEST: AtomicU64 = AtomicU64::new(0);
 static PRESSURE_HANDLED: AtomicU64 = AtomicU64::new(0);
@@ -65,7 +66,12 @@ pub(crate) unsafe fn recover_allocation(retry: impl FnMut() -> *mut c_void) -> *
         return null_mut();
     }
     if !globals::is_main_thread_by_tid() {
-        return unsafe { recover_worker_allocation(retry) };
+        let sample = recovery_log::audio_retry(thread);
+        let result = unsafe { recover_worker_allocation(retry) };
+        if let Some(sample) = sample {
+            sample.finish();
+        }
+        return result;
     }
     if RECOVERY_OWNER_THREAD
         .compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire)
@@ -92,7 +98,7 @@ pub(crate) unsafe fn recover_allocation(retry: impl FnMut() -> *mut c_void) -> *
 /// The caller must be the main-thread shared OOM-stage hook, and `call` must
 /// invoke the captured native stage provider with its original valid ABI and
 /// arguments. The native stage may inspect and destroy engine-owned objects.
-pub(crate) unsafe fn run_guarded_oom_stage(call: impl FnOnce() -> i32) -> Option<i32> {
+pub(crate) unsafe fn run_guarded_oom_stage(stage: i32, call: impl FnOnce() -> i32) -> Option<i32> {
     let thread = libpsycho::os::windows::winapi::get_current_thread_id();
     if RECOVERY_OWNER_THREAD
         .compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire)
@@ -100,7 +106,13 @@ pub(crate) unsafe fn run_guarded_oom_stage(call: impl FnOnce() -> i32) -> Option
     {
         return None;
     }
+    let sample = recovery_log::native_stage(stage);
     let result = unsafe { run_guarded_oom_stage_owned(call) };
+    if let Some(sample) = sample
+        && result.is_some()
+    {
+        sample.finish();
+    }
     RECOVERY_OWNER_THREAD.store(0, Ordering::Release);
     result
 }
@@ -113,6 +125,7 @@ unsafe fn run_guarded_oom_stage_owned(call: impl FnOnce() -> i32) -> Option<i32>
 }
 
 unsafe fn recover_main_allocation(mut retry: impl FnMut() -> *mut c_void) -> *mut c_void {
+    let sample = recovery_log::main_retry();
     let Some(mut destruction) = (unsafe { Destruction::begin(500) }) else {
         return null_mut();
     };
@@ -131,6 +144,9 @@ unsafe fn recover_main_allocation(mut retry: impl FnMut() -> *mut c_void) -> *mu
         result = retry();
     }
     destruction.restore();
+    if let Some(sample) = sample {
+        sample.finish();
+    }
 
     if retired.slots_retired > 0 {
         log::warn!(
@@ -181,9 +197,11 @@ unsafe fn run_native_memory_free_owned(reason: &'static str) -> bool {
         return false;
     };
 
+    let sample = recovery_log::pressure_cleanup();
     destruction.cleanup_deferred();
     let retired = block::retire_empty_after_engine_cleanup();
     destruction.restore();
+    sample.finish();
 
     log::info!(
         "[MEMORY] Native reclamation complete: reason={} retired={}/{} extents reserved={}MB committed={}MB failures={}",

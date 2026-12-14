@@ -37,9 +37,6 @@ pub const AI_THREAD_START_ADDR: usize = 0x008C78C0;
 /// Only on multi-threaded systems (processor count > 1).
 pub const AI_THREAD_JOIN_ADDR: usize = 0x008C7990;
 
-/// FalloutRadio::SetRadioEnabled.
-pub const RADIO_SET_ENABLED_ADDR: usize = 0x008324E0;
-
 pub static MAIN_LOOP_MAINTENANCE_HOOK: LazyLock<InlineHookContainer<MainLoopMaintenanceFn>> =
     LazyLock::new(InlineHookContainer::new);
 pub static RADIO_STATION_RESOLVE_HOOK: LazyLock<InlineHookContainer<RadioStationResolveFn>> =

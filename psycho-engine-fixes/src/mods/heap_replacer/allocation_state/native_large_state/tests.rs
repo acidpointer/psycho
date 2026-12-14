@@ -1,10 +1,122 @@
-//! Optional executable-backed regression. Relocate the supported PE, resolve
-//! its real kernel imports, and execute its unchanged DefaultHeap constructor,
-//! allocator, free/coalescing, purge and destructor. No game entrypoint runs.
+//! Optional executable-backed regressions. Run the native DefaultHeap code
+//! with and without the production free observer. No game entrypoint runs.
 //! This exercises native block metadata; it does not reproduce a save load.
 
 use super::super::native_fixture::NativeImage;
 use super::*;
+
+thread_local! {
+    pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+#[ignore = "requires verified FalloutNV.exe native heap code under Wine"]
+fn repeated_native_checks_do_not_rescan_the_heap_prefix() {
+    let image = NativeImage::load();
+    unsafe { checkpoints::install(image.address(0x0040_0000) as usize) }.unwrap();
+    let mut owner = vec![0u32; 0x2100 / 4];
+    let heap = owner.as_mut_ptr() as usize;
+    type Construct = unsafe extern "thiscall" fn(usize, usize, usize, *const u8, u8) -> usize;
+    type Allocate = unsafe extern "thiscall" fn(usize, usize) -> *mut c_void;
+    type Free = unsafe extern "thiscall" fn(usize, *mut c_void);
+    type Destroy = unsafe extern "thiscall" fn(usize);
+    let construct: Construct = unsafe { std::mem::transmute(image.address(0xaa78a0)) };
+    let allocate: Allocate = unsafe { std::mem::transmute(image.address(0xaa8f50)) };
+    let free: Free = unsafe { std::mem::transmute(image.address(0xaa98f0)) };
+    let destroy: Destroy = unsafe { std::mem::transmute(image.address(0xaa7930)) };
+    unsafe { construct(heap, 32 << 20, 32 << 20, c"Default Heap".as_ptr().cast(), 0) };
+    // The December 14 TTW capture has 963,977 live 12-byte allocations.
+    // Exercise that size and count directly on the real Default heap. This
+    // measures the classifier's scaling, not the in-game provider mix.
+    let mut blocks = Vec::with_capacity(963_977);
+    for _ in 0..963_977 {
+        let block = unsafe { allocate(heap, 12) };
+        assert!(!block.is_null());
+        blocks.push(block);
+    }
+    let state = |p| unsafe { acquire_from_heap(heap, p).unwrap().state };
+    let tail = &blocks[blocks.len() - 64..];
+    assert!(matches!(
+        state(tail[0] as usize),
+        AllocationState::Live { .. }
+    ));
+    VISITS.set(0);
+    let start = std::time::Instant::now();
+    for &block in tail {
+        assert!(matches!(
+            state(block as usize),
+            AllocationState::Live {
+                usable_size: 12,
+                ..
+            }
+        ));
+    }
+    let visits = VISITS.get();
+    println!(
+        "64 native lookups: {visits} headers in {:?}",
+        start.elapsed()
+    );
+    for block in blocks.into_iter().rev() {
+        unsafe { free(heap, block) };
+    }
+    // Reuse the same addresses after retiring the entire chain. The old
+    // physical headers are now payload and must never guide a lookup.
+    let large = unsafe { allocate(heap, 24 << 20) };
+    assert!(!large.is_null());
+    let middle = large as usize + (12 << 20);
+    assert!(matches!(state(middle), AllocationState::InvalidOwned {
+        reason: InvalidAllocationReason::Interior { allocation_start, .. }, ..
+    } if allocation_start == large as usize));
+    unsafe { free(heap, large) };
+
+    // Split a freed predecessor and then coalesce across a previously live
+    // checkpoint. Validate the survivor both before and after the merge.
+    let left = unsafe { allocate(heap, 128 << 10) };
+    let checked = unsafe { allocate(heap, 640) };
+    let right = unsafe { allocate(heap, 12) };
+    assert!(matches!(
+        state(checked as usize),
+        AllocationState::Live { .. }
+    ));
+    unsafe { free(heap, left) };
+    let split = unsafe { allocate(heap, 448) };
+    assert_eq!(split, left);
+    assert!(matches!(
+        state(checked as usize),
+        AllocationState::Live { .. }
+    ));
+    unsafe { free(heap, checked) };
+    assert!(matches!(
+        state(checked as usize),
+        AllocationState::InvalidOwned {
+            reason: InvalidAllocationReason::Interior { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        state(right as usize),
+        AllocationState::Live {
+            usable_size: 12,
+            ..
+        }
+    ));
+    // Losing the observer must restore the full walk even with a warm entry.
+    checkpoints::restore_free_for_test();
+    VISITS.set(0);
+    assert!(matches!(
+        state(right as usize),
+        AllocationState::Live { .. }
+    ));
+    assert_eq!(VISITS.get(), 3); // Split, coalesced free span, right.
+    unsafe {
+        free(heap, right);
+        free(heap, split)
+    };
+    unsafe { destroy(heap) };
+    // A warm pass over these adjacent allocations should cost less than
+    // even one full prefix scan.
+    assert!(visits < 963_977, "repeated prefix walks: {visits} headers");
+}
 
 #[test]
 #[ignore = "requires the verified supported FalloutNV.exe; executes native heap code under Wine"]

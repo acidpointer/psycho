@@ -10,13 +10,18 @@
 //! these bands separate prevents a long-lived small object from pinning a
 //! transition buffer or unrelated small-class overflow.
 //!
-//! Four shards keep unrelated allocation threads off one global mutex. Each
-//! shard has a segregated-fit extent index. Inside a variable extent, two-level
+//! Four shards mix thread and request bits for the first probe. An advisory
+//! mask per spill class steers requests toward existing exact capacity. A
+//! stale mask can only change search order. All shards remain eligible.
+//! Concurrent misses recheck variable capacity under a growth-only lock.
+//! Each shard has a segregated-fit extent index. Inside a variable extent, two-level
 //! segregated bitmaps select one fitting cell in constant bounded work; all
 //! cell and start metadata is allocated once when the extent is created.
-//! Exact spill uses an out-of-band FIFO and large extents use one live record,
-//! so neither path grows routine metadata. A 64 KiB page table encodes shard
-//! and extent ownership for constant-time free and size dispatch.
+//! Exact spill reserves its out-of-band FIFO once and initializes one link
+//! per issued cell. Large extents use one live record. Large requests prefer a matching
+//! 64 KiB size bin across shards before occupying a larger extent.
+//! A 64 KiB page table encodes shard and extent ownership for constant-time
+//! free and size dispatch.
 //!
 //! Cell metadata and free indexes remain out of band. Normal free never writes
 //! user bytes and never releases an extent, preserving zombie readability.
@@ -41,7 +46,7 @@ use super::address_index::{
 use super::geometry::{NUM_POOL_CLASSES, POOL_MAX_SIZE};
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use libc::c_void;
 use libpsycho::os::windows::winapi::virtual_release;
@@ -123,7 +128,9 @@ enum BlockMode {
 struct ExactState {
     item_size: u32,
     class_index: u8,
-    next_virgin: u32,
+    // Physical cell limit. The vector's length counts issued cells and its
+    // reserved capacity may exceed the number of cells that fit the extent.
+    cell_limit: usize,
     free_head: u32,
     free_tail: u32,
     links: Vec<u32>,
@@ -143,21 +150,19 @@ struct LargeState {
 
 const EXACT_NONE: u32 = u32::MAX;
 const EXACT_ALLOCATED: u32 = u32::MAX - 1;
-const EXACT_UNISSUED: u32 = u32::MAX - 2;
 
 impl ExactState {
     fn try_new(extent_size: u32, class_index: u8, item_size: u32) -> Option<Self> {
         if item_size == 0 {
             return None;
         }
-        let capacity = extent_size / item_size;
+        let cell_limit = (extent_size / item_size) as usize;
         let mut links = Vec::new();
-        links.try_reserve_exact(capacity as usize).ok()?;
-        links.resize(capacity as usize, EXACT_UNISSUED);
+        links.try_reserve_exact(cell_limit).ok()?;
         Some(Self {
             item_size,
             class_index,
-            next_virgin: 0,
+            cell_limit,
             free_head: EXACT_NONE,
             free_tail: EXACT_NONE,
             links,
@@ -167,7 +172,7 @@ impl ExactState {
 
     #[inline]
     fn has_capacity(&self) -> bool {
-        self.free_head != EXACT_NONE || self.next_virgin < self.links.len() as u32
+        self.free_head != EXACT_NONE || self.links.len() < self.cell_limit
     }
 
     fn alloc(&mut self) -> Option<u32> {
@@ -177,16 +182,18 @@ impl ExactState {
             if self.free_head == EXACT_NONE {
                 self.free_tail = EXACT_NONE;
             }
+            self.links[index as usize] = EXACT_ALLOCATED;
             index
         } else {
-            if self.next_virgin >= self.links.len() as u32 {
+            let index = self.links.len();
+            if index >= self.cell_limit {
                 return None;
             }
-            let index = self.next_virgin;
-            self.next_virgin += 1;
-            index
+            // The full cell limit was reserved before publication. This
+            // push cannot grow the allocation or touch unissued links.
+            self.links.push(EXACT_ALLOCATED);
+            index as u32
         };
-        self.links[index as usize] = EXACT_ALLOCATED;
         self.live_cells += 1;
         Some(index * self.item_size)
     }
@@ -196,7 +203,7 @@ impl ExactState {
             return false;
         }
         let index = offset / self.item_size;
-        if index >= self.next_virgin || self.links[index as usize] != EXACT_ALLOCATED {
+        if self.links.get(index as usize) != Some(&EXACT_ALLOCATED) {
             return false;
         }
         self.links[index as usize] = EXACT_NONE;
@@ -216,9 +223,8 @@ impl ExactState {
         if !offset.is_multiple_of(self.item_size) {
             return None;
         }
-        let index = offset / self.item_size;
-        (index < self.next_virgin && self.links[index as usize] == EXACT_ALLOCATED)
-            .then_some(self.item_size)
+        let index = (offset / self.item_size) as usize;
+        (self.links.get(index) == Some(&EXACT_ALLOCATED)).then_some(self.item_size)
     }
 }
 
@@ -470,10 +476,6 @@ impl Block {
         }
     }
 
-    fn exact_has_capacity(&self) -> bool {
-        matches!(&self.mode, BlockMode::Exact(state) if state.has_capacity())
-    }
-
     fn add_free(&mut self, index: u32) {
         let size = self.cells[index as usize].size;
         let (first, second) = variable_bin(size);
@@ -602,12 +604,8 @@ impl Block {
 
     fn alloc_offset(&mut self, requested: u32) -> Option<(u32, u32)> {
         match &mut self.mode {
-            BlockMode::Exact(state) => {
-                if requested != state.item_size {
-                    return None;
-                }
-                state.alloc().map(|offset| (offset, state.item_size))
-            }
+            // Exact extents can only be issued through their class FIFO.
+            BlockMode::Exact(_) => None,
             BlockMode::Large(state) => {
                 if state.live || requested > self.size {
                     return None;
@@ -735,6 +733,7 @@ struct BlockHeap {
     exact_head: [u16; NUM_POOL_CLASSES],
     exact_next: [u16; MAX_EXTENTS_PER_SHARD],
     exact_linked: [bool; MAX_EXTENTS_PER_SHARD],
+    shard_bit: u8,
     allow_default_tail: bool,
 }
 
@@ -757,6 +756,7 @@ impl BlockHeap {
             exact_head: [NO_EXTENT; NUM_POOL_CLASSES],
             exact_next: [NO_EXTENT; MAX_EXTENTS_PER_SHARD],
             exact_linked: [false; MAX_EXTENTS_PER_SHARD],
+            shard_bit: 0,
             allow_default_tail: true,
         }
     }
@@ -854,6 +854,15 @@ impl BlockHeap {
         self.available_bin[slot as usize] = bin as u16;
     }
 
+    // The dispatcher can defer an oversized fit while this shard retains
+    // ownership of both its availability index and the extent metadata.
+    fn large_fit(&self, size: usize) -> Option<(u16, bool)> {
+        let capacity = round_up(size as u32, EXTENT_GRANULARITY as u32);
+        let slot = self.find_available(ExtentKind::Large, capacity)?;
+        let block = self.blocks[slot as usize].as_ref()?;
+        Some((slot, block.size > capacity))
+    }
+
     fn find_available(&self, kind: ExtentKind, requested: u32) -> Option<u16> {
         let bin = match kind {
             ExtentKind::Small => {
@@ -928,6 +937,9 @@ impl BlockHeap {
             return;
         }
         let head = &mut self.exact_head[class_index as usize];
+        if *head == NO_EXTENT {
+            EXACT_AVAILABLE[class_index as usize].fetch_or(self.shard_bit, Ordering::Relaxed);
+        }
         self.exact_next[slot as usize] = *head;
         *head = slot;
         self.exact_linked[slot as usize] = true;
@@ -949,6 +961,10 @@ impl BlockHeap {
                 }
                 self.exact_next[current as usize] = NO_EXTENT;
                 self.exact_linked[current as usize] = false;
+                if self.exact_head[class_index as usize] == NO_EXTENT {
+                    EXACT_AVAILABLE[class_index as usize]
+                        .fetch_and(!self.shard_bit, Ordering::Relaxed);
+                }
                 return;
             }
             previous = current;
@@ -1166,35 +1182,32 @@ impl BlockHeap {
 
     fn alloc_exact_existing(&mut self, class_index: u8, item_size: u32) -> *mut c_void {
         let slot = self.exact_head[class_index as usize];
-        if slot != NO_EXTENT {
-            let result = self
-                .blocks
-                .get_mut(slot as usize)
-                .and_then(Option::as_mut)
-                .filter(|block| {
-                    block.exact_class() == Some(class_index) && block.exact_has_capacity()
-                })
-                .and_then(|block| {
-                    let (offset, size) = block.alloc_offset(item_size)?;
-                    if !block.ensure_committed(offset as usize + size as usize) {
-                        let _ = block.free(offset);
-                        log_commit_failure(block.base as usize, offset as usize, size as usize);
-                        return None;
-                    }
-                    Some((
-                        unsafe { block.base.add(offset as usize).cast() },
-                        block.exact_has_capacity(),
-                    ))
-                });
-            if let Some((pointer, remains_available)) = result {
-                if !remains_available {
-                    self.unregister_exact(slot, class_index);
-                }
-                return pointer;
-            }
+        let Some(block) = self.blocks.get_mut(slot as usize).and_then(Option::as_mut) else {
+            return null_mut();
+        };
+        let BlockMode::Exact(state) = &mut block.mode else {
+            return null_mut();
+        };
+        if state.class_index != class_index || state.item_size != item_size {
+            return null_mut();
         }
-
-        null_mut()
+        // The FIFO rejects exhaustion itself. Capture its new availability
+        // once, and publish a full extent only after a successful commit.
+        let Some(offset) = state.alloc() else {
+            return null_mut();
+        };
+        let full = !state.has_capacity();
+        if !block.ensure_committed(offset as usize + item_size as usize) {
+            let _ = block.free(offset);
+            log_commit_failure(block.base as usize, offset as usize, item_size as usize);
+            return null_mut();
+        }
+        // SAFETY: the cell index is within the extent and its bytes are committed.
+        let pointer = unsafe { block.base.add(offset as usize).cast() };
+        if full {
+            self.unregister_exact(slot, class_index);
+        }
+        pointer
     }
 
     #[cfg(test)]
@@ -1254,7 +1267,10 @@ impl BlockHeap {
         let Some(slot) = slot else {
             return null_mut();
         };
+        self.alloc_from_slot(slot, rounded)
+    }
 
+    fn alloc_from_slot(&mut self, slot: u16, rounded: u32) -> *mut c_void {
         self.remove_availability(slot);
         let result = match self.blocks.get_mut(slot as usize).and_then(Option::as_mut) {
             Some(block) => match block.alloc_offset(rounded) {
@@ -1276,29 +1292,33 @@ impl BlockHeap {
     }
 
     fn free_if_owned(&mut self, slot: u16, ptr: *mut c_void) -> Option<bool> {
-        self.remove_availability(slot);
-        let mut exact_became_available = None;
-        let result = match self.blocks.get_mut(slot as usize).and_then(Option::as_mut) {
-            Some(block) if block.contains(ptr) => {
-                let exact_was_full = block.exact_class().filter(|_| !block.exact_has_capacity());
-                let offset = (ptr as usize - block.base as usize) as u32;
-                let freed = block.free(offset);
-                if freed {
-                    exact_became_available = exact_was_full;
-                }
-                Some(freed)
-            }
-            // The address directory published this owner before the shard
-            // lock was acquired. Retirement may have removed the extent in
-            // that interval; keep the pointer owned and fail closed instead
-            // of allowing allocator dispatch to pass it to another heap.
-            _ => Some(false),
+        // The directory may have been read before retirement. Keep an
+        // invalidated owner fail-closed under the shard lock.
+        let Some(block) = self.blocks.get_mut(slot as usize).and_then(Option::as_mut) else {
+            return Some(false);
         };
-        if let Some(class_index) = exact_became_available {
-            self.register_exact(slot, class_index);
+        if !block.contains(ptr) {
+            return Some(false);
         }
+        let offset = (ptr as usize - block.base as usize) as u32;
+        if let BlockMode::Exact(state) = &mut block.mode {
+            // Exact extents never enter the variable/large bins. Only a
+            // first return to a full extent changes the class list.
+            let was_full = !state.has_capacity();
+            let freed = state.free(offset);
+            if freed && was_full {
+                let class = state.class_index;
+                self.register_exact(slot, class);
+            }
+            return Some(freed);
+        }
+
+        // Removal uses the recorded bin, which still describes the old
+        // capacity until we republish the slot under this same lock.
+        let freed = block.free(offset);
+        self.remove_availability(slot);
         self.add_availability(slot);
-        result
+        Some(freed)
     }
 
     fn size_of(&self, slot: u16, ptr: *const c_void) -> Option<usize> {
@@ -1329,7 +1349,8 @@ impl BlockHeap {
         for block in self.blocks.iter().flatten() {
             snapshot.slots += 1;
             snapshot.live_allocations += block.live_allocations();
-            snapshot.live_bytes += block.live_bytes();
+            let live = block.live_bytes();
+            snapshot.live_bytes += live;
             snapshot.committed_bytes += block.committed;
             match block.backing {
                 BlockBacking::VirtualAlloc => snapshot.virtual_alloc_slots += 1,
@@ -1343,8 +1364,17 @@ impl BlockHeap {
                 }
             } else {
                 snapshot.partially_live_slots += 1;
-                snapshot.stranded_committed_bytes +=
-                    block.committed.saturating_sub(block.live_bytes());
+                snapshot.stranded_committed_bytes += block.committed.saturating_sub(live);
+                let reserved = block.size as usize;
+                match block.mode {
+                    BlockMode::Variable => snapshot.variable_slack_bytes += reserved - live,
+                    BlockMode::Exact(_) => snapshot.exact_slack_bytes += reserved - live,
+                    BlockMode::Large(_) => {
+                        let required = round_up_usize(live, EXTENT_GRANULARITY);
+                        snapshot.large_rounding_bytes += required - live;
+                        snapshot.large_oversized_bytes += reserved - required;
+                    }
+                }
             }
         }
     }
@@ -1406,6 +1436,14 @@ pub struct BlockSnapshot {
     pub reclaimable_reserved_bytes: usize,
     pub reclaimable_committed_bytes: usize,
     pub stranded_committed_bytes: usize,
+    /// Unoccupied reservation in live variable extents, potentially reusable.
+    pub variable_slack_bytes: usize,
+    /// Unoccupied reservation in live exact spills, including cell tails.
+    pub exact_slack_bytes: usize,
+    /// Padding from the large object's usable size to its 64 KiB bin.
+    pub large_rounding_bytes: usize,
+    /// Reservation pinned by using a larger bin than the live object needs.
+    pub large_oversized_bytes: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1436,9 +1474,18 @@ static HEAPS: [Mutex<BlockHeap>; SHARD_COUNT] = [
 
 static FAIL_COUNT: AtomicU64 = AtomicU64::new(0);
 
+// Each shard updates only its own bit on empty/nonempty list transitions
+// under its mutex. Readers always take that mutex before accessing a slot.
+const _: () = assert!(SHARD_COUNT.is_power_of_two() && SHARD_COUNT <= u8::BITS as usize);
+static EXACT_AVAILABLE: [AtomicU8; NUM_POOL_CLASSES] =
+    [const { AtomicU8::new(0) }; NUM_POOL_CLASSES];
+
 pub fn init() -> bool {
     for (shard, heap) in HEAPS.iter().enumerate() {
-        if !heap.lock().prepare_metadata() {
+        let mut heap = heap.lock();
+        heap.shard_bit = 1 << shard;
+        if !heap.prepare_metadata() {
+            drop(heap);
             log::error!(
                 "[BLOCK] Fixed shard metadata allocation failed: shard={}",
                 shard,
@@ -1458,6 +1505,30 @@ pub fn init() -> bool {
 }
 
 #[inline]
+fn lock_shard(shard: usize) -> parking_lot::MutexGuard<'static, BlockHeap> {
+    #[cfg(test)]
+    let start = benchmark::probe_start();
+    // A burst may have just one matching extent. Give its short FIFO
+    // operation a bounded chance to finish even when waiters are queued.
+    // Never spin through a slow mapping or bypass the mutex's handoff.
+    let heap = &HEAPS[shard];
+    let guard = heap.try_lock().unwrap_or_else(|| {
+        for _ in 0..4 {
+            std::hint::spin_loop();
+            if let Some(guard) = heap.try_lock() {
+                return guard;
+            }
+        }
+        heap.lock()
+    });
+    #[cfg(test)]
+    if let Some(start) = start {
+        benchmark::probe_end(start);
+    }
+    guard
+}
+
+#[inline]
 pub fn alloc(size: usize) -> *mut c_void {
     if size == 0 || size > BLOCK_MAX_ALLOC {
         return null_mut();
@@ -1466,16 +1537,67 @@ pub fn alloc(size: usize) -> *mut c_void {
     // Keep the common local reuse to one lock. Only a local miss consults the
     // other fixed shards; none may reserve before all existing capacity has
     // been considered. Guards end between shards and before native recovery.
+    let mut oversized = 0u8;
     for step in 0..SHARD_COUNT {
         let shard = (preferred + step) % SHARD_COUNT;
-        let pointer = HEAPS[shard].lock().alloc_with_growth(size, None);
+        let mut heap = lock_shard(shard);
+        let pointer = if size > SMALL_EXTENT_MAX_ALLOC {
+            let Some((slot, larger)) = heap.large_fit(size) else {
+                continue;
+            };
+            // A large extent holds one object. Its entire tail would be
+            // pinned until free, even if a later shard has an exact fit.
+            if larger {
+                oversized |= 1 << step;
+                continue;
+            }
+            heap.alloc_from_slot(slot, round_up(size as u32, CELL_ALIGN))
+        } else {
+            heap.alloc_with_growth(size, None)
+        };
         if !pointer.is_null() {
             return pointer;
         }
     }
+    // Remember only shard order. A slot may have been reused or retired
+    // while unlocked, so search its shard again before allowing growth.
+    while oversized != 0 {
+        let step = oversized.trailing_zeros() as usize;
+        oversized &= oversized - 1;
+        let shard = (preferred + step) % SHARD_COUNT;
+        let pointer = lock_shard(shard).alloc_with_growth(size, None);
+        if !pointer.is_null() {
+            return pointer;
+        }
+    }
+    if size <= SMALL_EXTENT_MAX_ALLOC {
+        return grow_variable(preferred, size);
+    }
+    alloc_with_growth(preferred, size)
+}
+
+// Workers can both finish the reuse pass before either publishes a new
+// 1 MiB extent. Serialize only that miss path. Enter with no shard held,
+// drop each shard before probing the next, and exit before any recovery.
+static VARIABLE_GROWTH: Mutex<()> = Mutex::new(());
+
+#[cold]
+fn grow_variable(preferred: usize, size: usize) -> *mut c_void {
+    let _growth = VARIABLE_GROWTH.lock();
     for step in 0..SHARD_COUNT {
         let shard = (preferred + step) % SHARD_COUNT;
-        let pointer = HEAPS[shard].lock().alloc(size, shard);
+        let pointer = lock_shard(shard).alloc_with_growth(size, None);
+        if !pointer.is_null() {
+            return pointer;
+        }
+    }
+    alloc_with_growth(preferred, size)
+}
+
+fn alloc_with_growth(preferred: usize, size: usize) -> *mut c_void {
+    for step in 0..SHARD_COUNT {
+        let shard = (preferred + step) % SHARD_COUNT;
+        let pointer = lock_shard(shard).alloc(size, shard);
         if !pointer.is_null() {
             return pointer;
         }
@@ -1496,24 +1618,32 @@ pub(crate) fn alloc_pool_spill(class_index: u8, item_size: u32) -> *mut c_void {
     {
         return null_mut();
     }
-    let preferred = preferred_shard(item_size as usize);
+    // A small overflow burst can fit a single extent. Start at the next
+    // advertised shard in circular order, but keep growth worker-directed.
+    let mask = EXACT_AVAILABLE[class_index as usize].load(Ordering::Relaxed) as usize;
+    let start = if mask.is_power_of_two() {
+        mask.trailing_zeros() as usize
+    } else if mask == 0 {
+        preferred_shard(item_size as usize)
+    } else {
+        let preferred = preferred_shard(item_size as usize);
+        let circular = (mask | (mask << SHARD_COUNT)) >> preferred;
+        preferred + circular.trailing_zeros() as usize
+    };
     for step in 0..SHARD_COUNT {
-        let shard = (preferred + step) % SHARD_COUNT;
-        let pointer = HEAPS[shard]
-            .lock()
-            .alloc_exact_existing(class_index, item_size);
+        let shard = (start + step) % SHARD_COUNT;
+        let pointer = lock_shard(shard).alloc_exact_existing(class_index, item_size);
         if !pointer.is_null() {
             return pointer;
         }
     }
     // Only after all exact FIFOs miss may an empty variable extent be
     // converted. Reuse that reservation before asking any shard to grow.
+    let preferred = preferred_shard(item_size as usize);
     for step in 0..SHARD_COUNT {
         let shard = (preferred + step) % SHARD_COUNT;
         let pointer =
-            HEAPS[shard]
-                .lock()
-                .alloc_exact_with_growth(class_index, item_size, shard, None);
+            lock_shard(shard).alloc_exact_with_growth(class_index, item_size, shard, None);
         if !pointer.is_null() {
             return pointer;
         }
@@ -1531,9 +1661,7 @@ fn grow_pool_spill(preferred: usize, class_index: u8, item_size: u32) -> *mut c_
     for step in 0..SHARD_COUNT {
         let shard = (preferred + step) % SHARD_COUNT;
         let pointer =
-            HEAPS[shard]
-                .lock()
-                .alloc_exact_with_growth(class_index, item_size, shard, None);
+            lock_shard(shard).alloc_exact_with_growth(class_index, item_size, shard, None);
         if !pointer.is_null() {
             return pointer;
         }
@@ -1557,7 +1685,7 @@ fn grow_pool_spill(preferred: usize, class_index: u8, item_size: u32) -> *mut c_
     ] {
         for step in 0..SHARD_COUNT {
             let shard = (preferred + step) % SHARD_COUNT;
-            let pointer = HEAPS[shard].lock().alloc_exact_with_growth(
+            let pointer = lock_shard(shard).alloc_exact_with_growth(
                 class_index,
                 item_size,
                 shard,
@@ -1574,7 +1702,7 @@ fn grow_pool_spill(preferred: usize, class_index: u8, item_size: u32) -> *mut c_
 #[inline]
 pub fn free_if_owned(ptr: *mut c_void) -> Option<bool> {
     let (shard, slot) = owner_for_address(ptr.cast_const())?;
-    HEAPS[shard].lock().free_if_owned(slot, ptr)
+    lock_shard(shard).free_if_owned(slot, ptr)
 }
 
 #[inline]
@@ -1637,7 +1765,17 @@ fn retire_all_blocking() -> BlockRetirement {
 
 fn preferred_shard(size: usize) -> usize {
     let thread = libpsycho::os::windows::winapi::get_current_thread_id() as usize;
-    (thread ^ size.rotate_right(7)) & (SHARD_COUNT - 1)
+    first_probe(thread, size)
+}
+
+#[inline]
+fn first_probe(thread: usize, size: usize) -> usize {
+    // Captured Windows IDs are multiples of four. Fold in the next bits
+    // while retaining low bits for unaligned IDs. Multiplicative hashing
+    // uses high product bits so page-aligned sizes also influence placement.
+    let worker = thread ^ (thread >> 2) ^ (thread >> 8);
+    let bin = (size as u32).wrapping_mul(0x9e37_79b9) >> (u32::BITS - SHARD_COUNT.ilog2());
+    (worker ^ bin as usize) & (SHARD_COUNT - 1)
 }
 
 fn reserve_extent(address: Option<*const c_void>, size: usize) -> *mut c_void {
@@ -1709,3 +1847,7 @@ fn round_up_usize(value: usize, alignment: usize) -> usize {
 #[cfg(test)]
 #[path = "block_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "block_benchmark.rs"]
+pub(crate) mod benchmark;

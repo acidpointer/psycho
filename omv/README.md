@@ -7,6 +7,21 @@ work built around proven renderer contracts.
 The short project name is **OMV**. The DLL, config directory, log, and source
 crate all use `omv`.
 
+## Security notice for OMV v2.1.0
+
+**Pause installation, use and redistribution of `omv-nvse-v2.1.0.zip`.**
+The December 13, 2026 [VirusTotal report](https://www.virustotal.com/gui/file/1fa2ac37105871d343f60fd00cc9784af41ab485ac3ea742842dc94646724d3f)
+recorded 8 detections from 66 vendors for the ZIP. Its SHA-256 matches
+the [official release asset](https://github.com/acidpointer/psycho/releases/tag/v2.1.0).
+This identifies the affected archive. The cause remains unresolved.
+
+If you installed this version, disable OMV before launching the game again.
+Keep antivirus protection enabled and leave quarantined files in quarantine.
+If you already ran it, update your security software and run a full scan.
+Include the vendor, detection name and affected file in any incident report.
+
+## About OMV
+
 OMV is a separate modification inside the wider **psycho** Rust modding
 toolchain. It is not an optional graphics module of Psycho Engine Fixes. Both
 mods build in the same Linux-first workspace and use `libpsycho`, which gives
@@ -300,15 +315,17 @@ meanings, interpretation, and gathered evidence are in
 
 ```text
 Data/NVSE/plugins/omv.dll
-Data/NVSE/plugins/omv/omv.toml
-Data/NVSE/plugins/omv/shaders/*.hlsl|*.pso|*.cso|*.toml
+Data/NVSE/plugins/omv/omv.default.toml
+Data/NVSE/plugins/omv/shaders/*.hlsl
+Data/NVSE/plugins/omv/shaders/*.toml
+Data/NVSE/plugins/omv/luts/*.cube
 ```
 
-OMV releases contain shader source, configuration, and authored assets only.
+The ZIP includes one Windows executable, the native xNVSE plugin `omv.dll`.
+The other files are shader source, configuration and color lookup tables.
 Native PBR bytecode is compiled locally during an explicit preparation stage
-and retained only in the user's cache. The `.pso` and `.cso` extensions above
-are accepted for user-supplied external screen shaders; OMV does not distribute
-files in either compiled format.
+and retained only in the user's cache. OMV accepts user-supplied `.pso` and
+`.cso` screen shaders. The release excludes these compiled shader formats.
 
 Config and logs:
 

@@ -17,12 +17,12 @@
 //! 4. the Windows heap that owns the pointer.
 //!
 //! Ownership is decided by address domain, not by validity. A backend owns
-//! interior, freed, or never-issued addresses inside its domain; it logs and
-//! ignores them on free and reports size zero. Forwarding such a pointer to a
-//! native provider would corrupt that provider instead.
+//! interior, freed, or never-issued addresses inside its domain. A fast size
+//! query may report slab capacity, so resize checks the source separately.
+//! Never forward a rejected in-domain pointer to a foreign provider.
 //!
-//! The entry functions are hot paths: no allocation, locking, or logging
-//! outside rejected-pointer diagnostics.
+//! Routing adds no global lock. Pool resize validates under one slab lock
+//! and releases it before allocating or copying.
 
 use std::ptr::null_mut;
 use std::sync::LazyLock;
@@ -87,9 +87,15 @@ pub(crate) trait GameHeapBackend: 'static {
 
     /// Return the usable size when `ptr` lies inside the backend's domain.
     ///
-    /// `Some(0)` marks an in-domain address that is not an allocation start.
+    /// The pool fast path reports class size without checking liveness.
     /// `None` means another provider owns the pointer.
     fn owned_size(ptr: *const c_void) -> Option<usize>;
+
+    /// Validate a resize source before returning it in place or copying it.
+    /// Keep invalid owned addresses in-domain with `Some(0)`.
+    fn resize_source_size(ptr: *const c_void) -> Option<usize> {
+        Self::owned_size(ptr)
+    }
 
     /// Release `ptr` when it lies inside the backend's domain.
     ///
@@ -166,7 +172,9 @@ pub(crate) unsafe fn msize<B: GameHeapBackend>(ptr: *mut c_void) -> usize {
 ///
 /// # Safety
 ///
-/// `ptr` must be null or a live allocation that the caller owns.
+/// The caller must own any live source throughout the resize. Foreign
+/// pointers must satisfy the original provider's contract. Gheap rejects
+/// invalid addresses inside a mapped slab before accessing payload bytes.
 pub(crate) unsafe fn realloc<B: GameHeapBackend>(ptr: *mut c_void, new_size: usize) -> *mut c_void {
     if ptr.is_null() {
         return unsafe { B::alloc(new_size) };
@@ -176,7 +184,7 @@ pub(crate) unsafe fn realloc<B: GameHeapBackend>(ptr: *mut c_void, new_size: usi
         return null_mut();
     }
 
-    let old_size = match B::owned_size(ptr) {
+    let old_size = match B::resize_source_size(ptr) {
         Some(0) => return null_mut(),
         Some(old_size) if new_size <= old_size => return ptr,
         Some(old_size) => old_size,
@@ -326,6 +334,44 @@ mod tests {
         assert_eq!(unsafe { grown.cast::<u8>().read() }, 0xa5);
         assert_eq!(unsafe { context_realloc(grown, 0) }, (null_mut(), true));
         grown
+    }
+
+    #[test]
+    fn pool_resize_rejects_non_live_starts_without_disturbing_the_owner() {
+        vanilla_large_heap::disable_default_tail_for_tests();
+        assert!(pool::init());
+        let ptr = pool::alloc(1280);
+        assert!(!ptr.is_null());
+        unsafe { ptr.cast::<u8>().write_bytes(0x5a, 1280) };
+        let interior = ptr.wrapping_byte_add(4);
+        let virgin = ptr.wrapping_byte_add(1280);
+        assert!(!pool::ptr_info(virgin).unwrap().issued);
+        // Small requests exercise the old return-in-place decision without
+        // reading from an unissued or freed address.
+        let invalid = unsafe { hook_realloc_without_context::<Gheap>(null_mut(), interior, 4) };
+        let unissued = unsafe { crt::hook_realloc::<Gheap>(virgin, 4) };
+        let copied = unsafe { crt::hook_recalloc::<Gheap>(interior, 1, 4) };
+        assert!(!pool::ptr_info(ptr).unwrap().is_free);
+        assert_eq!(unsafe { ptr.cast::<u32>().read() }, 0x5a5a5a5a);
+        assert!(pool::free(ptr));
+        let freed = unsafe { crt::hook_realloc::<Gheap>(ptr, 4) };
+        assert_eq!([invalid, unissued, copied, freed], [null_mut(); 4]);
+        assert!(pool::ptr_info(ptr).unwrap().is_free);
+    }
+
+    #[test]
+    fn live_pool_recalloc_preserves_source_and_zeroes_growth() {
+        vanilla_large_heap::disable_default_tail_for_tests();
+        assert!(pool::init());
+        let ptr = pool::alloc(96);
+        assert!(!ptr.is_null());
+        unsafe { ptr.cast::<u8>().write_bytes(0xa5, 96) };
+        let grown = unsafe { crt::hook_recalloc::<Gheap>(ptr, 2, 96) };
+        assert!(!grown.is_null());
+        let bytes = unsafe { core::slice::from_raw_parts(grown.cast::<u8>(), 192) };
+        assert_eq!(&bytes[..96], &[0xa5; 96]);
+        assert_eq!(&bytes[96..], &[0; 96]);
+        unsafe { crt::hook_free::<Gheap>(grown) };
     }
 
     #[test]

@@ -1,14 +1,18 @@
 # Gheap decompilation audit and fix plan
 
+For the next mode 2 work, see the [architecture plan](#11-mode-2-architecture-plan).
+
 The audit below records the unchanged baseline. The current candidate
 implements the realloc and scrap constructor ABI changes, zero-size CRT
 calloc, native Windows-heap size initialization, the pool size and block
 split checks, and the absent-heap VAS sampling change. It also adds a
 64 KiB exact-spill fallback and applies the existing VAS headroom policy to
 1 MiB spill growth. The model-task guard now takes a single locked snapshot
-of freed-cell metadata and its vtable. Destruction scheduling, worker retry
-policy, and native identity at model-task dispatch remain open. Runtime
-acceptance remains pending and user-owned.
+of freed-cell metadata and its vtable. The shared destruction path no longer
+changes radio playback. See the [current recovery contract](gheap_large_modlist_compatibility.md#radio-ownership-during-recovery)
+for the independent native callers and remaining limits. Destruction
+scheduling, worker retry policy, and native identity at model-task dispatch
+remain open. Runtime acceptance remains pending and user-owned.
 
 Scope: `psycho-engine-fixes/src/mods/heap_replacer` in full:
 
@@ -292,8 +296,8 @@ function. A transaction that reaches these calls can change audio
 state subject to native radio flags. The worker stage-8 retry itself
 does not enter this transaction.
 
-Work package B traces safe frame and synchronous callers before removing the
-radio pair. The established IO and scene ownership rules still apply.
+The radio pair has since been removed. Work package B still owns the frame
+and synchronous cleanup boundaries. The IO and scene ownership rules apply.
 
 ---
 
@@ -1010,13 +1014,10 @@ for address-sensitive decisions.
    before changing its path. An allocation call cannot wait for a later frame
    on the thread that must reach it. Keep worker pressure requests pending
    until the main thread can service them.
-4. Once those paths have a verified owner, remove the radio toggle pair
-   from the transaction. Correct the engine names and diagnostics that call
-   audio or IO operations Havok synchronization. Keep the independent
-   radio-load resolver and its ABI. Update the current destruction contract
-   in [gheap large-modlist compatibility](gheap_large_modlist_compatibility.md)
-   with the verified call paths. Keep historical evidence attributed to its
-   original investigation.
+4. Keep playback outside recovery. The [native cleanup callers](../analysis/radare2/output/gheap_citadel_audio_20261214.txt#L716)
+   establish that the radio transitions can be removed independently of
+   scheduling and lock changes. Keep the registered-radio load resolver
+   and its ABI separate.
 
 The supplied decompilation at `091be58e` records the frame path in
 `src/fallout/misc/main.cpp`, the Havok helper in
@@ -1029,7 +1030,7 @@ The proposed ownership flow separates the three callers of recovery.
 ```text
 Current:
   Phase 10 pressure / allocation failure / native stage hook
-    -> destruction transaction with IO exclusion and a radio toggle
+    -> destruction transaction with IO exclusion and paired scene setup
 
 Planned:
   Pressure request -> verified safe frame boundary -> destruction transaction
@@ -1335,9 +1336,184 @@ allocation reads the engine fields.
 
 ---
 
-## 11. Next implementation step
+## 11. Mode 2 architecture plan
 
-Start with work package A's realloc entry. Use the supported binary to
-confirm its actual caller paths and preserve the fail-first case before
-editing. Keep the OOM policy changes separate until the cleanup and worker
-handshake requirements are established.
+Keep gheap plus scrap as the design target. Mode 1 provides a native
+GameHeap comparison with the same scrap replacement. The owner's report
+establishes smoother play in mode 1 and stalls in heavy scenes with mode 2.
+There is no matched frame trace attributing that difference to any single
+path. No long-session failure mechanism has been established.
+
+### What the engine optimizes
+
+The [retail instructions](../analysis/radare2/output/gheap_native_pools_20261214.txt)
+identify the image and comparison revision. The relevant decompilation
+units under `.research/fnv_decomp/src` are `fallout/misc/appmemory.cpp`,
+`bscore/memorypool.cpp` and `staging/blk_00aa0000_od_ob1_variant.cpp`.
+
+- [GameHeap allocation](../analysis/radare2/output/gheap_native_pools_20261214.txt#L1017)
+  at `0x00AA3E40` takes the manager in ECX and one stack size, returns
+  in EAX and pops four bytes. Early startup can use `0x00AA4290`. With
+  the manager ready, the minimum is eight bytes with four-byte rounding.
+  It reads TLS +0x2B4, then tries the enabled shared pool table at
+  `0x011F67B8` and selective rounding at `0x00AA4960`. Only after the
+  pool path misses does it use the TLS value to index the manager's
+  heap slots at +0x0C. Default at +0x110 backs up a different heap.
+  [Slot setup](../analysis/radare2/output/allocator_native_large_heap_lifecycle_20261110.txt#L34)
+  shows multiple indices sharing Static, plus File and Default. A context
+  index alone proves neither thread identity nor object lifetime.
+- [Pool setup](../analysis/radare2/output/gheap_native_pools_20261214.txt#L12)
+  supplies 37 descriptors, 8 through 596 bytes, totaling 132 MiB of
+  nominal capacity. These setup values cannot establish TTW demand.
+  [Allocation and free](../analysis/radare2/output/gheap_native_pools_20261214.txt#L507)
+  synchronize per pool, maintain page counts and use freed payload for
+  links. [GameHeap free](../analysis/radare2/output/gheap_native_pools_20261214.txt#L922)
+  checks a pointer-derived pool candidate and range, then follows heap
+  ownership or system fallback. A freeing worker need not be the producer.
+- The native pool can [commit](../analysis/radare2/output/gheap_native_pools_20261214.txt#L1197)
+  a 4 KiB page on demand and [decommit](../analysis/radare2/output/gheap_native_pools_20261214.txt#L760)
+  a page once empty. Decommit reduces committed memory while keeping
+  the address range reserved. The [purge callers](../analysis/radare2/output/mimalloc_game_heap_20261211_page_release_callers_20261211.txt#L12)
+  include stage 6 and EndMemoryFree. Mode 2 suppresses the native provider
+  and global purge in [manifest.rs](../psycho-engine-fixes/src/mods/heap_replacer/manifest.rs#L82).
+  Restoring that call would target native pools. Copying the in-band links
+  or decommit policy would violate gheap's readable freed-cell contract.
+
+### Current and proposed placement
+
+Current mode 2, following [alloc_once](../psycho-engine-fixes/src/mods/heap_replacer/gheap/allocator.rs#L120)
+and the GameHeap and linked CRT entry points in `game_heap/`
+
+```text
+GameHeap / hooked CRT -> gheap
+  small  -> class hint / availability bits -> locked slab -> exact block spill
+  medium -> preferred block shard -> other shards -> growth -> VA fallback
+  large  -> direct VA
+  failed request -> lifecycle controller
+scrap -> independent scrap regions
+```
+
+Proposed mode 2, with each optimization conditional on its own comparison
+
+```text
+GameHeap / hooked CRT -> preserve entry-specific size and failure contracts
+  small  -> available partial slabs -> existing spare -> growth -> exact spill
+  spill / medium -> distributed first probe -> verify reusable extents
+                 -> bounded growth with VAS headroom checks
+  large / medium fallback -> direct VA
+  free / size / resize -> pointer owner -> validate under owner lock
+  pressure -> verified main-thread boundary -> revalidate empty extents
+  allocation failure -> separate guarded retry / worker handoff
+scrap -> independent scrap regions
+```
+
+Keep the pre-CRT barrier, provider suppression and existing ownership
+boundaries. No fallback into a hooked native allocator, cross-provider free,
+per-thread reserves, or moving live objects. Separate placement hints from
+the authority to reuse, free, resize or retire storage.
+
+### What the TTW evidence constrains
+
+The [December 14 log](../.reports/20261214-160755-crash/psycho-engine-fixes-latest.log#L428)
+is historical. It predates follow-up reuse work. Compare new work against
+the current tree, including [the latest-return policy](gheap_large_modlist_compatibility.md#december-14-2026-pool-reuse-timing-and-resize-sources).
+
+| Observation | Design consequence |
+| --- | --- |
+| Lines 428-433 show 6,525,514 live cells, including 2,050,134 in 8 B and 963,977 in 12 B. | Keep common pool hits independent of block routing. Live counts do not measure churn or lock waits. |
+| Lines 533-559 show 12 B capacity then cached refusals and 11,554 additional pool refusals across classes. Block and VA failures stayed zero. | Treat exact spill as a normal load path. A pool refusal alone does not establish OOM. |
+| Lines 641-645 show 354 MiB of pool cells, 255 MiB live capacity, 98 MiB unused, seven empty 1 MiB slabs and 29 MiB metadata. | About 91 MiB of slack lies outside completely empty slabs. Prioritize packing partial slabs. Neither releasing empty slabs alone nor adding blanket capacity solves this distribution. |
+| Lines 483-486 record a pressure pass retiring 146 extents totaling 173 MiB. The timed portion took 13 ms and excludes entry into destruction. | Measure the whole pause independently of allocator throughput. This one event cannot account for every reported hitch. |
+| The last sample shows 587 MiB free, a 487 MiB largest hole and a transient 341 MiB direct VA peak. | Preserve contiguous headroom during bursts. The [access violation report](../.reports/20261214-160755-crash/README.md) lacks a faulting stack. This sample proves neither a leak nor the crash cause. |
+
+### Work in dependency order
+
+**1. Block routing and comparison.** Implemented for offline evaluation.
+The [release benchmark](../psycho-engine-fixes/src/mods/heap_replacer/backend_benchmark.rs#L262)
+isolates pool, spill and variable paths. The [routing contract](gheap_large_modlist_compatibility.md#mode-2-block-routing)
+records the results and remaining limits. Runtime acceptance is pending.
+
+The original selector computed `(thread ^ size.rotate_right(7)) & 3`.
+All 52 distinct nonzero Windows IDs in the
+[captured thread list](../.reports/save-load-live-65727/thread-ids.txt#L61)
+have zero low two bits. For those IDs only size bits 7 and 8 affected the
+first probe. A 12-byte spill and all multiples of 512 started on shard zero.
+This establishes loss of thread dispersion for that set. The capture does
+not tell us which threads allocated concurrently.
+
+The [new selector](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/block.rs#L1766)
+mixes worker and size bits. Exact spills consult a class mask. The
+[reuse pass](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/block.rs#L1532)
+continues to prefer exact large fits across shards. Keep one owner lock at
+a time and require evidence before extending hints to other bins.
+
+**2. Remove work from spill growth.** Implemented with runtime acceptance
+pending. [ExactState](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/block.rs#L154)
+reserves the full link array once and initializes links on first issue.
+The [growth comparison](gheap_large_modlist_compatibility.md#mode-2-exact-spill-growth)
+separates cold issue, subsequent fill and warm contention. The clearest
+gain was for cold 12 B growth. The observed 448 B first-issue p99 and
+warm 12 B contention tails still warrant attention.
+
+**3. Reduce shared pool work and improve packing independently.** The
+[primary pool changes](gheap_large_modlist_compatibility.md#mode-2-primary-pool-search)
+are implemented with runtime acceptance pending.
+[Pool allocation](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/pool.rs#L1393)
+uses the availability bitmap on a full hint. Repeated hits skip the search
+and the redundant hint store. The locked fallback, release order within a
+slab and versioned exhaustion cache remain in force.
+
+Separately compare a bounded preference for fuller partial slabs against
+the current hint. Keep FIFO and latest-return deferral, allow the last
+available cell before growth and measure reuse distance as well as slack.
+Denser placement can concentrate contention and accelerate address reuse.
+For cold growth, measure time spinning on initialization and waiting for
+the shared reservation search in `pool.rs`. Try other ready slabs before
+waiting. Evaluate a reservation cursor with full fallback only if repeated
+address probes dominate. Maintain single publication and rollback on failure.
+
+**4. Change geometry only with request evidence.** [POOL_DESC](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/geometry.rs#L69)
+has 34 classes through 3,584 bytes. Nineteen native descriptors lack an
+equal class. For example, 72 and 76 round to 80, 100 to 112, and 272 to
+320. A class histogram cannot recover those request counts. Require actual
+request sizes and lifetimes before splitting a class or changing caps.
+Charge each proposed class for partially occupied slabs and metadata.
+For non-pool requests only, investigate context placement after proving
+which TLS writes survive provider suppression and whether File and Static
+really separate lifetimes. Keep CRT and unknown contexts independent of
+engine TLS. Reject partitions that strand capacity or magnify peak VA.
+
+**Safety work starts alongside step 1.** Follow work package B above before
+changing cleanup scheduling or expanding reclamation. Trace preventive
+pressure, synchronous failure and engine-initiated stages separately through
+[memory_lifecycle.rs](../psycho-engine-fixes/src/mods/heap_replacer/gheap/memory_lifecycle.rs#L101).
+Prove the AI join, Havok lock and order, IO barrier, pending-cell state,
+deferred deletion and renderer lifetime at each intervention point. Keep
+the IO barrier through stages 0, 4 and 5. Do not equate IO idle or a scene
+lock with Havok exclusion. Prove the stage 8 worker signal and resume
+contract before changing waits. For any budgeted pressure pass, recheck
+owner, generation and emptiness under lock, restore lookup on failed release
+and leave unfinished work pending. Never carry a bare slot across unlock.
+Bounded work may leave less headroom for a burst. Emergency retry must
+retain access to all safely reclaimable capacity.
+
+### Promotion criteria
+
+Use matched release workloads on `i686-pc-windows-gnu` with one and multiple
+workers, cold and warm runs, and producer/consumer frees. Compare repeated
+p50, p99, p99.9 and maximum times, throughput, commit, reserved bytes,
+reclaimable versus stranded space, contiguous headroom and reuse distance.
+Require a repeatable improvement beyond baseline variation on the targeted
+path, with no lost capacity, invalid ownership, weakened readability or
+unexplained tail regression elsewhere. Recheck failed realloc preservation,
+allocation failure and retirement rollback. Qualify each change separately.
+
+The [native fixture](../psycho-engine-fixes/src/mods/heap_replacer/allocation_state/native_fixture.rs)
+can support only the native paths whose dependencies are verified offline.
+Do not label a partial fixture a full mode 1 benchmark. Offline performance
+does not establish game frame time. After real changes, runtime acceptance
+belongs to the owner on the same TTW save, mod list and settings. Compare
+current and candidate mode 2 in the Citadel, across save reload and area
+transitions, and over a long session. Use mode 1 as a reference. Check
+frame-time tails and over-budget frames alongside memory trends, successful
+loads and uninterrupted audio. No debug-only build or preliminary replay.

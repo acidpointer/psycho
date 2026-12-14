@@ -206,7 +206,7 @@ unsafe fn append(
     unsafe { provider(list, slot) };
     if reference.is_null() || read_pointer(list, 0) != Some(reference) {
         MISMATCHES.fetch_add(1, Ordering::Relaxed);
-        state::publication_failed(cell);
+        state::publication_failed(cell, canonical.then_some(frame));
         return;
     }
     state::publish(cell, reference as usize, frame, canonical);

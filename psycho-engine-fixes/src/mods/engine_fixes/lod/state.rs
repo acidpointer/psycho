@@ -9,6 +9,8 @@
 //! A failed survivor snapshot ends native reset execution but retains recovery
 //! debt. Later locked reconciliation may exempt only observed pre-reset members;
 //! unknown or ambiguous new members cannot be reclassified as old survivors.
+//! Only cell reload and destruction end a cell epoch. Distant blocks can be
+//! unloaded independently of the cells whose references they represent.
 //! Geometry uses the separate atomic coverage publication instead of this lock.
 
 use std::{
@@ -69,12 +71,14 @@ struct CellState {
     uncertain_since: Option<u32>,
     ready_count: usize,
     references: FxHashMap<usize, ReferenceState>,
-    reservations: FxHashMap<usize, usize>,
+    // Map each live AddReference frame to its reference and counter epoch.
+    reservations: FxHashMap<usize, (usize, u64)>,
     resetting: bool,
     reload_recovery: bool,
     next_instance: u64,
     mode: u32,
     publications: usize,
+    membership_verified: bool,
     #[cfg(test)]
     retirement_visits: std::cell::Cell<usize>,
 }
@@ -103,12 +107,14 @@ impl CellState {
             next_instance: 0,
             mode: 0,
             publications: 0,
+            membership_verified: false,
             #[cfg(test)]
             retirement_visits: std::cell::Cell::new(0),
         }
     }
 
     fn mark_uncertain(&mut self, now: u32) {
+        self.membership_verified = false;
         if self.certain || self.uncertain_since.is_none() {
             self.uncertain_since = Some(now);
         }
@@ -116,6 +122,7 @@ impl CellState {
     }
 
     fn remove_reference(&mut self, reference: usize, now: u32) -> bool {
+        self.membership_verified = false;
         match self.references.remove(&reference) {
             Some(reference) => {
                 if reference.ready {
@@ -161,7 +168,15 @@ impl CellState {
         self.publish_ready(reference)
     }
 
-    fn allows_retirement(&self, native_total: i16) -> bool {
+    fn membership_counts(&self) -> (usize, usize) {
+        (self.references.len(), self.ready_count)
+    }
+
+    fn permits_hide(&mut self, total: i16, ready: i16) -> bool {
+        ready >= total && self.allows_retirement(total)
+    }
+
+    fn allows_retirement(&mut self, native_total: i16) -> bool {
         // These states already forbid retirement. Insertion calls this policy
         // repeatedly, so counting all members first creates quadratic work in
         // precisely the incomplete epochs that cannot use its result.
@@ -175,35 +190,47 @@ impl CellState {
         {
             return false;
         }
-        let enrolled = self
-            .references
-            .values()
-            .filter(|r| {
+        // UpdateManagedNodes repeats the gate. Reuse only a successful
+        // membership check, never the native counts or the transition guards
+        // above. Enrollment, removal, reload and uncertainty invalidate it.
+        if !self.membership_verified {
+            let mut enrolled = 0;
+            let valid = self.references.values().all(|r| {
                 #[cfg(test)]
                 self.retirement_visits.set(self.retirement_visits.get() + 1);
-                r.enrolled
-            })
-            .count();
-        enrolled == native_total as usize
-            && self
-                .references
-                .values()
-                .all(|r| r.physical == 1 && (r.enrolled || r.exempt))
+                if r.physical != 1 {
+                    return false;
+                }
+                if r.enrolled {
+                    enrolled += 1;
+                    r.ready
+                } else {
+                    r.exempt
+                }
+            });
+            self.membership_verified = valid && enrolled == self.ready_count;
+        }
+        self.membership_verified
     }
 
     fn reserve(&mut self, invocation: usize, reference: usize, now: u32) {
-        if self.reservations.insert(invocation, reference).is_some() {
+        if self
+            .reservations
+            .insert(invocation, (reference, self.generation))
+            .is_some()
+        {
             self.mark_uncertain(now);
         }
     }
 
     fn publish(&mut self, invocation: usize, reference: usize, enrolled_path: bool, now: u32) {
+        self.membership_verified = false;
         let reserved = if enrolled_path {
             self.reservations.remove(&invocation)
         } else {
             None
         };
-        let enrolled = reserved == Some(reference);
+        let enrolled = reserved == Some((reference, self.generation));
         if reserved.is_some() && !enrolled {
             self.mark_uncertain(now);
         }
@@ -232,7 +259,8 @@ impl CellState {
                 pending_since: now,
                 physical: 1,
                 enrolled,
-                // A proven alternate publication adds no counter enrollment.
+                // A stale reservation proves neither current enrollment nor
+                // exemption. Only an unreserved insertion can be exempt.
                 exempt: reserved.is_none(),
                 instance: self.next_instance,
                 reload_candidate: false,
@@ -241,6 +269,7 @@ impl CellState {
     }
 
     fn retire_enrollment(&mut self, reference: usize, now: u32) {
+        self.membership_verified = false;
         let Some(entry) = self.references.get_mut(&reference) else {
             self.mark_uncertain(now);
             return;
@@ -279,12 +308,13 @@ impl CellState {
     }
 
     fn begin_reload(&mut self, generation: u64) {
+        self.membership_verified = false;
         self.generation = generation;
         self.resetting = true;
         self.reload_recovery = false;
         self.ready_count = 0;
-        self.reservations.clear();
-        self.publications = 0;
+        // The enrollment store precedes CellRefLock. Keep outstanding
+        // invocations until their own prepend returns, even across reset.
         for entry in self.references.values_mut() {
             entry.ready = false;
             entry.enrolled = false;
@@ -371,15 +401,19 @@ impl CellState {
                 reload_candidate: false,
             });
             entry.physical += 1;
-            entry.exempt = !entry.enrolled;
+            // Preserve new publications made during the locked transaction.
+            // A duplicate that lost its old identity is no longer a survivor.
+            if entry.reload_candidate {
+                entry.exempt = true;
+            }
             entry.reload_candidate = false;
         }
         self.resetting = false;
         self.reload_recovery = false;
-        // Every surviving member has just been observed inside the native
-        // reset transaction. Native reload leaves these physically enrolled
-        // in the list but exempt from the new counter epoch.
-        self.certain = self.references.values().all(|r| r.physical == 1);
+        self.certain = self
+            .references
+            .values()
+            .all(|r| r.physical == 1 && (r.enrolled || r.exempt));
     }
 
     fn reload_snapshot_failed(&mut self, now: u32) {
@@ -405,11 +439,11 @@ impl Ledger {
         self.next_generation
     }
 
-    fn teardown(&mut self, cell: usize) -> u64 {
-        self.cells.remove(&cell).map_or(0, |state| {
-            self.reference_count = self.reference_count.saturating_sub(state.references.len());
-            state.generation
-        })
+    fn teardown(&mut self, cell: usize) -> Option<CellState> {
+        let state = self.cells.remove(&cell)?;
+        let (tracked, _) = state.membership_counts();
+        self.reference_count = self.reference_count.saturating_sub(tracked);
+        Some(state)
     }
 
     fn cell_mut(&mut self, cell: usize) -> &mut CellState {
@@ -478,9 +512,14 @@ fn mutate(cell: usize, event: u32, reference: usize, action: impl FnOnce(&mut Ce
     }
     let previous = state.references.len();
     let was_certain = state.certain;
+    let previous_mode = state.mode;
     action(state, now);
-    let current = state.references.len();
-    publish_permission(cell, state);
+    let (current, ready) = state.membership_counts();
+    // Only the transition to neutral has a slot to release. Avoid a full
+    // probe window for each reference loaded before the first fade.
+    if previous_mode != 0 || state.mode != 0 {
+        publish_permission(cell, state);
+    }
     let generation = state.generation;
     let counts = TransitionCounts {
         native_total: super::read_cell_counter(
@@ -494,7 +533,7 @@ fn mutate(cell: usize, event: u32, reference: usize, action: impl FnOnce(&mut Ce
         )
         .unwrap_or(i16::MIN),
         tracked: current,
-        ready: state.ready_count,
+        ready,
     };
     let uncertain = was_certain && !state.certain;
     ledger.reference_count = ledger
@@ -514,18 +553,14 @@ fn mutate(cell: usize, event: u32, reference: usize, action: impl FnOnce(&mut Ce
     }
 }
 
-fn publish_permission(cell: usize, state: &CellState) {
+fn publish_permission(cell: usize, state: &mut CellState) {
     // Every publisher is invoked with a live native cell. Reading its two
     // counters does not enter the engine or reverse the cell/ledger lock order.
     let total = super::read_cell_counter(cell as *mut libc::c_void, super::CELL_VWD_TOTAL_OFFSET)
         .unwrap_or(i16::MIN);
     let ready = super::read_cell_counter(cell as *mut libc::c_void, super::CELL_VWD_READY_OFFSET)
         .unwrap_or(i16::MIN);
-    publication::publish(
-        cell,
-        state.mode,
-        ready >= 0 && total >= 0 && total <= ready && state.allows_retirement(total),
-    );
+    publication::publish(cell, state.mode, state.permits_hide(total, ready));
 }
 
 /// Publish ordinary, forced or reverse lifecycle mode before native flag writes.
@@ -541,8 +576,13 @@ pub(super) fn publication_begin(cell: usize) {
 }
 
 /// End an unproven append without granting retirement permission.
-pub(super) fn publication_failed(cell: usize) {
+pub(super) fn publication_failed(cell: usize, canonical_frame: Option<usize>) {
     mutate(cell, 0, 0, |state, now| {
+        // The failed invocation has ended. A later disabled insertion can
+        // reuse its frame without ever executing the enrollment store.
+        if let Some(frame) = canonical_frame {
+            state.reservations.remove(&frame);
+        }
         state.publications = state.publications.saturating_sub(1);
         state.mark_uncertain(now);
     });
@@ -691,8 +731,8 @@ pub(super) fn observe_ready(
             ReadyResult::Stale => stale = true,
         }
         publish_permission(cell_address, state);
-        let ready = state.ready_count;
-        (state.generation, state.references.len(), ready)
+        let (tracked, ready) = state.membership_counts();
+        (state.generation, tracked, ready)
     };
     finish_lock_timer(timer);
 
@@ -766,8 +806,8 @@ pub(super) fn ready_gate(
     let timer = lock_timer();
     let cell_address = cell as usize;
     let (allowed, generation, tracked, ready) = {
-        let ledger = LEDGER.lock();
-        let Some(state) = ledger.cells.get(&cell_address) else {
+        let mut ledger = LEDGER.lock();
+        let Some(state) = ledger.cells.get_mut(&cell_address) else {
             drop(ledger);
             finish_lock_timer(timer);
             record_gate(
@@ -784,9 +824,17 @@ pub(super) fn ready_gate(
             );
             return false;
         };
-        let tracked = state.references.len();
-        let ready = state.ready_count;
-        let allowed = vanilla && native_ready >= 0 && state.allows_retirement(native_total);
+        let (tracked, ready) = state.membership_counts();
+        let allowed = vanilla && state.permits_hide(native_total, native_ready);
+        // A running fade skips the start splice. Retry a missing slot only
+        // after fresh validation under the writer lock. The completion splice
+        // still requires a published, allowed ordinary decision.
+        if allowed
+            && state.mode == publication::ORDINARY
+            && publication::snapshot(cell_address).is_none()
+        {
+            publication::publish(cell_address, state.mode, true);
+        }
         (allowed, state.generation, tracked, ready)
     };
     finish_lock_timer(timer);
@@ -855,7 +903,8 @@ pub(super) fn mark_uncertain(cell: *mut libc::c_void, native_total: i16, native_
             let state = ledger.cell_mut(cell_address);
             state.mark_uncertain(now);
             publish_permission(cell_address, state);
-            (state.generation, state.references.len(), state.ready_count)
+            let (tracked, ready) = state.membership_counts();
+            (state.generation, tracked, ready)
         };
         (
             generation,
@@ -889,6 +938,23 @@ pub(super) fn mark_uncertain(cell: *mut libc::c_void, native_total: i16, native_
     );
 }
 
+/// Remove the address before native teardown and discard any reentrant
+/// observations before the deleting destructor can free the storage.
+/// The second pass uses only the opaque key, never the destroyed cell.
+pub(super) fn discard_cell(cell: usize) -> u64 {
+    let mut ledger = LEDGER.lock();
+    if !ledger.cells.contains_key(&cell) {
+        return 0;
+    }
+    publication::invalidate(cell);
+    let removed = ledger.teardown(cell);
+    publish_sizes(ledger.cells.len(), ledger.reference_count);
+    // The removed maps can be large. Free them outside the shared lock.
+    drop(ledger);
+    removed.map_or(0, |state| state.generation)
+}
+
+/// End this cell's lifetime before either branch of the native destructor.
 pub(super) fn teardown_cell(cell: *mut libc::c_void, native_total: i16, native_ready: i16) {
     if cell.is_null() {
         return;
@@ -897,16 +963,10 @@ pub(super) fn teardown_cell(cell: *mut libc::c_void, native_total: i16, native_r
     let timer = lock_timer();
     let cell_address = cell as usize;
     super::metrics::invalidate_cell(cell_address, true);
-    let (generation, cells, references) = {
-        let mut ledger = LEDGER.lock();
-        publication::invalidate(cell_address);
-        let generation = ledger.teardown(cell_address);
-        (generation, ledger.cells.len(), ledger.reference_count)
-    };
+    let generation = discard_cell(cell_address);
     finish_lock_timer(timer);
 
     CELL_TEARDOWNS.fetch_add(1, Ordering::Relaxed);
-    publish_sizes(cells, references);
     trace_record(
         EVENT_TEARDOWN,
         cell_address,
@@ -921,25 +981,15 @@ pub(super) fn teardown_cell(cell: *mut libc::c_void, native_total: i16, native_r
     );
 }
 
-pub(super) fn reset_worldspace() {
-    let timer = lock_timer();
-    let (generation, cells, references) = {
-        let mut ledger = LEDGER.lock();
-        publication::reset();
-        let generation = ledger.generation();
-        ledger.cells.clear();
-        ledger.reference_count = 0;
-        (generation, 0, 0)
-    };
-    finish_lock_timer(timer);
-
+/// The manager switch at 0x6FCB39 publishes the new manager before unloading
+/// the old one. This event owns no cell generation, even on a full grid reload.
+pub(super) fn observe_manager_unload() {
     WORLDSPACE_RESETS.fetch_add(1, Ordering::Relaxed);
-    publish_sizes(cells, references);
     trace_record(
         EVENT_WORLDSPACE_RESET,
         0,
         0,
-        generation,
+        0,
         TransitionCounts {
             native_total: i16::MIN,
             native_ready: i16::MIN,
@@ -1191,6 +1241,7 @@ fn event_name(event: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{CellState, Ledger, ReadyResult};
+    use std::cell::Cell;
 
     fn observed_empty(generation: u64) -> CellState {
         let mut cell = CellState::new(generation);
@@ -1203,6 +1254,140 @@ mod tests {
     fn enrolled(cell: &mut CellState, frame: usize, reference: usize, now: u32) {
         cell.reserve(frame, reference, now);
         cell.publish(frame, reference, true, now);
+    }
+
+    #[test]
+    fn reload_snapshot_does_not_exempt_an_ambiguous_new_occurrence() {
+        let mut cell = observed_empty(1);
+        enrolled(&mut cell, 0x8000, 0x1000, 10);
+        cell.begin_reload(2);
+        // A prepend during the recursive locked transaction revoked the old
+        // survivor identity. One first-match removal cannot restore it.
+        enrolled(&mut cell, 0x9000, 0x1000, 11);
+        cell.physical_remove(0x1000, 2, 1, 12);
+        cell.finish_reload(&[0x1000], 13);
+        cell.reconcile(&[0x1000], 0);
+        assert!(!cell.allows_retirement(0));
+        cell.begin_reload(3);
+        cell.finish_reload(&[0x1000], 14);
+        assert!(cell.allows_retirement(0));
+    }
+
+    #[test]
+    fn reload_cannot_turn_an_in_flight_enrollment_into_an_exemption() {
+        let mut cell = observed_empty(1);
+        // AddReference reserves before CellRefLock. The locked reset and
+        // survivor observation can precede the eventual list prepend.
+        cell.reserve(0x8000, 0x1000, 10);
+        cell.begin_reload(2);
+        cell.finish_reload(&[], 11);
+        assert!(!cell.allows_retirement(0));
+        cell.publish(0x8000, 0x1000, true, 12);
+        cell.reconcile(&[0x1000], 0);
+        assert!(!cell.allows_retirement(0));
+        assert!(cell.ready_identity(0x1000).is_none());
+        cell.physical_remove(0x1000, 1, 0, 13);
+        cell.reconcile(&[], 0);
+        assert!(cell.allows_retirement(0));
+    }
+
+    #[test]
+    fn failed_prepend_cannot_lend_its_enrollment_to_a_reused_frame() {
+        let _guard = super::super::refresh::test_lock();
+        // The Rust observers read only the signed counter words at A8/AA.
+        // Supply the zero counters after rollback directly to that boundary.
+        let mut words = [0u16; 0xAC / 2];
+        let cell = words.as_mut_ptr() as usize;
+        super::reserve(cell, 0x1000, 0x8000);
+        super::publication_begin(cell);
+        super::publication_failed(cell, Some(0x8000));
+        super::publication_begin(cell);
+        super::publish(cell, 0x1000, 0x8000, true);
+        let identity = super::ready_identity(cell, 0x1000);
+        super::discard_cell(cell);
+        assert_eq!(identity, None);
+    }
+
+    // Exercise the production observers with the two native counter words.
+    // The caller keeps the storage alive through ledger teardown.
+    fn enroll_one(words: &[Cell<u16>; 0xAC / 2], reference: usize) -> usize {
+        let cell = words.as_ptr() as usize;
+        super::reserve(cell, reference, 0x8000);
+        words[0xA8 / 2].set(1);
+        super::publication_begin(cell);
+        super::publish(cell, reference, 0x8000, true);
+        super::reconcile(cell, &[reference], 1);
+        cell
+    }
+
+    #[test]
+    fn ready_gate_rejects_a_provider_result_older_than_the_counters() {
+        let _guard = super::super::refresh::test_lock();
+        let words = std::array::from_fn(|_| Cell::new(0));
+        let cell = enroll_one(&words, 0x1000);
+        let owner = cell as *mut libc::c_void;
+        let token = super::ready_identity(cell, 0x1000);
+        words[0xAA / 2].set(1);
+        assert!(super::observe_ready(owner, 0x1000 as *mut _, 1, 1, token));
+        let short = super::ready_gate(owner, 1, 0, true);
+        assert!(super::ready_gate(owner, 1, 2, true));
+        assert!(!super::ready_gate(owner, 1, 2, false));
+        super::discard_cell(cell);
+        assert!(!short);
+    }
+
+    #[test]
+    fn stable_ready_gate_reuses_verified_membership_until_it_changes() {
+        let mut cell = observed_empty(1);
+        enrolled(&mut cell, 0x8000, 0x1000, 10);
+        cell.publish_ready(0x1000);
+        assert!(cell.allows_retirement(1));
+        cell.retirement_visits.set(0);
+        assert!(cell.allows_retirement(1));
+        assert_eq!(cell.retirement_visits.get(), 0);
+        // A late enrollment must block even if the old native total is read.
+        enrolled(&mut cell, 0x9000, 0x2000, 11);
+        assert!(!cell.allows_retirement(1));
+        assert!(!cell.allows_retirement(2));
+        cell.publish_ready(0x2000);
+        assert!(cell.allows_retirement(2));
+    }
+
+    #[test]
+    fn manager_unload_preserves_live_cell_handoff_until_teardown() {
+        use super::publication::{self, ORDINARY};
+        let _guard = super::super::refresh::test_lock();
+        publication::initialize();
+        let words = std::array::from_fn(|_| Cell::new(0));
+        let reference = 0x1000;
+        let cell = enroll_one(&words, reference);
+        let owner = cell as *mut libc::c_void;
+        super::set_mode(cell, ORDINARY);
+        let token = super::ready_identity(cell, reference).unwrap();
+        super::observe_manager_unload();
+        assert_eq!(publication::snapshot(cell), Some((ORDINARY, false)));
+        assert!(!super::ready_gate(owner, 1, 1, true));
+        assert_eq!(super::ready_identity(cell, reference), Some(token));
+        words[0xAA / 2].set(1);
+        assert!(super::observe_ready(
+            owner,
+            reference as *mut _,
+            1,
+            1,
+            Some(token)
+        ));
+        super::observe_manager_unload();
+        assert!(super::ready_gate(owner, 1, 1, true));
+        assert_eq!(publication::snapshot(cell), Some((ORDINARY, true)));
+        super::set_mode(cell, 0);
+        assert_eq!(publication::snapshot(cell), None);
+        assert_eq!(super::ready_identity(cell, reference), Some(token));
+        super::set_mode(cell, ORDINARY);
+        assert_eq!(publication::snapshot(cell), Some((ORDINARY, true)));
+        super::teardown_cell(owner, 1, 1);
+        assert_eq!(publication::snapshot(cell), None);
+        assert_eq!(super::ready_identity(cell, reference), None);
+        assert!(!super::ready_gate(owner, 1, 1, true));
     }
 
     #[test]
@@ -1351,7 +1536,7 @@ mod tests {
         let mut ledger = Ledger::default();
         enrolled(ledger.cell_mut(0x4000), 0x8000, 0x1000, 10);
         let old = ledger.cell_mut(0x4000).ready_identity(0x1000);
-        let previous = ledger.teardown(0x4000);
+        let previous = ledger.teardown(0x4000).unwrap().generation;
         enrolled(ledger.cell_mut(0x4000), 0x8000, 0x1000, 11);
         let cell = ledger.cell_mut(0x4000);
         assert_ne!(cell.generation, previous);

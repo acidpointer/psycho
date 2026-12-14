@@ -352,6 +352,11 @@ pub fn install_sheap_hooks() -> anyhow::Result<()> {
         transaction.apply_patch(patch)?;
     }
     transaction.commit();
+    // Only standalone scrap mode retains the native Default and File heaps.
+    // Failure leaves the existing locked ownership walk available.
+    if let Err(error) = super::allocation_state::install_native_checkpoints() {
+        log::warn!("[MEMORY] Native heap checks will use full walks: {error:#}");
+    }
     log::info!("[scrap_heap] Hooks activated");
     Ok(())
 }

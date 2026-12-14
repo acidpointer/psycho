@@ -25,6 +25,7 @@ use super::{AllocatorMode, current_mode, gheap, heap_validate, mimalloc_heap};
 #[cfg(test)]
 mod native_fixture;
 mod native_large_state;
+pub(super) use native_large_state::install_native_checkpoints;
 mod native_static_state;
 
 const VANILLA_POOL_BY_HIGH_BYTE: usize = 0x011F_63B8;

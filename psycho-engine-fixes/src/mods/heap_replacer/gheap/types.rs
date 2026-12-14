@@ -90,30 +90,21 @@ pub type SetTlsCleanupFlagFn = unsafe extern "C" fn(value: u8);
 /// 0x02 animations, 0x01 generic refcounted, 0x20 Havok wrappers.
 pub type ProcessDeferredDestructionFn = unsafe extern "C" fn(try_lock: u8);
 
-/// FalloutRadio::SetRadioEnabled takes and returns a C++ bool.
-pub type RadioSetEnabledFn = unsafe extern "C" fn(enabled: u8) -> u8;
-
 /// FUN_00703980: invalidates scene graph, forces SpeedTree draw list rebuild.
 pub type SceneGraphInvalidateFn = unsafe extern "stdcall" fn();
 
 /// FUN_008781e0: sets cell distance threshold for scene graph culling.
 pub type SetDistanceThresholdFn = unsafe extern "C" fn(distance: i32);
 
-/// FUN_00878160: pre-destruction setup (hkWorld_Lock + scene graph invalidate).
-///
-/// After this call, Havok world is locked and SpeedTree draw lists are rebuilt.
-/// Safe to run PDD and cell unloading.
+/// MemoryLevelManager::BeginMemoryFree pauses IO and saves scene state.
 pub type PreDestructionSetupFn =
-    unsafe extern "C" fn(state: *mut c_void, flush_textures: u8, param_3: u8, save_cell_lock: u8);
+    unsafe extern "C" fn(state: *mut c_void, lock_renderer: u8, clean_heap: u8, try_facegen: u8);
 
-/// FUN_00878200: post-destruction restore (hkWorld_Unlock + restore state).
+/// MemoryLevelManager::EndMemoryFree restores scene state and resumes IO.
 pub type PostDestructionRestoreFn = unsafe extern "C" fn(state: *mut c_void);
 
-/// FUN_00878250: combined PDD + async flush + cleanup.
-///
-/// Runs PDD(1) + FUN_00b5fd60 + blocking async flush + optional BSA cleanup
-/// + ProcessPendingCleanup. The standard destruction sequence.
-pub type DeferredCleanupSmallFn = unsafe extern "C" fn(param_1: u8);
+/// MemoryLevelManager::FreeReleasedObjects clears FaceGen caches when locked.
+pub type DeferredCleanupSmallFn = unsafe extern "C" fn(clear_facegen: u8);
 
 /// FUN_00713d80: returns the AI thread manager singleton.
 pub type GetAIThreadManagerFn = unsafe extern "cdecl" fn() -> *mut c_void;

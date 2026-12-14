@@ -159,7 +159,7 @@ pub unsafe extern "C" fn hook_recalloc<B: GameHeapBackend>(
 
     // Backend domain: alloc new, copy, zero tail, free old. An in-domain
     // address that is not an allocation start cannot be resized.
-    if let Some(old_size) = B::owned_size(ptr as *const c_void) {
+    if let Some(old_size) = B::resize_source_size(ptr) {
         if old_size == 0 {
             return null_mut();
         }

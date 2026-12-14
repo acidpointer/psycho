@@ -248,6 +248,10 @@ fn exact_spill_reuses_an_empty_extent_without_mixing_sizes() {
     let (_, variable_slot) =
         owner_for_address(variable_after_conversion).expect("owned variable allocation");
     assert_ne!(variable_slot, exact_slot);
+    let mut usage = BlockSnapshot::default();
+    heap.accumulate_snapshot(&mut usage);
+    assert_eq!(usage.exact_slack_bytes, SMALL_EXTENT_SIZE - 2 * 448);
+    assert_eq!(usage.variable_slack_bytes, SMALL_EXTENT_SIZE - 8 * 1024);
 
     unsafe {
         first.cast::<u8>().write(0xa5);
@@ -290,7 +294,14 @@ fn full_exact_extent_leaves_and_reenters_the_available_class_head() {
     assert_ne!(first_slot, second_slot);
     assert_eq!(heap.exact_head[CLASS_INDEX as usize], second_slot);
 
+    let interior = first_extent[0].wrapping_byte_add(1);
+    assert_eq!(heap.free_if_owned(first_slot, interior), Some(false));
+    assert_eq!(
+        heap.size_of(first_slot, first_extent[0]),
+        Some(ITEM_SIZE as usize)
+    );
     assert_eq!(heap.free_if_owned(first_slot, first_extent[0]), Some(true));
+    assert_eq!(heap.free_if_owned(first_slot, first_extent[0]), Some(false));
     assert_eq!(heap.exact_head[CLASS_INDEX as usize], first_slot);
     assert_eq!(heap.alloc_exact(CLASS_INDEX, ITEM_SIZE, 0), first_extent[0]);
 
@@ -377,6 +388,31 @@ fn transition_sized_churn_does_not_pin_large_extents_behind_small_survivors() {
 }
 
 #[test]
+fn aligned_threads_share_the_first_probe_load() {
+    // Distinct Windows IDs in save-load-live-65727/thread-ids.txt. Allocation
+    // counts per worker are unknown, so check reachability rather than weights.
+    let ids = [
+        0x528, 0x304, 0x2f8, 0x2fc, 0x7c8, 0x7e0, 0x7dc, 0x238, 0x69c, 0x140, 0x240, 0x244, 0x7f0,
+        0x760, 0x758, 0x780, 0x78c, 0x818, 0x814, 0x800, 0x7fc, 0x80c, 0x810, 0x804, 0x808, 0x7f8,
+        0x7ec, 0x0e4, 0x7ac, 0x7b8, 0x1f4, 0x204, 0x734, 0x73c, 0x608, 0x72c, 0x20c, 0x210, 0x708,
+        0x6fc, 0x700, 0x674, 0x6cc, 0x604, 0x6c0, 0x2f4, 0x6b8, 0x5d8, 0x5ec, 0x678, 0x5c8, 0x5d4,
+    ];
+    for size in [
+        12,
+        448,
+        MIN_CELL as usize,
+        COMMIT_CHUNK,
+        2 * SMALL_EXTENT_SIZE,
+    ] {
+        let mut probes = [0; SHARD_COUNT];
+        for thread in ids {
+            probes[first_probe(thread, size)] += 1;
+        }
+        assert!(probes.iter().all(|&n| n > 0), "{size} B probes {probes:?}");
+    }
+}
+
+#[test]
 fn existing_other_shard_capacity_is_reused_before_reservation() {
     super::super::vanilla_large_heap::disable_default_tail_for_tests();
     assert!(init());
@@ -395,7 +431,9 @@ fn existing_other_shard_capacity_is_reused_before_reservation() {
         assert_eq!(free_if_owned(pointer), Some(true));
         let before = snapshot().slots;
         let reused = if exact {
-            alloc_pool_spill(21, size as u32)
+            let (ptr, locks) = benchmark::count_shard_locks(|| alloc_pool_spill(21, size as u32));
+            assert_eq!(locks, 1, "only one shard has matching spill capacity");
+            ptr
         } else {
             alloc(size)
         };
@@ -422,6 +460,47 @@ fn existing_other_shard_capacity_is_reused_before_reservation() {
     assert_eq!(owner_for_address(converted).unwrap().0, other);
     assert_eq!(free_if_owned(converted), Some(true));
     retire_empty_after_engine_cleanup();
+
+    // Keep the global dispatcher cases together so retirement in another
+    // test cannot remove the empty extents between seeding and reuse.
+    let size = 2 * SMALL_EXTENT_SIZE;
+    let preferred = preferred_shard(size);
+    let other = (preferred + 1) % SHARD_COUNT;
+    let large = HEAPS[preferred].lock().alloc(BLOCK_SIZE, preferred);
+    let exact = HEAPS[other].lock().alloc(size, other);
+    assert_eq!(free_if_owned(large), Some(true));
+    assert_eq!(free_if_owned(exact), Some(true));
+    let reused = alloc(size);
+    assert_eq!(reused, exact, "a local 16 MiB extent would pin 14 MiB");
+    assert_eq!(snapshot().large_oversized_bytes, 0);
+    // With the exact match occupied, preserve oversized reuse before growth.
+    let fallback = alloc(size - 32);
+    assert_eq!(fallback, large);
+    let usage = snapshot();
+    assert_eq!(usage.large_oversized_bytes, BLOCK_SIZE - size);
+    assert_eq!(usage.large_rounding_bytes, 32);
+    assert_eq!(free_if_owned(fallback), Some(true));
+    let retired = retire_empty_after_engine_cleanup();
+    assert_eq!(retired.reserved_bytes, BLOCK_SIZE);
+    assert_eq!(size_of(reused), Some(size));
+    assert_eq!(free_if_owned(reused), Some(true));
+    retire_empty_after_engine_cleanup();
+
+    // With a compatible extent on every shard, a single producer's aligned
+    // requests should use independent locks without growing the heap.
+    for (shard, heap) in HEAPS.iter().enumerate() {
+        let seed = heap.lock().alloc(MIN_CELL as usize, shard);
+        assert_eq!(free_if_owned(seed), Some(true));
+    }
+    let mut served = [0; SHARD_COUNT];
+    for size in [4096, 8192, 12 * 1024, COMMIT_CHUNK] {
+        let ptr = alloc(size);
+        served[owner_for_address(ptr).unwrap().0] += 1;
+        assert_eq!(free_if_owned(ptr), Some(true));
+    }
+    assert_eq!(snapshot().slots, SHARD_COUNT);
+    retire_empty_after_engine_cleanup();
+    assert!(served.iter().filter(|&&n| n > 0).count() > 1, "{served:?}");
 }
 
 #[test]
@@ -652,6 +731,62 @@ fn filling_a_small_extent_maps_and_commits_it_once() {
         assert_eq!(heap.free_if_owned(slot, pointer), Some(true));
     }
     assert_eq!(heap.retire_empty(0).slots_retired, 1);
+}
+
+#[test]
+fn exact_spill_initializes_only_issued_links_without_regrowth() {
+    // Both sizes have spilled in TTW. Exercise normal and low-headroom
+    // backing with the real allocator, including the incomplete final cell.
+    for (class, item) in [(1, 12), (21, 448)] {
+        for size in [SMALL_EXTENT_SIZE, COMMIT_CHUNK] {
+            let mut heap = BlockHeap::without_default_tail();
+            let first = heap.alloc_exact_with_growth(
+                class,
+                item,
+                0,
+                Some(ExactSpillGrowth {
+                    size,
+                    reserve_vas: true,
+                }),
+            );
+            let (_, slot) = owner_for_address(first).expect("mapped spill");
+            let capacity = size / item as usize;
+            let links = |heap: &BlockHeap| {
+                let block = heap.blocks[slot as usize].as_ref().unwrap();
+                let BlockMode::Exact(state) = &block.mode else {
+                    panic!("expected exact extent")
+                };
+                (
+                    state.links.as_ptr(),
+                    state.links.capacity(),
+                    state.links.len(),
+                )
+            };
+            let (base, reserved, initialized) = links(&heap);
+            assert!(reserved >= capacity);
+            assert_eq!(initialized, 1, "first issue initialized untouched cells");
+            let next = first.wrapping_byte_add(item as usize);
+            assert_eq!(heap.size_of(slot, next), None);
+            assert_eq!(heap.free_if_owned(slot, next), Some(false));
+            assert_eq!(heap.free_if_owned(slot, first), Some(true));
+            assert_eq!(heap.alloc_exact_existing(class, item), first);
+            assert_eq!(links(&heap), (base, reserved, 1));
+            for i in 1..capacity {
+                let cell = heap.alloc_exact_existing(class, item);
+                assert_eq!(cell, first.wrapping_byte_add(i * item as usize));
+            }
+            assert!(heap.alloc_exact_existing(class, item).is_null());
+            assert_eq!(links(&heap), (base, reserved, capacity));
+            let tail = first.wrapping_byte_add(capacity * item as usize);
+            assert_eq!(heap.size_of(slot, tail), None);
+            assert_eq!(heap.free_if_owned(slot, tail), Some(false));
+            for i in 0..capacity {
+                let cell = first.wrapping_byte_add(i * item as usize);
+                assert_eq!(heap.free_if_owned(slot, cell), Some(true));
+            }
+            assert_eq!(heap.retire_empty(0).reserved_bytes, size);
+        }
+    }
 }
 
 #[test]

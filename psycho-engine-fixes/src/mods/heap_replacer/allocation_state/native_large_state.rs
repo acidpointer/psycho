@@ -2,12 +2,14 @@
 //!
 //! The engine retains these heap owners for the game lifetime. Their native
 //! critical section serializes allocation, coalescing and page purge. Walk the
-//! physical block chain from its authoritative first block: reservation membership
-//! and plausible bytes before a pointer do not establish an allocation start.
+//! physical chain from its head or a still-live verified block. Reservation
+//! membership and plausible bytes do not establish an allocation start.
 //! Page queries only protect metadata reads; they never establish ownership.
 //! Snapshots allocate nothing and retain the native lock through the caller's
-//! field reads or mutation. Cost is linear in preceding native blocks, confined
-//! to cold lifetime guards; allocation/free hot paths are unchanged.
+//! field reads or mutation. Mode 1 amortizes repeated walks using sparse
+//! checkpoints invalidated under the same lock before native free.
+
+mod checkpoints;
 
 use libc::c_void;
 use libpsycho::os::windows::winapi::{
@@ -23,6 +25,12 @@ const SIZE_MASK: u32 = 0x0fff_ffff;
 const FREE: u32 = 0x4000_0000;
 const DECOMMITTED: u32 = 0x2000_0000;
 const HEADER: usize = 8;
+
+/// Observe native free only when the standalone scrap allocator committed.
+pub(in super::super) fn install_native_checkpoints() -> anyhow::Result<()> {
+    // SAFETY: The supported image is resident and startup is quiescent.
+    unsafe { checkpoints::install(0x0040_0000) }
+}
 
 pub(super) struct NativeAllocation {
     pub state: AllocationState,
@@ -98,10 +106,42 @@ unsafe fn classify_locked(
     if count == 0 || first != base {
         return unknown;
     }
-    let mut cursor = first;
-    let mut previous = 0;
+    if last < first || last > base + bump - HEADER || (count == 1) != (last == first) {
+        return unknown;
+    }
+    let indexed = unsafe { checkpoints::available(heap) };
+    let anchor = indexed
+        .then(|| checkpoints::nearest(first, address.min(last)))
+        .flatten();
+    let mut cursor = anchor.unwrap_or(first);
     let mut readable_end = 0;
+    let mut previous = 0;
+    if cursor != first {
+        // A split or merge immediately before a live block may have changed
+        // its backlink. Check that edge afresh under this snapshot's lock.
+        if !readable(cursor, HEADER, &mut readable_end) {
+            return unknown;
+        }
+        previous = unsafe { word(cursor) };
+        if unsafe { word(cursor + 4) } as u32 & (FREE | DECOMMITTED) != 0 {
+            return unknown;
+        }
+        let mut prior_end = 0;
+        if previous < first
+            || previous > cursor - HEADER
+            || !readable(previous, HEADER, &mut prior_end)
+        {
+            return unknown;
+        }
+        let size = (unsafe { word(previous + 4) } as u32 & SIZE_MASK) as usize;
+        if size < 8 || size % 4 != 0 || size != cursor - previous - HEADER {
+            return unknown;
+        }
+    }
+    let mut published = None;
     for index in 0..count {
+        #[cfg(test)]
+        tests::VISITS.set(tests::VISITS.get() + 1);
         if cursor > base + bump - HEADER || !readable(cursor, HEADER, &mut readable_end) {
             return unknown;
         }
@@ -114,8 +154,17 @@ unsafe fn classify_locked(
         if back != previous || size < 8 || size % 4 != 0 || next > base + bump {
             return unknown;
         }
-        if (index + 1 == count) != (cursor == last) || (cursor == last && next != base + bump) {
+        // Only a walk from the head knows the absolute ordinal. A resumed
+        // walk must still leave room for its predecessor and the native tail.
+        if (anchor.is_none() && (index + 1 == count) != (cursor == last))
+            || (anchor.is_some() && index + 1 + usize::from(cursor != last) >= count)
+            || (cursor == last && next != base + bump)
+            || (cursor != last && next > last)
+        {
             return unknown;
+        }
+        if indexed && flags & (FREE | DECOMMITTED) == 0 {
+            checkpoints::remember(cursor, &mut published);
         }
         if address < next {
             if address != payload {
@@ -130,6 +179,14 @@ unsafe fn classify_locked(
             }
             if flags & DECOMMITTED != 0 || !readable(payload, size, &mut readable_end) {
                 return invalid(InvalidAllocationReason::Uncommitted);
+            }
+            // On a resumed walk also prove the edge out of the requested
+            // allocation before exposing any bytes to the lifetime guard.
+            if anchor.is_some()
+                && cursor != last
+                && (!readable(next, HEADER, &mut readable_end) || unsafe { word(next) } != cursor)
+            {
+                return unknown;
             }
             return AllocationState::Live {
                 tier: AllocationTier::VanillaLarge,

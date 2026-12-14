@@ -63,6 +63,12 @@ pub const LOADING_STATE_COUNTER: usize = 0x01202D6C;
 /// Offset of the heartbeat BSSoundHandle. Its sound identifier is at +0.
 pub const PLAYER_HEARTBEAT_SOUND_OFFSET: usize = 0x77C;
 
+/// FalloutRadio enabled byte written at 0x0083258B. Observation only.
+pub(super) const RADIO_ENABLED: usize = 0x011D_D434;
+
+/// BSAudioManager::StartAudioThread stores the worker ID at 0x00AD9F91.
+pub(super) const AUDIO_UPDATE_THREAD_ID: usize = 0x011F_6EF0 + 0x138;
+
 // ---------------------------------------------------------------------------
 // IOManager and BSTaskManagerThread
 // ---------------------------------------------------------------------------

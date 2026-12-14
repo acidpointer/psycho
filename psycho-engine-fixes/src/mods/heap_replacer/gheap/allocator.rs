@@ -189,6 +189,13 @@ impl GameHeapBackend for Gheap {
     }
 
     #[inline]
+    fn resize_source_size(ptr: *const c_void) -> Option<usize> {
+        super::pool::resize_source_size_if_owned(ptr)
+            .or_else(|| super::block::size_of(ptr))
+            .or_else(|| super::va_alloc::size_of(ptr))
+    }
+
+    #[inline]
     unsafe fn free_owned(ptr: *mut c_void) -> bool {
         super::pool::free(ptr)
             || super::block::free_if_owned(ptr).is_some()

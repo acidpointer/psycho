@@ -285,6 +285,7 @@ fn watchdog_loop(run: Arc<AtomicBool>, report_hang: HangReporter) {
             GROWTH_RATE.store(prev_rate, Ordering::Relaxed);
 
             // --- Diagnostic logging ---
+            super::engine::recovery_log::report_recoveries();
             log_diagnostics(poll_count, &info, report_hang);
         }
     }
@@ -314,11 +315,16 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: Han
     );
 
     let rate = GROWTH_RATE.load(Ordering::Relaxed);
-    let pool_reserved_mb = super::pool::reserved_bytes() / 1024 / 1024;
-    let pool_mb = super::pool::committed_bytes() / 1024 / 1024;
+    // Derive capacity and occupancy from the same per-slab observations.
+    let mut class_usage = super::pool::class_usage();
+    let pool_reserved = class_usage.iter().map(|c| c.reserved_bytes).sum::<usize>();
+    let pool_reserved_mb = pool_reserved / super::vas::MB;
+    let pool_mb = class_usage.iter().map(|c| c.committed_bytes).sum::<usize>() / super::vas::MB;
+    let pool_live = class_usage.iter().map(|c| c.live_cells).sum::<usize>();
+    let live_bytes = class_usage.iter().map(|c| c.live_bytes()).sum::<usize>();
+    let empty_slabs = class_usage.iter().map(|c| c.empty_slabs).sum::<usize>();
     let pool_metadata_mb = super::pool::metadata_bytes() / 1024 / 1024;
     let pool_metadata_reserved_mb = super::pool::metadata_reserved_bytes() / 1024 / 1024;
-    let pool_live = super::pool::live_cells();
     let pool_overflow_user_mb = super::pool::overflow_user_reserved_bytes() / 1024 / 1024;
     let pool_overflow_metadata_mb = super::pool::overflow_metadata_reserved_bytes() / 1024 / 1024;
     let blocks = super::block::try_snapshot();
@@ -332,6 +338,15 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: Han
             blocks
                 .as_ref()
                 .map(|blocks| blocks.reclaimable_reserved_bytes),
+        );
+    }
+    if let Some(sample) = &blocks {
+        log::debug!(
+            "[MEM] Occupied block reservation slack in KiB: variable {}, exact spill {}, large rounding {}, oversized reuse {}",
+            sample.variable_slack_bytes / 1024,
+            sample.exact_slack_bytes / 1024,
+            sample.large_rounding_bytes / 1024,
+            sample.large_oversized_bytes / 1024,
         );
     }
     let blocks = blocks.unwrap_or_default();
@@ -364,7 +379,6 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: Han
         va_max,
         format_rate(rate),
     );
-    let mut class_usage = super::pool::class_usage();
     class_usage.sort_unstable_by_key(|usage| std::cmp::Reverse(usage.live_cells));
     log::debug!(
         "[MEM] Top size classes: #{} {}B has {} live ({}MB committed, {}MB reserved); #{} {}B has {} live ({}MB committed, {}MB reserved); #{} {}B has {} live ({}MB committed, {}MB reserved); #{} {}B has {} live ({}MB committed, {}MB reserved)",
@@ -388,6 +402,18 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: Han
         class_usage[3].live_cells,
         class_usage[3].committed_bytes / 1024 / 1024,
         class_usage[3].reserved_bytes / 1024 / 1024,
+    );
+    class_usage.sort_unstable_by_key(|usage| std::cmp::Reverse(usage.unused_bytes()));
+    log::debug!(
+        "[MEM] Most unused pool capacity in KiB: {}B {}, {}B {}, {}B {}, {}B {}",
+        class_usage[0].item_size,
+        class_usage[0].unused_bytes() / 1024,
+        class_usage[1].item_size,
+        class_usage[1].unused_bytes() / 1024,
+        class_usage[2].item_size,
+        class_usage[2].unused_bytes() / 1024,
+        class_usage[3].item_size,
+        class_usage[3].unused_bytes() / 1024,
     );
     log_allocator_events();
 
@@ -417,19 +443,23 @@ fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: Han
         if poll_count.is_multiple_of(INFO_SUMMARY_INTERVAL) {
             let block_summary = if block_sample == "fresh" {
                 format!(
-                    "{} blocks, {}MB reclaimable",
+                    "{} blocks, {}MB reclaimable, {}MB pinned by oversized reuse",
                     blocks.slots,
                     blocks.reclaimable_reserved_bytes / super::vas::MB,
+                    blocks.large_oversized_bytes / super::vas::MB,
                 )
             } else {
                 "block statistics unavailable".into()
             };
             log::info!(
-                "[MEM] Commit {} (peak {}), pool {}/{}MB, {}, {}MB virtual memory live, largest free {}MB, total free {}MB, growth {}/s",
+                "[MEM] Commit {} (peak {}), pool {}/{}MB ({}MB live capacity, {}MB unused, {} empty slabs), {}, {}MB virtual memory live, largest free {}MB, total free {}MB, growth {}/s",
                 info.virtual_memory_usage_human(),
                 libpsycho::common::helpers::format_bytes(info.get_peak_commit()),
                 pool_mb,
                 pool_reserved_mb,
+                live_bytes / super::vas::MB,
+                (pool_reserved - live_bytes) / super::vas::MB,
+                empty_slabs,
                 block_summary,
                 va_live,
                 vas.largest_free / super::vas::MB,

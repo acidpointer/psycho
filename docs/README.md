@@ -35,6 +35,7 @@ For task routing and authority chains, see
 | [`lod_streaming_handoff_engine_fix_plan.md`](lod_streaming_handoff_engine_fix_plan.md) | LOD streaming and handoff engine-fix plan | plan/research |
 | [`gheap_large_modlist_compatibility.md`](gheap_large_modlist_compatibility.md) | Gheap large-modlist compatibility contract | reference |
 | [`gheap_decomp_audit_and_fix_plan.md`](gheap_decomp_audit_and_fix_plan.md) | Gheap decompilation audit and fix plan | plan/research |
+| [`mimalloc_game_heap.md`](mimalloc_game_heap.md) | Mimalloc game heap (allocator mode 3) | reference |
 | [`fnv_launch_to_menu_performance_plan.md`](fnv_launch_to_menu_performance_plan.md) | Fallout: New Vegas launch-to-menu performance research and fix plan | plan/research |
 | [`fnv_parallel_texture_loading_plan.md`](fnv_parallel_texture_loading_plan.md) | Fallout: New Vegas parallel texture loading research and fix plan | plan/research |
 | [`save_integrity.md`](save_integrity.md) | Save integrity boundary | contract |
