@@ -336,6 +336,27 @@ pub struct PoolPtrInfo {
     pub is_free: bool,
 }
 
+// Never resolve symbols, read payloads or walk a stack under the slab lock.
+// The addresses describe the rejected caller only. Keep the original error
+// visible even after the bounded stack sample is exhausted.
+#[cold]
+#[inline(never)]
+fn report_duplicate(info: &PoolPtrInfo) {
+    static SAMPLES: AtomicU32 = AtomicU32::new(0);
+    let mut frames = [0usize; 16];
+    let stack = if SAMPLES.fetch_add(1, Ordering::Relaxed) < 8 {
+        libpsycho::os::windows::winapi::capture_stack_frames(&mut frames)
+    } else {
+        &[]
+    };
+    log::error!(
+        "[POOL] Double-free ignored: pool={} cell={:p} size={} rejected_stack={stack:X?}",
+        info.pool_index,
+        info.cell_start as *mut u8,
+        info.item_size,
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolTaskPinResult {
     NotOwned,
@@ -805,11 +826,6 @@ impl Pool {
             // next pointer or FREE_LINK_TAIL. Allocated cells are the
             // only cells with NULL next.
             if info.is_free {
-                log::error!(
-                    "[POOL] Double-free ignored: pool={} cell={:p}",
-                    self.index,
-                    info.cell_start as *mut u8,
-                );
                 return false;
             }
             (*link).next = FREE_LINK_TAIL;
@@ -1535,28 +1551,30 @@ impl PoolHeap {
         };
         let class = &self.classes[pool.class_index as usize];
         let subpool_idx = pool.subpool_index;
-        let freed = {
-            let _lock = pool.acquire();
-            match unsafe { pool.ptr_info_locked(ptr) } {
-                Some(info) if info.committed && info.issued && info.offset == 0 => unsafe {
-                    pool.free(&info, &class.available)
-                },
-                Some(info) => {
-                    log::error!(
-                        "[POOL] Invalid free ignored: pool={} ptr={:p} offset={} committed={} issued={}",
-                        info.pool_index,
-                        ptr,
-                        info.offset,
-                        info.committed,
-                        info.issued,
-                    );
-                    false
-                }
-                None => false,
+        {
+            let lock = pool.acquire();
+            let Some(info) = (unsafe { pool.ptr_info_locked(ptr) }) else {
+                return true;
+            };
+            if !info.committed || !info.issued || info.offset != 0 {
+                drop(lock);
+                log::error!(
+                    "[POOL] Invalid free ignored: pool={} ptr={:p} offset={} committed={} issued={}",
+                    info.pool_index,
+                    ptr,
+                    info.offset,
+                    info.committed,
+                    info.issued,
+                );
+                return true;
             }
-        };
-        if !freed {
-            return true;
+            // The lock protects both the inspection and the FIFO update.
+            // Only copied metadata may outlive it, even on rejected returns.
+            if !unsafe { pool.free(&info, &class.available) } {
+                drop(lock);
+                report_duplicate(&info);
+                return true;
+            }
         }
         class
             .hint

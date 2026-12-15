@@ -1005,6 +1005,14 @@ pub(crate) fn append_diagnostic_report(out: &mut String) {
     );
     push_report_value(
         out,
+        "Existing models",
+        format!(
+            "{} attached / {} pending / {} exempt decrements",
+            lod.state.direct_confirmed, lod.state.direct_pending, lod.state.exempt_removals,
+        ),
+    );
+    push_report_value(
+        out,
         "Handoff gates",
         format!(
             "{} open / {} held / {} differ",

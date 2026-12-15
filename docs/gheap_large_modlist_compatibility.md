@@ -1416,6 +1416,22 @@ The correction is allocator policy, not a diagnostic build:
   remains fail-closed for free, size, and live-state consumers. A missing or
   replaced slot cannot fall through into the vanilla or CRT allocator domain.
 
+### Rejected pool returns
+
+The two duplicate returns in
+`.reports/psycho-engine-fixes-latest--stale-lods.log` (lines 558 and 681)
+hit the 80-byte class. The slab lock still protects the issued-cell check
+and FIFO mutation. Rejection now drops it before formatting any error.
+Only the first eight duplicate rejections attempt to record up to sixteen
+raw stack addresses. The stack can be empty. It describes the second caller
+only and cannot identify the first release or prove a reuse race.
+
+This adds no per-cell storage, spill demand, quarantine or successful-free
+stack walk. Freed payloads remain untouched. Reservation, recovery barriers,
+Havok locking and reuse order stay unchanged. The offline duplicate test
+checks both the tail and a linked free cell before issuing them again.
+The responsible engine owner and in-game acceptance remain open.
+
 ### Three-way effect
 
 - **OOM/VAS:** exact spill prevents observed 448-byte overflow from seeding

@@ -32,6 +32,7 @@ use crate::{
 
 use super::{io::SafetyStatus, patching, statics, types::GameSettingFloatFn};
 
+mod attachment;
 mod coverage;
 mod distance;
 mod membership;
@@ -375,6 +376,7 @@ fn install_streaming_hooks() -> anyhow::Result<()> {
 }
 
 fn install_handoff_hooks() -> anyhow::Result<()> {
+    let native_gate = attachment::native_gate();
     prepare_alternate_remove_callsite()?;
     prepare_ready_callsite()?;
     unsafe {
@@ -408,6 +410,15 @@ fn install_handoff_hooks() -> anyhow::Result<()> {
     transaction.apply_patch(&ALTERNATE_REMOVE_CALL_PATCH)?;
     transaction.apply_patch(&READY_CALL_PATCH)?;
     transaction.commit();
+    if native_gate {
+        if let Err(error) = attachment::install() {
+            log::warn!(
+                "[LOD] Existing-model handoff unavailable, retaining normal credits: {error:#}"
+            );
+        }
+    } else {
+        log::warn!("[LOD] Readiness provider changed, retaining its ordinary verdict");
+    }
     Ok(())
 }
 

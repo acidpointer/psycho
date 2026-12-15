@@ -21,6 +21,242 @@ NiScreenLODData, NiSwitchNode, or BSFade behavior.
 The xNVSE helper remains optional and does not install, own, or initialize the
 fix.
 
+## December 15 recurrence and repair order
+
+The owner reports stale LOD with `.reports/psycho-engine-fixes-latest--stale-lods.log`.
+Line 347 identifies `f9c42e9a`. Lines 14, 256-257 and 288 confirm mode 2,
+two IO workers, active streaming, handoff and priority, and disabled tracing.
+The [native instruction excerpts](../analysis/radare2/output/perf/lod_stale_attachment_20261215.txt)
+use FalloutNV.exe 1.4.0.525 at 0x00400000 with the SHA-256 recorded in the
+file. Source locations below refer to `.research/fnv_decomp/src/fallout_shared`.
+
+### 1. Account for real objects attached without a load completion
+
+```text
+AddReference -> enroll -> publish -> existing node -> AttachReference3D
+                                 -> queue model -> TES::AttachModel
+                                                  -> ready increment
+                                                  -> AttachReference3D
+AttachReference3D -> immediate or queued parenting -> cell scene
+```
+
+`tesobjectcell_rtti_variant.cpp:169-235` and `tes.cpp:4790-4849` expose two
+routes. After enrollment at `0x0054827F` and publication at `0x00548344`,
+an eligible reference with existing 3D takes `0x005484BF -> 0x00548880`.
+The jump at `0x005484C4` skips `ModelLoader::QueueReference` at
+`0x005485B0`. Only the model attachment path calls the native ready increment
+at `0x004520C4`, before its own call to the same attach routine at
+`0x00452110`. Psycho observes readiness only at the increment.
+
+Consequently a new enrolled instance can have real geometry in the scene
+without ever receiving credit from that operation. Reinsertions cannot reuse
+the old instance's credit. A single such member blocks the entire ordinary
+cell in `state.rs::allows_retirement`. Even a surplus of native credits cannot
+satisfy the identity check. With a deficit the native predicate also fails,
+and both callers skip it outright for nonpositive ready counts. A manager
+refresh only reselects geometry using the current verdict.
+
+The log samples rejected increments at lines 557, 559 and 676. The pairs are
+native **total/ready after increment**. At 14/13 the native predicate fails
+at that instant. At 7/8 it passes, but the rejected identity earns no credit.
+The latter address pair recurs in generations 7294 and 7397. Rejection can
+also be correct for an exempt survivor. No line identifies the drawn segment,
+the missing enrollment or the final gate result. The direct path produces
+no increment to log. This is a verified gap, with scene attribution open.
+
+The repair requirements are as follows.
+
+1. Correlate the direct caller with the published cell generation, reference
+   instance and real child. Prove the child was actually parented to the
+   intended live cell before granting independent coverage. In
+   `tesobjectcell.cpp:2566,4024,17630,20948`, immediate work goes through
+   `0x005493C9`, queued work through `0x005493D8` and the drain at
+   `0x0054AEFF`. Both can reach `PerformCellNodeAttach` at `0x005496B0`
+   (thiscall cell in ECX, reference and parent on stack, ret 8). Audit the
+   postcondition after the virtual call at `0x005496FD` before unlock at
+   `0x00549787`. Exclude null-parent detach and early returns. The queue
+   can also drop an already-parented child at `0x0054AC77`. Validate that
+   equality separately. Never credit queue submission or a non-null node.
+   The native getter at `0x0043FCD0` has a thread-local override.
+2. Keep one credit per live instance across both routes. Invalidate pending
+   work on replacement, cancellation, detach, reload and teardown. Keep
+   CellRefLock before the ledger and never call native code under the ledger.
+   Use bounded non-owning correlations and reject ambiguous or stale matches.
+3. Separate native credit accounting from proven additional scene coverage.
+   Evaluate the same verdict at both starts (`0x00549537`, `0x005519B5`),
+   completion (`0x00551AAA`) and publication. Preserve provider vetoes unless
+   the exact native count shortfall is independently explained. Require a
+   complete current membership and positive replacement evidence. Leave
+   unrelated zero-count, forced and reverse paths intact. Never increment
+   engine counters, force the hidden byte or hide on a timer. Reuse the
+   existing coalesced refresh on verdict changes.
+
+### 2. Recover from missed removals and asymmetric counts
+
+- Lines 374, 395-400 and 523 sample uncertainty through count 128. This is
+  a shared event counter. No alternate-decrement or ready-provider mismatch
+  warning appeared, though both log their first failure. The remaining
+  explicit warning path is `membership.rs::remove_body`. The native embedded
+  list starts at cell +0xAC. A non-null next link after 4096 nodes makes
+  `occurrences` return None. The provider still runs, but Psycho loses the
+  physical removal. The same bound prevents a snapshot. Once the list
+  shrinks, ordinary reconciliation still requires an exact match against
+  potentially obsolete entries. Only special reload recovery prunes
+  candidates. The sampled cells differ from the later ready warnings.
+- Replace repeated before/after whole-list scans with exact first-match
+  evidence at the cell-owned remover (`0x0054CB2C -> 0x00905330`). Keep
+  chaining once. For ambiguous transitions, preserve the affected identity
+  and perform bounded recovery under the native lock using reusable storage,
+  cycle detection and invalidation on mutation. Prune only proven absent
+  occurrences. Keep unknown additions and duplicates blocked. Avoid retries
+  on every frame for the same unrecoverable state. Do not increase the
+  16 KiB stack buffer or bypass checks for large grid cells.
+- AddReference excludes disabled references. Removal decrements +0xA8 for
+  every VWD reference at `0x0054CAC4` before the list search. The disable
+  path at `0x0055DE32` can already have retired that enrollment. Reload
+  also retains exempt members. Removing an exempt VWD member can therefore
+  make the total smaller than the live enrollment count. Track the actual
+  decrement and physical result separately per invocation, including
+  same-cell reinsertion. Accept only fully explained differences, preserve
+  negative-count and reset guards, and leave native ownership untouched.
+
+### 3. Qualify the handoff
+
+First exercise the production paths in the release-only native fixture where
+possible. Cover an existing child with no increment, delayed and cancelled
+parenting, a later normal increment, an already-correct parent, pointer reuse,
+4096/4097 nodes shrinking through the boundary, exempt removal and duplicate
+members. Verify both selection directions and the genuinely missing model
+case. Preserve the original failure before editing. Add bounded reason counts
+to existing diagnostics for denied ordinary coverage, distinguishing list
+overflow, native deficits, missing instances and exempt attaches. Retain
+cell identity and generation through the selector. Avoid per-frame logging.
+
+After real changes, the owner checks the affected view with unchanged
+settings, including stationary completion, reverse travel and reload.
+Expected results are no overlapping near and distant geometry, no holes
+while models are pending and no premature loss of distant-only geometry.
+If a proven hidden cell still draws, follow the actual block and selected
+shape before considering the separate generated-asset paths below.
+
+### 4. Independent issues in the same session
+
+These work items have separate acceptance criteria. No log entry links
+them to a particular retained LOD segment.
+
+1. **Duplicate frees, highest safety priority.** Lines 558 and 681 name
+   pools 201 and 195. The descriptor expansion in `gheap/tiers/pool.rs`
+   and `geometry.rs` puts indices 186-270 in class 11 (80 bytes). The
+   locked checks found issued, aligned, already-free cells. The second
+   return did not alter the free list. Line 559 shares a millisecond with
+   the first error but uses a different pointer. Size cannot identify
+   the object. Preserve rejection. Capture bounded allocator-entry caller
+   evidence on rejected frees outside the slab lock, then trace the
+   releasing owner and prove the first release and reuse generation before
+   changing that owner. Test duplicate release and reuse without hiding
+   invalid calls, delaying global reuse or weakening zombie readability.
+2. **Pool pressure.** Line 677 reaches 3,480,415 primary pool refusals.
+   The 12- and 20-byte classes each crossed 1,048,576. The pool class
+   cache skips repeated searches until capacity changes. The allocator
+   next tries exact-size spill. Line 670 records zero block and virtual
+   failures. Lines 569-571 show 333 MiB free before reclamation, and
+   671-674 show 350 MiB free with only 115 MiB contiguous. Compare
+   primary and spill occupancy, reuse and reservation lifetimes by
+   class before tuning. Benchmark using the same allocation workload.
+   Require lower spill cost with no increase in peak reservation or
+   earlier unsafe reuse. Keep the VAS refusal threshold, IO barrier and
+   Havok lock. No OOM or leak is established here.
+3. **Form resolution.** Follow the [zone fallback audit](crash_20260802_encounter_zone_form_guard.md#december-15-fallback-audit-and-repair-plan).
+   Lines 499-505 show seven writable ExtraOwnership access scrubs, including
+   values 7 and 0x0601D3FE. `ExtraDataList::InitItem` case 33 at 0x00416ECC
+   resolves the same +0x0C word from a file ID into a pointer. Prove whether
+   the access preceded linking before clearing more data. Test that pre-link
+   access preserves valid IDs for native resolution and that post-link
+   invalid pointers cannot escape. Use the typed load/resolve boundary
+   and exact slot revalidation. Never cast a logged number to an owner.
+4. **Texture creation.** Line 658 shows 8192 requests, 8192 ownership
+   fallbacks and zero parallel results. Verify the actual held lock at
+   0x00E6DC5F (argument renderer) and 0x00E90B68/0x00E90CB3 (singleton),
+   all +0x180 in the supported image. Split the existing aggregate by site,
+   owner mismatch and nonpositive recursion depth. Check the native Windows
+   path before changing lock selection. Preserve the native call whenever
+   ownership is unproven. Require identical textures, balanced recursion
+   and successful eligible work. The counters sampled at line 553 can differ
+   by one because outcomes and requests are separate atomic increments.
+5. **Display compatibility.** Line 356 shows a 320x240 bootstrap with
+   style 0x90000000 where `display.rs` requires 0x10000000. Line 436 shows
+   a later constant-false menu clipping predicate at 0x00A03C60. Both
+   guards defer to the current provider. Preserve that behavior. Verify
+   final window bounds and menu clipping before considering any correction.
+   The texture cache also declines inexact or unsupported layouts by
+   design. Keep the exact replay requirement.
+
+### Implemented handoff and remaining evidence
+
+The core now combines the following two sources in the same cell epoch.
+
+```text
+Before
+  TES::AttachModel -> native increment -> identity gate -> ordinary fade
+  AddReference with existing child -> parent assignment -> no credit
+
+Candidate
+  TES::AttachModel -> native increment ------------------+
+  AddReference -> child and requested parent             |
+               -> live parent match now or at drain -----+-> one ready instance
+  locked removal + verified exempt decrement --------------> corrected demand
+  complete membership + ready instances + demand ----------> fade and publication
+```
+
+`lod/attachment.rs` checks the entire original predicate at `0x005495A0`
+before its entry detour. Five exact splices install as a separate transaction
+after the ordinary gate. A changed predecessor or an installation failure
+leaves the normal credit route in place. At `0x005493AF` the observer requires
+return address `0x005484C4`, cell at EBP-0xFC, reference at EBP+8 and a
+nonzero destination at EBP-0x14. It records address tokens only for a unique,
+pending enrollment. The thiscall getter at `0x005493E3` supplies the actual
+child for the immediate check, including an already-correct parent.
+
+At `0x00549787` the queued drain still owns its smart pointer at caller
+EBP-0x20. The observer requires return address `0x0054AF04`, compares the
+pointer to the child at EBP-4 and the current getter result, and samples
+the parent before the original unlock. In both paths the live reference
++0x40 must name the same cell and the child's +0x18 must name the requested
+parent. A null-parent detach revokes that child's proof. Replacement, removal,
+reverse travel, reload and teardown discard pending correlations. A normal
+increment supersedes direct credit. The ledger never dereferences saved tokens.
+
+At `0x00549537` and `0x005519B5`, zero ready reaches the gate only with a
+positive signed total. Negative ready and empty cells keep the original skip.
+Unconfirmed members block the entire cell. The gate can cover only a signed
+deficit backed by confirmed direct members. A veto with sufficient native
+counts remains binding. Completion still requires a published ordinary slot.
+No new selector, timers, scene writes or engine counter adjustments are used.
+
+The `0x0054CAC4` observer replays the native word store unchanged. A one-step
+nonnegative decrement on an already exempt member can offset the ledger's
+demand only after the same invocation removes its single occurrence at
+`0x0054CB2C` with the expected total. An intervening enrollment, publication,
+reset or ambiguous removal invalidates the pairing. Overlapping reservations
+and negative totals remain conservative. A same-cell reinsert during a pending
+reservation gets no inferred adjustment. The correction expires on counter
+reset. Both the effective total and each ready identity must match.
+
+For a known unique native head, check the two embedded words against the
+prior successor after the native remover returns. Never follow a removed
+node. Other removals retain exact before/after scans, including chained
+providers, so repeated non-head removal can still be quadratic. Traversal
+detects cycles. A failed snapshot cannot publish partial results. A large
+snapshot uses temporary fallible storage under CellRefLock. The explicit
+report shows pending and confirmed direct members and paired decrements.
+
+Offline regressions reproduced the omitted direct credit, the 4097-node
+cutoff and the exempt-removal mismatch. The mapped native getter and count
+predicate exercise the parent layout and signed comparison. Actual hook
+execution, the winning geometry and the reported view still require owner
+acceptance. The log does not identify the affected block. Arbitrary queue
+cancellation without a visible lifecycle event cannot grant a credit.
+
 ## Current demand and membership contract
 
 The unreleased implementation covers stages 1-6 of the complete change set:
@@ -200,7 +436,7 @@ the existing constructor policy and native queue ownership.
 |---|---|
 | Demand | No allocation, mutex, clock or log call. Native true skips distance/settings work. Actual native demand publishes copied visibility separately from speculative provenance. |
 | Ledger | Separates physical occurrence, enrollment invocation, ready instance and reset epoch. New sidecars are uncertain until a complete locked-list reconciliation. Unknown/duplicate identity cannot create a credit. Known credits survive unrelated uncertainty. Cheap denial states skip membership scanning. |
-| List observation | At most 4096 native nodes per scan, including an exactly full terminating list; full snapshots use 16 KiB of stack and sort once for identity matching. Overflow blocks retirement. An incomplete reload snapshot ends native reset execution but retains explicit recovery debt. Reload observation never reconstructs 3D. |
+| List observation | Complete locked traversal with cycle detection. Snapshots use 16 KiB of stack and grow fallibly beyond 4096 members. Failed reload snapshots retain recovery debt. Reload observation never reconstructs 3D. |
 | Geometry publication | 4096 slots, at most 32 probes. One AtomicU64 packs the supported 32-bit cell identity, lifecycle mode and permission; lookup uses that same load for identity and verdict. Concurrent publication cannot create a torn/untracked fallback. Ordinary completion requires current identity readiness and a currently allowed published slot; overflow or a later reservation cannot authorize a hide. |
 | Queued promotion | At most 32 owning acquisitions and one priority-provider request per ordinary service, with deadline checks between calls. Iterator reset/destruction precedes rekey; every pin clears through the native intrusive helper. One native acquisition/provider call is unpreemptible. |
 | Task associations | At most 16384 task records and 8192 parent links. Child/parent adjacency and node/root indexes let generation/node reuse and cancellation invalidate only affected associations. Shared textures retain other parents' interests. All directions reserve capacity before publication; capacity or allocation failure clears every index and disarms queued promotion until world reset, without changing native tasks. |
@@ -2823,10 +3059,10 @@ reference. Only the cell constructor and `RemoveNonPersistentRefs`
 `+0xA8` only for a VWD reference that is not initially disabled (`0x00564E60`
 and not `0x00440DA0`). `RemoveNonPersistentRefs` zeroes both counters at load.
 It keeps persistent references and references whose last file is not a master;
-Psycho records those survivors as exempt. Their later attaches, the attaches
-of references that were disabled at insertion, and repeat attaches all raise
-`+0xAA` above `+0xA8`. None of them has an enrolled identity, so the ledger
-logs each one as stale and grants no credit. Retirement still needs exactly
+Psycho records those survivors as exempt. Their later model attaches, the
+attaches of references disabled at insertion and repeat attaches can raise
+`+0xAA` above `+0xA8`. Exempt identities receive no credit. Repeat credits
+for a current ready member count as duplicates. Retirement still needs exactly
 the enrolled members' credits, and exempt members need none. This matches the
 designed behavior and doesn't block LOD retirement by itself. The log can't
 show whether all 22 enrolled members became ready; a run with
@@ -2837,8 +3073,9 @@ show whether all 22 enrolled members became ready; a run with
 (`IsCellPersistent` `0x005516C0`, form flag `0x400`). That branch never calls
 `SetParentCell`. `RemoveReference` resolves the encounter zone before its list
 removal. In the log, the encounter-zone guard rejects zones for references
-with a null cell at the same millisecond. Those are persistent-cell members.
-The removal observer gives up beyond 4096 list nodes, so the burst fits a
+with a null cell at the same millisecond. Timing alone cannot establish which
+list contained those references.
+The reported build stopped beyond 4096 list nodes, so the burst fits a
 large worldspace persistent cell (worldspace `+0x34`). LOD selection gets
 cells only from the worldspace grid map (`0x005875A0`, `+0x30`). Fade, the
 ready gate, and reconciliation run only for the current interior cell or
@@ -2940,8 +3177,9 @@ publication under the ledger lock. A full window still blocks completion.
 The final check requires an allowed ordinary slot. A forced publication
 cannot authorize that branch. Forced native selection remains unchanged.
 
-The gate requires provider agreement and current signed counters satisfying
-`0 <= total <= ready`. It checks the exact enrollment count, unique physical
+The original gate required provider agreement and `0 <= total <= ready`.
+The December repair above adds confirmed direct coverage and accounts for
+paired exempt decrements. It checks the exact enrollment count, unique physical
 occurrences and individual credits. Repeated calls from `UpdateManagedNodes`
 reuse a successful membership scan until insertion, removal, enrollment
 retirement, uncertainty or reload. Every call still checks the counters,

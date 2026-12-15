@@ -48,6 +48,7 @@ For task routing and authority chains, see
 | [`window_input_policy.md`](window_input_policy.md) | Window cursor and system-key policy | contract |
 | [`runtime_logger.md`](runtime_logger.md) | Runtime logger contract | contract |
 | [`psycho_dashboard.md`](psycho_dashboard.md) | Psycho Engine Fixes control deck | contract |
+| [`fnv_audio_research.md`](fnv_audio_research.md) | Fallout New Vegas audio quality, loop playback and CPU cost | reference |
 | [`radio_music_transition_contract.md`](radio_music_transition_contract.md) | Fallout New Vegas radio music transition contract | contract |
 | [`radio_scan_hitch_evidence.md`](radio_scan_hitch_evidence.md) | Fallout New Vegas Radio Scan Hitch Evidence | reference |
 | [`fnv_location_performance_static_audit.md`](fnv_location_performance_static_audit.md) | Fallout New Vegas location performance static audit | reference |

@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-const LIST_LIMIT: usize = 4096;
+const STACK_MEMBERS: usize = 4096;
 type AppendFn = unsafe extern "thiscall" fn(*mut c_void, *const *mut c_void);
 type RemoveFn = unsafe extern "thiscall" fn(*mut c_void, *const *mut c_void);
 static MISMATCHES: AtomicU32 = AtomicU32::new(0);
@@ -51,6 +51,12 @@ static REMOVE: Site = Site::new(
     0x54CB2C,
     &[0xE8, 0xFF, 0x87, 0x3B, 0],
     true,
+);
+static DECREMENT: Site = Site::new(
+    "lod_vwd_remove_decrement",
+    0x54CAC4,
+    &[0x66, 0x89, 0x90, 0xA8, 0, 0, 0],
+    false,
 );
 static ENROLL: Site = Site::new(
     "lod_counter_enroll",
@@ -131,6 +137,17 @@ pub(super) fn install(tx: &mut ModificationTransaction) -> anyhow::Result<()> {
                 0x8D, 0x55, 8, 0x52, 0x8B, 0x4D, 0xE4, 0xE8, 0xC6, 0x39, 0x41, 0, 0x8B, 0xC8,
             ][..],
         ),
+        (
+            0x54CA90,
+            &[0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C, 0x89, 0x4D, 0xE4][..],
+        ),
+        (
+            0x54CAB3,
+            &[
+                0x8B, 0x4D, 0xE4, 0x66, 0x8B, 0x91, 0xA8, 0, 0, 0, 0x66, 0x83, 0xEA, 1, 0x8B, 0x45,
+                0xE4,
+            ][..],
+        ),
         (0x54CB31, &[0x8B, 0x4D, 0xE4][..]),
         (0x550AED, &[0x8B, 0x4D, 0xB0][..]),
         (0x550AF5, &[0x8B, 0x4D, 0xB0][..]),
@@ -151,6 +168,7 @@ pub(super) fn install(tx: &mut ModificationTransaction) -> anyhow::Result<()> {
             alternate_exterior as *const () as usize,
         ),
         (&REMOVE, remove as *const () as usize),
+        (&DECREMENT, decrement as *const () as usize),
         (&ENROLL, enroll as *const () as usize),
         (&RELOAD, reload as *const () as usize),
         (&RELOAD_UNLOCK, reload_unlock as *const () as usize),
@@ -234,65 +252,136 @@ unsafe extern "fastcall" fn reload_body(cell: usize) {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn decrement() {
+    core::arch::naked_asm!("pushfd", "pushad", "mov ecx, ebp", "movsx edx, dx", "call {}", "popad", "popfd",
+        "mov [eax + 0xA8], dx", "push 0x54CACB", "ret", sym decrement_body);
+}
+
+unsafe extern "fastcall" fn decrement_body(frame: usize, after: i32) {
+    let cell = unsafe { word(frame, -0x1C) };
+    let reference = unsafe { word(frame, 8) };
+    state::begin_decrement(cell, frame, reference, total(cell), after as i16);
+}
+
+#[unsafe(naked)]
 unsafe extern "thiscall" fn remove(_: *mut c_void, _: *const *mut c_void) {
     core::arch::naked_asm!("mov edx, ebp", "call {}", "ret 4", sym remove_body);
 }
 unsafe extern "fastcall" fn remove_body(list: *mut c_void, frame: usize) {
     let cell = unsafe { word(frame, -0x1C) };
     let reference = unsafe { word(frame, 8) };
-    let before = unsafe { occurrences(list, reference) };
-    let provider = unsafe { FnPtr::<RemoveFn>::from_address_unchecked(REMOVE.provider()) }.as_fn();
+    let target = REMOVE.provider();
+    // The native head removal copies the successor's two words into the
+    // embedded head (9053B1..BC), or clears the single remaining member
+    // (9053F5). Capture values only, never dereference the freed successor.
+    let head = if target == 0x905330
+        && read_pointer(list, 0) == Some(reference as *mut c_void)
+        && state::unique_member(cell, reference)
+    {
+        unsafe { successor(list) }
+    } else {
+        None
+    };
+    let before = if head.is_some() {
+        Some(1)
+    } else {
+        unsafe { occurrences(list, reference) }
+    };
+    let provider = unsafe { FnPtr::<RemoveFn>::from_address_unchecked(target) }.as_fn();
     // Native 54CB1E passes the address of its stack argument. 905339 and
     // 90536A dereference this slot; forwarding the value changes the ABI.
     unsafe { provider(list, (frame + 8) as *const *mut c_void) };
-    let after = unsafe { occurrences(list, reference) };
+    let after = if let Some((value, next)) = head {
+        (read_pointer(list, 0) == Some(value) && read_pointer(list, 4) == Some(next)).then_some(0)
+    } else {
+        unsafe { occurrences(list, reference) }
+    };
     if let (Some(before), Some(after)) = (before, after) {
-        state::physical_remove(cell, reference, before, after);
+        state::physical_remove(cell, frame, reference, (before, after), total(cell));
     } else {
         state::mark_uncertain(cell as *mut c_void, total(cell), ready(cell));
     }
 }
 
-unsafe fn occurrences(mut node: *mut c_void, reference: usize) -> Option<usize> {
-    let mut count = 0;
-    for _ in 0..LIST_LIMIT {
-        if node.is_null() {
-            return Some(count);
-        }
-        if read_pointer(node, 0)? as usize == reference {
-            count += 1;
+unsafe fn successor(list: *mut c_void) -> Option<(*mut c_void, *mut c_void)> {
+    let next = read_pointer(list, 4)?;
+    if next.is_null() {
+        return Some((next, next));
+    }
+    let value = read_pointer(next, 0)?;
+    let tail = read_pointer(next, 4)?;
+    (Some(value) != read_pointer(list, 0) && tail != list && tail != next).then_some((value, tail))
+}
+
+// The cell lock keeps each link live. Brent's cycle check needs one saved
+// address and no extra pointer traversal, including on large persistent lists.
+unsafe fn visit(mut node: *mut c_void, mut member: impl FnMut(usize) -> Option<()>) -> Option<()> {
+    let mut anchor = node;
+    let mut span = 1usize;
+    let mut distance = 0;
+    while !node.is_null() {
+        let reference = read_pointer(node, 0)?;
+        if !reference.is_null() {
+            member(reference as usize)?;
         }
         node = read_pointer(node, 4)?;
+        distance += 1;
+        if node == anchor {
+            return None;
+        }
+        if distance == span {
+            anchor = node;
+            span = span.checked_mul(2)?;
+            distance = 0;
+        }
     }
-    node.is_null().then_some(count)
+    Some(())
+}
+
+unsafe fn occurrences(node: *mut c_void, reference: usize) -> Option<usize> {
+    let mut count = 0;
+    unsafe {
+        visit(node, |item| {
+            count += usize::from(item == reference);
+            Some(())
+        })?;
+    }
+    Some(count)
 }
 
 /// Read the real embedded list only while the caller holds CellRefLock.
+/// The old stack limit is a fast path. Grow only on an exceptional full
+/// snapshot, never on per-removal scans. Never expose a partial snapshot.
 unsafe fn with_members(cell: usize, action: impl FnOnce(&[usize])) -> bool {
-    let mut members = [0usize; LIST_LIMIT];
+    let mut local = [0usize; STACK_MEMBERS];
+    let mut overflow = Vec::new();
     let mut count = 0;
-    let mut node = (cell + 0xAC) as *mut c_void;
-    for _ in 0..LIST_LIMIT {
-        if node.is_null() {
-            break;
-        }
-        let Some(reference) = read_pointer(node, 0) else {
-            return false;
-        };
-        if !reference.is_null() {
-            members[count] = reference as usize;
+    let complete = unsafe {
+        visit((cell + 0xAC) as *mut c_void, |item| {
+            if count < STACK_MEMBERS {
+                local[count] = item;
+            } else {
+                if count == STACK_MEMBERS {
+                    overflow.try_reserve(STACK_MEMBERS + 1).ok()?;
+                    overflow.extend_from_slice(&local);
+                }
+                overflow.try_reserve(1).ok()?;
+                overflow.push(item);
+            }
             count += 1;
-        }
-        let Some(next) = read_pointer(node, 4) else {
-            return false;
-        };
-        node = next;
-    }
-    if !node.is_null() {
+            Some(())
+        })
+    };
+    if complete.is_none() {
         return false;
     }
-    members[..count].sort_unstable();
-    action(&members[..count]);
+    let members = if overflow.is_empty() {
+        &mut local[..count]
+    } else {
+        &mut overflow[..]
+    };
+    members.sort_unstable();
+    action(members);
     true
 }
 
@@ -329,4 +418,37 @@ fn total(cell: usize) -> i16 {
 }
 fn ready(cell: usize) -> i16 {
     read_cell_counter(cell as *mut c_void, CELL_VWD_READY_OFFSET).unwrap_or(i16::MIN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_membership_survives_the_stack_boundary_and_rejects_cycles() {
+        // Native embedded head at +AC, then two words per node. Keep every
+        // next pointer live through both production scans.
+        let mut words = vec![0usize; 0xac / 4 + 4097 * 2];
+        let cell = words.as_mut_ptr() as usize;
+        let list = (cell + 0xac) as *mut c_void;
+        for (i, node) in words[0xac / 4..].chunks_exact_mut(2).enumerate() {
+            node[0] = i + 1;
+            if i < 4096 {
+                node[1] = list as usize + (i + 1) * 8;
+            }
+        }
+        assert_eq!(unsafe { occurrences(list, 4097) }, Some(1));
+        assert!(unsafe {
+            with_members(cell, |members| {
+                assert_eq!(members.len(), 4097);
+                assert_eq!(members.last(), Some(&4097));
+            })
+        });
+        *words.last_mut().unwrap() = list as usize;
+        assert_eq!(unsafe { occurrences(list, 4097) }, None);
+        assert!(!unsafe { with_members(cell, |_| panic!("cyclic snapshot")) });
+        words[0xac / 4 + 4095 * 2 + 1] = 0;
+        assert_eq!(unsafe { occurrences(list, 4097) }, Some(0));
+        assert!(unsafe { with_members(cell, |members| assert_eq!(members.len(), 4096)) });
+    }
 }

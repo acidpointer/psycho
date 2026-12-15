@@ -40,6 +40,8 @@ default-on core changes without claiming gameplay or FPS acceptance.
 The [dense object lighting study](#dense-object-lighting-2026-12-15) includes
 release benchmarks for [two native argument copies](#lighting-matrix-benchmark)
 and [property-light sorting](#ordered-light-lists-and-short-list-dispatch).
+The [district study](#view-dependent-district-cost-2026-12-15) connects
+actual static placements to draw submission and separates NPC costs.
 
 These are verified mechanisms, not measured attribution of the reported FPS
 loss. The audit does not establish one universal bottleneck, the relative cost
@@ -8377,6 +8379,176 @@ Compare repeated frame times in a fixed view and on a repeatable moving
 route through overlapping lights. Check moving highlights, tied lights,
 shadows and transitions for flicker or changes. Actual sort frequency,
 per-list admission and CPU versus GPU time remain unknown.
+
+## View-dependent district cost, 2026-12-15
+
+The owner reports sustained slow views in portions of interiors and
+exteriors. Measurements use a stationary player and fixed camera. Direction
+matters and moving can make the drop worse. A first-load allocation or
+streaming spike alone cannot account for a sustained fixed-view drop.
+The earlier Fairfax locations are a concrete study population. No precise
+view or runtime scene inventory was supplied.
+
+### Static placements and submission pressure
+
+The [physical records and meshes](../analysis/radare2/output/perf/fnv_density_meshes_20261215.txt)
+extend the earlier top-model sample to all matched STAT paths in the nine
+named groups. The reader joins non-deleted REFRs by owning cell group in
+TTW 3.4 Fallout3.esm to STAT records with MODL in that file and FalloutNV.esm,
+resolving form IDs through the file's master order. It checks the TTW
+Fallout and Fallout3 mesh archives and TaleOfTwoWastelands - Main.bsa.
+Eight of 326 paths were missing, including 48 exterior placements. The
+physical Data archive supplied none of those eight. The earlier Metro
+count of 225 STAT references includes entries outside this narrower
+222-placement join.
+
+For each mapped placement, count each NiTriStrips or NiTriShape object in
+the file with no skin link. All 3,114 occurrences were NiTriStrips with
+one array. A repeat is the same path and geometry block after the first
+placement **within that cell**. The last column counts repeats whose
+geometry has alpha testing enabled, blending disabled and no direct
+controller. It is a subset of repeats.
+
+| Cell | Mapped / eligible placements | Geometry occurrences | Repeats | Alpha-tested repeats |
+|---|---:|---:|---:|---:|
+| Exterior05 | 53 / 53 | 180 | 133 | 90 |
+| Exterior02 | 199 / 222 | 397 | 216 | 130 |
+| Exterior01 | 216 / 217 | 384 | 191 | 145 |
+| Exterior07 | 196 / 197 | 260 | 205 | 202 |
+| Exterior06 | 166 / 167 | 230 | 163 | 81 |
+| Exterior04 | 137 / 147 | 195 | 98 | 78 |
+| Exterior03 | 80 / 92 | 144 | 64 | 51 |
+| Maintenance | 293 / 293 | 754 | 516 | 271 |
+| Metro | 222 / 222 | 570 | 276 | 117 |
+
+This counts authored geometry. It includes potentially disabled references,
+unreachable blocks, alternate children and competing visibility states.
+Persistent groups elsewhere, plugin and mesh overrides, runtime attachments,
+the actual view, occlusion, pass membership and final device calls remain
+unknown. Summing across cells describes the dataset only.
+
+Three examples distinguish the opportunities.
+
+- Exterior05 contains 13 Bld06Mid01 placements. Each has seven geometries,
+  including a two-triangle piece. Five use alpha testing with thresholds
+  70, 240, 160, 160 and 180. For one ordinary indexed pass admitting all
+  pieces, those placements alone would submit 91 draws. Grouping by path
+  would erase real property differences.
+- Exterior06 has 30 CSBrickSingle01 placements. Each has one 26-triangle
+  geometry with a material and a PPLighting property and no NiAlphaProperty.
+  This is a useful first candidate for repeated static transforms.
+- Exterior07 has 22 RoadChunk03 placements. Each contains two independently
+  alpha-tested geometries with thresholds 16 and 32. Across the entire
+  cell, excluding all alpha properties leaves just three of 205 repeats.
+  Preserving cutout testing matters for useful coverage here.
+
+Across seven exteriors, 777 of 1,070 repeats have test enabled without
+blending or direct controllers. Another 276 have no alpha property or
+direct controller. In both interiors the corresponding counts are 388 and
+310 out of 792. Across all nine cells, 865 geometry occurrences declare
+at most 64 triangles. Small pieces can make setup expensive relative to
+triangle work. Alpha-tested surface coverage can also cost GPU time.
+Neither coverage nor timing follows from these counts.
+
+### Which loop grows with the view
+
+The [native instructions and vtable entries](../analysis/radare2/output/perf/fnv_density_dispatch_20261215.txt)
+are from the supported PE32 image above. Local fnv_decomp revision 091be58e
+provided names and navigation in bsbatchrenderer.cpp, processlists.cpp,
+playercharacter.cpp and detailedactorpathhandler.cpp. The binary resolves
+the dispatch, including a misleading RenderImmediate label on the
+NiTriStrips factory.
+
+1. In 0x00B99C90 the group count at +0x64 gates 0x00B99DD3. Only an
+   empty group enters 0x00B99770. The active pass list uses a comparator
+   at 0x00B988A0 and advances at 0x00B99821. Activating P distinct nonzero
+   IDs in increasing order from empty can require P(P-1)/2 comparisons.
+   Adding more geometry to an already populated ID skips that insertion.
+   Ordinary append at 0x00B99B00 uses a tail and a spare-node list.
+2. In 0x00B9A120, each drained record calls 0x00B994F0 at 0x00B9A2A1.
+   The node goes back to the local spare list. The counts decrease and
+   0x00B9A331 continues the run. Grouping preserves individual draws.
+3. The ordinary path at 0x00B995F0 enters 0x00B98E80. Buffer preparation
+   at 0x00E88DC0 can exit on populated geometry +0x34. Shader setup and
+   geometry dispatch still follow on the drawing branch. At 0x00B990A8
+   slot +0xE0 on the 0x0109CD44 NiTriStrips table reaches 0x00A71D70.
+   With the renderer gates satisfied, slot +0x1B8 at 0x010EE674 reaches
+   0x00E74840. The ordinary unskinned indexed loop issues device slot
+   +0x148 at 0x00E749E6 per buffer array. The shader post-call at
+   0x00B990B5 still follows.
+
+Thus the ordinary drain scales with the sum of admitted pass records,
+and its indexed draws with the sum of their array counts. A fixed view
+can repeat that work every frame, even on warm geometry and pass caches.
+A large visible set can be slow with entirely linear submission. The
+archive check found 7,110 unskinned geometry occurrences under architecture,
+11,129 under dungeons, 3,356 under landscape and 3,370 under clutter in the
+physical Data mesh archive. All had one array. One dungeon file failed the
+version gate. Strip joining within a geometry would save zero draws here.
+
+### NPC work with different scaling
+
+- **Visible equipment and bodies.** 0x00B99598 enters 0x00B99110.
+  The partition loop advances the same index across continuation runs.
+  Disabled partitions can skip submission. Both draw sites call
+  0x00E6D310, which iterates the submitted buffer's +0x48 count and calls
+  device slot +0x148 at 0x00E6D374. The archive's armor folder contains
+  2,672 skinned geometry links with 5,840 partitions. One LegionVexillarius
+  mesh has 25 such geometries and 41 partitions. The 246 creature files
+  contain 1,249 links with 2,730 partitions. No inspected armor or creature
+  partition had more than one strip. Equipped items, active partitions and
+  actual pass counts are game state.
+- **Movement avoidance.** 0x009E0A00 calls 0x009E5AE0 from two branches.
+  The ordinary movement branch checks bUseActorAvoidance and handler +0xDE.
+  There is also a waiting-state call. The callee requires a 3D node and
+  flag 0x4000. Flag 0x100000 adds a controller LOD distance gate. Outside
+  state 2, squared XY motion below 0.25 exits. At 0x009E5C76 it calls
+  0x009E5690. The candidate rebuild at 0x009E54A0 is keyed by the timer
+  value at +0x14. Even on a hit, each admitted call walks the array at
+  0x011F2BF8 up to count 0x011F2AA0. Self is skipped. The squared XY
+  distance cutoff of 1,000,000 follows the position read. A separate
+  player check follows the loop. For M calls with stable candidate count A
+  this is M*A visits, potentially quadratic when both grow together.
+  The removal path at 0x009E8690 mutates and compacts the array. A spatial
+  index would need to preserve current positions, candidate order and those
+  mutations. A timer match alone cannot authorize reuse of old positions.
+- **Perception.** The AI worker calls 0x0096C330 at 0x008C7F84.
+  The outer range uses indexed access. After state and timing gates,
+  insert/update at 0x00966F20 calls 0x00967090 to search player +0xD48.
+  Removal at 0x00967350 also scans the linked list. Updating each of K
+  distinct existing entries once on an unchanged K-entry list requires
+  K(K+1)/2 identity checks. The separate close-actor cache at 0x0096E3C0
+  caps insertion at 50 and a configurable limit. No evidence establishes
+  that every actor reaches perception updates every frame.
+
+### Next decision for Psycho Engine Fixes
+
+Prioritize static submission for direction-sensitive districts. More
+occlusion planes can reduce the admitted set but also add
+[bound versus occluder work](#multibounds-can-scan-every-admitted-occluder).
+Keep native visibility decisions. The first useful batching experiment
+would group only consecutive compatible records of the same geometry
+within an existing drain run. Start with the brick, then qualify each
+road geometry separately. Compare native and candidate device calls,
+CPU submission time and identical color/depth output for the same work.
+
+The repeat counts are a ceiling on duplicate geometry occurrences within
+that inventory for a single common pass. Native order can separate all of
+them. Exact vertex/index ranges, declarations, programs, textures, samplers,
+pass state, alpha thresholds, transforms and per-object constants still
+matter. The [existing shader input audit](#cross-object-batching-actual-input-contract)
+establishes that the current program takes one transform. A core-owned
+instanced variant would need equivalent per-instance inputs, callback and
+ordering guarantees, device reset handling and fallback before any draw.
+No evidence supports dropping a record or changing the renderer yet.
+
+For attribution, the most useful existing evidence would be a pair of
+frames at identical position, time and settings facing a slow and a fast
+direction. Compare frame time, indexed draws, geometry and partition
+repeats, CPU submission and GPU time if available. Many extra small draws
+with increased CPU submission support batching. Flat draw counts with
+increased GPU time point toward coverage or more expensive shading. These
+are separate from the extra movement cost. No debug build is needed.
 
 ## Evidence ledger
 

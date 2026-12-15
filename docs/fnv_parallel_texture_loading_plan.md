@@ -717,8 +717,14 @@ implemented.
 - `textures/creation/{mod,claims,native,outcomes,signatures}.rs`: claim table,
   three call-site redirects, two Create bridges, outcome accounting,
   preflight, one transaction.
-- `libpsycho` `BorrowedCriticalSection::current_thread_depth` and
+- `libpsycho` `BorrowedCriticalSection::owned_recursion` and
   `suspend_ownership`.
+- The stale-LOD session reached 8192 ownership fallbacks. At each existing
+  milestone, `not_owner` now sums the individual `source`, `prepare` and
+  `precache` outcomes ending in `_owner_mismatch` or `_invalid_depth`.
+  Each request increments one outcome. An owner mismatch or nonpositive
+  recursion still takes the native locked path. The original aggregate
+  cannot establish which lock field failed on that system.
 - Outcome accounting (`outcomes.rs`). Every redirected request ends in one
   outcome: `parallel`, `rerun`, `published`, `rerun_elsewhere`, or a native
   reason (`no_lock`, `not_owner`, `recursive`, `after_wait`, `nested`,

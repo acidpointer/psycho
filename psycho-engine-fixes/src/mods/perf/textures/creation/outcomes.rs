@@ -13,6 +13,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::native::CallSite;
+
 /// How one creation request finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -27,8 +29,13 @@ pub(super) enum Outcome {
     RerunElsewhere,
     /// Native: no renderer, so no source-data lock to release.
     NoLock,
-    /// Native: the source-data lock is not owned by this thread.
-    NotOwner,
+    // Native fallback, split by caller and the failing lock field.
+    SourceOwner,
+    PrepareOwner,
+    PrecacheOwner,
+    SourceDepth,
+    PrepareDepth,
+    PrecacheDepth,
     /// Native: the lock is held recursively and cannot be released.
     Recursive,
     /// Native: another thread's claim on this texture already ran.
@@ -49,6 +56,20 @@ pub(super) enum Outcome {
     CubeMap,
 }
 
+impl Outcome {
+    /// A matching owner with nonpositive recursion is still ineligible.
+    pub(super) fn lock_rejection(site: CallSite, owner_matches: bool) -> Self {
+        match (site, owner_matches) {
+            (CallSite::CreateSourceTexture, false) => Self::SourceOwner,
+            (CallSite::Prepare, false) => Self::PrepareOwner,
+            (CallSite::Precache, false) => Self::PrecacheOwner,
+            (CallSite::CreateSourceTexture, true) => Self::SourceDepth,
+            (CallSite::Prepare, true) => Self::PrepareDepth,
+            (CallSite::Precache, true) => Self::PrecacheDepth,
+        }
+    }
+}
+
 /// A step inside one request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
@@ -62,13 +83,18 @@ pub(super) enum Event {
     NestedWait,
 }
 
-const OUTCOMES: [(Outcome, &str); 15] = [
+const OUTCOMES: [(Outcome, &str); 20] = [
     (Outcome::Parallel, "parallel"),
     (Outcome::Rerun, "rerun"),
     (Outcome::Published, "published"),
     (Outcome::RerunElsewhere, "rerun_elsewhere"),
     (Outcome::NoLock, "no_lock"),
-    (Outcome::NotOwner, "not_owner"),
+    (Outcome::SourceOwner, "source_owner_mismatch"),
+    (Outcome::PrepareOwner, "prepare_owner_mismatch"),
+    (Outcome::PrecacheOwner, "precache_owner_mismatch"),
+    (Outcome::SourceDepth, "source_invalid_depth"),
+    (Outcome::PrepareDepth, "prepare_invalid_depth"),
+    (Outcome::PrecacheDepth, "precache_invalid_depth"),
     (Outcome::Recursive, "recursive"),
     (Outcome::AfterWait, "after_wait"),
     (Outcome::Nested, "nested"),
@@ -139,11 +165,18 @@ fn status_line(requests: u64) -> String {
         .iter()
         .zip(&EVENT_COUNTS)
         .map(|((_, name), count)| (false, *name, count));
-    for (always, name, count) in outcomes.chain(events) {
+    let mut rejected = 0u64;
+    for (index, (always, name, count)) in outcomes.chain(events).enumerate() {
         let value = count.load(Ordering::Relaxed);
+        if (Outcome::SourceOwner as usize..=Outcome::PrecacheDepth as usize).contains(&index) {
+            rejected = rejected.saturating_add(value);
+        }
         if always || value != 0 {
             line.push_str(&format!(" {name}={value}"));
         }
+    }
+    if rejected > 0 {
+        line.push_str(&format!(" not_owner={rejected}"));
     }
     line
 }

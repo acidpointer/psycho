@@ -386,6 +386,31 @@ fn steady_demand_reuses_earlier_slabs_before_growth() {
 }
 
 #[test]
+fn duplicate_return_of_an_eighty_byte_cell_preserves_fifo_and_contents() {
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    let heap = PoolHeap::create().unwrap();
+    let first = heap.alloc(80);
+    let second = heap.alloc(80);
+    assert!(!first.is_null() && !second.is_null());
+    assert_ne!(first, second);
+    // The production pool owns the mapping through reuse. Its free links
+    // are separate from the 80 readable bytes of each issued cell.
+    unsafe { first.cast::<u8>().write_bytes(0xA5, 80) };
+    assert!(heap.free(first));
+    assert!(heap.free(first));
+    assert!(heap.free(second));
+    assert!(heap.free(first));
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(first.cast::<u8>(), 80) },
+        &[0xA5; 80]
+    );
+    assert_eq!(heap.alloc(80), first);
+    assert_eq!(heap.alloc(80), second);
+    let next = heap.alloc(80);
+    assert!(!next.is_null() && next != first && next != second);
+}
+
+#[test]
 fn returned_cells_are_reused_in_release_order() {
     super::super::vanilla_large_heap::disable_default_tail_for_tests();
     let heap = PoolHeap::create().expect("pool heap shell");

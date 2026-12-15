@@ -3,8 +3,8 @@
 ## Status and purpose
 
 Implemented and playtested on 2026-08-03 in `psycho-engine-fixes`. The first
-live run reached game-ready and exposed a parent-cell handoff race in the repair
-path. A second run with the final captured-cell/compare-exchange hardening
+live run reached game-ready and exposed a difference between captured and
+resolved cell ownership. A second run with the captured-cell/compare-exchange hardening
 contained the affected load, sustained save/reload gameplay, and exited cleanly.
 
 The guard prevents an unresolved, mistyped, unregistered, or otherwise invalid
@@ -101,7 +101,8 @@ this exact priority order:
 
 1. reference `BaseExtraList` at `TESObjectREFR + 0x44`;
 2. parent cell `BaseExtraList` at `TESObjectCELL + 0x28`;
-3. parent worldspace encounter-zone field at `TESWorldSpace + 0xD0`.
+3. worldspace encounter-zone field at `TESWorldSpace + 0xD0`. Native
+   `GetWorldSpace` can obtain a fallback cell even with a null direct parent.
 
 The returned non-NULL object must be a registered `BGSEncounterZone` with:
 
@@ -196,6 +197,29 @@ captured pointer. It deliberately does not call `FUN_00575D70`, which would
 re-read mutable ownership after the proof. A NULL, unreadable, interior, or
 truncated cell stops repair; the guard never converts one rejected zone into a
 deeper cell-pointer fault.
+
+### December 15 fallback audit and repair plan
+
+Lines 379-394 of `.reports/psycho-engine-fixes-latest--stale-lods.log`
+repeat the August signature on build `f9c42e9a`. All 16 sampled owners have
+a null direct parent and the same rejected value `0x06035ABB`. The guard
+contains the read and reports `source-not-recovered`.
+
+The [native fallback](../analysis/radare2/output/perf/lod_stale_attachment_20261215.txt)
+at `0x00567D68` calls `0x00575D70`. When `0x008D6F30` returns null,
+`0x00575D94..0x00575D9F` dispatches slot zero on the reference subobject
+at +0x18. Its returned cell can supply the worldspace via `0x0054DDD0`.
+The guard at `encounter_zone.rs::scrub_worldspace_encounter_zone` stops
+on a null captured parent. This explains how native lookup can reach a
+source the repair cannot prove. The log does not identify the actual slot.
+
+Preserve null containment. First prove the fallback receiver's lifetime and
+the source's resolution phase. Observe the exact worldspace and value used
+by the successful native lookup within that invocation. Avoid a second
+virtual traversal. Only repair a proven resolved slot with the existing
+equality and writability checks. Test a null direct parent with a valid
+fallback, an unresolved identifier, a concurrent replacement and absent
+source before changing the guard.
 
 ### Re-resolution and bound
 
@@ -340,9 +364,8 @@ The 2026-08-03 live logs establish:
   12:34:12Z.
 
 The first implementation logged `cell=0` and `source=worldspace-cleared` in
-the same event. Static proof shows `FUN_00575D70` re-reads `owner+0x40`; the
-pair therefore exposed a cell handoff between the diagnostic capture and that
-helper call. The final implementation no longer performs that second ownership
+the same event. Both a changed direct parent and the fallback above can
+explain that pair. The final implementation no longer performs that second ownership
 read and uses exact compare-exchange for the worldspace field. Because this run
 preceded the hardening, it proves containment and progression only for the first
 implementation.

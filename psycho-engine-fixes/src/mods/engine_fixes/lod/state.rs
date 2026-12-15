@@ -65,12 +65,33 @@ struct TransitionCounts {
     ready: usize,
 }
 
+// Borrowed address tokens. Only an active native caller supplies readable
+// pointers. A later confirmed parent can cover one missing native increment.
+#[derive(Clone, Copy)]
+struct DirectAttachment {
+    child: usize,
+    parent: usize,
+    confirmed: bool,
+}
+
+// A native VWD decrement precedes the lock and can reenter before the
+// actual list mutation. Only the same uninterrupted removal may pair it.
+#[derive(PartialEq)]
+struct Decrement {
+    frame: usize,
+    reference: usize,
+    after: i16,
+}
+
 struct CellState {
     generation: u64,
     certain: bool,
     uncertain_since: Option<u32>,
     ready_count: usize,
     references: FxHashMap<usize, ReferenceState>,
+    direct: FxHashMap<usize, DirectAttachment>,
+    decrement: Option<Decrement>,
+    exempt_removals: usize,
     // Map each live AddReference frame to its reference and counter epoch.
     reservations: FxHashMap<usize, (usize, u64)>,
     resetting: bool,
@@ -101,6 +122,9 @@ impl CellState {
             uncertain_since: None,
             ready_count: 0,
             references: FxHashMap::default(),
+            direct: FxHashMap::default(),
+            decrement: None,
+            exempt_removals: 0,
             reservations: FxHashMap::default(),
             resetting: false,
             reload_recovery: false,
@@ -114,6 +138,7 @@ impl CellState {
     }
 
     fn mark_uncertain(&mut self, now: u32) {
+        self.decrement = None;
         self.membership_verified = false;
         if self.certain || self.uncertain_since.is_none() {
             self.uncertain_since = Some(now);
@@ -123,6 +148,7 @@ impl CellState {
 
     fn remove_reference(&mut self, reference: usize, now: u32) -> bool {
         self.membership_verified = false;
+        self.direct.remove(&reference);
         match self.references.remove(&reference) {
             Some(reference) => {
                 if reference.ready {
@@ -141,6 +167,8 @@ impl CellState {
         if self.resetting {
             return ReadyResult::Stale;
         }
+        // A later native credit supersedes the direct proof without counting twice.
+        self.direct.remove(&reference);
         let Some(reference) = self.references.get_mut(&reference) else {
             return ReadyResult::Stale;
         };
@@ -173,7 +201,15 @@ impl CellState {
     }
 
     fn permits_hide(&mut self, total: i16, ready: i16) -> bool {
-        ready >= total && self.allows_retirement(total)
+        if ready < 0 || !self.allows_retirement(total) {
+            return false;
+        }
+        // Directly attached children never ran the native increment. Only
+        // confirmed, still-enrolled instances can cover a native shortfall.
+        let missing = self.ready_count.saturating_sub(ready as usize);
+        // The complete-membership check above excludes every pending proof.
+        // A native ready event also removes its proof, so this is O(1).
+        self.direct.len() >= missing
     }
 
     fn allows_retirement(&mut self, native_total: i16) -> bool {
@@ -185,8 +221,9 @@ impl CellState {
             || self.reload_recovery
             || !self.reservations.is_empty()
             || self.publications != 0
+            || self.decrement.is_some()
             || native_total < 0
-            || self.ready_count != native_total as usize
+            || self.ready_count != native_total as usize + self.exempt_removals
         {
             return false;
         }
@@ -214,6 +251,7 @@ impl CellState {
     }
 
     fn reserve(&mut self, invocation: usize, reference: usize, now: u32) {
+        self.decrement = None;
         if self
             .reservations
             .insert(invocation, (reference, self.generation))
@@ -224,6 +262,7 @@ impl CellState {
     }
 
     fn publish(&mut self, invocation: usize, reference: usize, enrolled_path: bool, now: u32) {
+        self.decrement = None;
         self.membership_verified = false;
         let reserved = if enrolled_path {
             self.reservations.remove(&invocation)
@@ -234,6 +273,7 @@ impl CellState {
         if reserved.is_some() && !enrolled {
             self.mark_uncertain(now);
         }
+        self.direct.remove(&reference);
         if let Some(existing) = self.references.get_mut(&reference) {
             existing.physical = existing.physical.saturating_add(1);
             // A first-match list removal cannot identify which duplicate owns
@@ -269,6 +309,8 @@ impl CellState {
     }
 
     fn retire_enrollment(&mut self, reference: usize, now: u32) {
+        self.decrement = None;
+        self.direct.remove(&reference);
         self.membership_verified = false;
         let Some(entry) = self.references.get_mut(&reference) else {
             self.mark_uncertain(now);
@@ -284,6 +326,52 @@ impl CellState {
         entry.ready = false;
         entry.enrolled = false;
         entry.exempt = true;
+    }
+
+    fn begin_decrement(&mut self, frame: usize, reference: usize, before: i16, after: i16) {
+        if self.decrement.take().is_some()
+            || !self.certain
+            || self.resetting
+            || self.reload_recovery
+            || self.publications != 0
+            || !self.reservations.is_empty()
+            || after < 0
+            || after.checked_add(1) != Some(before)
+            || !self
+                .references
+                .get(&reference)
+                .is_some_and(|r| r.physical == 1 && r.exempt && !r.enrolled && !r.ready)
+        {
+            return;
+        }
+        self.decrement = Some(Decrement {
+            frame,
+            reference,
+            after,
+        });
+    }
+
+    fn finish_removal(
+        &mut self,
+        frame: usize,
+        reference: usize,
+        counts: (usize, usize),
+        total: i16,
+        now: u32,
+    ) {
+        if self.decrement.take()
+            == Some(Decrement {
+                frame,
+                reference,
+                after: total,
+            })
+            && counts == (1, 0)
+        {
+            // The physical member had no enrollment to retire. Only the
+            // sidecar owes this difference, until the next counter reset.
+            self.exempt_removals += 1;
+        }
+        self.physical_remove(reference, counts.0, counts.1, now);
     }
 
     fn physical_remove(&mut self, reference: usize, before: usize, after: usize, now: u32) {
@@ -307,8 +395,27 @@ impl CellState {
         }
     }
 
+    fn revoke_direct(&mut self, reference: usize, proof: DirectAttachment) {
+        if proof.confirmed
+            && let Some(entry) = self.references.get_mut(&reference)
+        {
+            entry.ready = false;
+            self.ready_count = self.ready_count.saturating_sub(1);
+            self.membership_verified = false;
+        }
+    }
+
+    fn detach_direct(&mut self) {
+        for (reference, proof) in std::mem::take(&mut self.direct) {
+            self.revoke_direct(reference, proof);
+        }
+    }
+
     fn begin_reload(&mut self, generation: u64) {
         self.membership_verified = false;
+        self.direct.clear();
+        self.decrement = None;
+        self.exempt_removals = 0;
         self.generation = generation;
         self.resetting = true;
         self.reload_recovery = false;
@@ -377,7 +484,8 @@ impl CellState {
                     && (r.enrolled || r.exempt)
                     && members.binary_search(address).is_ok()
             })
-            && self.references.values().filter(|r| r.enrolled).count() == total as usize
+            && self.references.values().filter(|r| r.enrolled).count()
+                == total as usize + self.exempt_removals
         {
             self.certain = true;
         }
@@ -486,6 +594,74 @@ pub(super) fn ready_identity(cell: usize, reference: usize) -> Option<(u64, u64)
     state.ready_identity(reference)
 }
 
+/// Remember only a pending, unique enrollment from AddReference's existing-3D
+/// branch. Removal, replacement, reload and detach all invalidate this token.
+pub(super) fn expect_attachment(cell: usize, reference: usize, child: usize, parent: usize) {
+    let mut ledger = LEDGER.lock();
+    let Some(state) = ledger.cells.get_mut(&cell) else {
+        return;
+    };
+    if state.ready_identity(reference).is_none()
+        || state.references.get(&reference).is_none_or(|r| r.ready)
+    {
+        return;
+    }
+    state.direct.remove(&reference);
+    if child != 0 && parent != 0 && state.direct.try_reserve(1).is_ok() {
+        state.direct.insert(
+            reference,
+            DirectAttachment {
+                child,
+                parent,
+                confirmed: false,
+            },
+        );
+    }
+}
+
+/// The native caller still owns the child and its observed parent. No native
+/// call or pointer traversal occurs under the ledger lock.
+pub(super) fn confirm_attachment(cell: usize, reference: usize, child: usize, parent: usize) {
+    let mut ledger = LEDGER.lock();
+    let Some(state) = ledger.cells.get_mut(&cell) else {
+        return;
+    };
+    if state.resetting {
+        return;
+    }
+    let Some(proof) = state.direct.get_mut(&reference) else {
+        return;
+    };
+    if proof.confirmed || proof.child != child || proof.parent != parent {
+        return;
+    }
+    let Some(entry) = state.references.get_mut(&reference) else {
+        return;
+    };
+    if entry.ready || !entry.enrolled || entry.physical != 1 || entry.instance == 0 {
+        return;
+    }
+    entry.ready = true;
+    proof.confirmed = true;
+    state.ready_count += 1;
+    publish_permission(cell, state);
+}
+
+/// The native null-parent branch detached this exact child under CellRefLock.
+pub(super) fn cancel_attachment(cell: usize, reference: usize, child: usize) {
+    let mut ledger = LEDGER.lock();
+    if let Some(state) = ledger.cells.get_mut(&cell)
+        && state
+            .direct
+            .get(&reference)
+            .is_some_and(|proof| proof.child == child)
+        && let Some(proof) = state.direct.remove(&reference)
+    {
+        state.revoke_direct(reference, proof);
+        publish_permission(cell, state);
+    }
+}
+
 /// Report whether physical reconciliation is needed, without calling the engine.
 pub(super) fn needs_reconciliation(cell: usize) -> bool {
     LEDGER
@@ -565,7 +741,12 @@ fn publish_permission(cell: usize, state: &mut CellState) {
 
 /// Publish ordinary, forced or reverse lifecycle mode before native flag writes.
 pub(super) fn set_mode(cell: usize, mode: u32) {
-    mutate(cell, 0, 0, |state, _| state.mode = mode);
+    mutate(cell, 0, 0, |state, _| {
+        if mode == 0 {
+            state.detach_direct();
+        }
+        state.mode = mode;
+    });
 }
 
 /// Block coverage before a physical append whose provider may reenter the engine.
@@ -611,10 +792,46 @@ pub(super) fn retire_enrollment(cell: usize, reference: usize) {
     });
 }
 
+/// Only a complete inventory under CellRefLock can replace duplicate scans.
+pub(super) fn unique_member(cell: usize, reference: usize) -> bool {
+    LEDGER.lock().cells.get(&cell).is_some_and(|state| {
+        state.certain
+            && !state.resetting
+            && state.publications == 0
+            && state
+                .references
+                .get(&reference)
+                .is_some_and(|r| r.physical == 1)
+    })
+}
+
+/// Revoke published coverage before an exempt native counter decrement.
+pub(super) fn begin_decrement(
+    cell: usize,
+    frame: usize,
+    reference: usize,
+    before: i16,
+    after: i16,
+) {
+    let mut ledger = LEDGER.lock();
+    if let Some(state) = ledger.cells.get_mut(&cell) {
+        state.begin_decrement(frame, reference, before, after);
+        if state.decrement.is_some() && state.mode != 0 {
+            publish_permission(cell, state);
+        }
+    }
+}
+
 /// Observe the locked native first-match physical mutation.
-pub(super) fn physical_remove(cell: usize, reference: usize, before: usize, after: usize) {
+pub(super) fn physical_remove(
+    cell: usize,
+    frame: usize,
+    reference: usize,
+    counts: (usize, usize),
+    total: i16,
+) {
     mutate(cell, EVENT_REMOVE, reference, |state, now| {
-        state.physical_remove(reference, before, after, now)
+        state.finish_removal(frame, reference, counts, total, now)
     });
     MEMBERSHIP_REMOVALS.fetch_add(1, Ordering::Relaxed);
 }
@@ -654,6 +871,9 @@ pub(super) fn reconcile(cell: usize, members: &[usize], total: i16) {
 }
 
 pub(crate) struct Snapshot {
+    pub direct_confirmed: usize,
+    pub direct_pending: usize,
+    pub exempt_removals: usize,
     pub trace_enabled: bool,
     pub membership_inserts: u64,
     pub membership_removals: u64,
@@ -825,7 +1045,10 @@ pub(super) fn ready_gate(
             return false;
         };
         let (tracked, ready) = state.membership_counts();
-        let allowed = vanilla && state.permits_hide(native_total, native_ready);
+        // The direct path is installed only with an exact signed comparison
+        // as predecessor. A veto despite sufficient counters remains binding.
+        let allowed = (vanilla || native_ready < native_total)
+            && state.permits_hide(native_total, native_ready);
         // A running fade skips the start splice. Retry a missing slot only
         // after fresh validation under the writer lock. The completion splice
         // still requires a published, allowed ordinary decision.
@@ -1006,7 +1229,14 @@ pub(super) fn snapshot() -> Snapshot {
     } else {
         0
     };
-    let (oldest_pending_ms, current_uncertain_cells, oldest_uncertain_ms) = {
+    let (
+        oldest_pending_ms,
+        current_uncertain_cells,
+        oldest_uncertain_ms,
+        direct_confirmed,
+        direct_pending,
+        exempt_removals,
+    ) = {
         let ledger = LEDGER.lock();
         let pending = trace
             .then(|| {
@@ -1030,10 +1260,23 @@ pub(super) fn snapshot() -> Snapshot {
                     .max()
             })
             .flatten();
-        (pending, uncertain, age)
+        let mut confirmed = 0;
+        let mut waiting = 0;
+        let mut removals = 0;
+        for cell in ledger.cells.values() {
+            removals += cell.exempt_removals;
+            for proof in cell.direct.values() {
+                confirmed += usize::from(proof.confirmed);
+                waiting += usize::from(!proof.confirmed);
+            }
+        }
+        (pending, uncertain, age, confirmed, waiting, removals)
     };
 
     Snapshot {
+        direct_confirmed,
+        direct_pending,
+        exempt_removals,
         trace_enabled: TRACE_ENABLED.load(Ordering::Acquire),
         membership_inserts: MEMBERSHIP_INSERTS.load(Ordering::Relaxed),
         membership_removals: MEMBERSHIP_REMOVALS.load(Ordering::Relaxed),
@@ -1321,6 +1564,83 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the supported FalloutNV.exe fixture"]
+    fn direct_attachment_covers_native_deficit_only_after_parenting() {
+        use crate::mods::heap_replacer::allocation_state::native_fixture::NativeImage;
+        let _guard = super::super::refresh::test_lock();
+        let image = NativeImage::load();
+        type Getter = unsafe extern "thiscall" fn(usize) -> usize;
+        type Gate = unsafe extern "thiscall" fn(usize) -> u8;
+        let parent: Getter = unsafe { std::mem::transmute(image.address(0x9611e0)) };
+        let native: Gate = unsafe { std::mem::transmute(image.address(0x5495a0)) };
+        let words = std::array::from_fn(|_| Cell::new(0));
+        let child = [const { Cell::new(0usize) }; 7];
+        let object = child.as_ptr() as usize;
+        let reference_words = [const { Cell::new(0usize) }; 17];
+        let reference = reference_words.as_ptr() as usize;
+        let cell = enroll_one(&words, reference);
+        reference_words[16].set(cell);
+        let owner = cell as *mut libc::c_void;
+        let verdict = || super::ready_gate(owner, 1, 0, unsafe { native(cell) != 0 });
+        let confirm =
+            || unsafe { super::super::attachment::confirm(cell, reference, object, 0x2000) };
+        super::expect_attachment(cell, reference, object, 0x2000);
+        confirm();
+        assert!(!verdict());
+        assert_eq!(unsafe { parent(object) }, 0);
+        child[6].set(0x2000);
+        assert_eq!(unsafe { parent(object) }, 0x2000);
+        assert_eq!(unsafe { native(cell) }, 0);
+        reference_words[16].set(0);
+        confirm();
+        assert!(!verdict());
+        reference_words[16].set(cell);
+        confirm();
+        confirm();
+        assert!(verdict());
+        assert!(!super::ready_gate(owner, 1, 1, false));
+        super::cancel_attachment(cell, reference, object);
+        assert!(!verdict());
+        super::expect_attachment(cell, reference, object, 0x2000);
+        confirm();
+        assert!(verdict());
+        super::set_mode(cell, 0);
+        assert!(!verdict());
+        confirm();
+        assert!(!verdict());
+        super::discard_cell(cell);
+    }
+
+    #[test]
+    fn direct_proof_cannot_follow_reuse_or_duplicate_a_normal_credit() {
+        let _guard = super::super::refresh::test_lock();
+        let words = std::array::from_fn(|_| Cell::new(0));
+        let cell = enroll_one(&words, 1);
+        let owner = cell as *mut libc::c_void;
+        let confirm = || super::confirm_attachment(cell, 1, 2, 3);
+        super::expect_attachment(cell, 1, 2, 3);
+        super::physical_remove(cell, 7, 1, (1, 0), 0);
+        enroll_one(&words, 1);
+        confirm();
+        assert!(!super::ready_gate(owner, 1, 0, false));
+        super::expect_attachment(cell, 1, 4, 3);
+        confirm();
+        assert!(!super::ready_gate(owner, 1, 0, false));
+        super::confirm_attachment(cell, 1, 4, 3);
+        assert!(super::ready_gate(owner, 1, 0, false));
+        let id = super::ready_identity(cell, 1);
+        words[0xAA / 2].set(1);
+        super::observe_ready(owner, 1 as *mut _, 1, 1, id);
+        assert!(super::ready_gate(owner, 1, 1, true));
+        assert!(!super::ready_gate(owner, 1, 0, false));
+        super::begin_reload(cell);
+        super::finish_reload(cell, &[1]);
+        super::confirm_attachment(cell, 1, 4, 3);
+        assert!(!super::ready_gate(owner, 1, 0, false));
+        super::discard_cell(cell);
+    }
+
+    #[test]
     fn ready_gate_rejects_a_provider_result_older_than_the_counters() {
         let _guard = super::super::refresh::test_lock();
         let words = std::array::from_fn(|_| Cell::new(0));
@@ -1405,6 +1725,29 @@ mod tests {
     #[test]
     fn observed_empty_epoch_preserves_native_zero_total_readiness() {
         assert!(observed_empty(19).allows_retirement(0));
+    }
+
+    #[test]
+    fn only_a_paired_exempt_decrement_can_explain_a_short_total() {
+        for (frame, after, expected) in [(8, 1, true), (9, 1, false), (8, 0, false)] {
+            let mut cell = observed_empty(1);
+            for r in 1..=3 {
+                enrolled(&mut cell, r, r, 0);
+            }
+            cell.retire_enrollment(3, 1);
+            cell.publish_ready(1);
+            cell.publish_ready(2);
+            assert!(cell.permits_hide(2, 2));
+            cell.begin_decrement(8, 3, 2, after);
+            assert!(!cell.permits_hide(1, 2));
+            cell.finish_removal(frame, 3, (1, 0), 1, 2);
+            assert_eq!(cell.permits_hide(1, 2), expected);
+            assert!(!cell.permits_hide(1, 1));
+            assert!(!cell.permits_hide(-1, 2));
+            cell.begin_reload(2);
+            cell.finish_reload(&[], 3);
+            assert!(cell.permits_hide(0, 0));
+        }
     }
 
     #[test]

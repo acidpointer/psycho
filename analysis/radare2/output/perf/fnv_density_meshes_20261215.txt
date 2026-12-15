@@ -1,0 +1,409 @@
+Physical mesh census, 2026-12-15. Static assets only.
+Script snapshots below import analysis/radare2/fnv_mesh_array_reader.py.
+Same NIF version, geometry and alpha layouts as that reader. Skin partition
+layout rechecked in fnv_density_dispatch_20261215.txt. Cell and reference
+reader follows fnv_fairfax_record_population_20261012.txt.
+Counts describe physical inputs. They do not identify winning overrides,
+enabled references, root reachability, pass counts or rendered geometry.
+
+1. Archive census. Argument is FalloutNV/Data/Fallout - Meshes.bsa under
+the same physical install root recorded in the existing Fairfax evidence.
+The ordered digest includes path, NUL and SHA-256 of each unpacked file.
+
+# Run with python3 -B from repo root and pass the physical BSA as argument.
+import collections, hashlib, pathlib, struct, sys, zlib
+sys.path.insert(0, 'analysis/radare2')
+from fnv_mesh_array_reader import Archive, Reader, geometry_object, geometry_data
+
+def read_blocks(data):
+    r=Reader(data)
+    r.take(data.index(b'\n')+1)
+    version,endian,user,count,bs=struct.unpack('<IBIII',r.take(17))
+    assert (version,endian,user,bs)==(0x14020007,1,11,34), 'version'
+    for _ in range(3): r.string('B')
+    types=[r.string() for _ in range(r.integer('H'))]
+    ids=[r.integer('H') for _ in range(count)]
+    sizes=[r.integer('I') for _ in ids]
+    ns,maximum=struct.unpack('<II',r.take(8))
+    for _ in range(ns):
+        assert len(r.string())<=maximum
+    r.take(r.integer('I')*4)
+    blocks=[(types[i],r.take(n)) for i,n in zip(ids,sizes)]
+    roots=[r.integer('i') for _ in range(r.integer('I'))]
+    assert all(0<=i<count for i in roots) and r.pos==len(data), 'footer'
+    return blocks
+
+def partitions(data):
+    r=Reader(data)
+    def flag():
+        value=r.integer('B')
+        assert value in (0,1), 'presence'
+        return value
+    out=[]
+    for _ in range(r.integer('I')):
+        v,t,b,s,w=struct.unpack('<5H',r.take(10))
+        r.take(2*b)
+        if flag(): r.take(2*v)
+        if flag(): r.take(4*w*v)
+        lengths=[r.integer('H') for _ in range(s)]
+        if flag(): r.take(2*(sum(lengths) if s else t*3))
+        if flag(): r.take(w*v)
+        out.append((v,t,b,s))
+    assert r.pos==len(data), 'partition size'
+    return out
+
+def read_mesh(data):
+    blocks=read_blocks(data)
+    plain,skinned,missing=[],[],0
+    for typ,block in blocks:
+        if typ not in ('NiTriStrips','NiTriShape'): continue
+        obj=geometry_object(block,typ)
+        skin=obj['skin']
+        if skin==-1:
+            assert 0<=obj['data']<len(blocks),'data link'
+            kind,raw=blocks[obj['data']]
+            assert kind==typ+'Data','data type'
+            plain.append(geometry_data(raw,kind)['arrays'])
+        else:
+            assert 0<=skin<len(blocks) and blocks[skin][0] in ('NiSkinInstance','BSDismemberSkinInstance'),'skin class'
+            part=struct.unpack_from('<i',blocks[skin][1],4)[0]
+            if part==-1:
+                missing+=1
+                continue
+            assert 0<=part<len(blocks) and blocks[part][0]=='NiSkinPartition','partition link'
+            skinned.append(partitions(blocks[part][1]))
+    return plain,skinned,missing
+
+arc=Archive(pathlib.Path(sys.argv[1]))
+print(arc.path.name,arc.version,'entries',len(arc.entries))
+for folder in ('architecture','dungeons','landscape','clutter','armor','characters','creatures'):
+    paths=sorted(p for p in arc.entries if p.startswith('meshes/'+folder+'/') and p.endswith('.nif'))
+    skip=collections.Counter()
+    rows=[]
+    digest=hashlib.sha256()
+    for key in paths:
+        try:
+            data=arc.read(key)
+            digest.update(key.encode('latin1')+b'\0'+hashlib.sha256(data).digest())
+            plain,skin,missing=read_mesh(data)
+        except (AssertionError,ValueError,IndexError,struct.error,zlib.error) as e:
+            skip[(type(e).__name__,str(e)[:48])]+=1
+            continue
+        rows.append((len(plain),sum(map(len,skin)),key,plain,skin,missing))
+    print(folder,'input',len(paths),'read',len(rows),'skip',dict(skip),'input digest',digest.hexdigest())
+    arrays=collections.Counter(x for r in rows for x in r[3])
+    skins=[x for r in rows for x in r[4]]
+    parts=[p for x in skins for p in x]
+    print('plain geometries',arrays.total(),'arrays per geometry',dict(sorted(arrays.items())),'meshes with >=10 plain',sum(r[0]>=10 for r in rows))
+    print('skin with partition link',len(skins),'without',sum(r[5] for r in rows),'partitions',len(parts),'partitions per skin',dict(sorted(collections.Counter(map(len,skins)).items())),'strips per partition',dict(sorted(collections.Counter(p[3] for p in parts).items())))
+    for i in (0,1):
+        top=sorted(rows,key=lambda r:(-r[i],r[2]))[:3]
+        for n,k,key,plain,skin,missing in top:
+            if (n,k)[i]>0: print(key,'plain',n,'skin',len(skin),'partitions',k)
+
+--- Archive census output ---
+Fallout - Meshes.bsa 104 entries 19587
+architecture input 2034 read 2034 skip {} input digest 6301367bf2013cd428e2b717f7a9000d4edc29797ffda0decbf17580b9f38549
+plain geometries 7110 arrays per geometry {1: 7110} meshes with >=10 plain 98
+skin with partition link 0 without 0 partitions 0 partitions per skin {} strips per partition {}
+meshes/architecture/goodsprings/nv_vitomaticvigortester_activate.nif plain 229 skin 0 partitions 0
+meshes/architecture/freeside/nv_freesidesign-large.nif plain 85 skin 0 partitions 0
+meshes/architecture/strip/nv_stripwall/nv_stripwall-l02.nif plain 55 skin 0 partitions 0
+dungeons input 2766 read 2765 skip {('AssertionError', 'version'): 1} input digest 6555f06a494b6149ab29ff4da05a3546b7cc3b9f0f5eb3b307ca982f2191b605
+plain geometries 11129 arrays per geometry {1: 11129} meshes with >=10 plain 91
+skin with partition link 0 without 0 partitions 0 partitions per skin {} strips per partition {}
+meshes/dungeons/nvlucky38/nvlucky38reactor.nif plain 129 skin 0 partitions 0
+meshes/dungeons/caves/rooms/nvsulfurcavecorner.nif plain 79 skin 0 partitions 0
+meshes/dungeons/vaultruined/doors/nv_deathfakewall02.nif plain 79 skin 0 partitions 0
+landscape input 3169 read 3169 skip {} input digest f0d42a13394b77f4a5dea891e06a53dc50c1ba2f55d67378c4d81a671ac4ed86
+plain geometries 3356 arrays per geometry {1: 3356} meshes with >=10 plain 2
+skin with partition link 0 without 0 partitions 0 partitions per skin {} strips per partition {}
+meshes/landscape/map.nif plain 14 skin 0 partitions 0
+meshes/landscape/roads/wastelandroadstrip01.nif plain 10 skin 0 partitions 0
+meshes/landscape/roads/overpass/roadoverpassramp01.nif plain 8 skin 0 partitions 0
+clutter input 1716 read 1716 skip {} input digest 27cf4bc7a2fef702ecea7b4eaa3e013bc787a58e942d9922b81d4eefdd2bf1c4
+plain geometries 3370 arrays per geometry {1: 3370} meshes with >=10 plain 29
+skin with partition link 31 without 0 partitions 43 partitions per skin {1: 24, 2: 5, 3: 1, 6: 1} strips per partition {0: 2, 1: 41}
+meshes/clutter/skeleton/skeletonwholebodyclothed.nif plain 28 skin 0 partitions 0
+meshes/clutter/lab/chemistryexperiment01.nif plain 27 skin 0 partitions 0
+meshes/clutter/skeleton/skeletonmale50scasual.nif plain 23 skin 0 partitions 0
+meshes/clutter/skeleton/westfathercorpse.nif plain 1 skin 8 partitions 12
+meshes/clutter/skeleton/westmothercorpse.nif plain 1 skin 5 partitions 12
+meshes/clutter/flags/nv_foa_flag.nif plain 11 skin 2 partitions 2
+armor input 677 read 677 skip {} input digest 40711290c34c92fa452fbd55aab98a2af4daa2141e3bd490dbe7def05de34e96
+plain geometries 224 arrays per geometry {1: 224} meshes with >=10 plain 0
+skin with partition link 2672 without 0 partitions 5840 partitions per skin {1: 1608, 2: 275, 3: 87, 4: 420, 5: 163, 6: 16, 7: 42, 8: 13, 9: 48} strips per partition {0: 1733, 1: 4107}
+meshes/armor/headgear/spacehelm/spacehelm_go.nif plain 3 skin 0 partitions 0
+meshes/armor/vaultsuitarmor/m/armormounted.nif plain 3 skin 0 partitions 0
+meshes/armor/1950stylecasual01/m/go.nif plain 2 skin 1 partitions 1
+meshes/armor/teslaekarmor/teslaekarmor.nif plain 0 skin 26 partitions 54
+meshes/armor/legion/legionvexillarius.nif plain 0 skin 25 partitions 41
+meshes/armor/legion/legionveteran.nif plain 0 skin 23 partitions 40
+characters input 171 read 171 skip {} input digest 79fbbb898bc5f3b1138bcbe9eac461683be77911395e2b953ed7e2c383ff90f5
+plain geometries 228 arrays per geometry {1: 228} meshes with >=10 plain 1
+skin with partition link 50 without 0 partitions 117 partitions per skin {1: 29, 2: 8, 3: 1, 4: 6, 5: 1, 7: 1, 8: 3, 9: 1} strips per partition {0: 55, 1: 62}
+meshes/characters/_male/m01.nif plain 12 skin 0 partitions 0
+meshes/characters/_male/m01_hairm.nif plain 4 skin 0 partitions 0
+meshes/characters/_male/m01_female.nif plain 3 skin 0 partitions 0
+meshes/characters/_male/legioncreature.nif plain 0 skin 10 partitions 25
+meshes/characters/_male/upperbody.nif plain 0 skin 6 partitions 23
+meshes/characters/_male/femaleupperbody.nif plain 0 skin 6 partitions 20
+creatures input 246 read 246 skip {} input digest 57458d0b1e3825779e8f8bbc0cf2a23700dc8f38c51da73eeb65b80856bdf7f4
+plain geometries 242 arrays per geometry {1: 242} meshes with >=10 plain 11
+skin with partition link 1249 without 0 partitions 2730 partitions per skin {1: 852, 2: 139, 3: 21, 4: 105, 5: 28, 6: 28, 7: 14, 8: 11, 9: 5, 10: 14, 11: 13, 12: 3, 13: 6, 15: 3, 16: 3, 20: 1, 22: 1, 23: 2} strips per partition {0: 569, 1: 2161}
+meshes/creatures/mistergutsy/misterhandystatic.nif plain 35 skin 0 partitions 0
+meshes/creatures/robobrain/lefttrack.nif plain 12 skin 0 partitions 0
+meshes/creatures/robobrain/lefttrack_army.nif plain 12 skin 0 partitions 0
+meshes/creatures/smbehemoth/smbehemothheavy.nif plain 0 skin 46 partitions 61
+meshes/creatures/smbehemoth/smbehemothmedium.nif plain 0 skin 38 partitions 53
+meshes/creatures/nvcazadores/nvcazadores.nif plain 0 skin 4 partitions 52
+
+2. Physical TTW record and model join. Arguments under that install root
+are mods/TTW_v3.4 and "FalloutNV/Data/Fallout - Meshes.bsa".
+No missing TTW path matched the Data fallback. Missing paths are listed.
+Each top-six row is weighted geometries, placements, geometries per file,
+model, no-alpha/no-controller, test and blend counts per file.
+The last two raw flag counts can overlap. Repeat by category subtracts
+one occurrence of each distinct path within that cell only.
+
+# Run with python3 -B from repo root. Arguments: TTW mod folder, physical Data mesh BSA.
+import collections, hashlib, pathlib, struct, sys, zlib
+sys.path.insert(0, 'analysis/radare2')
+from fnv_mesh_array_reader import Archive, Reader, geometry_object, geometry_data
+
+def read_blocks(data):
+    r=Reader(data)
+    r.take(data.index(b'\n')+1)
+    version,endian,user,count,bs=struct.unpack('<IBIII',r.take(17))
+    assert (version,endian,user,bs)==(0x14020007,1,11,34), 'version'
+    for _ in range(3): r.string('B')
+    types=[r.string() for _ in range(r.integer('H'))]
+    ids=[r.integer('H') for _ in range(count)]
+    sizes=[r.integer('I') for _ in ids]
+    ns,maximum=struct.unpack('<II',r.take(8))
+    for _ in range(ns):
+        assert len(r.string())<=maximum
+    r.take(r.integer('I')*4)
+    blocks=[(types[i],r.take(n)) for i,n in zip(ids,sizes)]
+    roots=[r.integer('i') for _ in range(r.integer('I'))]
+    assert all(0<=i<count for i in roots) and r.pos==len(data), 'footer'
+    return blocks
+
+from pathlib import Path
+import mmap,struct,collections,json,zlib
+def records(b,start,end,groups=()):
+ q=start
+ while q<end:
+  assert q+24<=end
+  sig=b[q:q+4];size=struct.unpack_from('<I',b,q+4)[0]
+  if sig==b'GRUP':
+   assert size>=24 and q+size<=end
+   label,kind=struct.unpack_from('<Ii',b,q+8)
+   yield from records(b,q+24,q+size,groups+((kind,label),));q+=size
+  else:
+   assert q+24+size<=end
+   flags,fid=struct.unpack_from('<II',b,q+8)
+   yield q,sig,flags,fid,groups,b[q+24:q+24+size];q+=24+size
+ assert q==end
+def fields(p):
+ q=0;out=[]
+ while q<len(p):
+  assert q+6<=len(p)
+  tag=p[q:q+4];n=struct.unpack_from('<H',p,q+4)[0];q+=6
+  if tag==b'XXXX':
+   assert n==4 and q+4+6<=len(p)
+   extended=struct.unpack_from('<I',p,q)[0];q+=4
+   tag=p[q:q+4];q+=6;assert tag!=b'XXXX';n=extended
+  assert q+n<=len(p);out.append((tag,p[q:q+n]));q+=n
+ return out
+def payload(flags,p):
+ if flags&0x40000:
+  expected=struct.unpack_from('<I',p)[0];p=zlib.decompress(p[4:]);assert len(p)==expected
+ return p
+from fnv_mesh_array_reader import property_data
+root=Path(sys.argv[1])
+archives=[Archive(root/(name+' - Meshes.bsa')) for name in ('Fallout','Fallout3')]+[Archive(root/'TaleOfTwoWastelands - Main.bsa')]
+fallback=Archive(Path(sys.argv[2]))
+forms={}
+cells={}
+bycell=collections.defaultdict(list)
+for name in ('FalloutNV.esm','Fallout3.esm'):
+ with (root/name).open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as b:
+  for q,sig,flags,fid,gs,p in records(b,0,len(b)):
+   if sig==b'TES4':
+    masters=[v.rstrip(b'\0').decode('latin1') for k,v in fields(payload(flags,p)) if k==b'MAST']+[name]
+    print(name,masters)
+    def resolve(x): return masters[x>>24],x&0xffffff
+   if sig==b'STAT' and not flags&32:
+    d=dict(fields(payload(flags,p)))
+    if b'MODL' in d:
+     forms[resolve(fid)]=d[b'MODL'].rstrip(b'\0').decode('latin1').lower().replace('\\','/')
+   if name!='Fallout3.esm':continue
+   if sig==b'CELL' and fid in {0x603c944,0x603d443,0x6001163,0x6001164,0x6001165,0x6001172,0x6001173,0x6001174,0x6001175}:
+    cells[fid]=dict(fields(payload(flags,p)))[b'EDID'].rstrip(b'\0').decode('ascii')
+   if sig==b'REFR' and not flags&32 and any(kind==6 and label in cells for kind,label in gs):
+    cell,=[label for kind,label in gs if kind==6]
+    d=dict(fields(payload(flags,p)))
+    bycell[cell].append((resolve(struct.unpack('<I',d[b'NAME'])[0]),flags,fid))
+assert len(cells)==9
+cache={}
+def analyze(path):
+ if path in cache:return cache[path]
+ key='meshes/'+path
+ sources=[arc.read(key) for arc in archives if key in arc.entries]
+ if not sources and key in fallback.entries:
+  sources=[fallback.read(key)]
+  print('Data fallback',path)
+ if len(set(sources))!=1:
+  print('ambiguous or absent',len(sources),path)
+  cache[path]=None
+  return None
+ blocks=read_blocks(sources[0])
+ counts=collections.Counter()
+ for typ,block in blocks:
+  if typ not in ('NiTriStrips','NiTriShape'): continue
+  obj=geometry_object(block,typ)
+  if obj['skin']!=-1:
+   counts['skin']+=1
+   continue
+  assert 0<=obj['data']<len(blocks)
+  kind,raw=blocks[obj['data']]
+  assert kind==typ+'Data'
+  info=geometry_data(raw,kind)
+  counts['plain']+=1
+  counts[typ]+=1
+  counts['arrays']+=info['arrays']
+  counts['triangles']+=info['triangles']
+  if obj['controller']!=-1:counts['controller']+=1
+  props=obj['properties']
+  assert all(0<=p<len(blocks) for p in props)
+  alpha=[property_data(blocks[p][1],'NiAlphaProperty') for p in props if blocks[p][0]=='NiAlphaProperty']
+  if path.endswith(('/csbricksingle01.nif','/roadchunk03.nif','/bld06mid01.nif','/utlrmcorin01.nif')):
+   print('example',path,'data',obj['data'],'triangles',info['triangles'],'properties',[(p,blocks[p][0]) for p in props],'alpha',[(a['flags'],a['threshold']) for a in alpha])
+  if any(a['blend'] for a in alpha):counts['blend']+=1
+  if any(a['test'] for a in alpha):counts['test']+=1
+  if not alpha and obj['controller']==-1:counts['no-alpha-no-controller']+=1
+  if obj['controller']==-1 and not any(a['blend'] for a in alpha) and any(blocks[p][0]=='BSShaderPPLightingProperty' for p in props):counts['pp-no-blend-no-controller']+=1
+  if any(a['test'] for a in alpha) and not any(a['blend'] for a in alpha) and obj['controller']==-1:counts['test-no-blend-no-controller']+=1
+  if info['triangles']<=64:counts['up-to-64-triangles']+=1
+ cache[path]=counts
+ return counts
+for cell in sorted(cells):
+ placements=collections.Counter(forms[base] for base,flags,_ in bycell[cell] if base in forms)
+ total=collections.Counter()
+ unique=collections.Counter()
+ found=0
+ rows=[]
+ for model,n in placements.items():
+  g=analyze(model)
+  if g is None:continue
+  found+=n
+  unique.update(g)
+  total.update({k:v*n for k,v in g.items()})
+  rows.append((n*g['plain'],n,g['plain'],model,g['no-alpha-no-controller'],g['test'],g['blend']))
+ print('repeat by category',dict(total-unique))
+ print(cells[cell],hex(cell),'stat with model',placements.total(),'mapped',found,'distinct paths',len(rows),'one per path',unique['plain'],'repeat no-alpha-no-controller',total['no-alpha-no-controller']-unique['no-alpha-no-controller'],'weighted',dict(total))
+ for row in sorted(rows,reverse=True)[:6]:print('  ',*row)
+print('distinct meshes',len(cache),'unresolved',sum(m is None for m in cache.values()))
+
+--- Reference join output ---
+FalloutNV.esm ['FalloutNV.esm']
+Fallout3.esm ['FalloutNV.esm', 'DeadMoney.esm', 'HonestHearts.esm', 'OldWorldBlues.esm', 'LonesomeRoad.esm', 'GunRunnersArsenal.esm', 'Fallout3.esm']
+example architecture/urban/buildingkits/bld06mid01.nif data 13 triangles 128 properties [(12, 'NiAlphaProperty'), (11, 'NiMaterialProperty'), (9, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 70)]
+example architecture/urban/buildingkits/bld06mid01.nif data 18 triangles 23 properties [(17, 'NiMaterialProperty'), (15, 'BSShaderPPLightingProperty')] alpha []
+example architecture/urban/buildingkits/bld06mid01.nif data 24 triangles 272 properties [(23, 'NiAlphaProperty'), (22, 'NiMaterialProperty'), (20, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 240)]
+example architecture/urban/buildingkits/bld06mid01.nif data 30 triangles 31 properties [(29, 'NiAlphaProperty'), (28, 'NiMaterialProperty'), (26, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 160)]
+example architecture/urban/buildingkits/bld06mid01.nif data 34 triangles 476 properties [(32, 'BSShaderPPLightingProperty'), (22, 'NiMaterialProperty')] alpha []
+example architecture/urban/buildingkits/bld06mid01.nif data 38 triangles 2 properties [(36, 'BSShaderPPLightingProperty'), (22, 'NiMaterialProperty'), (29, 'NiAlphaProperty')] alpha [('0x12ec', 160)]
+example architecture/urban/buildingkits/bld06mid01.nif data 44 triangles 68 properties [(43, 'NiAlphaProperty'), (42, 'NiMaterialProperty'), (40, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 180)]
+repeat by category {'plain': 133, 'NiTriStrips': 133, 'arrays': 133, 'triangles': 38064, 'test': 90, 'pp-no-blend-no-controller': 133, 'test-no-blend-no-controller': 90, 'up-to-64-triangles': 44, 'no-alpha-no-controller': 43}
+FairfaxRuinsExterior05 0x6001163 stat with model 53 mapped 53 distinct paths 22 one per path 47 repeat no-alpha-no-controller 43 weighted {'plain': 180, 'NiTriStrips': 180, 'arrays': 180, 'triangles': 67364, 'test': 128, 'pp-no-blend-no-controller': 180, 'test-no-blend-no-controller': 128, 'up-to-64-triangles': 58, 'no-alpha-no-controller': 52}
+   91 13 7 architecture/urban/buildingkits/bld06mid01.nif 2 5 0
+   24 6 4 architecture/urban/rubblepiles/rubblepile02.nif 3 1 0
+   16 2 8 architecture/urban/buildingkits/bld06corner01.nif 3 5 0
+   8 4 2 architecture/urban/sidewalk/swsecedge1x8.nif 0 2 0
+   8 2 4 architecture/urban/rubblepiles/rubblepile03.nif 1 3 0
+   4 2 2 landscape/roads/wastelandroadstraightlongb.nif 0 2 0
+example landscape/roads/roadchunk03.nif data 15 triangles 50 properties [(14, 'NiAlphaProperty'), (13, 'NiMaterialProperty'), (11, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 16)]
+example landscape/roads/roadchunk03.nif data 21 triangles 430 properties [(20, 'NiAlphaProperty'), (19, 'NiMaterialProperty'), (17, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 32)]
+ambiguous or absent 0 landscape/rocks/rockcanyon06.nif
+ambiguous or absent 0 landscape/rocks/rockcanyon13.nif
+ambiguous or absent 0 landscape/rocks/rockcanyon12.nif
+ambiguous or absent 0 architecture/urban/rubble/rubcolumn02.nif
+repeat by category {'plain': 216, 'NiTriStrips': 216, 'arrays': 216, 'triangles': 209573, 'test': 136, 'pp-no-blend-no-controller': 205, 'test-no-blend-no-controller': 130, 'up-to-64-triangles': 45, 'no-alpha-no-controller': 75, 'blend': 11}
+FairfaxRuinsExterior02 0x6001164 stat with model 222 mapped 199 distinct paths 87 one per path 181 repeat no-alpha-no-controller 75 weighted {'plain': 397, 'NiTriStrips': 397, 'arrays': 397, 'triangles': 402869, 'test': 259, 'pp-no-blend-no-controller': 377, 'test-no-blend-no-controller': 252, 'up-to-64-triangles': 84, 'no-alpha-no-controller': 125, 'blend': 20}
+   52 13 4 architecture/urban/rubblepiles/rubblepile02brick.nif 3 1 0
+   24 4 6 architecture/urban/oldtown/otbldg02.nif 3 2 1
+   24 2 12 clutter/raiderdressing/raidercorpsedressing02.nif 3 9 0
+   18 3 6 architecture/urban/oldtown/otbldg01.nif 2 3 1
+   15 5 3 architecture/urban/rubblepiles/rubblepileedging01brick.nif 1 2 0
+   14 2 7 clutter/raiderdressing/raidercorpsedressing05.nif 2 5 0
+ambiguous or absent 0 landscape/rocks/rockcanyon04.nif
+repeat by category {'plain': 191, 'NiTriStrips': 191, 'arrays': 191, 'triangles': 124651, 'test': 145, 'pp-no-blend-no-controller': 189, 'test-no-blend-no-controller': 145, 'no-alpha-no-controller': 44, 'up-to-64-triangles': 42, 'blend': 2}
+FairfaxRuinsExterior01 0x6001165 stat with model 217 mapped 216 distinct paths 85 one per path 193 repeat no-alpha-no-controller 44 weighted {'plain': 384, 'NiTriStrips': 384, 'arrays': 384, 'triangles': 281503, 'test': 264, 'pp-no-blend-no-controller': 372, 'test-no-blend-no-controller': 263, 'no-alpha-no-controller': 109, 'up-to-64-triangles': 89, 'blend': 12}
+   20 20 1 landscape/roads/roadchunkcluster01.nif 0 1 0
+   15 15 1 architecture/urban/sidewalk/swdouble01.nif 1 0 0
+   14 14 1 landscape/roads/roadchunkcluster03.nif 0 1 0
+   13 13 1 architecture/doornoenter/doorbarricade.nif 0 1 0
+   12 12 1 landscape/roads/roadchunkcluster02.nif 0 1 0
+   12 3 4 architecture/urban/rubblepiles/rubblepile02.nif 3 1 0
+ambiguous or absent 0 landscape/rocks/rockcanyon18.nif
+repeat by category {'plain': 205, 'NiTriStrips': 205, 'arrays': 205, 'triangles': 102464, 'test': 202, 'pp-no-blend-no-controller': 205, 'test-no-blend-no-controller': 202, 'no-alpha-no-controller': 3, 'up-to-64-triangles': 55}
+FairfaxRuinsExterior07 0x6001172 stat with model 197 mapped 196 distinct paths 37 one per path 55 repeat no-alpha-no-controller 3 weighted {'plain': 260, 'NiTriStrips': 260, 'arrays': 260, 'triangles': 151954, 'test': 247, 'pp-no-blend-no-controller': 260, 'test-no-blend-no-controller': 247, 'no-alpha-no-controller': 13, 'up-to-64-triangles': 67}
+   44 22 2 landscape/roads/roadchunk03.nif 0 2 0
+   26 26 1 landscape/roads/roadchunkcluster01.nif 0 1 0
+   20 10 2 landscape/roads/roadchunk01.nif 0 2 0
+   14 14 1 landscape/roads/roadchunkcluster03.nif 0 1 0
+   12 12 1 landscape/roads/roadchunkcluster02.nif 0 1 0
+   12 12 1 architecture/urban/sidewalk/swsinglecorner01.nif 0 1 0
+example architecture/urban/civicspace/csbricksingle01.nif data 12 triangles 26 properties [(11, 'NiMaterialProperty'), (9, 'BSShaderPPLightingProperty')] alpha []
+ambiguous or absent 0 architecture/urban/buildingscomplete/bld02c4x5.nif
+repeat by category {'plain': 163, 'NiTriStrips': 163, 'arrays': 163, 'triangles': 48369, 'test': 81, 'pp-no-blend-no-controller': 161, 'test-no-blend-no-controller': 81, 'no-alpha-no-controller': 80, 'up-to-64-triangles': 69, 'blend': 2}
+FairfaxRuinsExterior06 0x6001173 stat with model 167 mapped 166 distinct paths 41 one per path 67 repeat no-alpha-no-controller 80 weighted {'plain': 230, 'NiTriStrips': 230, 'arrays': 230, 'triangles': 98191, 'test': 122, 'pp-no-blend-no-controller': 226, 'test-no-blend-no-controller': 122, 'no-alpha-no-controller': 104, 'up-to-64-triangles': 86, 'blend': 4}
+   30 30 1 architecture/urban/civicspace/csbricksingle01.nif 1 0 0
+   20 5 4 architecture/urban/rubblepiles/rubblepile02.nif 3 1 0
+   16 8 2 architecture/urban/civicspace/csstepdowncorplanter01.nif 2 0 0
+   15 15 1 architecture/urban/decals/streetlitter02.nif 0 1 0
+   11 11 1 architecture/megaton/interior/shackinteriors/shackpaperdebris05.nif 0 1 0
+   11 11 1 architecture/megaton/interior/shackinteriors/shackpaperdebris01.nif 0 1 0
+ambiguous or absent 0 architecture/urban/buildingkits/bld05corner01.nif
+repeat by category {'plain': 98, 'NiTriStrips': 98, 'arrays': 98, 'triangles': 45811, 'test': 78, 'pp-no-blend-no-controller': 96, 'test-no-blend-no-controller': 78, 'up-to-64-triangles': 56, 'no-alpha-no-controller': 18, 'blend': 2}
+FairfaxRuinsExterior04 0x6001174 stat with model 147 mapped 137 distinct paths 59 one per path 97 repeat no-alpha-no-controller 18 weighted {'plain': 195, 'NiTriStrips': 195, 'arrays': 195, 'triangles': 131665, 'test': 151, 'pp-no-blend-no-controller': 190, 'test-no-blend-no-controller': 151, 'up-to-64-triangles': 93, 'no-alpha-no-controller': 39, 'blend': 5}
+   11 11 1 architecture/megaton/interior/shackinteriors/shackpaperdebris05.nif 0 1 0
+   9 9 1 architecture/urban/decals/streetlitter02.nif 0 1 0
+   9 9 1 architecture/megaton/interior/shackinteriors/shackpaperdebris01.nif 0 1 0
+   8 4 2 architecture/urban/sidewalk/swsecedge1x8.nif 0 2 0
+   8 4 2 architecture/urban/civicspace/csstepdownstairs01.nif 2 0 0
+   8 4 2 architecture/urban/civicspace/csstepdowncor01.nif 2 0 0
+repeat by category {'plain': 64, 'NiTriStrips': 64, 'arrays': 64, 'triangles': 19116, 'no-alpha-no-controller': 13, 'pp-no-blend-no-controller': 64, 'up-to-64-triangles': 6, 'test': 51, 'test-no-blend-no-controller': 51}
+FairfaxRuinsExterior03 0x6001175 stat with model 92 mapped 80 distinct paths 39 one per path 80 repeat no-alpha-no-controller 13 weighted {'plain': 144, 'NiTriStrips': 144, 'arrays': 144, 'triangles': 82929, 'no-alpha-no-controller': 38, 'pp-no-blend-no-controller': 141, 'blend': 3, 'up-to-64-triangles': 26, 'test': 103, 'test-no-blend-no-controller': 103}
+   16 4 4 architecture/retaining wall/rwstraight01.nif 2 2 0
+   15 15 1 architecture/urban/decals/streetlitter02.nif 0 1 0
+   10 5 2 architecture/paradisefalls/parkinglot/parkinglotcarblocker01.nif 1 1 0
+   8 4 2 architecture/urban/sidewalk/swsecedge1x8.nif 0 2 0
+   8 2 4 architecture/suburban/rubblepiles/suburbanrubblepile01.nif 3 1 0
+   7 7 1 architecture/urban/sidewalk/swsinglecorner01.nif 0 1 0
+example dungeons/utility/rooms/utlrmcorin01.nif data 19 triangles 313 properties [(17, 'BSShaderPPLightingProperty'), (16, 'NiMaterialProperty')] alpha []
+example dungeons/utility/rooms/utlrmcorin01.nif data 25 triangles 818 properties [(24, 'NiAlphaProperty'), (23, 'NiMaterialProperty'), (21, 'BSShaderPPLightingProperty')] alpha [('0x12ec', 128)]
+example dungeons/utility/rooms/utlrmcorin01.nif data 29 triangles 974 properties [(27, 'BSShaderPPLightingProperty'), (23, 'NiMaterialProperty'), (24, 'NiAlphaProperty')] alpha [('0x12ec', 128)]
+example dungeons/utility/rooms/utlrmcorin01.nif data 33 triangles 1045 properties [(31, 'BSShaderPPLightingProperty'), (23, 'NiMaterialProperty')] alpha []
+example dungeons/utility/rooms/utlrmcorin01.nif data 38 triangles 27 properties [(37, 'NiAlphaProperty'), (36, 'NiMaterialProperty'), (35, 'BSShaderNoLightingProperty')] alpha [('0x1043', 0)]
+example dungeons/utility/rooms/utlrmcorin01.nif data 43 triangles 445 properties [(42, 'NiMaterialProperty'), (40, 'BSShaderPPLightingProperty')] alpha []
+example dungeons/utility/rooms/utlrmcorin01.nif data 47 triangles 8 properties [(45, 'BSShaderPPLightingProperty'), (23, 'NiMaterialProperty'), (24, 'NiAlphaProperty')] alpha [('0x12ec', 128)]
+repeat by category {'plain': 516, 'NiTriStrips': 516, 'arrays': 516, 'triangles': 223363, 'blend': 84, 'up-to-64-triangles': 168, 'no-alpha-no-controller': 161, 'pp-no-blend-no-controller': 425, 'test': 271, 'test-no-blend-no-controller': 271}
+zFairfaxMaintenance 0x603c944 stat with model 293 mapped 293 distinct paths 80 one per path 238 repeat no-alpha-no-controller 161 weighted {'plain': 754, 'NiTriStrips': 754, 'arrays': 754, 'triangles': 380251, 'blend': 117, 'up-to-64-triangles': 216, 'no-alpha-no-controller': 254, 'pp-no-blend-no-controller': 628, 'test': 383, 'test-no-blend-no-controller': 383}
+   56 8 7 dungeons/utility/rooms/utlrmcorin01.nif 3 3 1
+   51 17 3 dungeons/metro/clutter/metlight01b.nif 1 1 1
+   49 7 7 dungeons/utility/rooms/utlrmcorin02.nif 3 3 1
+   35 5 7 dungeons/utility/rooms/utlrmwall01.nif 3 3 1
+   30 5 6 dungeons/utility/hall/utlhallsm1waypipetoregl01.nif 2 3 1
+   28 14 2 clutter/pipes/pipeend01.nif 0 1 1
+repeat by category {'plain': 276, 'NiTriStrips': 276, 'arrays': 276, 'triangles': 216668, 'blend': 10, 'up-to-64-triangles': 77, 'test': 118, 'pp-no-blend-no-controller': 265, 'test-no-blend-no-controller': 117, 'no-alpha-no-controller': 149}
+zFairfaxMetro 0x603d443 stat with model 222 mapped 222 distinct paths 99 one per path 294 repeat no-alpha-no-controller 149 weighted {'plain': 570, 'NiTriStrips': 570, 'arrays': 570, 'triangles': 432902, 'blend': 29, 'up-to-64-triangles': 146, 'test': 214, 'pp-no-blend-no-controller': 538, 'test-no-blend-no-controller': 204, 'no-alpha-no-controller': 337}
+   32 8 4 architecture/urban/rubblepiles/rubblepile02.nif 3 1 0
+   32 4 8 dungeons/metro/tunnel/mettun1waytrans01.nif 4 4 0
+   32 4 8 dungeons/metro/clutter/metdebrisplatfform01.nif 7 1 0
+   21 3 7 dungeons/metro/station/metmezwall02ruin.nif 6 1 0
+   16 4 4 architecture/urban/rubblepiles/rubblepile03.nif 1 3 0
+   16 2 8 dungeons/metro/tunnel/mettundeadend01.nif 5 3 0
+distinct meshes 326 unresolved 8

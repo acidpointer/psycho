@@ -57,8 +57,10 @@ pub(super) enum CallSite {
     /// `0x00E6DC5F`: the lock is `renderer + 0x180`, and `renderer` is the
     /// second argument.
     CreateSourceTexture,
-    /// `0x00E90B68`, `0x00E90CB3`: the lock is `[0x011F4748] + 0x180`.
-    TextureManager,
+    /// `0x00E90B68`: the lock is `[0x011F4748] + 0x180`.
+    Prepare,
+    /// `0x00E90CB3`: same singleton lock, separate creation path.
+    Precache,
 }
 
 /// Call the native creator.
@@ -141,8 +143,8 @@ fn relative(opcode: u8, site: usize, target: usize, length: usize) -> Vec<u8> {
 static PATCHES: LazyLock<[&'static OwnedCodePatch; 5]> = LazyLock::new(|| {
     let creators = [
         super::create_from_source_texture as *const () as usize,
-        super::create_from_texture_manager as *const () as usize,
-        super::create_from_texture_manager as *const () as usize,
+        super::create_from_prepare as *const () as usize,
+        super::create_from_precache as *const () as usize,
     ];
     let leak = |site: usize, original: &'static [u8], replacement: Vec<u8>, name| {
         &*Box::leak(Box::new(OwnedCodePatch::new(

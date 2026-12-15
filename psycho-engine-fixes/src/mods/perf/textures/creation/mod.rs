@@ -102,12 +102,20 @@ pub(super) unsafe extern "C" fn create_from_source_texture(
     unsafe { create(CallSite::CreateSourceTexture, texture, renderer) }
 }
 
-/// Redirect target for `0x00E90B68` (Prepare) and `0x00E90CB3` (Precache).
-pub(super) unsafe extern "C" fn create_from_texture_manager(
+/// Redirect target for `0x00E90B68` (Prepare).
+pub(super) unsafe extern "C" fn create_from_prepare(
     texture: *mut c_void,
     renderer: *mut c_void,
 ) -> *mut c_void {
-    unsafe { create(CallSite::TextureManager, texture, renderer) }
+    unsafe { create(CallSite::Prepare, texture, renderer) }
+}
+
+/// Redirect target for `0x00E90CB3` (Precache).
+pub(super) unsafe extern "C" fn create_from_precache(
+    texture: *mut c_void,
+    renderer: *mut c_void,
+) -> *mut c_void {
+    unsafe { create(CallSite::Precache, texture, renderer) }
 }
 
 /// Claim-aware replacement for one native creation call.
@@ -137,13 +145,10 @@ unsafe fn create_counted(
     else {
         return native(Outcome::NoLock);
     };
-    let depth = lock.current_thread_depth();
-    if depth == 0 {
-        // The verified call sites hold the lock, so this means its owner
-        // field does not name this thread; claims need a lock this thread
-        // provably owns.
-        return native(Outcome::NotOwner);
-    }
+    let depth = match lock.owned_recursion() {
+        Some(depth) if depth > 0 => depth,
+        rejected => return native(Outcome::lock_rejection(site, rejected.is_some())),
+    };
     let caller = get_current_thread_id();
     let key = texture as usize;
     let mut waited = false;
@@ -231,7 +236,7 @@ fn held_lock(site: CallSite, renderer: *mut c_void) -> Option<BorrowedCriticalSe
     let renderer = match site {
         CallSite::CreateSourceTexture => renderer as usize,
         // SAFETY: fixed renderer-singleton slot in the supported image.
-        CallSite::TextureManager => unsafe {
+        CallSite::Prepare | CallSite::Precache => unsafe {
             ptr::read_volatile(native::RENDERER_SINGLETON as *const usize)
         },
     };

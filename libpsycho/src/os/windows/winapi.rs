@@ -593,6 +593,34 @@ pub unsafe fn initialize_critical_section(ptr: *mut CRITICAL_SECTION) -> WinapiR
     Ok(())
 }
 
+/// Capture up to sixteen return addresses for an exceptional diagnostic.
+/// Resolve only on demand so this adds no startup import. A missing export
+/// or a stack without walkable frames yields an empty slice.
+pub fn capture_stack_frames(frames: &mut [usize; 16]) -> &[usize] {
+    type Capture = unsafe extern "system" fn(u32, u32, *mut usize, *mut u32) -> u16;
+    // Use static names here. An allocator diagnostic must not allocate strings.
+    let Ok(module) = (unsafe { GetModuleHandleA(windows::core::s!("kernel32.dll")) }) else {
+        return &[];
+    };
+    let Some(address) =
+        (unsafe { GetProcAddress(module, windows::core::s!("RtlCaptureStackBackTrace")) })
+    else {
+        return &[];
+    };
+    // SAFETY: the process owns kernel32 for life. The Win32 export takes a
+    // writable array of pointer-width entries and an optional hash output.
+    let capture: Capture = unsafe { std::mem::transmute(address) };
+    let count = unsafe {
+        capture(
+            0,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    frames.get(..usize::from(count)).unwrap_or_default()
+}
+
 /// Non-owning reference to a critical section stored by the host process.
 #[derive(Clone, Copy, Debug)]
 pub struct BorrowedCriticalSection {
@@ -623,6 +651,14 @@ impl BorrowedCriticalSection {
     /// a non-zero result is stable for the caller until it leaves the section.
     /// Any other thread observes 0: the owner field never holds its thread id.
     pub fn current_thread_depth(self) -> u32 {
+        self.owned_recursion()
+            .and_then(|depth| u32::try_from(depth).ok())
+            .unwrap_or(0)
+    }
+
+    /// Report the signed recursion field only if the calling thread owns
+    /// this section. Inconsistent nonpositive values never permit release.
+    pub fn owned_recursion(self) -> Option<i32> {
         let base = self.ptr.as_ptr().cast::<u8>();
         // SAFETY: `from_raw` requires a live CRITICAL_SECTION. Both fields are
         // naturally aligned 32-bit words in the documented i686 layout and
@@ -639,11 +675,7 @@ impl BorrowedCriticalSection {
                 recursion.load(Ordering::Relaxed),
             )
         };
-        if owner == get_current_thread_id() as usize {
-            u32::try_from(recursion).unwrap_or(0)
-        } else {
-            0
-        }
+        (owner == get_current_thread_id() as usize).then_some(recursion)
     }
 
     /// Release one ownership level held by the caller until the guard drops.
@@ -1107,7 +1139,9 @@ mod tests {
         };
 
         assert_eq!(section.current_thread_depth(), 0);
+        assert_eq!(section.owned_recursion(), None);
         let outer = section.enter();
+        assert_eq!(section.owned_recursion(), Some(1));
         assert_eq!(section.current_thread_depth(), 1);
         assert!(!other_thread_can_enter());
 
@@ -1121,6 +1155,7 @@ mod tests {
         assert_eq!(held_elsewhere, 0);
 
         let inner = section.enter();
+        assert_eq!(section.owned_recursion(), Some(2));
         assert_eq!(section.current_thread_depth(), 2);
         drop(inner);
         assert_eq!(section.current_thread_depth(), 1);
