@@ -8,8 +8,8 @@
 //! occlusion frustum to the static scene. Few setups enable the INI key, so the
 //! core enables it for every installation.
 //!
-//! Ownership: two code patches and the stage ledger (`stage_ledger.rs`)
-//! applied as one transaction.
+//! The flag, renderer count and stage ledger form one transaction. A second
+//! transaction independently batches the two post-wait scene-list clears.
 //! - `Renderer_Init` `0x004DA670` is the only writer of the runtime flag
 //!   `0x011F94B4` (`0x004DBE59`); the patch stores 1 there instead of the INI
 //!   value. The setting object and every reader stay native.
@@ -39,7 +39,7 @@
 //! Ordering obligations of hooks that run between a stage signal and its wait
 //! are recorded with the contract.
 //!
-//! Failure: a signature mismatch or hook error at any site applies nothing and
+//! Failure in the first transaction rolls back all its sites and
 //! leaves the INI value in force; the flag is never forced without the second
 //! batch renderer and the ledger.
 //!
@@ -50,6 +50,7 @@
 //!
 //! Contract: `docs/fnv_mt_rendering.md`.
 
+mod scene_lists;
 mod stage_ledger;
 
 use anyhow::{Context, Result, ensure};
@@ -105,6 +106,9 @@ pub(crate) fn install() -> Result<()> {
         .apply_patch(&FORCE_FLAG)
         .context(FORCE_FLAG.name())?;
     transaction.commit();
+    if let Err(error) = scene_lists::install() {
+        log::warn!("[MT_RENDERING] Keeping native scene-list cleanup ({error:#})");
+    }
     log::info!("[MT_RENDERING] Multithreaded scene culling enabled");
     Ok(())
 }

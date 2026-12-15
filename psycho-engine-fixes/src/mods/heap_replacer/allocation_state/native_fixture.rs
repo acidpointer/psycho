@@ -10,10 +10,10 @@ use libpsycho::os::windows::winapi::{
 };
 use std::{ffi::CStr, ffi::c_void, ptr};
 
-pub(super) struct NativeImage(*mut u8, bool);
+pub(crate) struct NativeImage(*mut u8, bool);
 
 impl NativeImage {
-    pub(super) fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let path = std::env::var("PSYCHO_FNV_EXE").unwrap_or_else(|_| {
             concat!(env!("CARGO_MANIFEST_DIR"), "/../fnv_reverse/FalloutNV.exe").into()
         });
@@ -121,7 +121,7 @@ impl NativeImage {
         unsafe { ptr::read_unaligned(self.0.add(rva).cast::<u32>()) as usize }
     }
 
-    pub(super) fn address(&self, va: usize) -> *mut c_void {
+    pub(crate) fn address(&self, va: usize) -> *mut c_void {
         unsafe { self.0.add(va - 0x400000).cast() }
     }
 }

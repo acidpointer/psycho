@@ -132,6 +132,45 @@ Psycho therefore patches `push 1` to `push 2` at `0x0086C2B3`, in the same
 transaction as the flag patch. If either signature fails, neither patch is
 applied.
 
+### DrawScene list cleanup
+
+The [x86 disassembly](../analysis/radare2/output/perf/mt_scene_lists_20261215.txt)
+is from FalloutNV.exe 1.4.0.525, image base `0x00400000`, SHA-256
+`42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c`.
+See also `fallout/misc/main.cpp` in the decompilation at lines 11506-11545
+and 11718-11734.
+
+DrawScene builds two stack lists before dispatch. The exterior loop partitions
+by section index parity, so the two lists can differ in size. The worker
+receives `[ebp-0x58]` through `0x00874037`. The main thread processes
+`[ebp-0x44]` and the common list. After the stage 21 wait at `0x00874105`,
+the caller clears the first two lists at `0x0087410D` and `0x00874115`.
+These are the only replaced calls. Both pass the list in ECX with no stack
+arguments or return value. The common list and all submission paths stay native.
+
+```text
+Native   wait -> per node [clear item -> lock -> push -> unlock] -> clear header
+Psycho   wait -> reverse and clear nodes -> lock -> splice -> unlock -> clear header
+```
+
+The header holds head, tail and count at offsets 0, 4 and 8. Each node holds
+next, previous and a borrowed scene pointer at the same offsets. Native
+`0x004ED900 -> 0x004A49E0 -> 0x0045CEE0` clears the item and previous link
+and prepends the node to `0x011C5F58`. Pool pop at `0x0043A010` uses the
+same lock at `0x011C5F80` (thiscall enter `0x0040FBF0` with argument zero,
+leave `0x0040FBA0`). Reversal preserves the native reuse order within each
+list. Other threads see the whole batch at publication and cannot reuse a
+partial prefix during cleanup. Traversal remains linear and outside the lock.
+Each nonempty list needs one lock pair. Empty lists need none.
+
+`scene_lists.rs` installs both calls in a separate pre-CRT transaction.
+A mismatch leaves MT enabled with native cleanup. The detour checks the three
+bypassed bodies before mutating a list and delegates to the original entry
+if a later installation changed any of them. The offline native fixture
+exercises pop, append, cleanup, reuse and fallback. The owner accepted the
+cleanup change after playtesting. The in-game frame-time gain remains
+unquantified.
+
 ## Native signalling defects
 
 The PC build does not keep the signal count exact. These paths are harmless
@@ -251,8 +290,8 @@ reviewed individually; the audit table records the result.
 - The periodic hitches seen in the first MT playtest have no proven cause.
   Surplus tokens, which the ledger removes, make the worker cull while the
   main thread renders, but no evidence ties them to the hitches.
-- The performance gain has not been measured. The worker takes half of the
-  exterior culling, all shadow-map culling, and the water, first-person and
+- The performance gain has not been measured. The worker takes one partition
+  of exterior culling, all shadow-map culling, and the water, first-person and
   interface culling.
 
 Runtime acceptance is pending the owner's playtest:

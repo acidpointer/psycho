@@ -23,7 +23,7 @@ use libpsycho::ffi::fnptr::FnPtr;
 use super::{AllocatorMode, current_mode, gheap, heap_validate, mimalloc_heap};
 
 #[cfg(test)]
-mod native_fixture;
+pub(crate) mod native_fixture;
 mod native_large_state;
 pub(super) use native_large_state::install_native_checkpoints;
 mod native_static_state;
