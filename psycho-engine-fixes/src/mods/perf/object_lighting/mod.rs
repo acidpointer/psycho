@@ -1,0 +1,30 @@
+//! Core-owned inverse-world preparation and argument passing for object lighting.
+//! The two optimizations have independent signatures and transactions. Neither
+//! needs a per-frame owner, shared mutable scratch or teardown work.
+
+use crate::config::PerformanceConfig;
+
+mod inverse_world_index_setup;
+mod matrix_copies;
+
+/// Apply each enabled optimization independently at the pre-CRT barrier.
+/// A failed preflight leaves that operation native and permits the other.
+pub(crate) fn install(performance: &PerformanceConfig) {
+    if performance.inverse_world_index_setup {
+        if let Err(error) = inverse_world_index_setup::install() {
+            log::warn!(
+                "[INVERSE_WORLD_INDEX] Index optimization unavailable; existing engine code retained: {error:#}"
+            );
+        }
+    } else {
+        log::info!("[INVERSE_WORLD_INDEX] Index optimization disabled by config");
+    }
+
+    if performance.lighting_matrix_copies {
+        if let Err(error) = matrix_copies::install() {
+            log::warn!("[OBJECT_LIGHTING] Matrix copy installation stopped: {error:#}");
+        }
+    } else {
+        log::info!("[OBJECT_LIGHTING] Matrix copy optimization disabled by config");
+    }
+}

@@ -40,6 +40,12 @@ impl NativeRange {
         self
     }
 
+    /// Original address and extent for the fingerprinted offline image.
+    #[cfg(test)]
+    pub(super) fn signature(&self) -> CodeSignature {
+        self.signature
+    }
+
     /// Relocate the same production contract to an owned test code mapping.
     /// Only the address changes; admission still executes the shipped checker.
     #[cfg(test)]
@@ -148,34 +154,45 @@ impl NativeRange {
     #[inline]
     unsafe fn matches_expected(&self, expected: &[u8]) -> bool {
         let address = self.signature.address();
+        // All current signatures are at least one vector. Keep a bounded
+        // scalar path for shorter contracts. A final overlapping load avoids
+        // reading even one byte past the mapped range. Callers either run
+        // outside the engine ABI or protect XMM registers with FXSAVE.
+        if expected.len() < 16 {
+            return expected
+                .iter()
+                .enumerate()
+                .all(|(i, &byte)| unsafe { ((address + i) as *const u8).read_volatile() == byte });
+        }
+        let last = expected.len() - 16;
         let mut offset = 0;
-        // Align live DWORD reads without assuming the range's starting alignment.
-        while offset < expected.len() && (address + offset) & 3 != 0 {
-            if unsafe { ((address + offset) as *const u8).read_volatile() } != expected[offset] {
+        while offset < last {
+            if !unsafe { equal_block(address + offset, expected.as_ptr().add(offset)) } {
                 return false;
             }
-            offset += 1;
+            offset += 16;
         }
-        while offset + 4 <= expected.len() {
-            let value = u32::from_le_bytes([
-                expected[offset],
-                expected[offset + 1],
-                expected[offset + 2],
-                expected[offset + 3],
-            ]);
-            if unsafe { ((address + offset) as *const u32).read_volatile() } != value {
-                return false;
-            }
-            offset += 4;
-        }
-        while offset < expected.len() {
-            if unsafe { ((address + offset) as *const u8).read_volatile() } != expected[offset] {
-                return false;
-            }
-            offset += 1;
-        }
-        true
+        unsafe { equal_block(address + last, expected.as_ptr().add(last)) }
     }
+}
+
+// SSE2 is part of the supported i686 Rust target. MOVDQU accepts unaligned
+// entry points. Keep the executable read volatile, including on repeated
+// invocations. PCMPEQB compares all bits, including NaN-shaped byte patterns.
+// Safety: both pointers must cover exactly one readable 16-byte block.
+#[inline(always)]
+unsafe fn equal_block(live: usize, expected: *const u8) -> bool {
+    let equal: u32;
+    unsafe {
+        core::arch::asm!(
+            "movdqu xmm0, [{live}]", "movdqu xmm1, [{expected}]",
+            "pcmpeqb xmm0, xmm1", "pmovmskb {equal:e}, xmm0",
+            live = in(reg) live, expected = in(reg) expected,
+            equal = lateout(reg) equal, out("xmm0") _, out("xmm1") _,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    equal == 0xffff
 }
 
 /// Encode a CALL/JMP in x86's modular 32-bit rel32 address space.

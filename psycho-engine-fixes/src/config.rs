@@ -315,6 +315,8 @@ pub struct PerformanceConfig {
     /// Write the verbose per-cell occlusion-plane diagnostics at debug level.
     /// Off by default; warnings and errors always log.
     pub occlusion_planes_debug_log: bool,
+    /// Copy inverse-world matrices for the native light and eye arguments.
+    pub lighting_matrix_copies: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -340,6 +342,7 @@ impl Default for PerformanceConfig {
             occlusion_planes_grid_radius: 0,
             occlusion_planes_cache_path: DEFAULT_OCCLUSION_PLANES_CACHE_PATH.to_string(),
             occlusion_planes_debug_log: false,
+            lighting_matrix_copies: true,
         }
     }
 }
@@ -409,6 +412,9 @@ impl PerformanceConfig {
             occlusion_planes_debug_log: raw
                 .occlusion_planes_debug_log
                 .unwrap_or(default.occlusion_planes_debug_log),
+            lighting_matrix_copies: raw
+                .lighting_matrix_copies
+                .unwrap_or(default.lighting_matrix_copies),
         }
     }
 }
@@ -779,6 +785,7 @@ struct RawPerformanceConfig {
     occlusion_planes_grid_radius: Option<u8>,
     occlusion_planes_cache_path: Option<String>,
     occlusion_planes_debug_log: Option<bool>,
+    lighting_matrix_copies: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -924,6 +931,19 @@ pub fn get_config() -> anyhow::Result<&'static PsychoConfig> {
 #[cfg(test)]
 mod tests {
     use super::PsychoConfig;
+
+    #[test]
+    fn lighting_matrix_copies_default_on_and_retain_opt_out() {
+        let default: PsychoConfig = toml::from_str("").unwrap();
+        let shipped: PsychoConfig =
+            toml::from_str(include_str!("../config/psycho_engine_fixes.toml")).unwrap();
+        assert!(default.performance.lighting_matrix_copies);
+        assert!(shipped.performance.lighting_matrix_copies);
+        let disabled: PsychoConfig =
+            toml::from_str("[performance]\nlighting_matrix_copies = false").unwrap();
+        let saved: PsychoConfig = toml::from_str(&toml::to_string(&disabled).unwrap()).unwrap();
+        assert!(!saved.performance.lighting_matrix_copies);
+    }
 
     #[test]
     fn occlusion_defaults_on_and_preserves_explicit_disable() {

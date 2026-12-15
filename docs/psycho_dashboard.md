@@ -565,9 +565,12 @@ in `crash_20261020_corvega_exit_scene_owner_plan.md`.
 
 The **Performance** section exposes every shipped `[performance]` optimization
 switch, including light-score reuse, sequential scene-light scanning, the
-bounds/compound visibility setup reductions, room admission, and inverse-world
-index setup. These controls edit the next-launch TOML only; runtime counters do
-not attribute work to an individual optimization.
+bounds/compound visibility setup reductions, room admission, inverse-world
+index setup and **Lighting matrix copies**. The latter edits
+`lighting_matrix_copies` and defaults on independently of transform index
+setup. It controls the [two native lighting argument copies](fnv_location_performance_static_audit.md#fixed-size-object-lighting-copies).
+These controls edit the next-launch TOML only. Runtime counters do not
+attribute work to an individual optimization.
 
 The **Radio fixes** checkbox under **Audio** owns
 `[engine_fixes].radio_fix`. It defaults on, including when the key is absent,

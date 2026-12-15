@@ -2510,6 +2510,12 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         &mut config.inverse_world_index_setup,
         "Removes redundant index work in the game's transform expansion. Object placement is unchanged.",
     );
+    checkbox_help(
+        ui,
+        "Lighting matrix copies",
+        &mut config.lighting_matrix_copies,
+        "Copies object transforms faster during lighting setup. Keeps all lights and rendering passes.",
+    );
 
     ui.spacing();
     ui.separator_text(&cstring("Occlusion planes"));

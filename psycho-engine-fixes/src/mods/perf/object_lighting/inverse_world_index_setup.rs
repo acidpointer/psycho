@@ -19,7 +19,7 @@ use libpsycho::os::windows::{
 };
 
 const FUNCTION: usize = 0x00C4C2D0;
-const NATIVE: &[u8] = include_bytes!("scene_signatures/inverse_world.bin");
+const NATIVE: &[u8] = include_bytes!("../scene_signatures/inverse_world.bin");
 
 // Keep each original window's length beside its patch without a second table
 // of offsets. The full-body preflight excludes only these verified windows.
@@ -93,7 +93,7 @@ static PATCHES: [(OwnedCodePatch, usize); 9] = [
 /// failures. Application failure rolls back only still-owned writes through
 /// the shared transaction. No native object is accessed and no runtime
 /// callback, state publication or teardown work is introduced.
-pub(crate) fn install() -> Result<()> {
+pub(super) fn install() -> Result<()> {
     ensure!(
         crate::entry::has_pre_crt_startup_boundary() && !crate::entry::is_initialized(),
         "Inverse-world index installation requires core activation at the pre-CRT barrier"

@@ -94,6 +94,8 @@ pub(crate) struct EditableConfig {
     pub scene_root_admission: bool,
     /// Restart-only native inverse-world expansion preference.
     pub inverse_world_index_setup: bool,
+    /// Restart-only fixed-size lighting matrix copies.
+    pub lighting_matrix_copies: bool,
     /// Restart-only occlusion-plane injection preference.
     pub occlusion_planes: bool,
     /// Maximum injected planes per cell and shared neighbor budget.
@@ -189,6 +191,7 @@ impl Default for EditableConfig {
             multibound_loop_bookkeeping: true,
             scene_root_admission: true,
             inverse_world_index_setup: true,
+            lighting_matrix_copies: true,
             occlusion_planes: true,
             occlusion_planes_max_per_cell: 128,
             occlusion_planes_grid_radius: 0,
@@ -512,6 +515,12 @@ impl EditableConfig {
                 "performance",
                 "inverse_world_index_setup",
                 defaults.inverse_world_index_setup,
+            ),
+            lighting_matrix_copies: bool_or(
+                doc,
+                "performance",
+                "lighting_matrix_copies",
+                defaults.lighting_matrix_copies,
             ),
             occlusion_planes: bool_or(
                 doc,
@@ -1002,6 +1011,11 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
         "inverse_world_index_setup",
         inverse_world_index_setup
     );
+    setting!(
+        "performance",
+        "lighting_matrix_copies",
+        lighting_matrix_copies
+    );
     setting!("performance", "occlusion_planes", occlusion_planes);
     setting!(
         "performance",
@@ -1253,6 +1267,7 @@ mod_owned_key = "untouched"
         config.multibound_loop_bookkeeping = !config.multibound_loop_bookkeeping;
         config.scene_root_admission = !config.scene_root_admission;
         config.inverse_world_index_setup = !config.inverse_world_index_setup;
+        config.lighting_matrix_copies = !config.lighting_matrix_copies;
         config.occlusion_planes = !config.occlusion_planes;
         config.occlusion_planes_max_per_cell = 200;
         config.occlusion_planes_grid_radius = 1;

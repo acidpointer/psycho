@@ -37,6 +37,9 @@ acceptance gates, and the remaining research required for larger changes.
 The [scoped implementation](#scoped-scene-performance-implementation-2026-10-12)
 records the owner's explicit static-qualification exception and the resulting
 default-on core changes without claiming gameplay or FPS acceptance.
+The [dense object lighting study](#dense-object-lighting-2026-12-15) includes
+release benchmarks for [two native argument copies](#lighting-matrix-benchmark)
+and [property-light sorting](#ordered-light-lists-and-short-list-dispatch).
 
 These are verified mechanisms, not measured attribution of the reported FPS
 loss. The audit does not establish one universal bottleneck, the relative cost
@@ -2147,6 +2150,10 @@ unperformed and no startup compatibility acceptance is claimed.
 
 ### Implemented score reuse
 
+This describes the original candidate. See the
+[updated sorter and benchmark](#ordered-light-lists-and-short-list-dispatch)
+for the current implementation, admission and cost.
+
 [light_property_scores.rs](../psycho-engine-fixes/src/mods/perf/light_property_scores.rs)
 installs all three planned caller hooks. Its private sorter follows the native
 `0x00B70390` control flow. Current entries still call actual `0x00B9DBE0`;
@@ -2644,8 +2651,8 @@ Fairfax by this observation.
 The complete `0x00B70390..0x00B7048D` body was rechecked. It scores the
 current node, starts comparison at the head, advances until that node, and
 inserts before the first predecessor with a strictly greater score. Ordered
-equal scores do not trigger insertion. The current score-reuse implementation
-changes predecessor scoring into a load; it retains that entire search.
+equal scores do not trigger insertion. The first score-reuse implementation
+changed predecessor scoring into a load and retained that entire search.
 
 For stable ordinary finite keys, already ascending input of `n` nodes still
 requires `n * (n - 1) / 2` predecessor comparisons. Equal-key input has the
@@ -5372,8 +5379,10 @@ writes. Include admission and gather/copy costs; neither stage is O(1) refresh.
 
 **Production design.** Extend `light_property_scores.rs` using its three
 existing caller hooks at `0x00B6823E`, `0x00BB4F0E` and `0x00C06075` and
-their captured providers. Retain the current score-reuse/ordered-prefix
-operation until the replacement's complete admission closes. No new setting,
+their captured providers. Retain the current score reuse until the
+replacement's complete admission closes. The narrower
+[ordered-prefix shortcut](#ordered-light-lists-and-short-list-dispatch)
+now runs inside the existing sorter. No new setting,
 engine-wide scorer hook or allocation per property is required.
 
 For the qualified ordinary-key domain, invoke actual scorer `0x00B9DBE0`
@@ -7768,7 +7777,7 @@ contracts, not reconstructions of native behavior.
 
 The two focused core modules are
 [scene_root_admission.rs](../psycho-engine-fixes/src/mods/perf/scene_root_admission.rs)
-and [inverse_world_index_setup.rs](../psycho-engine-fixes/src/mods/perf/inverse_world_index_setup.rs).
+and [inverse_world_index_setup.rs](../psycho-engine-fixes/src/mods/perf/object_lighting/inverse_world_index_setup.rs).
 Each installer requires the existing pre-CRT boundary before core
 initialization completes. Each owns its own transaction; failure of one does
 not prevent the other from being attempted. There are no new lifecycle events,
@@ -7871,6 +7880,503 @@ instancing research prerequisites remain as listed in the plan. They are not
 implemented by either new option. The agent did not package, deploy or run
 the game. The owner subsequently requested a scoped commit of the patches and
 their supporting research.
+
+## Dense object lighting, 2026-12-15
+
+The owner authorized implementation with standalone release benchmarks
+after the static study. No debug build or in-game instrumentation is involved.
+
+**Psycho Engine Fixes owns the whole feature.** The
+[object lighting module](../psycho-engine-fixes/src/mods/perf/object_lighting/mod.rs)
+is part of [core perf](../psycho-engine-fixes/src/mods/perf/mod.rs).
+This includes any CPU preparation, submission optimization and specialized
+shaders the research justifies. Require standalone operation with stock
+lighting, without another graphics mod, shader loader or loose overrides.
+Keep the existing light score and scene scan options independent. Preserve
+the [core startup boundary](nvse_startup_phase_safety.md) and [native culling
+protocol](fnv_mt_rendering.md).
+
+The [Single Pass Lighting design](https://github.com/rootBrz/single-pass-lighting)
+changes shader families as well as submission count. Its reported speedup
+cannot isolate the cost of either change. The objective here is to identify
+work that can be removed while preserving every light, material and blend.
+
+### What the executable does
+
+The [disassembly excerpts](../analysis/radare2/output/perf/fnv_object_light_passes_20261215.txt)
+use the supported 1.4.0.525 image identified above. Function names and branch
+locations were cross-checked with the read-only fnv_decomp revision 091be58e,
+especially `src/staging/blk_00bc0000_o2.cpp` and
+`src/bsshader/{bsshaderpplightingproperty,shadowlightshader,bsbatchrenderer}.cpp`.
+
+- Pass construction and submission have different frequencies. The property
+  [key and dirty check](../analysis/radare2/output/fnv_location_lighting_closure_contract_20261006.txt)
+  at `0x00B681D7` can bypass rebuilding. A cached list still has to be drawn.
+- The 2.x builder at `0x00BDF790` calls `0x00B707D0` at `0x00BDFBF5` to count
+  active non-shadow lights on property list `+0x60`. It already has a combined
+  path. At `0x00BE00A3` one branch checks limits of 5, 4 or 2 plus a conditional
+  extra slot and additional material gates. Another branch bypasses those
+  checks. The helper at `0x00BDE9B0` itself bounds the staged count on several
+  paths. Forcing the branch can lose contributions.
+- On one multipass branch the initial record consumes two locals at
+  `0x00BE031F`. The remaining diffuse loop at `0x00BE03C0` takes triples and
+  uses the two-slot helper even for a one-light tail. A separately gated
+  specular loop restarts the iterator at `0x00BE0516` and takes triples,
+  pairs or singles. For example, eight eligible locals on that branch with
+  both loops enabled give two further diffuse triples and specular groups
+  of 3, 3 and 2. This excludes other material passes. Slot capacity alone cannot
+  establish occupancy or the number of terminal draws.
+
+The plain update branches below call `0x00BA9EE0`. The preset writes to
+shader fields `+0x5C/+0x44` and to the per-pass constant flags tie them to
+the native table indices below. The [existing slot definitions](../omv/src/effects/pbr/hooks/mod.rs)
+and [object contracts](../omv/src/effects/pbr/object_contracts.rs) are research
+references only. Establish the active stock shader bytecode, constants and
+state independently before implementing an optimized draw.
+
+| Contribution | Builder helper | Pass ID | VS C / PS B indices | Pixel flag address |
+|---|---|---|---|---|
+| Diffuse, two slots | `0x00BDDA20` | `0x132` | 36 / 45 | `0x011FC568` |
+| Diffuse, three | `0x00BDDBC0` | `0x13E` | 38 / 46 | `0x011FC598` |
+| Specular, two | `0x00BDDE10` | `0x16C` | 46 / 53 | `0x011FC650` |
+| Specular, three | `0x00BDDFB0` | `0x172` | 48 / 55 | `0x011FC668` |
+
+Each preset requests source and destination factors ONE (states 19 and 20,
+value 2 per [D3D9 states](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3drenderstatetype)
+and [blend factors](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dblend)).
+This does not establish live blend enable, operation, separate alpha, write
+mask, target precision or which replacement shader actually ran.
+
+### From a light list to repeated device submissions
+
+The [additional disassembly](../analysis/radare2/output/perf/fnv_light_submission_20261215.txt)
+closes the following conditional path. Addresses are from the same supported
+PE32 image. These results apply to the native tables and bodies identified
+here. They do not establish which scene, material or shader is active.
+
+1. The [accumulator](../analysis/radare2/output/fnv_location_ownership_contract_20261007.txt)
+   at `0x00B64020` calls property slot `+0xA0` at `0x00B6415F` with update
+   enabled. The constructor at `0x00B66F50` publishes `0x010AE0D0`. Its
+   `+0xA0` entry is `0x00B67BE0`. On rebuild with the renderer level at
+   least two, `0x00B682B3` selects `+0x118`, which is `0x00BDF790`.
+2. On the plain initial branch `0x00BDC530` adds ID `0xE9`, three slots
+   (scene light plus two locals) and first flag 1, then clears the flag
+   passed to subsequent helpers. The plain extra triples use `0x13E`
+   and `0x172`. The record constructor `0x00BA8EC0` and reuse branch at
+   `0x00BA9FBB` store the first flag at `+7` and clear the routing byte at
+   `+6`. Restrict this path to records that keep route zero after
+   `0x00BE078F..0x00BE07F6`. Decal, transparent and special routes differ.
+3. The [registration loop](../analysis/radare2/output/mt_render_crash_b642fa_20261211.txt)
+   walks the pass pointer array in increasing index order. Route zero goes
+   through `0x00B642ED` to the thread's batch renderer, slot `+0x8C`.
+   Its constructor publishes `0x010B7DC8`. The slot at `0x010B7E54` holds
+   `0x00B99C90`. For a stable bucket, equal IDs and first flag zero, it
+   [appends each record](../analysis/radare2/output/fnv_scene_submission_optimization_plan_contract_20261012.txt)
+   through `0x00B99E0D -> 0x00B99B00`. The first-flag branch can prepend.
+4. The merge at `0x00B63770` selects by pass, bucket and first flag across
+   renderers. On ordinary dispatch it calls `0x00B9A120` at `0x00B63990`.
+   Inside that drain, `0x00B9A284` checks the first flag, `0x00B9A2A1`
+   dispatches one entry and `0x00B9A306..0x00B9A331` decrements the queue
+   and group counts, advances the head and loops. The merge cannot alternate
+   renderers between two consecutive entries in that run. Thus adjacent
+   tail appends stay together if no intervening queue mutation or reordering
+   occurs. A shared property alone does not establish that condition.
+5. The [ordinary shape chain](#correct-resource-constant-and-primitive-boundaries)
+   reaches `0x00E745A0`. In the unskinned, indexed path with segment query
+   `+0x28` returning null, the [primitive loop](../analysis/radare2/output/fnv_scene_submission_optimization_plan_contract_20261012.txt)
+   calls device slot `+0x148` at `0x00E747E3` once per array in buffer
+   `+0x48`. One array gives one DrawIndexedPrimitive per admitted record.
+   Separate segment, skin, non-indexed and early-out paths are excluded.
+
+Let L be the stable eligible local count on the initial two-local branch,
+L >= 2, with both loops enabled and no count truncation. The initial record
+and these two loops contribute `1 + ceil((L - 2) / 3) + ceil(L / 3)` records.
+The full triple runs have lengths `floor((L - 2) / 3)` and `floor(L / 3)`.
+The first possible repeated specular triple is at six locals and the first
+repeated diffuse triple is at eight. This says nothing about how many
+properties reach either threshold. At eight, the six records described above
+could become four submissions if each triple pair could be instanced in one
+call. That upper bound saves two calls for that subset, keeps six geometry
+instances and leaves texture, fog and other passes outside the calculation.
+
+### Recurring CPU work and the parallelization boundary
+
+The ordinary dispatcher caches pass selection at `0x00B9951D`, but still
+calls the standard geometry path at `0x00B995F0`. For these IDs the shader
+`+0x7C` call at `0x00B98FE1` reaches `0x00BD4BA0 -> 0x00B7DAB0`. It reads the
+current record and ID from `0x011F91E0/0x011F91E4`, prepares the inverse
+world matrix at `0x00B7DB48` and, for an unskinned mesh, calls `0x00B7C750`
+at `0x00B7DB5B`. These calls recur even when the pass and shader match.
+
+**A redundant matrix copy has a local predicate.** The first 16-DWORD stack
+copy at `0x00B7DB9E` feeds light staging. A second at `0x00B7DBF6` feeds
+eye setup. At `0x00B78EF0` the callee checks the enabled bytes at offset
+`+8` of the entries referenced by `0x011FEBFC` and `0x011FEC44`. When both
+are zero it returns through `0x00B79049` without reading the matrix.
+The setup loops at `0x00B7B479` and `0x00B7B4C1` map these entries to
+vertex bit `0x400` and pixel bit `0x40`. The four presets above initialize
+vertex masks `0x80/0x480` and pixel masks `8/0x28` for diffuse/specular
+respectively. Only the diffuse masks clear both eye bits. Use the actual
+entry state as the condition since masks and callbacks can change.
+
+The narrow candidate moves the same short-circuit check ahead of the second
+copy. Per disabled call it can omit 64 bytes of reads, 64 bytes of writes
+and one call/return. It retains both flag checks, adds control flow and
+saves zero draws. On the enabled route preserve the original call with its
+by-value matrix. Account for any repeated checks there. The proposed
+boundary starts after `0x00B7DBE3` and rejoins at `0x00B7DC08`. The callee
+uses `ret 0x48`. With S the pre-copy ESP, the normal return restores S and
+EDI holds the pass ID from `[S+0x20]`, used again at `0x00B7DC32`. A bare
+jump would leave EDI holding the transform address. Prove all live registers,
+flags, entry stability, incoming edges and unmodified call ownership before
+considering a change. No cross-draw matrix cache is necessary.
+
+**Do not put the native light loop on a worker.** The call at `0x00B7DBAC`
+copies the matrix by value but borrows the pass and its array. The loop at
+`0x00B78B44` reads wrapper pointers from pass `+0x0C` and calls `0x00B70820`
+per slot. That helper reads the current global record and can invoke a
+virtual callback. Its index guard is eight even though the outer loop checks
+ten. Increasing only the outer count cannot safely widen the shader.
+For point lights the code reads staged values at `0x011FA170`, adds scene
+offsets `+0x1E4..+0x1EC`, calls `0x00EE6DF8` at `0x00B78C42`, and on the
+ordinary unskinned branch divides the staged radius by world scale. It
+publishes to shared `0x011FD9A8 + 16 * slot`. The same setup invokes enabled
+constant maps at `0x00B7DCE2` and `0x00B7DD1D` before the geometry draw.
+
+A triple therefore has three staging calls and, for three non-null point
+lights, three position transforms. Different triples need their own light
+inputs. A shared mesh does not prove duplicate transforms. A worker would
+need the exact copied inputs after staging and results before dependent
+publication, with no borrowed pointers, new wait or previous-frame reuse.
+No independent interval spanning multiple records is established. Keep
+staging synchronous and the native culling stage protocol intact.
+
+### Rebuild-only work
+
+The combined branch is separate from the triple loops. The same property
+receiver in ESI reaches `0x00BDFBF5 -> 0x00B707D0` and `0x00BE016C ->
+0x00BDE9B0`. In update mode the latter saves it in EBP, adds a zero-light
+record at `0x00BDE9D3` and calls `0x00B707D0` again at `0x00BDE9E7`.
+
+- **Count reuse remains conditional.** Each walk follows the list at
+  `+0x60`, checking the wrapper, `+0x110`, source `+0xF8 -> +0x30` bit 0
+  and `+0xEC`. The first result is narrowed through AX. The copy at
+  `[ESP+0x50]` is overwritten at `0x00BDFD02` on the shadow traversal
+  branch. The separate `+0x6C` copy feeds the limit check. Intervening paths
+  can add passes and allocate storage. Receiver equality cannot establish
+  stable membership or eligibility. Only a proven immutable interval would
+  remove one K-node walk for an unchanged list of K nodes.
+- **Equal-size storage reuse is a narrower candidate.** On an existing
+  record, `0x00BA9FB6 -> 0x00BA8C50` with count zero retains the prior
+  pointer and capacity. At `0x00BDE9EC..0x00BDEA02` the combined helper
+  then overwrites both count and capacity with the low byte of count plus
+  one, frees the old array when present and allocates four bytes per new
+  slot. Only afterwards does it clamp the active count. An exact-capacity
+  reuse check would have to read the old capacity **before** the overwrite.
+  For a live, exclusively owned allocation of the same nonzero size, with
+  no wrap and all consumed slots overwritten, this could save one free and
+  one allocation at the cost of the checks. Keep the second count, native
+  iterator order, slot zero, active count, capacity and destruction path.
+  The [storage provenance](#pass-output-storage-concrete-allocation-and-retirement-provenance)
+  does not close aliasing, stale unused slots, pointer identity observers or
+  allocator side effects. Retain the native path until those are resolved.
+
+### Stock shader limits on batching
+
+The loader forms `SLS2%03i.vso` and `SLS2%03i.pso` names and publishes the
+ordinary rows at `0x00B741CC` and `0x00B78934` into tables `0x011FDE5C` and
+`0x011FDB08`. Matching the four pairs above against the
+[archived package manifests and disassembly](../analysis/shaders_disasm/README.md)
+gives the following static texture instructions per pixel invocation in all
+16 archived packages. These are shader instructions, not memory transactions.
+
+| Pass | Vertex / pixel record | s0 reads | s3 reads |
+|---|---|---:|---:|
+| `0x132` | 2036 / 2045 | 1 | 4 |
+| `0x13E` | 2038 / 2046 | 1 | 6 |
+| `0x16C` | 2046 / 2053 | 1 | 0 |
+| `0x172` | 2048 / 2055 | 1 | 0 |
+
+The [three-light vertex shader](../analysis/shaders_disasm/shaderpackage019/SLS2038.vso.dis)
+normalizes each vector **before** tangent-space projection. It uses
+`c25..c27`, emits three direction vectors and three sets of attenuation
+coordinates, with W fixed at 0.5. The [pixel shader](../analysis/shaders_disasm/shaderpackage019/SLS2046.pso.dis)
+uses centroid directions, ordinary attenuation coordinates and UVs, reads
+colors from `c3..c5` and emits alpha 1. This pair has no explicit fog input.
+Deriving a stock variant from a replacement material shader would be unsafe.
+
+- **Indexed instancing** preserves separate rasterizations in principle.
+  The stock programs read one uniform light group per draw. An instance
+  stream alone cannot change those registers for each instance. A core-owned
+  variant would need per-group selection in both stages, identical precision
+  and interpolation, ordered blending, extra uploads, declaration and
+  [stream frequency restoration](https://learn.microsoft.com/en-us/windows/win32/direct3d9/efficiently-drawing-multiple-instances-of-geometry).
+  Also preserve first-pass constant changes at `0x00B99615`, callbacks, final
+  queue accounting, failure recovery and device reset. The verified chain
+  gives no permission to suppress their side effects.
+- **Diffuse fusion** could reduce two triples from 14 texture instructions
+  to 13 per twice-covered sample by sharing one identical s0 read. All 12
+  attenuation lookups remain. It also removes a geometry traversal and an
+  intermediate blend. The six packages 002, 003, 004, 006, 007 and 009 use
+  [saturated color products and a saturated final sum](../analysis/shaders_disasm/shaderpackage006/SLS2046.pso.dis).
+  The other ten saturate the dot products instead. The
+  [specular triple](../analysis/shaders_disasm/shaderpackage019/SLS2055.pso.dis)
+  has its own saturated four-channel result. Preserving each group, alpha,
+  target conversion, rounding and destination contents is essential. Reject
+  general fusion because a single final write has no established equivalence
+  to both original writes.
+
+### Ranked assessment
+
+| Priority | Candidate | Static conclusion |
+|---|---|---|
+| 1 | Accelerate both matrix copies | Implemented below. Skipping the eye call entirely still requires entry stability and call ownership. |
+| 2 | Reuse exact-size combined-pass storage | Removes allocator traffic only on qualifying rebuilds. Resolve storage observers and lifetime. |
+| 3 | Instance repeated triples | Largest demonstrated submission opportunity in this study. Needs a new per-group shader contract and complete callback and state proof. |
+| Hold | Reuse the earlier count, cache light transforms or schedule workers | Input stability or a usable parallel interval is missing. |
+| Reject as general solutions | Force combined passes or fuse all local lights | Capacity, package-dependent arithmetic and intermediate blending prevent a lossless claim. |
+
+### Fixed-size object lighting copies
+
+The [core implementation](../psycho-engine-fixes/src/mods/perf/object_lighting/matrix_copies/mod.rs)
+keeps both native calls and the original timing of the eye checks. An early
+test would sample mutable state twice on enabled passes and could bypass a
+changed callee on disabled passes. Fixed-size transfers work on both paths
+without taking ownership of the predicate or dispatch.
+
+The [caller, callees and exact windows](../analysis/radare2/output/perf/fnv_lighting_matrix_20261215.txt)
+show the following layout. Let S be ESP after the caller's frame setup.
+The matrix at S+0x30 occupies 64 bytes. Both sites reserve 64 bytes and
+set EDI to the resulting ESP. The input and output are disjoint and live
+on the calling thread until their respective synchronous uses.
+
+| Site in 0x00B7DAB0 | Destination | Source relative to destination | Consumer |
+|---|---|---|---|
+| 0x00B7DB90 | S-0x4C after three pushes and reservation | +0x7C | 0x00B7DBAC calls 0x00B78A90, RET 0x54 |
+| 0x00B7DBE8 | S-0x40 | +0x70 | 0x00B7DC03 calls 0x00B78EF0, RET 0x48 |
+
+Both blocks are straight-line code. The caller's conditional branches
+around this path land outside both windows. Each 16-byte replacement keeps
+the stack reservation, destination and source calculation. A direct CALL
+reaches one private x86 assembly label. Four unaligned MOVUPS loads and
+four stores preserve every bit. The label restores the forward REP MOVSD
+postconditions (ESI and EDI advanced by 64, ECX zero), leaves flags intact
+and returns with ESP unchanged. The return slot lies below the destination
+and the next native PUSH reuses it. Neither the caller nor either callee
+uses XMM0..3 as live inputs here. No x87 or MXCSR settings change.
+
+`[performance].lighting_matrix_copies` defaults on, including for existing
+configs. The dashboard edits the next-launch setting only. Disabling it
+leaves both native sites alone. The core retains the existing inverse-world
+index installer and runs the copies installer independently after it at
+the pre-CRT barrier. It checks both copies and both argument sequences
+through the original CALLs before writing. A mismatch stops installation.
+One transaction rolls back owned writes on failure. Two small one-time
+storage cells retain the replacement bytes and descriptors for process
+lifetime. No worker, TLS, event, shared draw state, new dependency or
+additional shader is required. Each copy adds one direct CALL and RET.
+Memory volume, passes, blend order, shading and GPU work are unchanged.
+
+### Lighting matrix benchmark
+
+The [offline harness](../psycho-engine-fixes/src/mods/perf/object_lighting/matrix_copies/tests.rs)
+executes the supported image's instructions in a private relocated mapping.
+It checks all 16 DWORDs at each argument boundary and compares all four
+eye outputs bitwise with vanilla for diffuse 0x13E and specular 0x172.
+It resolves the actual D3DXVec3TransformCoord import. The light-only case
+stops before light staging. The full eye measurements include the second
+copy, native checks, and the native transform when enabled. Do not add
+the eye-only copy time to either full eye measurement.
+
+```bash
+cargo test --release --target i686-pc-windows-gnu -p psycho-engine-fixes \
+  object_lighting -- --ignored --nocapture --test-threads=1
+```
+
+Use the supported executable fixture and a 32-bit D3DX9_38 provider.
+Each pair alternates which version runs first at the same addresses.
+The harness warms up 20,000 calls before each million-call batch. It reports
+medians across 15 pairs, including common loop and call overhead, and the
+interquartile range of paired time saved. The frame setup occurs once per
+batch. Results below are nanoseconds per call on a Ryzen 7 5700X with
+Wine 11.23 and its built-in D3DX.
+
+| Region | Vanilla | Psycho | Paired saving (IQR) |
+|---|---:|---:|---:|
+| Light copy alone | 9.92 | 2.27 | 7.65 (7.63-7.71) |
+| Eye copy alone | 9.93 | 3.03 | 6.90 (6.88-6.93) |
+| Eye call including copy, disabled | 11.62 | 4.07 | 7.49 (7.42-7.62) |
+| Eye call including copy, enabled | 21.39 | 13.36 | 7.91 (7.82-8.16) |
+
+Repeating the same benchmark with the [verified Microsoft D3DX9_38](../analysis/radare2/output/fnv_scene_submission_gap_closure_20261012.txt)
+changed the enabled eye result substantially. In particular, the copy alone
+overstates the gain for this consumer. Use the matching full-call row.
+
+| Region | Vanilla | Psycho | Paired saving (IQR) |
+|---|---:|---:|---:|
+| Light copy alone | 10.00 | 2.29 | 7.70 (7.68-7.75) |
+| Eye copy alone | 9.98 | 3.04 | 6.92 (6.90-6.96) |
+| Eye call including copy, disabled | 11.59 | 4.07 | 7.43 (7.38-7.65) |
+| Eye call including copy, enabled | 25.67 | 23.14 | 2.52 (2.45-2.57) |
+
+These hot-cache inputs isolate the two regions. A scene's actual call count,
+cache behavior, GPU bottlenecks and frame-time improvement remain unknown.
+The owner approved the lighting playtest. To measure frame time, compare the
+switch off and on across full restarts. Check the `[OBJECT_LIGHTING]` message
+and game-ready event, then compare a fixed save, camera, lights, time and
+settings in a dense interior and a less busy control. Check diffuse and
+specular detail on static and skinned meshes, moving lights and transitions.
+Compare repeated frame-time samples and identical views for visual changes.
+
+### Scaling after the matrix change
+
+The owner reports no significant visible improvement. The available startup
+log shows the copy installer succeeded, score reuse and sequential scans
+were enabled, and the engine reached ready. These events provide no
+per-draw counts or timing. The benchmark isolates a fixed cost inside each
+draw and gives no evidence that copying dominates a frame.
+
+Separate three populations when choosing the next measurement.
+
+- **Submitted passes.** Cached records can still reach the
+  [registration and draw chain](#from-a-light-list-to-repeated-device-submissions).
+  For the specific two-local initial branch with both loops active, 2, 8
+  and 16 eligible locals give 2, 6 and 12 records per geometry. With G
+  geometries sharing those conditions, these records alone give 2G, 6G
+  and 12G submissions on the one-array path. This is the first candidate
+  for a sustained slowdown in a fixed view. Count actual records, repeated
+  geometry draws and their GPU time before selecting a batching strategy.
+- **Updates and reorders.** A shared candidate list of L lights can cost
+  G times L tests for G updated geometries. The
+  [original score reuse](#implemented-score-reuse)
+  still searched from the head. For k ordered or tied
+  nodes it compared k(k-1)/2 predecessors. A cache hit can bypass the
+  sort altogether. A useful standalone comparison must include the
+  [existing guard costs](#implemented-unreleased-candidates), the list
+  prewalk and native fallback, and separate ordered, tied and changing
+  inputs. A comparison count alone cannot establish a profitable threshold.
+- **Growth of the pass array.** The [constructor and resize code](../analysis/radare2/output/perf/fnv_light_pass_growth_20261215.txt)
+  shows that the default request at 0x00B67E23 creates an absent array
+  with capacity 5 and increment 3. In [Add](../analysis/radare2/output/perf/fnv_light_submission_20261215.txt)
+  a full array grows at 0x00BA9F82. The loop at 0x00BA8DC0 copies all
+  prior pointers, then the code zeros the added slots and frees the old
+  storage. Growing from empty through 12 records copies 5 + 8 + 11 = 24
+  old pointers. This is quadratic across successive new high-water marks.
+  The rebuild at 0x00B68251 clears the active count at +0x10. The reuse
+  branch at 0x00BA9F0E can retain the records and capacity, so another
+  12-record rebuild on that intact array incurs zero outer-array growth.
+  Individual records can still resize their own light storage. Prioritize
+  this mechanism for churn or first-view stalls only with evidence of
+  repeated growth.
+
+### Ordered light lists and short-list dispatch
+
+The [Psycho Engine Fixes sorter](../psycho-engine-fixes/src/mods/perf/light_property_scores.rs)
+uses the existing `[performance].light_property_score_reuse` switch and
+the same three pre-CRT CALL sites at 0x00B6823E, 0x00BB4F0E and 0x00C06075.
+DeferredInit still publishes admission. The
+[supported PE32 disassembly](../analysis/radare2/output/perf/fnv_render_light_sort_20261215.txt)
+records the executable fingerprint, sorter, scorer and draw-time constant map.
+
+The bridge dispatches directly to its captured provider before saving the
+full FP state when inactive, when the property is null, for fewer than eight
+nodes at property +0x68 or for an x87 control word other than 0x027F. The
+count read requires a valid native receiver. Larger lists still require an
+empty, valid x87 stack, matching code, consistent links and the
+[finite-result bounds](#property-sorting-qualify-finite-results-before-the-prepass).
+The [shared code check](../psycho-engine-fixes/src/mods/perf/lighting_contract.rs)
+compares complete ranges in unaligned 16-byte SSE2 blocks. Its last block
+ends exactly at the range boundary. This also applies to scene-light scans.
+No guard is cached across invocations.
+
+The thiscall sorter keeps the maximum rounded key in the unused T+0x0C
+frame slot. Each current node calls 0x00B9DBE0 in traversal order. A key at
+least as large as the maximum stays in place, including ties. Only an
+inversion walks from the head to the first strictly greater predecessor,
+using the already stored f32 at wrapper +0x0C. Relinking preserves the
+original successor at T+0x18. On the last node EDI selects that greater
+predecessor or the last prefix node. Both paths enter 0x00B703DF in the
+original frame. The engine scores that predecessor once more, compares at
+0x00B70403, performs any final move, clears property +0x38 only on a change
+and returns with RET 4. There is no fallback restart after mutation.
+
+For an admitted ordered or tied list of k nodes, vanilla makes k(k+1)/2
+score calls and k(k-1)/2 comparisons. Psycho makes k+1 score calls and
+k-1 maximum checks plus the final native comparison. That path is linear.
+Mixed input can still require quadratic insertion work. The same native
+invocation must retain exclusive access to the list and stable bound,
+scene, light inputs and wrapper scratch. The code checks cannot establish
+that condition across all callers and writers. There is no new worker,
+allocation, inter-frame cache or additional hook.
+
+#### Offline timing and equivalence
+
+Run the standalone harness in an isolated Wine prefix. Set `PSYCHO_FNV_EXE`
+to the supported executable path if it is outside `fnv_reverse/FalloutNV.exe`.
+
+```sh
+cargo test --release --target i686-pc-windows-gnu -p psycho-engine-fixes property_sort_benchmark -- --ignored --nocapture --test-threads=1
+```
+
+The fixture relocates the fingerprinted engine code and binds the three
+bridges to that mapping. It compares the native property, both directions
+of every link, wrapper bytes and the first 32 bytes of FXSAVE after each
+sort. Cases include 720 permutations after a fixed prefix, ties, shared light
+references, subnormal keys, exceptional radii and a different control word.
+These comparisons passed. They exercise the engine sorter directly on owned
+lists without launching the game.
+
+Times below are median ns per sort on a Ryzen 7 5700X under Wine 11.23.
+Nine pairs alternate which implementation runs first. Each side warms up
+ten times and times a batch of floor(100000 / (1 + floor(k*k/16))) calls.
+The measured Psycho side includes bridge dispatch and all admission costs.
+The earlier Psycho column is a separate baseline run on ordered lists.
+Mixed and reverse timings include identical link and scratch reset on
+both sides. Positions are increasing integers, a constant, (73i+5) mod 17
+or decreasing integers respectively. These are controlled hot-cache
+workloads. Their frequency in gameplay is unknown.
+
+| Input | Lights | Vanilla | Earlier Psycho | Updated Psycho |
+|---|---:|---:|---:|---:|
+| Ordered | 2 | 70.3 | 256.8 | 71.5 |
+| Ordered | 6 | 473.2 | 377.5 | 474.3 |
+| Ordered | 8 | 800.2 | 457.9 | 388.5 |
+| Ordered | 16 | 2997.4 | 900.2 | 612.2 |
+| Ordered | 32 | 11574.1 | 2228.0 | 1055.6 |
+| Ordered | 64 | 45486.1 | 6585.3 | 1950.6 |
+| Tied | 32 | 11568.1 | - | 1053.3 |
+| Mixed | 8 | 605.6 | - | 415.6 |
+| Mixed | 32 | 7274.7 | - | 1413.3 |
+| Reverse | 8 | 385.8 | - | 421.9 |
+| Reverse | 10 | 480.0 | - | 486.2 |
+| Reverse | 16 | 777.8 | - | 681.4 |
+| Reverse | 32 | 1580.9 | - | 1217.1 |
+
+The eight-node cutoff avoids the expensive full check on very small lists.
+It gives up the previous gain at six ordered nodes. For reverse input
+vanilla finds the insertion point immediately. At eight nodes the middle
+50% spans 385.2-386.3 ns native and 421.4-422.4 ns with the bridge. At
+32 ordered nodes the ranges are 11559.2-11589.5 and 1052.9-1058.6 ns.
+The cutoff is a measured compromise, with no assumed scene distribution.
+
+#### Frame-time scope
+
+This change only helps when the engine actually sorts. It leaves every
+[lighting submission](#from-a-light-list-to-repeated-device-submissions)
+intact. The constant map at 0x00E826D0 dispatches through mutable objects,
+including the call at 0x00E82765 and the device call at 0x00E82839 whose
+return status feeds the result. Repeated geometry alone does not prove
+that those calls or the intermediate blend can be dropped. A steady view
+with cached light lists can pay for every pass while saving nothing here.
+
+The owner approved the playtest. To isolate the sorter's contribution,
+compare the same save across full restarts with the same
+camera, time and graphics settings with only `light_property_score_reuse`
+off and on. Check the enabled `[LIGHT_SCORES]` message and game-ready event.
+Compare repeated frame times in a fixed view and on a repeatable moving
+route through overlapping lights. Check moving highlights, tied lights,
+shadows and transitions for flicker or changes. Actual sort frequency,
+per-list admission and CPU versus GPU time remain unknown.
 
 ## Evidence ledger
 

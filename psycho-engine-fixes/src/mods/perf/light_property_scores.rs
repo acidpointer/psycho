@@ -2,8 +2,9 @@
 //!
 //! Three caller hooks dispatch before list mutation, retaining their captured
 //! provider on unsupported code, inputs, or x87 state. The private assembly
-//! sorter preserves native current scoring, comparisons, relinks, and cache
-//! invalidation; only predecessor scoring loads the already rounded +0x0C.
+//! sorter keeps the maximum processed score in its own frame. A new maximum
+//! needs no head search. Inversions retain the stable insertion search.
+//! The last comparison and cache invalidation finish in the native sorter.
 //! Preparation is transactional at the pre-CRT barrier; DeferredInit publishes
 //! admission without code writes. No TLS, heap work, locks, or logs occur in a
 //! sort. Input validation adds a read-only O(k) prewalk and bounded code checks.
@@ -27,8 +28,20 @@ static HOOKS: [Rel32CallHookContainer<Sort>; 3] = [const { Rel32CallHookContaine
 static PROVIDERS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 static PREPARED: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
+// Keep small lists on the native path. The threshold uses both ordered
+// and changing lists from the full-bridge benchmark in the performance audit.
+const MIN_LIGHTS: u32 = 8;
 const SITES: [usize; 3] = [0xB6823E, 0xBB4F0E, 0xC06075];
+#[cfg(not(test))]
 static SCORE: usize = 0xB9DBE0;
+#[cfg(test)]
+static SCORE: AtomicUsize = AtomicUsize::new(0xB9DBE0);
+
+// B703DF starts one native comparison in the original sorter frame.
+#[cfg(not(test))]
+static LAST: usize = 0xB703DF;
+#[cfg(test)]
+static LAST: AtomicUsize = AtomicUsize::new(0xB703DF);
 
 native_range!(SORTER, 0xB70390, "property_sort");
 native_range!(SCORER, 0xB9DBE0, "property_score");
@@ -114,8 +127,10 @@ pub(super) fn observe_event(kind: u32) {
 }
 
 #[inline]
-fn finite(bits: u32) -> bool {
-    bits & 0x7F80_0000 != 0x7F80_0000
+fn bounded(bits: u32) -> bool {
+    // The documented 2^30 bound and nonzero radius lower bound keep the
+    // native stored f32 key finite. Compare magnitudes without FP operations.
+    bits & 0x7fff_ffff <= 0x4e80_0000
 }
 
 /// Select before any mutation. `index` comes only from a constant bridge ID.
@@ -125,11 +140,11 @@ fn finite(bits: u32) -> bool {
 /// detects malformed chain/count/finite inputs but cannot pin concurrent owners.
 unsafe fn select(property: usize, bound: usize, state: usize, index: usize) -> usize {
     let provider = PROVIDERS[index].load(Ordering::Acquire);
-    if !READY.load(Ordering::Acquire) || provider != 0xB70390 {
-        return provider;
-    }
-    // Full common code and this caller's bound/dispatch slice, including our CALL.
-    if !unsafe { CALLERS[index].matches() && COMMON.iter().all(|range| range.matches()) } {
+    #[cfg(not(test))]
+    let (sorter, scene_slot, caller, common) = (0xB70390, 0x11F91C8, CALLERS[index], COMMON);
+    #[cfg(test)]
+    let (sorter, scene_slot, caller, common) = tests::addresses(index);
+    if !READY.load(Ordering::Acquire) || provider != sorter {
         return provider;
     }
     let control = unsafe { (state as *const u16).read() };
@@ -138,14 +153,22 @@ unsafe fn select(property: usize, bound: usize, state: usize, index: usize) -> u
     if control != 0x027F || tag != 0 || status & 0x00C0 != 0 || property == 0 || bound == 0 {
         return provider;
     }
-    let scene = unsafe { word(0x11F91C8, 0) } as usize;
+    // Only qualified x87 states need the full code check. Do not follow
+    // scene or list pointers until every code range including our CALL matches.
+    if !unsafe { caller.matches() && common.iter().all(|range| range.matches()) } {
+        return provider;
+    }
+    let scene = unsafe { word(scene_slot, 0) } as usize;
     if scene == 0
-        || !(0..4).all(|i| finite(unsafe { word(bound, i * 4) }))
-        || !(0..3).all(|i| finite(unsafe { word(scene, 0x1E4 + i * 4) }))
+        || !(0..4).all(|i| bounded(unsafe { word(bound, i * 4) }))
+        || !(0..3).all(|i| bounded(unsafe { word(scene, 0x1E4 + i * 4) }))
     {
         return provider;
     }
     let count = unsafe { word(property, 0x68) };
+    if count < MIN_LIGHTS {
+        return provider;
+    }
     let mut node = unsafe { word(property, 0x60) } as usize;
     let mut previous = 0;
     for _ in 0..count {
@@ -158,8 +181,8 @@ unsafe fn select(property: usize, bound: usize, state: usize, index: usize) -> u
         }
         let light = unsafe { word(wrapper, 0xF8) } as usize;
         if light == 0
-            || !(0..3).all(|i| finite(unsafe { word(light, 0x8C + i * 4) }))
-            || !finite(unsafe { word(light, 0xE0) })
+            || !(0..3).all(|i| bounded(unsafe { word(light, 0x8C + i * 4) }))
+            || !(0x3080_0000..=0x4e80_0000).contains(&(unsafe { word(light, 0xE0) } & 0x7fff_ffff))
         {
             return provider;
         }
@@ -186,12 +209,21 @@ macro_rules! sorter_bridge {
         #[unsafe(naked)]
         unsafe extern "thiscall" fn $bridge(_: *mut c_void, _: *const c_void) {
             naked_asm!(
-                "push 0", "pushfd", "pushad", "mov ebp, esp", "and esp, -16", "sub esp, 528",
+                // READY requires all three captured native targets. Before
+                // publication or with a null receiver, never read the count.
+                "push 0", "pushfd", "cmp byte ptr [{ready}], 0", "je 2f",
+                "test ecx, ecx", "jz 2f", "cmp dword ptr [ecx+0x68], {min}", "jb 2f",
+                // The reserved return target is still dead. FNSTCW leaves
+                // x87 state intact and avoids FXSAVE on unsupported modes.
+                "fnstcw word ptr [esp+4]", "cmp word ptr [esp+4], 0x027f", "jne 2f",
+                "pushad", "mov ebp, esp", "and esp, -16", "sub esp, 528",
                 "fxsave [esp + 16]", "lea eax, [esp + 16]",
                 "push 0", "push eax", "push dword ptr [ebp + 44]", "push dword ptr [ebp + 24]",
                 "call {select}", "add esp, 16", "mov [ebp + 36], eax", "fxrstor [esp + 16]",
                 "mov esp, ebp", "popad", "popfd", "ret",
-                select = sym $select,
+                "2:", "popfd", "lea esp, [esp+4]", "jmp dword ptr [{providers}+{offset}]",
+                ready = sym READY, min = const MIN_LIGHTS, providers = sym PROVIDERS,
+                offset = const $index*4, select = sym $select,
             );
         }
     };
@@ -200,43 +232,338 @@ sorter_bridge!(bridge_0, select_0, 0);
 sorter_bridge!(bridge_1, select_1, 1);
 sorter_bridge!(bridge_2, select_2, 2);
 
-/// Native predecessor ABI: ECX wrapper, one ignored bound, one ST(0), RET 4.
-#[unsafe(naked)]
-unsafe extern "thiscall" fn cached_score(_: *mut c_void, _: *const c_void) -> f32 {
-    naked_asm!("fld dword ptr [ecx + 12]", "ret 4");
-}
-
-// Literal control flow of B70390..B70490. Only the second helper call changes.
-// Native frame rounding and FCOMP/FNSTSW preserve strict insertion behavior,
-// ties/unordered handling, and conditional cache-key invalidation at +0x38.
-// No callback is added to the mutable portion of the list operation.
+// Same frame as B70390. T+12 is unused by native code and holds the
+// maximum rounded f32 of the processed prefix. The original-next pointer
+// at T+24 remains the only traversal cursor. The finite-domain prewalk
+// makes the maximum test valid even for equal keys and signed zero.
+//
+// On the last node, EDI identifies the first greater predecessor or the
+// last one on an ordered append. B703DF executes that final comparison,
+// any final relink and the native epilogue with the original x87 operands.
+// No early exit after mutation and no scratch survives this invocation.
 #[unsafe(naked)]
 unsafe extern "thiscall" fn optimized_sort(_: *mut c_void, _: *const c_void) {
     naked_asm!(
         "push ebp", "mov ebp, esp", "and esp, -8", "sub esp, 28",
         "push ebx", "push esi", "mov esi, [ecx + 96]", "push edi",
-        "mov [esp + 20], ecx", "mov byte ptr [esp + 19], 0", "test esi, esi", "jz 15f", "jmp 3f",
-        "2:", "mov esi, [esp + 24]", "mov ecx, [esp + 20]",
-        "3:", "mov edi, [ecx + 96]", "mov ecx, [ebp + 8]", "mov edx, [esi]",
-        "lea eax, [esi + 8]", "mov eax, [eax]", "push ecx", "mov ecx, eax", "mov [esp + 28], edx",
-        "call dword ptr [{score}]", "fstp dword ptr [esp + 28]", "cmp edi, esi", "je 14f",
-        "4:", "test edi, edi", "je 14f", "mov edx, [ebp + 8]", "fld dword ptr [esp + 28]",
-        "lea eax, [edi + 8]", "fstp qword ptr [esp + 32]", "mov eax, [eax]", "mov ebx, edi",
-        "mov edi, [edi]", "push edx", "mov ecx, eax", "call {cached}",
-        "fcomp qword ptr [esp + 32]", "fnstsw ax", "test ah, 65", "jne 13f",
-        "cmp esi, ebx", "je 12f", "mov eax, [esp + 20]", "cmp [eax + 96], esi", "jne 5f",
-        "mov ecx, [esi]", "mov [eax + 96], ecx",
-        "5:", "cmp [eax + 96], ebx", "jne 6f", "mov [eax + 96], esi",
-        "6:", "cmp [eax + 100], esi", "jne 7f", "mov edx, [esi + 4]", "mov [eax + 100], edx",
-        "7:", "mov eax, [esi]", "test eax, eax", "jz 8f", "mov ecx, [esi + 4]", "mov [eax + 4], ecx",
-        "8:", "mov eax, [esi + 4]", "test eax, eax", "jz 9f", "mov edx, [esi]", "mov [eax], edx",
+        "mov [esp + 20], ecx", "mov byte ptr [esp + 19], 0",
+        "test esi, esi", "jz 17f",
+        "3:", "mov edi, [ecx + 96]", "mov eax, [esi]", "mov [esp + 24], eax",
+        "push dword ptr [ebp + 8]", "mov ecx, [esi + 8]", "call dword ptr [{score}]",
+        "fstp dword ptr [esp + 28]", "cmp edi, esi", "je 13f",
+        "fld dword ptr [esp + 28]", "fstp qword ptr [esp + 32]",
+        "fld dword ptr [esp + 12]", "fcomp qword ptr [esp + 32]",
+        "fnstsw ax", "test ah, 65", "jne 13f",
+        // Only an inversion needs the stable, first-strictly-greater search.
+        "4:", "test edi, edi", "jz 13f",
+        "mov ecx, [edi + 8]", "mov ebx, edi", "mov edi, [edi]",
+        "fld dword ptr [ecx + 12]", "fcomp qword ptr [esp + 32]",
+        "fnstsw ax", "test ah, 65", "jne 15f",
+        "cmp dword ptr [esp + 24], 0", "jne 16f",
+        "mov edi, ebx", "jmp dword ptr [{last}]",
+        // ESI is neither head nor tail here. Its saved successor and
+        // previous link are live. Move it immediately before EBX.
+        "16:", "mov eax, [esp + 20]", "cmp [eax + 96], ebx", "jne 5f", "mov [eax + 96], esi",
+        "5:", "mov edx, [esp + 24]", "mov ecx, [esi + 4]",
+        "mov [edx + 4], ecx", "test ecx, ecx", "jz 9f", "mov [ecx], edx",
         "9:", "mov eax, [ebx + 4]", "mov [esi + 4], eax", "mov [esi], ebx", "test eax, eax", "jz 10f",
         "mov [eax], esi", "10:", "mov [ebx + 4], esi",
-        "12:", "xor edi, edi", "mov byte ptr [esp + 19], 1",
-        "13:", "cmp edi, esi", "jne 4b",
-        "14:", "cmp dword ptr [esp + 24], 0", "jne 2b", "cmp byte ptr [esp + 19], 0", "je 15f",
-        "mov ecx, [esp + 20]", "mov dword ptr [ecx + 56], 0",
-        "15:", "pop edi", "pop esi", "pop ebx", "mov esp, ebp", "pop ebp", "ret 4",
-        score = sym SCORE, cached = sym cached_score,
+        "mov byte ptr [esp + 19], 1", "jmp 14f",
+        // On append, including a tie, the maximum becomes this exact key.
+        "13:", "mov eax, [esp + 28]", "mov [esp + 12], eax",
+        "cmp dword ptr [esp + 24], 0", "jne 14f",
+        "mov edi, [esi + 4]", "jmp dword ptr [{last}]",
+        "14:", "mov esi, [esp + 24]", "mov ecx, [esp + 20]", "jmp 3b",
+        // If engine scratch changed during the search, stop at the current
+        // node just as the existing insertion loop does.
+        "15:", "cmp edi, esi", "jne 4b", "jmp 13b",
+        "17:", "pop edi", "pop esi", "pop ebx", "mov esp, ebp", "pop ebp", "ret 4",
+        score = sym SCORE, last = sym LAST,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::heap_replacer::allocation_state::native_fixture::NativeImage;
+    use std::{arch::asm, sync::OnceLock, time::Instant};
+
+    // One ignored test owns the mapping. Only addresses and PE relocations
+    // differ. It calls the production bridge, including its complete prewalk.
+    struct Binding {
+        sorter: usize,
+        scene_slot: usize,
+        callers: [NativeRange; 3],
+        common: [NativeRange; 6],
+    }
+    static BINDING: OnceLock<Binding> = OnceLock::new();
+
+    pub(super) fn addresses(
+        index: usize,
+    ) -> (
+        usize,
+        usize,
+        &'static NativeRange,
+        [&'static NativeRange; 6],
+    ) {
+        let binding = BINDING.get().unwrap();
+        (
+            binding.sorter,
+            binding.scene_slot,
+            &binding.callers[index],
+            binding.common.each_ref(),
+        )
+    }
+
+    fn bind(image: &NativeImage) -> Sort {
+        let va = |address| image.address(address) as usize;
+        let relocated = |range: &NativeRange| {
+            let signature = range.signature();
+            let address = va(signature.address());
+            // NativeImage checked the full file fingerprint before applying
+            // PE fixups. Snapshot the relocated ranges before any overlay.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(address as *const u8, signature.expected().len())
+            };
+            NativeRange::new(
+                signature.name(),
+                address,
+                Box::leak(bytes.to_vec().into_boxed_slice()),
+            )
+        };
+        let callers = CALLERS.map(relocated);
+        let common = COMMON.map(relocated);
+        let sorter = va(0xB70390);
+        for (i, bridge) in [bridge_0 as Sort, bridge_1, bridge_2]
+            .into_iter()
+            .enumerate()
+        {
+            let site = va(SITES[i]);
+            callers[i]
+                .prepare(&[(site, &branch(0xe8, site, bridge as usize))])
+                .unwrap();
+            unsafe { HOOKS[i].init("offline light sort", site as *mut _, bridge) }.unwrap();
+            PROVIDERS[i].store(HOOKS[i].predecessor_address().unwrap(), Ordering::Release);
+            HOOKS[i].enable().unwrap();
+        }
+        SCORE.store(va(0xB9DBE0), Ordering::Release);
+        LAST.store(va(0xB703DF), Ordering::Release);
+        assert!(
+            BINDING
+                .set(Binding {
+                    sorter,
+                    scene_slot: va(0x11F91C8),
+                    callers,
+                    common
+                })
+                .is_ok()
+        );
+        READY.store(true, Ordering::Release);
+        unsafe { std::mem::transmute::<usize, Sort>(sorter) }
+    }
+
+    #[repr(C, align(16))]
+    struct Fpu([u8; 512]);
+
+    // Native offsets from B70390 and B9DBE0. The list uses real 32-bit
+    // next/previous/payload addresses. No reconstructed scoring or ordering.
+    struct List {
+        property: [u32; 32],
+        nodes: Vec<[u32; 3]>,
+        wrappers: Vec<[u32; 63]>,
+        lights: Vec<[u32; 57]>,
+        bound: [f32; 4],
+        control: u16,
+    }
+    impl List {
+        fn new(positions: &[f32]) -> Self {
+            let n = positions.len();
+            let mut list = Self {
+                property: [0; 32],
+                nodes: vec![[0; 3]; n],
+                wrappers: vec![[0; 63]; n],
+                lights: vec![[0; 57]; n],
+                bound: [0., 0., 0., 1.],
+                control: 0x027f,
+            };
+            for (i, x) in positions.iter().enumerate() {
+                list.lights[i][0x8c / 4] = x.to_bits();
+                list.lights[i][0xe0 / 4] = 8f32.to_bits();
+                list.wrappers[i][0xf8 / 4] = list.lights[i].as_mut_ptr() as u32;
+            }
+            list.reset();
+            list
+        }
+        fn reset(&mut self) {
+            let n = self.nodes.len();
+            let base = self.nodes.as_mut_ptr();
+            let at = |i: usize| {
+                if i < n {
+                    base.wrapping_add(i) as u32
+                } else {
+                    0
+                }
+            };
+            self.property[0x38 / 4] = 0x13579bdf;
+            self.property[0x60 / 4] = at(0);
+            self.property[0x64 / 4] = at(n.wrapping_sub(1));
+            self.property[0x68 / 4] = n as u32;
+            for (i, node) in self.nodes.iter_mut().enumerate() {
+                self.wrappers[i][3] = 0xdeadbeef;
+                *node = [
+                    at(i + 1),
+                    at(i.wrapping_sub(1)),
+                    self.wrappers[i].as_mut_ptr() as u32,
+                ];
+            }
+        }
+        // Keep the same call frame on both sides so FIP and FDP (when
+        // supplied by the CPU) are directly comparable. Resetting the
+        // list is necessary only to time repeated out-of-order inputs.
+        #[inline(never)]
+        fn run(&mut self, sort: Sort, rounds: usize, reset: bool) -> [u8; 32] {
+            let mut saved = Fpu([0; 512]);
+            let mut result = Fpu([0; 512]);
+            let control = self.control;
+            unsafe {
+                asm!(
+                    "fxsave [{saved}]", "fninit", "fldcw [{control}]",
+                    saved=in(reg) saved.0.as_mut_ptr(),control=in(reg) &control,
+                );
+                for _ in 0..rounds {
+                    if reset {
+                        self.reset();
+                    }
+                    sort(
+                        self.property.as_mut_ptr().cast(),
+                        self.bound.as_ptr().cast(),
+                    );
+                }
+                asm!(
+                    "fxsave [{result}]", "fxrstor [{saved}]",
+                    result=in(reg) result.0.as_mut_ptr(),saved=in(reg) saved.0.as_ptr(),
+                    clobber_abi("C"),
+                );
+            }
+            result.0[..32].try_into().unwrap()
+        }
+        fn check(&mut self, native: Sort) {
+            let status = self.run(native, 1, false);
+            let (property, nodes, wrappers) =
+                (self.property, self.nodes.clone(), self.wrappers.clone());
+            for bridge in [bridge_0 as Sort, bridge_1, bridge_2] {
+                self.reset();
+                assert_eq!(self.run(bridge, 1, false), status);
+                assert_eq!(self.property, property);
+                assert_eq!(self.nodes, nodes);
+                assert_eq!(self.wrappers, wrappers);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release differential and benchmark with supported FalloutNV.exe"]
+    fn property_sort_benchmark() {
+        let image = NativeImage::load();
+        let mut scene = [0u32; 124];
+        unsafe {
+            image
+                .address(0x11F91C8)
+                .cast::<*mut u32>()
+                .write(scene.as_mut_ptr())
+        };
+        let native = bind(&image);
+        for radius in [
+            0.,
+            -8.,
+            2f32.powi(-30),
+            2f32.powi(30),
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            let mut list = List::new(&[3., 1., 2., 1., 8., 1., 0., 4.]);
+            list.lights[3][0xe0 / 4] = radius.to_bits();
+            list.check(native);
+        }
+        // All permutations of six nodes after a two-node prefix exercise
+        // both terminal decisions and insertion before every prefix position.
+        for mut ordinal in 0..720 {
+            let mut values = [2., 4., 0., 1., 2., 3., 4., 5.];
+            for len in (2..=6).rev() {
+                values.swap(1 + len, 2 + ordinal % len);
+                ordinal /= len;
+            }
+            List::new(&values).check(native);
+        }
+        let mut alternate = List::new(&[1., 3., 0., 4., 8., 1., 1., 2.]);
+        alternate.control = 0x037f;
+        alternate.check(native);
+        alternate.control = 0x027f;
+        alternate.reset();
+        alternate.bound = [0.; 4];
+        alternate.lights[2][0xe0 / 4] = (-8f32).to_bits();
+        alternate.lights[3][0x8c / 4] = 1; // subnormal
+        alternate.check(native);
+        let mut shared = List::new(&[5., 3., 6., 1., 4., 0., 2., 7.]);
+        shared.wrappers[7][0xf8 / 4] = shared.wrappers[1][0xf8 / 4];
+        shared.check(native);
+        let mut tiny = List::new(&[0., 3., 6., 1., 4., 0., 2., 0.]);
+        tiny.bound[3] = f32::MIN_POSITIVE;
+        tiny.check(native);
+
+        for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 24, 32, 64, 128] {
+            let mut keys: Vec<f32> = (0..n).map(|i| i as f32).collect();
+            let mut list = List::new(&keys);
+            list.check(native);
+            keys.reverse();
+            List::new(&keys).check(native);
+            let mut tied = List::new(&vec![1.; n]);
+            tied.check(native);
+            for (i, x) in keys.iter_mut().enumerate() {
+                *x = ((i * 73 + 5) % 17) as f32;
+            }
+            List::new(&keys).check(native);
+
+            measure("ordered", &mut list, native, false);
+            if [5, 6, 8, 10, 12, 16, 32, 64].contains(&n) {
+                measure("tied", &mut tied, native, false);
+                measure("mixed", &mut List::new(&keys), native, true);
+                let reversed: Vec<_> = (0..n).rev().map(|i| i as f32).collect();
+                measure("reverse", &mut List::new(&reversed), native, true);
+            }
+        }
+        READY.store(false, Ordering::Release);
+        for hook in &HOOKS {
+            hook.disable().unwrap();
+        }
+    }
+
+    fn measure(name: &str, list: &mut List, native: Sort, reset: bool) {
+        let n = list.nodes.len();
+        let rounds = 100_000 / (1 + n * n / 16);
+        let mut times = [[0.; 9]; 2];
+        for pair in 0..9 {
+            for i in [pair % 2, 1 - pair % 2] {
+                let sort = [native, bridge_0][i];
+                list.run(sort, 10, reset);
+                let start = Instant::now();
+                list.run(sort, rounds, reset);
+                times[i][pair] = start.elapsed().as_secs_f64() * 1e9 / rounds as f64;
+            }
+        }
+        let [a, b] = times.map(|mut t| {
+            t.sort_by(f64::total_cmp);
+            t
+        });
+        println!(
+            "{name:7} {n:3} native {:8.1} ns ({:.1}..{:.1}) Psycho {:8.1} ns ({:.1}..{:.1})  {:.2}x",
+            a[4],
+            a[2],
+            a[6],
+            b[4],
+            b[2],
+            b[6],
+            a[4] / b[4]
+        );
+    }
 }

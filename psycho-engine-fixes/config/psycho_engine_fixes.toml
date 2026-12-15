@@ -286,6 +286,8 @@ multibound_loop_bookkeeping = true
 scene_root_admission = true
 # Remove redundant index work when building object transforms.
 inverse_world_index_setup = true
+# Copy object transforms faster during lighting setup. Keep every lighting pass.
+lighting_matrix_copies = true
 
 # Build textures on several loading threads at once instead of one at a time.
 # Loaded textures are unchanged. Set false to restore one-at-a-time creation.
