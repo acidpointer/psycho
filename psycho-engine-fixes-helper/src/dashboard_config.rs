@@ -134,6 +134,10 @@ pub(crate) struct EditableConfig {
     pub resolution_fixes: bool,
     /// Restart-only native radio playback repairs and scan optimizations.
     pub radio_fix: bool,
+    /// Restart-only block copying during WAV loading.
+    pub audio_wav_loading: bool,
+    /// Restart-only reduction in active sound update work.
+    pub audio_voice_updates: bool,
 }
 
 impl Default for EditableConfig {
@@ -213,6 +217,8 @@ impl Default for EditableConfig {
             inventory_list_save_guard: true,
             resolution_fixes: true,
             radio_fix: true,
+            audio_wav_loading: true,
+            audio_voice_updates: true,
         }
     }
 }
@@ -634,6 +640,18 @@ impl EditableConfig {
                 defaults.resolution_fixes,
             ),
             radio_fix: bool_or(doc, "engine_fixes", "radio_fix", defaults.radio_fix),
+            audio_wav_loading: bool_or(
+                doc,
+                "performance",
+                "audio_wav_loading",
+                defaults.audio_wav_loading,
+            ),
+            audio_voice_updates: bool_or(
+                doc,
+                "performance",
+                "audio_voice_updates",
+                defaults.audio_voice_updates,
+            ),
         }
         .sanitized()
     }
@@ -975,6 +993,8 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
     );
     setting!("performance", "rng", rng);
     setting!("performance", "zlib", zlib);
+    setting!("performance", "audio_wav_loading", audio_wav_loading);
+    setting!("performance", "audio_voice_updates", audio_voice_updates);
     setting!(
         "performance",
         "post_load_reconciliation_prepass",
@@ -1090,6 +1110,29 @@ fn path_cstring(path: &Path) -> Result<CString> {
 mod tests {
     use super::{ConfigEditor, EditableConfig, parse_document, write_document};
     use std::path::PathBuf;
+
+    #[test]
+    fn audio_settings_save_each_opt_out_in_older_configs() {
+        for (wav, voices) in [(false, true), (true, false), (false, false)] {
+            let mut document = parse_document("[engine_fixes]\nradio_fix = false\n").unwrap();
+            let mut draft = EditableConfig::from_document(&document);
+            assert!(draft.audio_wav_loading && draft.audio_voice_updates);
+            draft.audio_wav_loading = wav;
+            draft.audio_voice_updates = voices;
+            write_document(&mut document, &draft);
+            let saved = parse_document(&document.to_string()).unwrap();
+            assert_eq!(
+                saved["performance"]["audio_wav_loading"].as_bool(),
+                Some(wav)
+            );
+            assert_eq!(
+                saved["performance"]["audio_voice_updates"].as_bool(),
+                Some(voices)
+            );
+            assert_eq!(saved["engine_fixes"]["radio_fix"].as_bool(), Some(false));
+            assert_eq!(EditableConfig::from_document(&saved), draft);
+        }
+    }
 
     #[test]
     fn occlusion_defaults_on_and_preserves_explicit_disable() {
@@ -1259,6 +1302,8 @@ mod_owned_key = "untouched"
         config.terrain_retention_multiplier = 1.70;
         config.rng = !config.rng;
         config.zlib = !config.zlib;
+        config.audio_wav_loading = !config.audio_wav_loading;
+        config.audio_voice_updates = !config.audio_voice_updates;
         config.post_load_reconciliation_prepass = !config.post_load_reconciliation_prepass;
         config.light_property_score_reuse = !config.light_property_score_reuse;
         config.scene_light_sequential_scan = !config.scene_light_sequential_scan;

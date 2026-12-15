@@ -74,6 +74,10 @@ pub static REALLOC_HOOK_2: LazyLock<InlineHookContainer<ReallocWithContextFn>> =
 /// Implementations are stateless type markers so every native entry point
 /// is monomorphized for its backend and carries no runtime dispatch.
 pub(crate) trait GameHeapBackend: 'static {
+    /// Request granularity needed for CRT alignment. Backends that already
+    /// align every result can accept the original byte count.
+    const CRT_SIZE_GRANULARITY: usize = 1;
+
     /// Allocate `size` bytes.
     ///
     /// Zero-sized requests return a distinct minimum allocation, matching the

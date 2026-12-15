@@ -297,7 +297,8 @@ scene_light_sequential_scan = true
 multibound_frustum_tests = true
 # Remove redundant setup in compound and portal visibility bounds.
 multibound_vertex_setup = true
-# Reduce repeated bookkeeping in compound visibility loops.
+# Save and restore visibility masks faster during compound culling.
+# With Psycho's scrap heap, reuse temporary buffers to reduce per-object allocations.
 multibound_loop_bookkeeping = true
 # Combine room lookup and insertion into one search.
 scene_root_admission = true

@@ -572,6 +572,13 @@ setup. It controls the [two native lighting argument copies](fnv_location_perfor
 These controls edit the next-launch TOML only. Runtime counters do not
 attribute work to an individual optimization.
 
+**Faster WAV loading** and **Faster sound updates** in **Performance** edit
+`[performance].audio_wav_loading` and `[performance].audio_voice_updates`.
+Both default on when omitted. Each can be disabled independently for the
+next launch. The helper saves the draft without changing live audio or the
+diagnostics ABI. The [audio contract](fnv_audio_research.md#cpu-changes)
+describes the two optimizations and how to verify them in the startup log.
+
 The **Radio fixes** checkbox under **Audio** owns
 `[engine_fixes].radio_fix`. It defaults on, including when the key is absent,
 and applies only after a full restart. The TOML comment uses imperative wording;

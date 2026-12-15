@@ -266,6 +266,11 @@ rng = true
 # Faster decompression for saves and archives. Content is unchanged.
 zlib = true
 
+# Copy WAV samples in blocks when loading sounds. Keep the original audio data.
+audio_wav_loading = true
+# Reduce repeated work when updating active sounds. Keep the same update rate.
+audio_voice_updates = true
+
 # Finish post-load cleanup before the first playable frame.
 post_load_reconciliation_prepass = true
 
@@ -280,7 +285,8 @@ scene_light_sequential_scan = true
 multibound_frustum_tests = true
 # Remove redundant setup in compound and portal visibility bounds.
 multibound_vertex_setup = true
-# Reduce repeated bookkeeping in compound visibility loops.
+# Speed up per-object occluder tests and visibility mask saves and restores.
+# With Psycho's scrap heap, reuse temporary buffers to reduce per-object allocations.
 multibound_loop_bookkeeping = true
 # Combine room lookup and insertion into one search.
 scene_root_admission = true

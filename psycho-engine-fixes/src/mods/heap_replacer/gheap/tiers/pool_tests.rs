@@ -53,6 +53,23 @@ fn sparse_returns_skip_full_slabs_in_circular_order() {
 }
 
 #[test]
+fn gheap_saturated_class_skips_full_slab_locks_after_last_return() {
+    super::super::vanilla_large_heap::disable_default_tail_for_tests();
+    let heap = PoolHeap::create().unwrap();
+    let (class, _) = heap.class_for_size(448).unwrap();
+    let count = heap.classes[class as usize].count as usize;
+    let cells = fill_slabs(&heap, 448, count);
+    assert!(heap.alloc(448).is_null());
+    FULL_PROBES.set(0);
+    for cell in cells {
+        assert!(heap.free(cell as *mut c_void));
+        assert_eq!(heap.alloc(448) as usize, cell);
+        assert!(heap.alloc(448).is_null());
+    }
+    assert_eq!(FULL_PROBES.get(), 0);
+}
+
+#[test]
 fn last_cell_races_and_cross_thread_returns_do_not_cache_exhaustion() {
     super::super::vanilla_large_heap::disable_default_tail_for_tests();
     let heap = PoolHeap::create().unwrap();

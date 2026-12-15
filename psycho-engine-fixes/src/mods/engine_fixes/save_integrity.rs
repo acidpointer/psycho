@@ -17,6 +17,10 @@
 //! records at that shared boundary so unavailable content cannot publish
 //! partially reconstructed state.
 //!
+//! An existing created reference can itself have a null base even when the
+//! saved base resolves. CheckInitialData then skips that record and returns
+//! its consumed byte count. The outer load pass owns live-form cleanup.
+//!
 //! Dynamic actor containers have a second pre-mutation boundary. Character
 //! load calls vanilla inventory reconstruction through two direct calls in the
 //! supported executable. Before either call, Psycho validates an `FFxxxxxx`
@@ -99,7 +103,7 @@ const CHANGED_RECORD_VTABLE: usize = 0x0108_2028;
 const LOAD_BASE_FORM_GUARD_ADDR: usize = 0x0084_9DE6;
 const LOAD_BASE_FORM_ID_ADDR: usize = 0x0084_E3A0;
 const LOAD_BASE_FORM_COMPARE_ADDR: usize = 0x0084_9DED;
-const LOAD_BASE_FORM_MISMATCH_ADDR: usize = 0x0084_9DF2;
+const LOAD_BASE_FORM_SKIP_ADDR: usize = 0x0084_9F09;
 const LOAD_BASE_FORM_GUARD_BYTES: [u8; 7] = [0x8B, 0xC8, 0xE8, 0xB3, 0x45, 0x00, 0x00];
 
 const SAVE_FILE_BSFILE_OFFSET: usize = 0x104;
@@ -788,6 +792,48 @@ fn rollback_save_result_call(predecessor: usize) {
 }
 
 fn install_missing_base_form_guard() -> anyhow::Result<[u8; LOAD_BASE_FORM_GUARD_BYTES.len()]> {
+    // The supported game uses its preferred base. The standalone fixture
+    // relocates the same image and the guard's engine destinations together.
+    let (replacement, _) = unsafe { install_base_form_guard_at(std::convert::identity) }?;
+    Ok(replacement)
+}
+
+// Safety: resolve maps supported VAs into a quiescent executable image.
+// The stub must remain mapped while the replacement can run.
+unsafe fn install_base_form_guard_at(
+    resolve: impl Fn(usize) -> usize,
+) -> anyhow::Result<([u8; LOAD_BASE_FORM_GUARD_BYTES.len()], *mut c_void)> {
+    let site = resolve(LOAD_BASE_FORM_GUARD_ADDR);
+    // Require the type-5 getter, saved ID comparison, SetSkipForm(true)
+    // continuation and return of the already consumed initial-data size.
+    for (address, expected) in [
+        (0x0084_9D97, &[0x89, 0x45, 0xE4][..]),
+        (
+            0x0084_9DD8,
+            &[
+                0x83, 0x7D, 0xFC, 5, 0x75, 0x18, 0x8B, 0x4D, 0xDC, 0xE8, 0x4A, 0x56, 0xF6, 0xFF,
+            ][..],
+        ),
+        (LOAD_BASE_FORM_GUARD_ADDR, &LOAD_BASE_FORM_GUARD_BYTES[..]),
+        (
+            LOAD_BASE_FORM_COMPARE_ADDR,
+            &[0x3B, 0x45, 0xB0, 0x74, 4][..],
+        ),
+        (
+            LOAD_BASE_FORM_SKIP_ADDR,
+            &[
+                0x6A, 1, 0x8B, 0x4D, 0x0C, 0xE8, 0x7D, 0xEE, 0xFF, 0xFF, 0xEB, 0x70,
+            ][..],
+        ),
+        (0x0084_9F85, &[0xE9, 0x2A, 1, 0, 0][..]),
+        (0x0084_A0B4, &[0xE9, 0x9C, 2, 0, 0][..]),
+        (
+            0x0084_A355,
+            &[0x8B, 0x45, 0xE4, 0x8B, 0xE5, 0x5D, 0xC2, 0x0C, 0][..],
+        ),
+    ] {
+        unsafe { patching::verify_bytes(resolve(address), expected)? };
+    }
     let stub = virtual_alloc_rwx(64).context("allocate changed-record base-form guard")?;
     let stub_addr = stub as usize;
     let mut code = Vec::with_capacity(64);
@@ -804,10 +850,13 @@ fn install_missing_base_form_guard() -> anyhow::Result<[u8; LOAD_BASE_FORM_GUARD
         log_missing_base_form as *const () as usize,
     ));
     code.extend_from_slice(&[0x83, 0xC4, 0x08]); // add esp, 8
-    code.push(0xE9); // jmp vanilla mismatch path
+    // A mismatch clears the live form and can immediately look the same ID
+    // up again in CreateReference. Leave the live form with the outer loader
+    // for its null-base cleanup and skip the record in the second pass.
+    code.push(0xE9);
     code.extend_from_slice(&rel32(
         stub_addr + code.len() + 4,
-        LOAD_BASE_FORM_MISMATCH_ADDR,
+        resolve(LOAD_BASE_FORM_SKIP_ADDR),
     ));
 
     let valid_base_form = stub_addr + code.len();
@@ -817,11 +866,14 @@ fn install_missing_base_form_guard() -> anyhow::Result<[u8; LOAD_BASE_FORM_GUARD
     ));
     code.extend_from_slice(&[0x8B, 0xC8]); // mov ecx, eax
     code.push(0xE8); // call TESForm::GetFormID
-    code.extend_from_slice(&rel32(stub_addr + code.len() + 4, LOAD_BASE_FORM_ID_ADDR));
+    code.extend_from_slice(&rel32(
+        stub_addr + code.len() + 4,
+        resolve(LOAD_BASE_FORM_ID_ADDR),
+    ));
     code.push(0xE9); // resume vanilla comparison
     code.extend_from_slice(&rel32(
         stub_addr + code.len() + 4,
-        LOAD_BASE_FORM_COMPARE_ADDR,
+        resolve(LOAD_BASE_FORM_COMPARE_ADDR),
     ));
 
     ensure!(
@@ -833,21 +885,15 @@ fn install_missing_base_form_guard() -> anyhow::Result<[u8; LOAD_BASE_FORM_GUARD
 
     let mut replacement = [0x90; LOAD_BASE_FORM_GUARD_BYTES.len()];
     replacement[0] = 0xE9;
-    replacement[1..5].copy_from_slice(&rel32(LOAD_BASE_FORM_GUARD_ADDR + 5, stub_addr));
-    unsafe {
-        patching::replace_block(
-            LOAD_BASE_FORM_GUARD_ADDR,
-            &LOAD_BASE_FORM_GUARD_BYTES,
-            &replacement,
-        )
-    }
-    .context("install changed-record null base-form guard")?;
+    replacement[1..5].copy_from_slice(&rel32(site + 5, stub_addr));
+    unsafe { patching::replace_block(site, &LOAD_BASE_FORM_GUARD_BYTES, &replacement) }
+        .context("install changed-record null base-form guard")?;
 
     log::info!(
         "[SAVE] Guard active at 0x{:08X}: rejects changed records whose base form is missing",
-        LOAD_BASE_FORM_GUARD_ADDR,
+        site,
     );
-    Ok(replacement)
+    Ok((replacement, stub))
 }
 
 fn rollback_missing_base_form_guard(replacement: &[u8; LOAD_BASE_FORM_GUARD_BYTES.len()]) {
@@ -872,7 +918,7 @@ unsafe extern "cdecl" fn log_missing_base_form(record: *const ChangedRecord, exp
     UNRESOLVED_RECORDS.fetch_add(1, Ordering::Relaxed);
     if total == 1 || total.is_power_of_two() {
         log::warn!(
-            "[SAVE] Changed record rejected: missing base form total={} record=0x{:08X} form_id=0x{:08X} expected=0x{:08X}",
+            "[SAVE] Skipping changed record with null live base before recreation: total={} record=0x{:08X} form_id=0x{:08X} expected=0x{:08X}",
             total,
             record as usize,
             record_form_id,
@@ -1345,7 +1391,7 @@ unsafe extern "thiscall" fn hook_load_owner(owner: *mut c_void, file: *mut c_voi
         .wrapping_sub(unresolved_before);
     if unresolved != 0 {
         log::info!(
-            "[SAVE] Skipped {unresolved} changed record(s) whose forms belong to unavailable content"
+            "[SAVE] Skipped {unresolved} changed record(s) with unresolved forms or missing live bases"
         );
         if result != 0 && !rejected {
             recovery::preserve_loaded_save(file as usize);
@@ -1829,6 +1875,9 @@ fn set_load_error_flag(owner: *mut c_void, enabled: bool) {
     };
     unsafe { ptr::write_unaligned(flags, next) };
 }
+
+#[cfg(test)]
+mod base_form_tests;
 
 #[cfg(test)]
 mod tests {

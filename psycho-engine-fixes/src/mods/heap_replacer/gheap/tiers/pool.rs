@@ -36,7 +36,8 @@
 //!   for any reason other than an occupied address, the range is reserved
 //!   only and `grow` commits it lazily as before.
 //! - The availability bitmap redirects a full hint to the next ready slab.
-//!   The locked search remains authoritative on stale or missing hints.
+//!   On a miss the full search skips saturated slabs by live count and
+//!   revalidates every potential issue under the slab lock.
 //! - A subpool exposes user memory in 1 MB chunks. Virgin cells are handed
 //!   out by a monotonically increasing index; only returned cells enter the
 //!   FIFO reuse queue. This keeps refill constant-work instead of constructing
@@ -1458,6 +1459,13 @@ impl PoolHeap {
                     }
                 } else if !pool.is_inited() {
                     first_deferred = first_deferred.min(step);
+                    continue;
+                }
+                // A completed free publishes its new count through the class
+                // generation acquired before this search. A racing return
+                // invalidates or clears any cached failure. Skip only full
+                // slabs here, never grant a cell from an unlocked count.
+                if pool.live_cells.load(Ordering::Relaxed) == pool.max_cell_count {
                     continue;
                 }
                 let result = {

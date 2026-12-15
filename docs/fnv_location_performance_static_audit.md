@@ -5690,13 +5690,15 @@ read-only descriptors, cold verification/transaction work and log messages
 are nevertheless a pre-Deferred startup delta. An unaccepted parent artifact
 does not become an accepted startup baseline through compilation.
 
-Installed windows retain the native frames, arguments, return cleanup,
+The [expanded mask loops and storage](#compound-mask-cost-per-visibility-traversal)
+supersede the original save/restore windows described in this section.
+The original six windows retained the native frames, arguments, return cleanup,
 outgoing registers/flags, private stores, engine-memory access sequence and
-all call sites. Save/restore still reread their signed loop metadata and use
-the same allocator/free order. Each program dispatcher still reads its current
-array and tag separately at all three stages. No input is retained across a
-callback, and no floating point instruction is changed. There is no new
-gameplay-time bridge, capability scan, lock, allocation or diagnostic cost.
+all call sites. Save and restore reread their signed loop metadata and used
+the same allocator and free calls. Each program dispatcher read its current
+array and tag separately at all three stages. This first implementation
+changed no floating point instructions and added no gameplay-time bridge,
+capability scan, lock, allocation or diagnostic cost.
 
 Cold status uses `[MULTIBOUND_LOOPS]` through the established logger. Success
 reports six optimized sites; disabled configuration reports that state;
@@ -6636,7 +6638,9 @@ direct array therefore lacks complete key coverage.
 Read-only Stewie 10.00 source already specializes this exact call and jointly
 increases constructor allocation and bucket count to 1009. Current active
 provider overlap is unknown. Duplicating it is not evidence of a new benefit
-in the owner's deployed setup. This is not the lead implementation.
+in the owner's deployed setup. The [queue benchmark](#batch-queue-measurements)
+measures the vanilla comparison only. A diverted registration call is
+outside that optimization.
 
 Do not replace generic 0x00853130 globally; it has unrelated consumers.
 Do not introduce direct category storage before closing key coverage and every
@@ -8540,7 +8544,7 @@ matter. The [existing shader input audit](#cross-object-batching-actual-input-co
 establishes that the current program takes one transform. A core-owned
 instanced variant would need equivalent per-instance inputs, callback and
 ordering guarantees, device reset handling and fallback before any draw.
-No evidence supports dropping a record or changing the renderer yet.
+The queue optimizations below preserve each draw and the existing shaders.
 
 For attribution, the most useful existing evidence would be a pair of
 frames at identical position, time and settings facing a slow and a fast
@@ -8549,6 +8553,291 @@ repeats, CPU submission and GPU time if available. Many extra small draws
 with increased CPU submission support batching. Flat draw counts with
 increased GPU time point toward coverage or more expensive shading. These
 are separate from the extra movement cost. No debug build is needed.
+
+### Batch queue measurements
+
+The [queue contract](fnv_mt_rendering.md#batch-renderer-pass-queues)
+describes two CPU optimizations within Psycho Engine Fixes. Both apply
+to work that can recur while the camera is fixed. Neither reduces the
+number of visible objects, draw calls or pixels shaded.
+
+The ignored `render_pass_benchmark` test runs the supported executable's
+registration and reset routines from an isolated, relocated image. Run
+with `cargo test --release --target i686-pc-windows-gnu -p psycho-engine-fixes render_pass_benchmark -- --ignored --nocapture --test-threads=1`.
+It alternates vanilla and patched code on the same data, with patching
+and warmup outside the timers. Each number is the median of nine samples
+of 2,000 batches under Wine, in ns per entry. Registration appends 512
+records to an active group using local spare nodes. The timed reset
+returns 513 unused nodes to the pool on an uncontended thread.
+
+| Work | Vanilla | Psycho | CPU time saved |
+|---|---:|---:|---:|
+| Register, first key matches | 16.72 | 12.40 | 26% |
+| Register, fourth key matches | 29.26 | 14.82 | 49% |
+| Register, sixteenth key matches | 74.20 | 29.42 | 60% |
+| Reset, per spare node | 4.61 | 1.04 | 77% |
+
+The search depths are controlled collision cases. No in-game distribution
+is known. At the first-entry delta, 10,000 such registrations would save
+about 0.043 ms of CPU work. Spare nodes are leftovers after reuse, so a
+frame with thousands of draws can still have zero spares to return.
+The test also compares native results for alpha-tested prepend, duplicate
+and missing keys, full-width keys, different bucket counts, existing pool
+contents, live tails and nested lock ownership.
+
+Runtime acceptance and impact remain open. Check the startup log for
+`[MT_RENDERING]` pass lookup and recycling results and the engine-ready
+event. Compare the same save, stationary position, time and settings
+before and after, facing the slow direction and then the fast one.
+Record median and 99th-percentile frame times in each view. Check the
+same geometry, alpha cutouts and shadows, then turn and cross a cell
+boundary to exercise queue reuse. Changed visibility, order artifacts,
+hangs or crashes fail acceptance. A gain in the offline comparison alone
+cannot identify the cause of the district slowdown.
+
+### Compound mask cost per visibility traversal
+
+The [native mask paths and replacement disassembly](../analysis/radare2/output/perf/fnv_compound_masks_20261215.txt)
+are from FalloutNV.exe 1.4.0.525 PE32 x86 at 0x00400000, SHA-256
+`42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c`.
+This is a CPU cost that can recur with a fixed camera. A visit to a
+direct-dispatch object or a culler without an active compound program
+can skip the entire bracket. For V visits reaching it and M initialized
+mask words per visit, save and restore still transfer 2VM words at
+constant M. Direction can change V by admitting or rejecting a subtree.
+Neither V nor M is known for the owner's slow views.
+
+```text
+Before   save -> ScrapHeap allocation -> spill/reload loop index per mask
+         predicate -> optional recursive children
+         restore current compound -> ScrapHeap free
+
+After    save -> claim slot or allocate -> register index per mask
+         predicate -> optional recursive children
+         restore current compound -> release slot or free
+```
+
+**Native loops.** The existing `performance.multibound_loop_bookkeeping`
+transaction still checks six complete owners at the pre-CRT barrier.
+Two 83-byte windows now cover the loop from the initialized index to the
+original suffix, 0x00C490A3..0x00C490F5 and 0x00C49124..0x00C49176.
+The other four predicates retain their previous behavior. The base mask
+at +0x90 stays native. ECX starts at one. Each iteration still compares
+against signed DWORD (+0x24 plus one, wrapping) then capacity +0x10.
+The mask address at array +8 is `(i-1)*100+96`, equivalently `i*100-4`
+in x86 address arithmetic. Restore reads the saved word before the live
+array pointer. Only dead private locals and volatile registers change.
+The caller consumes EAX from the original save suffix. Restore reloads
+ECX for the heap accessor. Neither suffix needs the discarded locals.
+The raw branch scan found only internal relative edges into these windows.
+
+**Private storage.** The only direct calls to save and restore are at
+0x00C4F000 and 0x00C4F042 in 0x00C4EE90. The caller retains the pointer
+in [EBP-8] and reloads the current compound at culler +0xC0 on return
+from the predicate or child. It never passes the pointer to either.
+The new storage keeps this ABI, capacity, initialized prefix and lifetime.
+It neither defers allocation past mask mutation nor keeps a compound
+pointer or a Rust stack frame across the callback.
+
+When Psycho ScrapHeap has committed, a second transaction checks this
+bracket and the heap providers. It installs release at 0x00C4918B before
+allocation at 0x00C49080. Both use the existing x86 fastcall adapters
+with heap in ECX, unused EDX and RET 4 or RET 8 respectively. An installation
+failure retains the loop optimization. At allocation, verify the live
+heap entry jumps, restore call, restore prologue and paired release call.
+Changed providers, unsupported alignment or size, and a full pool use
+the existing 0x00AA54A0 and 0x00AA5610 entries. Both thread heap getters
+remain in place. With vanilla allocation only the loops change.
+
+There are 32 process-lifetime slots of 128 DWORDs with separate ownership
+flags, aligned to 64 bytes. These are storage budgets, not scene limits.
+Each claim probes at most 32 slots. An acquire succeeds for one caller,
+and the exact payload address selects the release after the final read.
+Child recursion and parallel cullers cannot share a live slot. Slots
+avoid two general heap operations per admitted visit. They are outside
+ScrapHeap accounting. A nonlocal exit bypassing restore can strand a slot
+until process exit. No timeout can recycle it prematurely. As with the
+native bracket, the caller must supply valid storage and consume only
+initialized masks, and code must remain stable during an active call.
+No changes to child order, plane arithmetic, visibility decisions,
+worker stages or draw submission are intended.
+
+**Offline result.** Run the ignored `compound_mask_benchmark` in
+`psycho-engine-fixes` with `--release --target i686-pc-windows-gnu`.
+One root NiNode traverses 10,000 child NiNodes using native 0x00A5DBE0,
+0x00A59E00 and the culler vtable. A separate untimed observation forwards
+the real predicate and checks 10,001 acceptances or one root rejection.
+The program tests one record. Larger arrays deliberately isolate the
+expense of saving untouched masks. Vanilla uses a populated thread map
+and a warm 64 KiB native heap. Psycho uses the shipped replacement entry
+points. The table shows median milliseconds per traversal over nine
+samples of eight runs under Wine, without a graphics device or game startup.
+
+| Mask words including base | Vanilla | Previous Psycho | New loops and Psycho heap | New loops with slot reuse |
+|---:|---:|---:|---:|---:|
+| 4 | 1.057 | 0.910 | 0.866 | 0.546 |
+| 32 | 2.348 | 2.025 | 1.338 | 1.062 |
+| 128 | 6.919 | 5.951 | 3.252 | 3.038 |
+
+Previous Psycho was timed in the separate pre-change run of the same
+workload. The other columns share one run. Native and patched snapshots
+also agree on partial prefixes, truncated counts, high mask bits, signed
+limits, different restore receivers and a larger allocation. With 40
+simultaneous saves across two threads, eight took the fallback and all
+40 restored their own masks. Timings cover this workload only.
+
+The core adds two optional call hooks and fixed storage, without new
+imports, TLS callbacks or worker startup. Concurrent unrelated work
+prevents attributing all static data changes to these hooks. Runtime
+acceptance is pending. On the normal modlist verify startup through
+`[EVENT] Game engine ready` and the `[MULTIBOUND_LOOPS]` reuse result.
+Compare the same stationary slow and fast views against the previous
+build, including median and 99th-percentile frame times. Repeat turns
+at doorways, portals and exterior cell crossings. Missing objects,
+flicker, stale visibility, crashes or hangs fail the check.
+
+### Per-object occluder evaluation, 2026-12-16
+
+The mask benchmark above varies snapshot size while testing one frustum.
+It cannot measure the cost of visiting every admitted occluder. At
+0x00B5F274 the engine opens a group, appends at 0x00B5F285, closes at
+0x00B5F29B and compiles at 0x00B5F45B. For unlinked occluders the builder
+writes tag 8 and a frustum operand. The bound test at 0x00C491A0 runs the
+compiled program after the base test. For N visited nodes and M occluders
+on the traversed branch, the evaluator can visit N * M pairs, with up to
+six active planes per pair. A rejection can skip the rest of the program
+and an entire subtree. A generation limit is not an admitted count.
+
+**Evaluator before first-plane reuse.** These boundaries supersede the October sphere and bound
+windows under `multibound_loop_bookkeeping`. The [PE32 disassembly and
+replacement assembly](../analysis/radare2/output/perf/fnv_compound_evaluator_20261216.txt)
+cover the same 1.4.0.525 executable and [snapshot bracket](../analysis/radare2/output/perf/fnv_compound_masks_20261215.txt).
+
+- Bound, thiscall, RET 4. The window [0x00C49277, 0x00C49370) computes
+  the 12-byte record offset once for dispatch. It retains all live
+  program pointer and tag reads, including separate terminal checks for
+  2 and 3. Tags 7 and 8 read the next record's operand, select a 100-byte
+  frustum and call at 0x00C492F5 and 0x00C4932D. Reload the program after
+  the call and follow +4 on true or +8 on false, including the original
+  false default for other tags. The suffix uses the current index at
+  [EBP-0x1C] and rereads the terminal tag.
+- Occluder sphere, thiscall, RET 8. The window [0x00C4A799, 0x00C4A82D)
+  rejects a zero mask, tests bits 0 through 5 in order and keeps the
+  index in ECX between calls. The original 0x00C4A7EF call still runs
+  0x004B6100 with the same sphere and plane, including the original x87
+  rounding and comparisons. Only result 1 clears the current bit in a
+  freshly loaded mask at +0x60. The first other result returns true in
+  AL. Exhaustion returns false. The only direct caller consumes AL.
+- Both windows retain the native frame, stack arguments and return sites.
+  Scratch registers and dead private locals can differ. The apparent
+  incoming short branch at 0x00C49265 is inside the comparison at
+  0x00C49264. Absolute byte matches are parts of a relative call or
+  instructions loading [EDX+0xC4]. No external entry into either window
+  was found. Full owner preflight and the six-site pre-CRT transaction
+  still apply. A mismatch prevents installation. These changes introduce
+  no shared state, allocation, worker or cross-frame visibility cache.
+
+**Release comparison.** The same ignored `compound_mask_benchmark` also
+constructs unlinked occluders using 0x00C335D0 and the native setters,
+then calls the group builder and compiler above. All 10,001 node bounds
+are in front of the occluders. Outside the timer a forwarding observer
+at 0x00C4A7EF counted exactly one classification per pair and zero
+containments. The observer is removed before timing. The complete native
+predicate also matched vanilla on visibility and the base and both
+operand masks across 9,900 cases covering both dispatch tags, terminals,
+default dispatch, sparse and high masks, tangencies and early exits.
+
+Median milliseconds per traversal under Wine, seven samples of two
+traversals. Construction, observations and graphics submission are excluded.
+Storage includes Psycho ScrapHeap, the mask loops and buffer reuse with
+vanilla evaluation. Full adds the two evaluator windows.
+
+| Occluders | Plane tests | Vanilla | Storage | Full | Saved over storage |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 40,004 | 2.012 | 1.493 | 1.138 | 0.355 |
+| 32 | 320,032 | 8.592 | 7.290 | 6.120 | 1.170 |
+| 128 | 1,280,128 | 30.884 | 27.266 | 23.229 | 4.037 |
+
+In a separate baseline run with the previous bound patch and storage,
+the same rows took 1.477, 7.197 and 26.970 ms. The old sphere patch
+only ran after containment, which never occurred in this workload.
+This change reduces the cost per pair. The worst-case pair count is
+unchanged. The benchmark establishes neither the number of pairs in a
+particular district nor the CPU/GPU split of its frame time. Runtime
+acceptance remains pending using the stationary views and visibility
+checks above, with the same modlist, allocator and occlusion settings.
+
+### Sharing the first plane within one bound, 2026-12-16
+
+The current `multibound_loop_bookkeeping` implementation uses the same
+two windows and the [paired assembly at the end of the evaluator evidence](../analysis/radare2/output/perf/fnv_compound_evaluator_20261216.txt#L1027).
+An occluder is a finite rectangle. Two rectangles on the same plane can
+have different side planes. They can share only a decision that ends
+before any side plane matters.
+
+```text
+Before   sphere -> tag 8 -> first plane -> true edge
+                -> tag 8 -> same plane  -> true edge
+After    sphere -> tag 8 -> first plane -> true edge
+                -> tag 8 -> exact match -> current true edge
+```
+
+The 0x00C491A0 frame owns the sphere at [EBP-0x14] throughout dispatch.
+The sphere helper at 0x00C4A790 still returns the native boolean in AL.
+When active plane zero alone returns a non-containing result, the helper
+has changed no mask bits. Only this exit sets AH to 0x3F and copies the
+plane's four DWORDs into volatile XMM0. Other exits clear AH. The only
+direct caller at 0x00C4932D intersects AH with the six x87 exception mask
+bits saved at [EBP-0x60]. The adjacent byte at [EBP-0x5F] holds validity.
+The 0x64-byte native frame already owns these dead temporaries.
+
+Only a subsequent tag 8 with validity 0x3F, bit zero active and all 128
+plane bits equal can use its own +4 edge directly. SSE2 integer equality
+does not round, canonicalize signed zeros or perform FP arithmetic.
+On a hit, repeating the same masked x87 operations on the same operands
+would leave the same status and no additional mask writes. On a miss the
+original classifier runs. A containing result can clear bits and advance
+to different side planes, so it never licenses reuse. Other tags break
+the run. The native callback, another bound or another thread cannot
+inherit a result. No scene pointers are retained. No assumption about a
+child fitting its parent or about program stability across callbacks is
+needed. The broader callback ownership limits above still rule out using
+only a compound pointer as a persistent spatial index key.
+
+The six-site startup transaction now also verifies the full classifier,
+distance and dot product at 0x004B6100 through 0x004B61CA. A mismatch
+declines installation before any writes. The sphere window precedes the
+bound window in the transaction. Both depend on stable code and the
+native evaluator's existing ownership of active records during a call.
+There are no new workers, imports, TLS callbacks or runtime allocations.
+
+**Release benchmark.** Same traversal and sampling as above. The builder
+places 16 rectangles per depth row. A second layout gives every rectangle
+a distinct depth. Previous Psycho was timed before changing the windows.
+The vanilla and current columns share a run. Timings are milliseconds.
+
+| Occluders | Runs of identical first planes | Vanilla | Previous Psycho | Current Psycho | Current classifications |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 1 | 2.019 | 1.187 | 0.767 | 10,001 |
+| 32 | 2 | 8.717 | 6.185 | 2.232 | 20,002 |
+| 128 | 8 | 30.956 | 23.158 | 8.044 | 80,008 |
+| 128 | 128 | 30.941 | 23.159 | 23.236 | 1,280,128 |
+
+For N bounds and M reached occluders the interpreter still visits O(NM)
+records. In this all-front workload, R identical-plane runs require NR
+native classifications. With all unique planes, the extra comparisons
+cost 0.077 ms in this comparison. The actual run distribution, GPU cost
+and FPS effect in a district remain unknown.
+
+In addition to the original cases, 800 native before/after comparisons
+cover chains of tag 8, intervening tag 7, different masks, a change in
+each coefficient, tangency, different x87 precision and rounding, and an
+unmasked exception. The test compares terminal decisions, all three
+record masks and the first 32 bytes of FXSAVE with matching initial state.
+Runtime acceptance is pending. Compare the same stationary views against
+the prior build with the option enabled, then turn and move past walls
+and doorways. Visibility, including gaps between coplanar surfaces, must
+match. Keep allocator and all graphics and occlusion settings fixed.
 
 ## Evidence ledger
 

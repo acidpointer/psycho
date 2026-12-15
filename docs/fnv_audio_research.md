@@ -1,6 +1,8 @@
 # Fallout New Vegas audio quality, loop playback and CPU cost
 
-Static research, 2026-12-15. The strongest lead for a click during a sustained
+The [CPU changes](#cpu-changes) reduce copying during WAV loading and
+voice updates. Both have offline measurements. Playback and mixing are
+unchanged by design. The strongest lead for a click during a sustained
 Minigun sound is a missing write at the transition from the intro to the loop.
 For a sound that goes missing after a quick restart, check the difference
 between the handle's assumed state and the manager's published state. These
@@ -21,7 +23,8 @@ have different signatures. Neither symptom has been reproduced here.
 - The record and WAV results describe the local `FalloutNV.esm` and
   `Fallout - Sound.bsa`. Winning records, replacement sounds, effective
   settings, loaded audio provider and device format remain unverified.
-  No runtime capture, CPU profile, behavioral baseline or patch approval.
+  No in-game audio capture, CPU profile or reproducible playback failure
+  is available. Runtime acceptance is pending.
 
 ## Who plays what
 
@@ -167,7 +170,111 @@ and 41 use lower rates. This survey excludes other archives and codecs.
   [OpenAL Soft configuration reference](https://raw.githubusercontent.com/kcat/openal-soft/master/alsoftrc.sample).
   Keep each change only if the audible and measured tradeoff is acceptable.
 
-## CPU priorities
+## CPU changes
+
+The core [audio module](../psycho-engine-fixes/src/mods/audio/mod.rs)
+installs two independent patches in the pre-CRT startup barrier. Press
+**F10** to open the [xNVSE dashboard](psycho_dashboard.md#configuration-safety)
+and select **Configuration > Performance**.
+
+| Dashboard control | Key in `[performance]` | Core log label |
+|---|---|---|
+| Faster WAV loading | `audio_wav_loading` | WAV transfer |
+| Faster sound updates | `audio_voice_updates` | voice snapshot |
+
+Both default to true, including in existing configurations that omit the
+keys. **Save for next launch** writes the TOML. Fully exit and restart to
+apply changes. Disabling either option skips its signature checks and
+patch preparation. Radio fixes have their own setting.
+
+Each enabled patch checks the surrounding code and the exact bytes it
+replaces. A mismatch skips that patch. The patch owner handles write
+failure and rollback. Successful
+patches stay installed for the process lifetime. The core retains the
+15-byte relocated call sequence in a `OnceLock`. Checking signatures,
+preparing patches and logging results are startup costs. Neither path adds
+a worker, per-sound allocation, shared scratch, lock, timer or callback.
+[Retail instructions, references and signature bytes](../analysis/radare2/output/perf/fnv_audio_cpu_20261215.txt)
+use the executable identified above.
+
+### Copy the readable part of a WAV in one pass
+
+The load task reaches `BSWin32GameSound::Open` through vtable slot `+0x24`.
+The WAV path allocates and clears its own block at sound `+0x1C8`. After
+`mmioGetInfo` the original loop executes the size and refill tests for
+every byte. The patch replaces the increment at `0x00AEBE0B`. The first
+byte of each span still goes through the native read at `0x00AEBE62`.
+
+The x86 fragment keeps the caller's EBP, increments the index at
+`EBP-0xF4` and copies at most the remaining chunk size (`EBP-0x34` minus
+index) and readable bytes (end at `EBP-0x68` minus next at `EBP-0x6C`).
+Both differences must be positive. Forward `rep movsb` uses disjoint
+buffers and updates the index and next pointer together. ESI and EDI are
+saved, EAX and ECX are dead, and the test at `0x00AEBE1A` replaces EDX
+and flags. The original code handles every refill, error, close and
+completion. In particular, [mmioAdvance](https://learn.microsoft.com/en-us/windows/win32/api/mmiscapi/nf-mmiscapi-mmioadvance)
+can report success at EOF. The patch makes no new assumption about how
+many bytes a refill supplies. It does not repair malformed files.
+
+### Build each voice snapshot in its destination
+
+Both the prepared-sound pass and message handlers call
+`BSAudioManager::SetVoiceState` at `0x00ADA5D0`. For a non-null sound the
+engine already has a live `0x254`-byte result at `EBP-0x704`. It constructs
+another snapshot at `EBP-0x958`, assigns it through `0x00AE7920` and
+destroys the temporary through `0x00AE8AF0`. The nested assignment at
+`0x00AE88C0` copies two empty strings into the destination's inline buffers.
+
+At `0x00ADA715` the patch points the native debug constructor's ECX at the
+result's `+0x18` subobject and directs six stores to the result. Both
+virtual getters and native x87 stores remain. The constructor binds both
+string pointers to their own storage. A short jump from `0x00ADA764`
+to `0x00ADA795` skips the temporary's assignment and cleanup. The frame
+stays in unwind state 3. No stack address escapes. Null handling, optional
+debug population, manager locking, publication frequency and retirement
+remain native. This applies whether updates run inline or on the worker.
+
+### Isolated measurements
+
+The [offline tests](../psycho-engine-fixes/src/mods/audio/tests.rs) run
+the original instructions and the installed patches in the same private
+image. They compare output bytes, cursors and untouched memory at short,
+empty, partial and complete transfers. They compare every byte of the voice
+result, its self-pointers and unwind state using the native initializer
+and getters. The image returns before device access or publication.
+
+Median elapsed time with the middle 50% in parentheses, Ryzen 7 5700X,
+32-bit release under Wine 11.23 staging. Each of 15 samples measures one
+contiguous transfer or the mean of 100,000 voice preparations.
+
+| Timed work | Original | Patched |
+|---|---:|---:|
+| Minigun PCM | 459.3 us (455.0-463.1) | 5.3 us (5.3-5.4) |
+| Gatling Laser PCM | 285.5 us (284.8-289.0) | 3.3 us (3.3-3.3) |
+| Distant effect PCM | 254.7 us (254.2-257.8) | 2.9 us (2.9-2.9) |
+| Voice preparation, `0x00ADA643` to `0x00ADA795` | 142.0 ns (141.8-142.1) | 119.6 ns (119.2-119.8) |
+
+These timings exclude archive access, actual refill sizes and counts,
+buffer creation, mixing and scheduling. The transfer savings apply when
+opening a sound, not to every repetition of a loaded loop. Whole-game CPU
+and latency effects are unknown.
+
+To repeat, set `PSYCHO_FNV_EXE` to the supported private image and
+`PSYCHO_AUDIO_PCM` to a Wine-visible directory containing just the WAV
+`data` payloads below. The offsets are absolute in the base sound archive
+identified in the asset evidence. The test verifies lengths and fingerprints.
+
+| File | WAV | Offset | Bytes |
+|---|---|---:|---:|
+| `minigun.pcm` | `wpn_minigun_spin_lpm.wav` | `0x240F5A93` | 267406 |
+| `gatling.pcm` | `wpn_gatlinglaser_fire_lpm.wav` | `0x2875C0CE` | 168218 |
+| `distant.pcm` | `wpn_lasergun_fire_3d_dist_04.wav` | `0x17E85203` | 150070 |
+
+```bash
+cargo test --release --target i686-pc-windows-gnu -p psycho-engine-fixes mods::audio -- --ignored --nocapture --test-threads=1
+```
+
+## Further CPU priorities
 
 The local Default profile's `falloutcustom.ini` requests
 `bMultiThreadAudio=1`, `bUseAudioDebugInformation=0`,
@@ -182,6 +289,14 @@ The base INI differs. Verify effective values before suggesting edits.
 | Device mixing and spatialization | Engine timings alone exclude provider-side work. Full HRTF is a separate per-source cost when active. | Compare the same scene with one backend variable changed. Keep this independent of engine scheduling experiments. |
 
 ## User-run baseline and acceptance
+
+Run three cold Proton starts through gameplay on the same profile. Start
+with both options on, then save and reload the dashboard draft with each
+option disabled separately before the next launch. Check the core log
+after each restart. Each `[AUDIO]` entry should report `optimization active`
+or `optimization disabled by config` according to the saved choice. An
+`unavailable` entry means the patch could not be applied. For an in-game
+comparison, use the same build with both options off as the control.
 
 1. Keep the save, scene, camera, volume, device, frame cap and load order
    fixed. Capture lossless output and frame times. Record which assets win

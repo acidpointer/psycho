@@ -19,6 +19,58 @@ The feature is controlled by `engine_fixes.save_integrity_fix` in
 `psycho_engine_fixes.toml`. The early-loaded core DLL owns all implementation.
 The helper DLL does not initialize or load it.
 
+## Null live base during initial reference loading
+
+The December 16 crash on Save 78 was on the main thread, in allocator
+mode 1. The local evidence is in `.reports/20261216-000206-load/`.
+The last Psycho warning (line 348) names buffer `0x19382798`, created
+reference `FF005739` and expected base `0000001B`. CrashLogger lines
+16-19 and 41-75 identify the same buffer in EDI and on the stack, the
+resolved DefaultAshPile1 object, and a zero EAX at `0x0084F9A7`.
+The saved base resolved. The existing reference lacked a live base.
+
+The [native instructions](../analysis/radare2/output/crash_20261216_null_live_base.txt)
+are from FalloutNV.exe 1.4.0.525 at image base `0x00400000`. The evidence
+file records its SHA-256. Names follow the local decompilation under
+`src/fallout/misc/saveload/`, especially `bgssaveloadgame.cpp` and
+`bgssaveloadinitialdata.cpp`.
+
+1. The serialized load owner calls `BGSSaveLoadGame::CheckInitialData`
+   at `0x0084845E`. Its thiscall frame holds the buffer at EBP+0x0C,
+   the number of bytes already read at EBP-0x1C and the expected base ID
+   at EBP-0x50. The type-5 branch has already established a reference
+   before `0x007AF430` reads its base at +0x20.
+2. The old null guard at `0x00849DE6` counted a rejection but jumped to
+   `0x00849DF2`. That sets the local clear flag. It calls ClearForm,
+   clears the buffer's form and old flags, and can immediately call
+   CreateReference at `0x00849EEA` with a null existing-form argument.
+   The callee looks up the ID again at `0x0084F915`. A non-null result
+   with a null vtable then faults loading slot +0xF0. This explains the
+   reported crash path. The logs cannot identify the writer of the
+   null base or prove why the lookup returned an invalid object.
+3. Only the null-base case now takes the native failed-creation arm at
+   `0x00849F09`. SetSkipForm(true) sets bit 0 at buffer +0x28. The
+   original epilogue at `0x0084A355` returns the consumed bytes in EAX
+   and pops 12 argument bytes. Returning zero here would make the caller
+   advance too far at `0x00864580`. Non-null bases still use the original
+   getter and ID comparison, including normal mismatch handling.
+4. The buffer keeps its borrowed live form for the outer loader's
+   invalid-reference check at `0x00848518`. The created-ID branch owns
+   ClearForm and the buffer resets at `0x0084855D..0x00848585`. The
+   second pass checks the skip bit at `0x008487B0` before resolving a
+   form. It discards the record and advances over its payload. The
+   existing recovery policy below still applies to a successful load.
+
+Startup verifies the guard context, skip arm and return chain before
+installing the existing patch. This adds no hook, allocator dependency,
+registry mutation or per-record scan. The offline regression runs the
+production guard in a private relocated executable image. It checks
+the native second-pass decision, the type-5 byte count and both non-null
+comparison outcomes. The game still owns world cleanup and file IO.
+Runtime acceptance requires loading the original Save 78 in mode 1,
+then saving to a separate slot and reloading it. The affected record can
+be lost in a subsequent save. Keep the original pair for recovery.
+
 ## Recovery after content removal
 
 The existing changed-record guard skips records whose saved owner resolves

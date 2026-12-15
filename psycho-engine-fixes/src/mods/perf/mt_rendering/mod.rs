@@ -10,6 +10,8 @@
 //!
 //! The flag, renderer count and stage ledger form one transaction. A second
 //! transaction independently batches the two post-wait scene-list clears.
+//! Two optional patches specialize renderer pass lookups and recycle spare
+//! nodes under their original lock. They never alter the submitted draws.
 //! - `Renderer_Init` `0x004DA670` is the only writer of the runtime flag
 //!   `0x011F94B4` (`0x004DBE59`); the patch stores 1 there instead of the INI
 //!   value. The setting object and every reader stay native.
@@ -50,6 +52,8 @@
 //!
 //! Contract: `docs/fnv_mt_rendering.md`.
 
+mod pass_map;
+mod pass_pool;
 mod scene_lists;
 mod stage_ledger;
 
@@ -108,6 +112,15 @@ pub(crate) fn install() -> Result<()> {
     transaction.commit();
     if let Err(error) = scene_lists::install() {
         log::warn!("[MT_RENDERING] Keeping native scene-list cleanup ({error:#})");
+    }
+    match pass_map::install() {
+        Ok(count) => log::info!("[MT_RENDERING] Specialized {count} pass lookups"),
+        Err(error) => log::warn!("[MT_RENDERING] Keeping native pass lookups ({error:#})"),
+    }
+    if let Err(error) = pass_pool::install() {
+        log::warn!("[MT_RENDERING] Keeping native spare-list reset ({error:#})");
+    } else {
+        log::info!("[MT_RENDERING] Batched spare-list recycling enabled");
     }
     log::info!("[MT_RENDERING] Multithreaded scene culling enabled");
     Ok(())

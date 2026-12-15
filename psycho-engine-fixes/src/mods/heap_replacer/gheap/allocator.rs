@@ -176,6 +176,10 @@ unsafe fn alloc_once(size: usize) -> *mut c_void {
 pub(crate) struct Gheap;
 
 impl GameHeapBackend for Gheap {
+    // The 32-bit CRT requires eight-byte alignment. GameHeap itself can
+    // still use the native four-byte strides of the 12, 20 and 28 B classes.
+    const CRT_SIZE_GRANULARITY: usize = 8;
+
     #[inline]
     unsafe fn alloc(size: usize) -> *mut c_void {
         unsafe { alloc(size) }

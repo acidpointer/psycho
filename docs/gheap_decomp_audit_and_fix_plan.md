@@ -1,6 +1,8 @@
 # Gheap decompilation audit and fix plan
 
-For the next mode 2 work, see the [architecture plan](#11-mode-2-architecture-plan).
+Start with the [mode 2 stability review](#12-mode-2-stability-review) for
+current priorities and the [architecture plan](#11-mode-2-architecture-plan)
+for the underlying engine contracts.
 
 The audit below records the unchanged baseline. The current candidate
 implements the realloc and scrap constructor ABI changes, zero-size CRT
@@ -1517,3 +1519,196 @@ current and candidate mode 2 in the Citadel, across save reload and area
 transitions, and over a long session. Use mode 1 as a reference. Check
 frame-time tails and over-budget frames alongside memory trends, successful
 loads and uninterrupted audio. No debug-only build or preliminary replay.
+
+## 12. Mode 2 stability review
+
+The candidate fixes two reproduced ownership and alignment errors and
+reduces locking at pool saturation. The cause of the reported audio
+interruptions, slow scenes and long-session failures remains open.
+The [local study](../.reports/20261216-gheap-review/README.md) preserves
+the standalone probes and measurements. They use production Rust paths
+with native Default-tail adoption disabled and no game or deployed mods.
+
+### Allocation boundaries
+
+```text
+Before
+  CRT and GameHeap -> same size request -> pool or exact spill
+  direct VA interior -> exact-base miss -> foreign provider lookup
+
+Candidate
+  CRT -> checked 8-byte size rounding -> existing gheap tiers
+  GameHeap -> existing size rules -> existing gheap tiers
+  direct VA -> bounds check -> locked range lookup -> base / interior / foreign
+```
+
+**CRT alignment.** [Both malloc detours](../psycho-engine-fixes/src/mods/heap_replacer/install.rs#L151)
+reach [the same backend](../psycho-engine-fixes/src/mods/heap_replacer/game_heap/crt.rs#L82).
+The [12, 20 and 28 B classes](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/geometry.rs#L69)
+advance in four-byte multiples. In a baseline sweep of sizes 1 through 32,
+two of four addresses per entry and affected size missed the
+[32-bit Visual C++ 8-byte alignment requirement](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/malloc?view=msvc-170)
+at 9-12, 17-20 and 25-28 B. This reproduced through malloc, calloc,
+realloc(NULL, n) and recalloc(NULL, 1, n).
+
+Only mode 2 rounds the CRT storage request. [Resize](../psycho-engine-fixes/src/mods/heap_replacer/game_heap/crt.rs#L177)
+validates once and uses the requested length and old usable size for copy
+and zero ranges. Even a shrink moves a misaligned GameHeap source. Failed
+growth preserves the original. Foreign pointers keep their provider.
+The [regression](../psycho-engine-fixes/src/mods/heap_replacer/game_heap/crt.rs#L270)
+covers all four entries, growth, shrink and reuse. The forced spill case
+kept 12 B CRT requests aligned through 32 spill cells. Each affected CRT
+request costs four more bytes of class capacity and can change reuse
+timing, including during startup. The [native GameHeap classes](#what-the-engine-optimizes)
+retain their own four-byte size rules. The mode 3 backend keeps its
+original request sizes.
+
+**Direct VA ownership.** At offsets 1 and 4096 within a live 16 MiB + 1 B
+request, the baseline returned foreign (`None`) for both size and resize
+despite classifying the range as owned in the lifetime guard. The free
+path also declined interiors by inspection. This broke the
+[routing contract](../psycho-engine-fixes/src/mods/heap_replacer/game_heap/mod.rs#L10)
+for invalid callers. No such caller was observed in game.
+
+The [VA table](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/va_alloc.rs#L204)
+now uses one binary search for size, resize and release. Interiors report
+owned size zero and stay out of foreign free paths. Releasing an exact
+base holds the guard through the OS call and table update. A failed release
+leaves the record intact. Insertion and removal can move table entries
+linearly in the live mapping count. No live payload moves.
+
+Under that guard, the writer publishes the first and last 64 KiB address
+regions in one atomic word. A reader can reject an empty table or an
+address outside those bounds without locking. Only locked lookup can
+confirm ownership, including at a gap or within a partial final region.
+The disjoint mappings fit in a 32-bit byte counter. That counter and
+the bounds share the previous eight bytes of static storage. There is
+no extra VAS reservation or lifetime protection after release.
+
+Three alternating release pairs measured the existing mix of size,
+interior and foreign-free queries. With 16 mappings and four threads,
+median cost per query fell from 35.85-36.82 to 30.27-31.26 ns. With
+one mapping and one thread, it rose from 4.37-4.49 to 5.01-5.14 ns.
+The extra range check is required even for an unaligned address.
+
+### Saturation and spill
+
+A [successful return](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/pool.rs#L1555)
+clears cached exhaustion. When the next allocation takes the last returned
+cell, the following request can find no advertised alternative. The
+baseline locked every full slab before reusing an existing exact spill.
+
+```text
+Before     empty bitmap -> lock every slab -> exact spill
+Candidate  empty bitmap -> read slab counts -> lock possible fits -> exact spill
+```
+
+The [search](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/pool.rs#L1410)
+still considers all initialized slabs ahead of growth. It skips a lock only
+when the atomic live count equals capacity. A completed return publishes
+the count through the class generation. An overlapping return invalidates
+the failure compare-exchange or clears its cached result. Every issue still
+requires a locked check. This preserves primary-first placement, the FIFO,
+latest-return deferral, readable freed bytes, spill admission and OOM
+retry. Contention can still change reuse order. No new hint or reserve is
+needed.
+
+| Saturated class | Full probes per alternating spill, before / after | Cached cycle, ns before / after | Alternating cycle, ns before / after |
+| --- | --- | --- | --- |
+| 12 B | 13 / 0 | 73 / 73 | 220-221 / 89 |
+| 80 B | 85 / 0 | 75 / 73 | 1,026 / 181-182 |
+
+Each cycle frees two cells and allocates twice. Cached cycles use two
+spill cells. Alternating cycles use one primary and one spill cell.
+Times are ranges of batch medians over six alternating pairs in one
+32-bit release test process per version. The test counts full probes.
+The two cycles also differ in ownership and cache updates. The 80 B
+case stresses the widest class. The TTW capture establishes 12 B
+exhaustion for this comparison. Neither run measures frame time.
+
+The broader [GameHeap workload](../psycho-engine-fixes/src/mods/heap_replacer/backend_benchmark.rs#L203)
+showed no consistent throughput gain. Three unpinned pairs included
+candidate outliers of 267.2 ns per free/allocate pair on one worker and
+127.6 ns on four. Four pairs with fixed CPU affinity overlapped the baseline
+on both workloads. With four workers the candidate measured 77.3-79.7 ns
+versus 76.5-80.1 ns. Both had 190.4-191.4 MiB additional address space in
+use after churn and a 1,936.1 MiB largest hole with fixed affinity. The
+unpinned variation remains unexplained. This workload does not exercise
+the CRT class shift. Compare real TTW frame-time tails and headroom before
+accepting this candidate.
+
+### Make destruction safety the gate for more reclamation
+
+The [frame branches](../analysis/radare2/output/gheap_decomp_audit_review_20261210.txt#L117)
+put maintenance between AI dispatch and join on the threaded path.
+[Destruction::begin](../psycho-engine-fixes/src/mods/heap_replacer/gheap/engine/globals.rs#L625)
+acquires the IO barrier and scene setup. The required AI completion and
+Havok lock coverage remain unverified. The check at player +0x77C reads
+a heartbeat sound identifier. It cannot establish safe cell destruction.
+The supplied `fallout/misc/memorylevelmanager.cpp` shows that cleanup
+touches queued lights, garbage, model caches and TES state. An empty
+allocator extent alone cannot establish that all readers have finished.
+
+Follow [work package B](#b-establish-the-destruction-contract-d-02-d-12-and-section-47)
+before moving any calls. Verify all AI branches, Havok lock order,
+renderer and cell state, and callback re-entry. Preserve IO exclusion
+through stages 0, 4 and 5. Keep three separate decisions.
+
+1. Preventive pressure can stay pending. Revalidate a deferred request
+   against fresh pressure evidence. Time from before the dequeue lock
+   through guard drop. The [current timer](../psycho-engine-fixes/src/mods/heap_replacer/gheap/memory_lifecycle.rs#L192)
+   starts after admission and finishes before the IO guard drops. A zero
+   worker wait budget still permits blocking on the initial lock.
+2. Main-thread failure and native stage callers need synchronous progress.
+   Preserve stage 5 repeats and all safely reclaimable capacity on emergency
+   retry. Only preventive retirement should be evaluated for bounded batches.
+   Revalidate ownership and emptiness under lock on every batch. Deferral
+   costs burst headroom and must be measured against the largest free hole.
+3. Worker stage 8 publishes a request and retries. The [shared counter](../psycho-engine-fixes/src/mods/heap_replacer/gheap/hooks.rs#L281)
+   uses volatile reads and writes around a sleep. It supplies no per-worker
+   deadline or atomic increment. Verify native writers, wait ownership,
+   acknowledgement and resume before changing synchronization or timeouts.
+   A premature null can reach callers that require success.
+
+### Separate sound, frame time and long-session evidence
+
+Four rounds each held 1.2 million live 12 B objects across four producers,
+including 64,047 spills per round. Sorted live ranges did not overlap.
+Separate consumers verified all tagged payloads before release and checked
+selected resizes to 4 KiB. This covers live small cells and cross-thread
+handoff. It cannot detect a native reader using an already reissued address.
+
+The [WAV load](../analysis/radare2/output/gheap_citadel_audio_20261214.txt#L285)
+calls GameHeap directly and stores the buffer at sound +0x1C8. CRT
+misalignment does not explain this allocation. The [audio retry sample](../psycho-engine-fixes/src/mods/heap_replacer/gheap/engine/recovery_log.rs#L77)
+covers final recovery on the recorded update thread. It misses ordinary
+allocation stalls and load tasks on other workers. For a repeatable glitch,
+identify the affected sound and playback path first. Compare the same
+asset's bytes at load completion and playback handoff for a proven immutable
+range, separately from queue delay and refill timing. Restrict any capture
+to the identified path and verified lifetime.
+
+The [historical reload interval](../.reports/20261214-gheap-spill/p2-gameplay.txt#L30)
+recorded 42,231 new pool refusals, zero block overflow and zero VA failures.
+The logged 12 B samples after the first were cached. There is no count of
+alternating cycles or proof of a frame-time cause. Successful direct VA
+requests above 16 MiB are independent of overflow. Two pressure samples
+measured 16 and 15 ms inside the cleanup interval. Compare frame timestamps
+with full cleanup duration, cold growth, saturation rescans and spill reuse
+separately. Use bounded diagnostics off the ordinary allocation path.
+
+For sustained pressure, the [last Liberty Prime sample](../.reports/20261214-160755-crash/psycho-engine-fixes-latest.log#L640)
+had 98 MiB of unused pool capacity with seven empty slabs, 48,501 KiB of
+variable slack and 700 KiB of exact spill slack. Track those categories
+at equivalent points after repeated transitions. Compare denser placement
+in partial slabs before increasing class budgets. Reject faster reuse
+that exposes stale readers, higher contention, or earlier loss of contiguous
+space. Preserve readable freed payloads and avoid moving live objects.
+
+Runtime acceptance is pending. The owner should compare unchanged and
+candidate mode 2 on the same TTW save, mod list, audio features and graphics
+settings, with mode 1 as a reference. Repeat the Citadel Laboratory reload,
+courtyard and exterior route and a long session. Mark audible events against
+frame times, compare p99 and over-budget frames, and retain matched logs
+and any complete crash report. Require intact playback, successful loads,
+no new faults and repeatable improvement without losing VAS headroom.

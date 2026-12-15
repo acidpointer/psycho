@@ -171,6 +171,67 @@ exercises pop, append, cleanup, reuse and fallback. The owner accepted the
 cleanup change after playtesting. The in-game frame-time gain remains
 unquantified.
 
+### Batch renderer pass queues
+
+After the MT transaction succeeds, Psycho Engine Fixes attempts two
+independent optimizations during the same pre-CRT window. Neither needs a
+new worker, frame callback, cache or setting. Startup adds signature
+checks, up to seven static call hook slots, a fixed code patch and two
+log results. The offline comparison found no change to imports, delayed
+imports, exports, TLS or its callbacks. Concurrent unrelated changes
+prevent attributing the whole static data delta to this feature.
+The
+[queue disassembly](../analysis/radare2/output/perf/fnv_batch_queues_20261215.txt)
+and [registration and drain paths](../analysis/radare2/output/perf/fnv_density_dispatch_20261215.txt)
+use the same supported image as DrawScene above.
+
+```text
+Vanilla  register -> virtual hash -> virtual equality per entry -> native queue
+Psycho   register -> verify provider -> unsigned remainder and key scan -> native queue
+
+Vanilla  reset -> enter -> [enter -> prepend -> leave] per spare -> leave -> detach
+Psycho   reset -> enter -> reverse onto old head -> publish once -> leave -> detach
+```
+
+**Pass map.** Constructor `0x00B9A5B0` sets a 37-bucket map at
+`renderer + 0x0C` with vtable `0x0106CF68`. The map holds the bucket count at +4,
+bucket array at +8 and entry count at +0x0C. Nodes hold next, key and
+group index at 0, 4 and 8. The index selects a 0x68-byte group in the
+array at renderer +8. Registration `0x00B99C90` reads the 16-bit category
+or uses a nonzero 32-bit override. The x86 thiscall lookup receives the
+map in ECX, key and output pointer on the stack and returns AL with RET 8.
+It returns the first match and leaves the output untouched on a miss.
+
+`pass_map.rs` selects original calls to `0x00853130` at `0x00B99D87`,
+`0x00B99968`, `0x00B99EAD`, `0x00B9A0BA`, `0x00B9A0EE`, `0x00B9A13F`
+and `0x00B9A3DC`. It skips diverted sites and installs the remaining
+calls as a transaction. The hot path checks the live table, callbacks
+and complete lookup, hash (`0x006C6A60`) and equality (`0x006B81D0`)
+bodies with SSE2. A mismatch or zero bucket count delegates to the
+original entry. Each caller uses its own current map synchronously.
+No entry survives the call in Psycho. Lookup still scales with the
+searched chain. Native code owns insertion, list order, draws and teardown.
+
+**Spare nodes.** Group reset `0x00B99A50` visits five 0x14-byte lists.
+It calls `0x00B63E90` at `0x00B99A68` before making active nodes available
+for reuse. Other callers include `0x00B99C4C` during renderer cleanup.
+This shared thiscall helper takes the list in ECX. For a nonempty spare
+chain at +0x0C it already holds `0x011C5F80` across the loop. Recursive
+entry through `0x0040FBF0` queries the thread ID and increments the
+owner's depth. The inner decrement cancels that increment for every node.
+
+`pass_pool.rs` verifies the full helper, lock and thread ID wrapper at
+installation. A mismatch leaves the helper unchanged. It replaces only
+`0x00B63EB0..0x00B63EE5` in place for the session. EDI holds the first
+spare, EBX is zero and ESI is saved. The loop clears previous links,
+keeps borrowed payloads, and prepends in native order to `0x011C5F58`.
+It restores EAX to one for the outer decrement. The existing exit clears
+the spare head and terminates the active tail at list +8. The lock still
+covers the entire linear walk, including when the caller owns it already.
+No lock, allocator or thread ID function is patched.
+
+See [offline comparison and runtime checks](fnv_location_performance_static_audit.md#batch-queue-measurements).
+
 ## Native signalling defects
 
 The PC build does not keep the signal count exact. These paths are harmless

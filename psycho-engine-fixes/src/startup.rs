@@ -11,6 +11,7 @@ use crate::{
         load_config,
     },
     mods::{
+        audio,
         engine_fixes::{
             install as install_engine_fixes, install_display, log_allocator_hang,
             repair_install_paths,
@@ -196,6 +197,8 @@ fn install_runtime_hooks(
     performance: &PerformanceConfig,
     engine_fixes: &EngineFixesConfig,
 ) -> anyhow::Result<()> {
+    audio::install(performance);
+
     if performance.obsolete_radio_configured {
         log::warn!("[RADIO] Removed result-cache/yield settings are obsolete and ignored");
     }

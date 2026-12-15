@@ -2464,6 +2464,18 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
     );
     checkbox_help(
         ui,
+        "Faster WAV loading",
+        &mut config.audio_wav_loading,
+        "Copies sound data in blocks to reduce loading work. The original samples are preserved.",
+    );
+    checkbox_help(
+        ui,
+        "Faster sound updates",
+        &mut config.audio_voice_updates,
+        "Reduces CPU work for each active sound while keeping the same update rate.",
+    );
+    checkbox_help(
+        ui,
         "Post-load cleanup",
         &mut config.post_load_reconciliation_prepass,
         "Finishes post-load cleanup before the first playable frame, reducing the initial stall.",
@@ -2496,7 +2508,7 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         ui,
         "Compound loop speedup",
         &mut config.multibound_loop_bookkeeping,
-        "Reduces repeated bookkeeping in compound visibility loops. Visibility decisions are unchanged.",
+        "Speeds up per-object occluder tests and visibility mask saves and restores. With Psycho's scrap heap, it also reuses temporary buffers to reduce per-object allocations.",
     );
     checkbox_help(
         ui,

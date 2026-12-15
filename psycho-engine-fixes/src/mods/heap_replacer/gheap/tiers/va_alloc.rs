@@ -28,8 +28,8 @@
 //! - Allocation: `VirtualAlloc(NULL, rounded, MEM_RESERVE|MEM_COMMIT)`.
 //!   The kernel picks the placement with first-fit-from-lowest. Each
 //!   block is sized exactly to the request (page-rounded).
-//! - Tracking: the returned base and rounded size are pushed into a
-//!   `Mutex<Vec<Block>>`. Dispatch via linear scan; Vec stays tiny.
+//! - Tracking: a `Mutex<Vec<Block>>` keeps mappings in base order. Only
+//!   allocation and release move entries, never the mapped bytes.
 //! - Free: `VirtualFree(ptr, 0, MEM_RELEASE)` returns the VA to the
 //!   OS immediately. No internal freelist, no deferred cleanup.
 //!
@@ -41,11 +41,10 @@
 //! ## Dispatch cost
 //!
 //! `free`, `msize`, and `realloc` check pool and block ownership first. Only
-//! pointers outside those tiers reach this side table. When no direct mappings
-//! are live, an atomic byte-count read resolves the miss. A populated table
-//! uses one `Mutex` and a linear scan over a small `Vec`. Exact-base queries
-//! can also rule out addresses that are not aligned to a page. Interior
-//! classification checks the full range of a live mapping.
+//! pointers outside those tiers reach this side table. One atomic range
+//! check rejects misses outside the live mappings. Possible hits use
+//! one `Mutex` and a binary search over a small `Vec`. The full mapping
+//! belongs to this tier. Only its exact base can be resized or released.
 //!
 //! ## Logging
 //!
@@ -56,7 +55,7 @@
 use std::ptr::null_mut;
 use std::sync::LazyLock;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use libc::c_void;
 
@@ -77,19 +76,39 @@ static BLOCKS: LazyLock<Mutex<Vec<Block>>> = LazyLock::new(|| Mutex::new(Vec::ne
 static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
 static FREE_COUNT: AtomicU64 = AtomicU64::new(0);
 static ALLOC_FAIL_COUNT: AtomicU64 = AtomicU64::new(0);
-static TOTAL_VAS_BYTES: AtomicU64 = AtomicU64::new(0);
+// Disjoint live mappings in a 32-bit process cannot total 4 GiB (the
+// process image alone excludes part of that space). Keep the byte count
+// and the rejection range within the previous eight-byte budget.
+const _: () = assert!(usize::BITS == 32);
+static TOTAL_VAS_BYTES: AtomicU32 = AtomicU32::new(0);
+static LIVE_RANGE: AtomicU32 = AtomicU32::new(0);
 static PEAK_VAS_BYTES: AtomicU64 = AtomicU64::new(0);
 static MAX_ALLOCATION_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// The byte count is published with each table mutation under the same lock.
-/// Every tracked mapping has positive size, so zero proves an empty table.
-#[inline]
-fn has_live_blocks() -> bool {
-    TOTAL_VAS_BYTES.load(Ordering::Acquire) != 0
+// One word holds the first and last 64 KiB regions touched by the live
+// mappings. Only the table lock's owner publishes, before returning a
+// new mapping or after successful release. Gaps always go to the table.
+fn publish_range(blocks: &[Block]) {
+    let range = match (blocks.first(), blocks.last()) {
+        (Some(first), Some(last)) => {
+            // VirtualAlloc returns nonzero, allocation-granularity-aligned
+            // bases. The last byte fits even for the highest mapping.
+            let end = last.base + (last.size - 1);
+            (first.base >> 16) | (end & 0xffff_0000)
+        }
+        _ => 0,
+    };
+    LIVE_RANGE.store(range as u32, Ordering::Release);
 }
 
-/// Allocate `size` bytes via the arena's large-alloc range (if available)
-/// or direct `VirtualAlloc`. Returns NULL on failure.
+#[inline]
+fn may_contain(target: usize) -> bool {
+    let range = LIVE_RANGE.load(Ordering::Acquire);
+    let region = (target >> 16) as u32;
+    range != 0 && region >= (range & 0xffff) && region <= (range >> 16)
+}
+
+/// Allocate and track a page-rounded direct mapping. Returns NULL on failure.
 pub fn alloc(size: usize) -> *mut c_void {
     let Some(rounded) = size
         .checked_add(PAGE_SIZE - 1)
@@ -150,8 +169,11 @@ pub fn alloc(size: usize) -> *mut c_void {
             Err(p) => p.into_inner(),
         };
         if blocks.try_reserve(1).is_ok() {
-            blocks.push(block);
-            Some(TOTAL_VAS_BYTES.fetch_add(rounded as u64, Ordering::Release) + rounded as u64)
+            let at = blocks.partition_point(|b| b.base < block.base);
+            blocks.insert(at, block);
+            let previous = TOTAL_VAS_BYTES.fetch_add(rounded as u32, Ordering::Relaxed);
+            publish_range(&blocks);
+            Some(previous as u64 + rounded as u64)
         } else {
             None
         }
@@ -177,15 +199,25 @@ pub fn alloc(size: usize) -> *mut c_void {
     ptr
 }
 
-/// If `ptr` is a va_alloc block, release it and return `true`.
-/// Otherwise return `false` without touching the pointer.
+// Live mappings are disjoint. Only the last base at or below the target
+// can own it, and subtraction avoids constructing a one-past pointer.
+fn containing_block(blocks: &[Block], target: usize) -> Option<usize> {
+    let index = blocks
+        .partition_point(|b| b.base <= target)
+        .checked_sub(1)?;
+    let block = blocks[index];
+    (target - block.base < block.size).then_some(index)
+}
+
+/// Release an exact base. Consume invalid interior frees without forwarding
+/// them to a foreign allocator. Return false only for unowned pointers.
 ///
 /// # Safety
 /// Standard C free contract: the pointer must not be concurrently
 /// freed by another thread.
 pub unsafe fn free(ptr: *mut c_void) -> bool {
     let target = ptr.addr();
-    if target == 0 || !target.is_multiple_of(PAGE_SIZE) || !has_live_blocks() {
+    if !may_contain(target) {
         return false;
     }
 
@@ -193,10 +225,13 @@ pub unsafe fn free(ptr: *mut c_void) -> bool {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    let Some(idx) = blocks.iter().position(|b| b.base == target) else {
+    let Some(idx) = containing_block(&blocks, target) else {
         return false;
     };
     let b = blocks[idx];
+    if b.base != target {
+        return true;
+    }
 
     // Raw VirtualAlloc block: full release returns VA to OS.
     if let Err(e) = unsafe { virtual_release(ptr) } {
@@ -208,30 +243,18 @@ pub unsafe fn free(ptr: *mut c_void) -> bool {
         );
         return true;
     }
-    blocks.swap_remove(idx);
-    TOTAL_VAS_BYTES.fetch_sub(b.size as u64, Ordering::Release);
+    blocks.remove(idx);
+    TOTAL_VAS_BYTES.fetch_sub(b.size as u32, Ordering::Relaxed);
+    publish_range(&blocks);
     drop(blocks);
     FREE_COUNT.fetch_add(1, Ordering::Relaxed);
     true
 }
 
-/// Return the stored (page-rounded) size for a va_alloc pointer, or
-/// `None` if the pointer is not in the side table.
+/// Return the page-rounded base size, zero for an owned interior, or
+/// `None` for a foreign address.
 pub fn size_of(ptr: *const c_void) -> Option<usize> {
-    let target = ptr.addr();
-    if target == 0 || !target.is_multiple_of(PAGE_SIZE) || !has_live_blocks() {
-        return None;
-    }
-    let blocks = match BLOCKS.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    for b in blocks.iter() {
-        if b.base == target {
-            return Some(b.size);
-        }
-    }
-    None
+    live_size_if_owned(ptr).map(Option::unwrap_or_default)
 }
 
 /// Return exact live size for a pointer in a direct-VA allocation.
@@ -240,7 +263,7 @@ pub fn size_of(ptr: *const c_void) -> Option<usize> {
 /// address in a live reservation; `Some(Some(size))` identifies its exact
 /// allocation base.
 pub fn live_size_if_owned(ptr: *const c_void) -> Option<Option<usize>> {
-    if ptr.is_null() || !has_live_blocks() {
+    if !may_contain(ptr.addr()) {
         return None;
     }
     let target = ptr as usize;
@@ -248,12 +271,8 @@ pub fn live_size_if_owned(ptr: *const c_void) -> Option<Option<usize>> {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    for b in blocks.iter() {
-        if target >= b.base && target < b.base.saturating_add(b.size) {
-            return Some((target == b.base).then_some(b.size));
-        }
-    }
-    None
+    let b = blocks[containing_block(&blocks, target)?];
+    Some((target == b.base).then_some(b.size))
 }
 
 /// Current count of live blocks.
@@ -266,7 +285,7 @@ pub fn live_count() -> usize {
 
 /// Total bytes currently held by live blocks.
 pub fn live_bytes() -> u64 {
-    TOTAL_VAS_BYTES.load(Ordering::Relaxed)
+    u64::from(TOTAL_VAS_BYTES.load(Ordering::Relaxed))
 }
 
 pub fn peak_live_bytes() -> u64 {
@@ -301,6 +320,33 @@ mod tests {
     const BUFFER_SIZE: usize = 21 * 1024 * 1024;
 
     #[test]
+    fn gheap_direct_va_interiors_stay_owned_without_releasing_the_base() {
+        use super::super::super::game_heap::{GameHeapBackend, crt};
+        use super::super::allocator::Gheap;
+
+        // End within a 64 KiB region. A one-past address here cannot be
+        // another mapping's base and must pass through the range filter.
+        let base = unsafe { Gheap::alloc(BUFFER_SIZE + 1) };
+        let capacity = BUFFER_SIZE + PAGE_SIZE;
+        assert!(!base.is_null());
+        unsafe { base.cast::<u8>().write(0x5a) };
+        for offset in [1, PAGE_SIZE, capacity - 1] {
+            let interior = base.wrapping_byte_add(offset);
+            assert_eq!(Gheap::owned_size(interior), Some(0));
+            assert_eq!(Gheap::resize_source_size(interior), Some(0));
+            assert!(unsafe { crt::hook_realloc::<Gheap>(interior, 16) }.is_null());
+            assert!(unsafe { crt::hook_recalloc::<Gheap>(interior, 1, 16) }.is_null());
+            assert!(unsafe { Gheap::free_owned(interior) });
+            assert_eq!(Gheap::owned_size(base), Some(capacity));
+            assert_eq!(unsafe { base.cast::<u8>().read() }, 0x5a);
+        }
+        let outside = base.wrapping_byte_add(capacity);
+        assert_eq!(size_of(outside), None);
+        assert!(!unsafe { free(outside) });
+        assert!(unsafe { Gheap::free_owned(base) });
+    }
+
+    #[test]
     fn concurrent_direct_mappings_keep_their_ownership_until_release() {
         let start = Barrier::new(2);
         let exercise = || {
@@ -311,7 +357,7 @@ mod tests {
                 assert_eq!(size_of(pointer), Some(BUFFER_SIZE));
                 let interior = pointer.cast::<u8>().wrapping_add(1).cast();
                 assert_eq!(live_size_if_owned(interior), Some(None));
-                assert_eq!(size_of(interior), None);
+                assert_eq!(size_of(interior), Some(0));
                 assert!(unsafe { free(pointer) });
             }
         };

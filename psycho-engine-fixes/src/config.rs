@@ -283,7 +283,7 @@ pub struct PerformanceConfig {
     pub obsolete_radio_configured: bool,
     /// Remove redundant vertex setup in native compound/portal construction.
     pub multibound_vertex_setup: bool,
-    /// Reduce repeated bookkeeping in native compound visibility loops.
+    /// Optimize compound visibility loops and reuse mask buffers with Psycho's scrap heap.
     pub multibound_loop_bookkeeping: bool,
     /// Combine room/shared-root lookup and absent-key insertion.
     pub scene_root_admission: bool,
@@ -317,6 +317,10 @@ pub struct PerformanceConfig {
     pub occlusion_planes_debug_log: bool,
     /// Copy inverse-world matrices for the native light and eye arguments.
     pub lighting_matrix_copies: bool,
+    /// Copy contiguous WAV samples in blocks during sound loading.
+    pub audio_wav_loading: bool,
+    /// Prepare each voice snapshot directly in the manager's local result.
+    pub audio_voice_updates: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -343,6 +347,8 @@ impl Default for PerformanceConfig {
             occlusion_planes_cache_path: DEFAULT_OCCLUSION_PLANES_CACHE_PATH.to_string(),
             occlusion_planes_debug_log: false,
             lighting_matrix_copies: true,
+            audio_wav_loading: true,
+            audio_voice_updates: true,
         }
     }
 }
@@ -415,6 +421,10 @@ impl PerformanceConfig {
             lighting_matrix_copies: raw
                 .lighting_matrix_copies
                 .unwrap_or(default.lighting_matrix_copies),
+            audio_wav_loading: raw.audio_wav_loading.unwrap_or(default.audio_wav_loading),
+            audio_voice_updates: raw
+                .audio_voice_updates
+                .unwrap_or(default.audio_voice_updates),
         }
     }
 }
@@ -786,6 +796,8 @@ struct RawPerformanceConfig {
     occlusion_planes_cache_path: Option<String>,
     occlusion_planes_debug_log: Option<bool>,
     lighting_matrix_copies: Option<bool>,
+    audio_wav_loading: Option<bool>,
+    audio_voice_updates: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -931,6 +943,31 @@ pub fn get_config() -> anyhow::Result<&'static PsychoConfig> {
 #[cfg(test)]
 mod tests {
     use super::PsychoConfig;
+
+    #[test]
+    fn audio_settings_default_on_and_preserve_independent_choices() {
+        for (source, wav, voices) in [
+            ("", true, true),
+            (
+                include_str!("../config/psycho_engine_fixes.toml"),
+                true,
+                true,
+            ),
+            ("[performance]\naudio_wav_loading = false", false, true),
+            ("[performance]\naudio_voice_updates = false", true, false),
+        ] {
+            let config: PsychoConfig = toml::from_str(source).unwrap();
+            let saved: toml::Table = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+            assert_eq!(
+                saved["performance"]["audio_wav_loading"].as_bool(),
+                Some(wav)
+            );
+            assert_eq!(
+                saved["performance"]["audio_voice_updates"].as_bool(),
+                Some(voices)
+            );
+        }
+    }
 
     #[test]
     fn lighting_matrix_copies_default_on_and_retain_opt_out() {
