@@ -151,6 +151,10 @@
     #define NATIVE_ATTENUATION
 #endif
 
+#if !defined(ONLY_LIGHT) && LIGHTS == 2
+    #define MATERIAL_POINT_LIGHT
+#endif
+
 #include "includes/Helpers.hlsl"
 #include "includes/Object.hlsl"
 
@@ -222,6 +226,9 @@ struct VS_OUTPUT {
         #if LIGHTS > 2
             float4 light3Attenuation : TEXCOORD5;
         #endif
+    #endif
+    #ifdef MATERIAL_POINT_LIGHT
+        float3 light2Offset : TEXCOORD4;
     #endif
     float3 viewDir : TEXCOORD6;
     #ifdef PROJ_SHADOW
@@ -304,6 +311,11 @@ VS_OUTPUT main(VS_INPUT IN) {
         OUT.light2Dir.xyz = mul(tbn, light);
         #ifdef NATIVE_ATTENUATION
             OUT.light2Attenuation = objectAttenuationCoords(light, LightData[1].w);
+        #elif defined(MATERIAL_POINT_LIGHT)
+            // Interpolate distance in a common space. Tangent frames vary
+            // across the triangle and can shorten even an out-of-range light.
+            float radius = LightData[1].w;
+            OUT.light2Offset = light * rsqrt(max(radius * radius, 1e-8));
         #endif
     #endif
     
@@ -533,6 +545,9 @@ struct PS_INPUT {
             float4 light3Attenuation : TEXCOORD5;
         #endif
     #endif
+    #ifdef MATERIAL_POINT_LIGHT
+        float3 light2Offset : TEXCOORD4;
+    #endif
     float3 viewDir : TEXCOORD6_centroid;
     #ifdef PROJ_SHADOW
         float4 shadowUVs : TEXCOORD7;
@@ -698,37 +713,33 @@ PS_OUTPUT main(PS_INPUT IN) {
         #endif
     #elif defined(POINT)
         float3 lighting = getPointLightLighting(IN.lightDir.xyz, IN.lightDir.w, PSLightColor[0].rgb * shadowMultiplier, viewDir, normal.xyz, pbrSurface);
-    #else
-        float3 lighting = getSunLighting(IN.lightDir.xyz, PSLightColor[0].rgb * shadowMultiplier, viewDir, normal.xyz, pbrSurface);
-    #endif
-    
-    // Self emmitance.
-    #if defined(SI) && (!defined(ONLY_LIGHT) || defined(DIFFUSE))
-        float3 glow = tex2D(GlowMap, IN.uv.xy).rgb;
-        lighting += baseColor.rgb * glow.rgb * EmittanceColor.rgb;
-    #endif
-    
-    #if !defined(DIFFUSE) && !defined(ONLY_SPECULAR) && !defined(ONLY_LIGHT)
-        lighting += getAmbientLighting(AmbientColor.rgb, materialAlbedo);
-    #endif
-    
-    // Other light sources.
-    #if (LIGHTS > 1 || NUM_PT_LIGHTS > 1) && (!defined(ONLY_LIGHT) || defined(ONLY_SPECULAR))
-        #ifdef NATIVE_ATTENUATION
-            lighting += getPointLightLightingAtt(IN.light2Dir.xyz, sampleObjectAttenuation(IN.light2Attenuation), PSLightColor[1].rgb, viewDir, normal.xyz, pbrSurface);
-        #else
+        #if NUM_PT_LIGHTS > 1
             lighting += getPointLightLighting(IN.light2Dir.xyz, IN.light2Dir.w, PSLightColor[1].rgb, viewDir, normal.xyz, pbrSurface);
         #endif
-    #endif
-    
-    #if (LIGHTS > 2 || NUM_PT_LIGHTS > 2) && (!defined(ONLY_LIGHT) || defined(ONLY_SPECULAR))
-        #ifdef NATIVE_ATTENUATION
-            lighting += getPointLightLightingAtt(IN.light3Dir.xyz, sampleObjectAttenuation(IN.light3Attenuation), PSLightColor[2].rgb, viewDir, normal.xyz, pbrSurface);
-        #else
+        #if NUM_PT_LIGHTS > 2
             lighting += getPointLightLighting(IN.light3Dir.xyz, IN.light3Dir.w, PSLightColor[2].rgb, viewDir, normal.xyz, pbrSurface);
         #endif
+    #elif defined(ONLY_SPECULAR)
+        float3 lighting = PBRBoundedSpecular(pbrSurface, 1.0, normal.xyz, viewDir, IN.lightDir.xyz,
+                                              PSLightColor[0].rgb * shadowMultiplier * TESR_PBRData.z);
+    #else
+        float3 incident = 0.0;
+        float3 specularSum = 0.0;
+        float3 diffuse = getMaterialLighting(IN.lightDir.xyz, 1.0, PSLightColor[0].rgb * shadowMultiplier,
+                                             viewDir, normal.xyz, pbrSurface, incident, specularSum, true);
+        #ifdef MATERIAL_POINT_LIGHT
+            float att = saturate(1.0 - dot(IN.light2Offset, IN.light2Offset));
+            diffuse += getMaterialLighting(IN.light2Dir.xyz, att, PSLightColor[1].rgb,
+                                            viewDir, normal.xyz, pbrSurface, incident, specularSum);
+        #endif
+        float3 lighting = min(diffuse * materialAlbedo * TESR_PBRData.z, incident * baseColor.rgb) + specularSum;
+        #ifdef SI
+            float3 glow = tex2D(GlowMap, IN.uv.xy).rgb;
+            lighting += baseColor.rgb * glow.rgb * EmittanceColor.rgb;
+        #endif
+        lighting += getAmbientLighting(AmbientColor.rgb, materialAlbedo);
     #endif
-    
+
     float3 finalColor = lighting.rgb;
     
     // Fog.
@@ -851,6 +862,8 @@ PS_OUTPUT main(PS_INPUT IN) {
     float att;
     #if defined(SPECULAR)
         float3 nativeLight;
+    #else
+        float3 incident = 0.0;
     #endif
     
     #ifndef OPT
@@ -858,7 +871,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             float3 lighting = getBoundedLightingWithNativeCeiling(IN.lightDir.xyz, IN.nativeHalfway, 1.0, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight, true);
             float3 nativeLightingCeiling = nativeLight;
         #else
-            float3 lighting = getSunLighting(IN.lightDir.xyz, PSLightColor[0].rgb, viewDir, normal.xyz, pbrSurface);
+            float3 lighting = PBRDiffuse(IN.lightDir.xyz, PSLightColor[0].rgb, 1.0, viewDir, normal.xyz, incident, true);
         #endif
     #else
         att = vanillaAtt(PSLightPosition[0].xyz - IN.lPosition.xyz, PSLightPosition[0].w);
@@ -866,7 +879,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             float3 lighting = getBoundedLightingWithNativeCeiling(IN.lightDir.xyz, IN.nativeHalfway, att, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             float3 nativeLightingCeiling = nativeLight;
         #else
-            float3 lighting = getPointLightLightingAtt(IN.lightDir.xyz, att, PSLightColor[0].rgb, viewDir, normal.xyz, pbrSurface);
+            float3 lighting = PBRDiffuse(IN.lightDir.xyz, PSLightColor[0].rgb, att, viewDir, normal.xyz, incident);
         #endif
     #endif
     
@@ -876,7 +889,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             lighting += getBoundedLightingWithNativeCeiling(IN.light2.xyz, IN.nativeHalfway2, att, PSLightColor[1].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             nativeLightingCeiling += nativeLight;
         #else
-            lighting += getPointLightLightingAtt(IN.light2.xyz, att, PSLightColor[1].rgb, viewDir, normal.xyz, pbrSurface);
+            lighting += PBRDiffuse(IN.light2.xyz, PSLightColor[1].rgb, att, viewDir, normal.xyz, incident);
         #endif
     }
     
@@ -886,41 +899,26 @@ PS_OUTPUT main(PS_INPUT IN) {
             lighting += getBoundedLightingWithNativeCeiling(IN.light3.xyz, IN.nativeHalfway3, att, PSLightColor[2].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             nativeLightingCeiling += nativeLight;
         #else
-            lighting += getPointLightLightingAtt(IN.light3.xyz, att, PSLightColor[2].rgb, viewDir, normal.xyz, pbrSurface);
+            lighting += PBRDiffuse(IN.light3.xyz, PSLightColor[2].rgb, att, viewDir, normal.xyz, incident);
         #endif
     }
     
     #if MAX_LIGHTS > 3
         [branch] if (lightsUsed > 3) {
             att = vanillaAtt(PSLightPosition[lightOffset + 2].xyz - IN.lPosition.xyz, PSLightPosition[lightOffset + 2].w);
-            #if defined(SPECULAR)
-                lighting += getBoundedLightingWithNativeCeiling(IN.light4.xyz, att, PSLightColor[3].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
-                nativeLightingCeiling += nativeLight;
-            #else
-                lighting += getPointLightLightingAtt(IN.light4.xyz, att, PSLightColor[3].rgb, viewDir, normal.xyz, pbrSurface);
-            #endif
+            lighting += PBRDiffuse(IN.light4.xyz, PSLightColor[3].rgb, att, viewDir, normal.xyz, incident);
         }
     #endif
     
     #if MAX_LIGHTS > 4
         [branch] if (lightsUsed > 4) {
             att = vanillaAtt(PSLightPosition[3].xyz - IN.lPosition.xyz, PSLightPosition[3].w);
-            #if defined(SPECULAR)
-                lighting += getBoundedLightingWithNativeCeiling(IN.light5.xyz, att, PSLightColor[4].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
-                nativeLightingCeiling += nativeLight;
-            #else
-                lighting += getPointLightLightingAtt(IN.light5.xyz, att, PSLightColor[4].rgb, viewDir, normal.xyz, pbrSurface);
-            #endif
+            lighting += PBRDiffuse(IN.light5.xyz, PSLightColor[4].rgb, att, viewDir, normal.xyz, incident);
         }
 
         [branch] if (lightsUsed > 5) {
             att = vanillaAtt(PSLightPosition[4].xyz - IN.lPosition.xyz, PSLightPosition[4].w);
-            #if defined(SPECULAR)
-                lighting += getBoundedLightingWithNativeCeiling(IN.light6.xyz, att, PSLightColor[5].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
-                nativeLightingCeiling += nativeLight;
-            #else
-                lighting += getPointLightLightingAtt(IN.light6.xyz, att, PSLightColor[5].rgb, viewDir, normal.xyz, pbrSurface);
-            #endif
+            lighting += PBRDiffuse(IN.light6.xyz, PSLightColor[5].rgb, att, viewDir, normal.xyz, incident);
         }
     #endif
 
@@ -930,6 +928,8 @@ PS_OUTPUT main(PS_INPUT IN) {
         // inside the native material's direct-light envelope; otherwise a
         // grazing skinned wearable becomes an emitter before bloom.
         lighting = min(lighting, nativeLightingCeiling);
+    #else
+        lighting = min(lighting * materialAlbedo * TESR_PBRData.z, incident * baseColor.rgb);
     #endif
 
     lighting += getAmbientLighting(AmbientColor.rgb, materialAlbedo);

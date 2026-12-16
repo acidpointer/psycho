@@ -22,6 +22,10 @@ struct PixelInput
 
 static const float PI = 3.14159265f;
 static const float SUN_RADIUS = 0.00918043f;
+// At N.H = 1 the old GGX denominator floor engaged at PI * r^8 = 1e-5.
+// Limit the lobe width there instead. This keeps the same maximum distribution
+// without making smoother surfaces lose their reflection.
+static const float MIN_ROUGHNESS = 0.20552103f;
 
 float3 SafeNormalize(float3 value, float3 fallback)
 {
@@ -79,7 +83,7 @@ float PbrAlbedoSaturation()
 
 float RoughnessFromGloss(float gloss)
 {
-    return clamp((1.0f - saturate(gloss)) * PbrRoughnessScale(), 0.043f, 1.0f);
+    return clamp((1.0f - saturate(gloss)) * PbrRoughnessScale(), MIN_ROUGHNESS, 1.0f);
 }
 
 float3 Fresnel(float3 f0, float3 f90, float cosine)
@@ -97,8 +101,8 @@ float3 LambertianDiffuse(float3 albedo, float3 fresnel)
 float GGX(float ndoth, float roughness)
 {
     float a2 = roughness * roughness * roughness * roughness;
-    float d = max((ndoth * a2 - ndoth) * ndoth + 1.0f, 0.00001f);
-    return a2 / max(PI * d * d, 0.00001f);
+    float d = 1.0f - ndoth * ndoth * (1.0f - a2);
+    return a2 / (PI * d * d);
 }
 
 float SchlickBeckmann(float ndotx, float roughness)
@@ -123,24 +127,34 @@ float3 PbrSun(float roughness, float3 albedo, float3 normal, float3 eye_dir, flo
     float metallic = PbrMetallicness();
     float3 reflectance = lerp(float3(0.04f, 0.04f, 0.04f), albedo, metallic);
 
-    float3 reflect_dir = reflect(light_dir, normal);
+    // Select the disk point closest to the reflected view. On the rim the
+    // projected tangent has length sin(radius). Bound its inverse there to
+    // keep both collinear limits finite, including the opposite direction.
+    float3 reflection = reflect(-eye_dir, normal);
+    float alignment = dot(light_dir, reflection);
+    float3 tangent = reflection - alignment * light_dir;
     float radius = sin(SUN_RADIUS);
     float dist = cos(SUN_RADIUS);
-    float ldotr = dot(light_dir, reflect_dir);
-    float3 closest_point = reflect_dir - ldotr * light_dir;
-    float3 sun_dir = (ldotr < dist)
-        ? SafeNormalize(dist * light_dir + SafeNormalize(closest_point, reflect_dir) * radius, reflect_dir)
-        : reflect_dir;
+    float scale = radius * rsqrt(max(dot(tangent, tangent), radius * radius));
+    // Inside the disk this reconstructs reflection. The axial component
+    // is at least cos(radius), so normalization is safe even at opposition.
+    float3 sun_dir = normalize(max(dist, alignment) * light_dir + scale * tangent);
 
     float3 halfway = StableHalfway(eye_dir, sun_dir);
     float ndots = max(Shades(normal, sun_dir), 0.00001f);
     float ndotv = max(Shades(normal, eye_dir), 0.00001f);
     float ndoth = Shades(normal, halfway);
     float ndotl = Shades(normal, light_dir);
-    float ldoth = Shades(light_dir, halfway);
+    float ldoth = Shades(sun_dir, halfway);
     float3 fresnel = Fresnel(reflectance, float3(1.0f, 1.0f, 1.0f), ldoth);
     float3 diffuse = LambertianDiffuse(albedo, fresnel) * (1.0f - metallic);
     float3 specular = Brdf(roughness, fresnel, ndotv, ndots, ndoth);
+
+    // The representative point widens the reflection. Normalize only the
+    // specular lobe for the sun's angular extent (Karis, eqs. 10 and 14).
+    float alpha = roughness * roughness;
+    float normalization = alpha / saturate(alpha + radius / 3.0f);
+    specular *= normalization * normalization;
 
     return (diffuse * ndotl + specular * ndots) * light_color * PI;
 }

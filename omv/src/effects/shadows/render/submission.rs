@@ -125,7 +125,8 @@ impl TraversalScratch {
         &mut self,
         context: DrawContext<'_>,
         root: *mut u8,
-        out: &mut Vec<PointCasterRecord>,
+        out: &mut PointCasterBatch,
+        requested_faces: u8,
         scissors: Option<&[Option<PointFaceScissor>; 6]>,
     ) -> Direct3DResult<()> {
         let all = super::super::contract::ALL_CUBE_FACES;
@@ -153,21 +154,14 @@ impl TraversalScratch {
             }
             let geometry = unsafe { self.caster_virtual_cast(object, NI_OBJECT_IS_GEOMETRY_SLOT) };
             if !geometry.is_null() {
-                let skinned =
-                    !unsafe { read::<*mut u8>(geometry, NativeLayout::NI_GEOMETRY_SKIN) }.is_null();
-                if !context.subset.admits(skinned) {
+                if inherited & requested_faces == 0 {
                     continue;
                 }
                 let bound = unsafe { object_bound(geometry, context.camera_translation) };
-                let mut mask = object_face_mask(context, bound, inherited);
+                let mut mask = object_face_mask(context, bound, inherited & requested_faces);
                 if mask == 0 {
                     continue;
                 }
-                let Some((classification, world)) =
-                    (unsafe { prepare_geometry(context, geometry, self)? })
-                else {
-                    continue;
-                };
                 // Trim only the leaf's submission mask. Changing ancestor
                 // pruning would change which nodes can use the visit budget.
                 if let (Some(scissors), Some(bound)) = (scissors, bound) {
@@ -181,6 +175,13 @@ impl TraversalScratch {
                         continue;
                     }
                 }
+                // Only live leaves need skin admission, material classification
+                // and the camera-relative world matrix.
+                let Some((classification, world)) =
+                    (unsafe { prepare_geometry(context, geometry, self)? })
+                else {
+                    continue;
+                };
                 out.push(PointCasterRecord {
                     geometry: geometry as usize,
                     classification,
@@ -203,6 +204,11 @@ impl TraversalScratch {
                 );
             if node_mask == 0 {
                 continue;
+            }
+            // The entire root (or last pending branch) can finish early when
+            // no descendant can contribute. Never free visits for a sibling.
+            if self.nodes.is_empty() && node_mask & requested_faces == 0 {
+                return Ok(());
             }
             let fade = unsafe { self.caster_virtual_cast(node, NI_OBJECT_IS_FADE_NODE_SLOT) };
             if !fade.is_null()

@@ -21,6 +21,48 @@ NiScreenLODData, NiSwitchNode, or BSFade behavior.
 The xNVSE helper remains optional and does not install, own, or initialize the
 fix.
 
+## Exempt references and ordinary retirement
+
+The [counter instructions](../analysis/radare2/output/perf/lod_exempt_decrements_20261216.txt)
+come from FalloutNV.exe 1.4.0.525 at 0x00400000, with the supported SHA-256
+in the evidence file. The corresponding functions are in
+`fallout_shared/tesobjectcell_rtti_variant.cpp` and
+`fallout_shared/tesobjectrefr.cpp` in the decompilation.
+
+An initially disabled visible-when-distant reference skips the increment at
+`0x0054827F` but still enters the list. `TESObjectREFR::InitItem` applies the
+enable parent's state, tests the resulting disabled flag and distant visibility,
+then calls `0x0055E1D0` at `0x0055DE32`. It does not test whether this instance
+was counted. The cell in ECX loses one from +0xA8. The reference at EBP-0x68
+remains in the list. With two enrolled models and one such exempt member,
+both models can finish while the counters read 1/2. The old ledger marked
+the cell uncertain and could never reconcile two enrollments against one.
+This kept the cell's distant segments visible indefinitely.
+
+The existing call observer captures the cell generation, unique instance
+and enrollment state under the ledger lock, releases it for the provider,
+then rechecks the identity after an exact signed decrement. An enrolled
+member loses its enrollment and any credit. A known exempt member explains
+one missing unit of demand only for a nonnegative result. It earns no credit.
+This adds one ledger lookup before the provider and no new hook, allocation
+or per-frame work. The observer never follows stored reference addresses.
+
+Physical removal can also precede the first locked inventory. Record a
+matched decrement and single removal even then. During same-cell reinsertion,
+`0x00548329` removes the old occurrence before `0x00548344` publishes the
+new one. Only a sole reservation for that reference and generation can overlap
+the pair. An uncertain inventory still needs complete locked reconciliation.
+Any reservation blocks retirement and the replacement needs its own credit.
+Reload clears the adjustment. Native counters, forced decisions and the
+ordinary fade timing are unchanged.
+
+The offline fixture exercises the native decrement, ready increment and
+predicate with the production observer and visibility gate. The reported
+image lacks the selected cell and segment identity. Rejected ready events
+alone cannot establish the cause of that view. Runtime acceptance is pending.
+Revisit the view, wait stationary for the last model, then leave, return
+and reload. Expect no overlap after completion and no holes while pending.
+
 ## December 15 recurrence and repair order
 
 The owner reports stale LOD with `.reports/psycho-engine-fixes-latest--stale-lods.log`.
@@ -238,9 +280,9 @@ nonnegative decrement on an already exempt member can offset the ledger's
 demand only after the same invocation removes its single occurrence at
 `0x0054CB2C` with the expected total. An intervening enrollment, publication,
 reset or ambiguous removal invalidates the pairing. Overlapping reservations
-and negative totals remain conservative. A same-cell reinsert during a pending
-reservation gets no inferred adjustment. The correction expires on counter
-reset. Both the effective total and each ready identity must match.
+and negative totals remain conservative. The matched same-cell case is
+described above. The correction expires on counter reset. Both the effective
+total and each ready identity must match.
 
 For a known unique native head, check the two embedded words against the
 prior successor after the native remover returns. Never follow a removed

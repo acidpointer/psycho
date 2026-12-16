@@ -112,8 +112,8 @@ impl ShadowResources {
                     });
                 }
                 current_actors.sort_unstable_by_key(|actor| actor.root);
-                let mut retained = core::mem::take(&mut self.retained_actor_pose);
-                retained.sort_unstable_by_key(|actor| actor.root);
+                // The preceding transaction already sorted its actor poses.
+                let retained = core::mem::take(&mut self.retained_actor_pose);
                 let dirty_faces = actor_face_delta(&retained, &current_actors, previous_sources);
                 self.retained_actor_pose = current_actors;
                 self.actor_pose_scratch = retained;
@@ -162,35 +162,49 @@ impl ShadowResources {
         // changed since the last transaction. The union of their old and new
         // world bounds scopes the static re-render to the neighborhood whose
         // depth can actually differ, instead of re-rasterizing the whole face.
-        // An add/remove, a missing bound, or overflow forces a full-face
-        // fallback so the scissor can never leave a hole.
+        // Missing bounds, overflow or an uncommitted baseline require full
+        // repair. Point-free frames cannot supply a point-map baseline.
         self.changed_static_bounds.clear();
         self.changed_static_full = true;
-        {
+        if !has_points {
+            self.retained_static_roots.clear();
+            self.root_signature_non_lod = None;
+        } else {
             let mut current = core::mem::take(&mut self.static_root_scratch);
-            current.clear();
-            for root in prepared
-                .roots
-                .iter()
-                .copied()
-                .filter(|root| !root.is_land && !root.is_lod && !root.is_dynamic_actor())
-            {
-                current.push(RetainedStaticRoot {
-                    root: root.node() as usize,
-                    world_state: root.world_state_hash(),
-                    bound: root.world_sphere(),
-                });
-            }
-            current.sort_unstable_by_key(|entry| entry.root);
+            let snapshot = |out: &mut Vec<RetainedStaticRoot>| {
+                out.clear();
+                for root in prepared
+                    .roots
+                    .iter()
+                    .copied()
+                    .filter(|root| !root.is_land && !root.is_lod && !root.is_dynamic_actor())
+                {
+                    out.push(RetainedStaticRoot {
+                        root: root.node() as usize,
+                        profile: root.signature_profile(),
+                        world_state: root.world_state_hash(),
+                        bound: root.world_sphere(),
+                    });
+                }
+            };
+            snapshot(&mut current);
             let mut retained = core::mem::take(&mut self.retained_static_roots);
-            retained.sort_unstable_by_key(|entry| entry.root);
             let mut changed = core::mem::take(&mut self.changed_static_bounds);
-            changed.clear();
-            // First observation of a nonempty static set has no retained region
-            // to compare against, so it rebuilds in full.
-            let mut full = !current.is_empty() && retained.is_empty();
+            let mut full = retained_root_signature.is_none()
+                || previous_root_signature != retained_root_signature
+                || (!current.is_empty() && retained.is_empty());
+            // Aligned entries can only take the equality branch below. On
+            // streaming frames sort both copies and restore traversal order
+            // afterwards without allocating a third inventory.
+            let reordered = !full
+                && (current.len() != retained.len()
+                    || current.iter().zip(&retained).any(|(a, b)| a.root != b.root));
+            if reordered {
+                current.sort_unstable_by_key(|entry| entry.root);
+                retained.sort_unstable_by_key(|entry| entry.root);
+            }
             let (mut retained_index, mut current_index) = (0_usize, 0_usize);
-            while retained_index < retained.len() || current_index < current.len() {
+            while !full && (retained_index < retained.len() || current_index < current.len()) {
                 if retained_index < retained.len()
                     && (current_index == current.len()
                         || retained[retained_index].root < current[current_index].root)
@@ -210,7 +224,9 @@ impl ShadowResources {
                     }
                     current_index += 1;
                 } else {
-                    if retained[retained_index].world_state != current[current_index].world_state {
+                    if retained[retained_index].world_state != current[current_index].world_state
+                        || retained[retained_index].profile != current[current_index].profile
+                    {
                         match (retained[retained_index].bound, current[current_index].bound) {
                             (Some(old), Some(new)) => {
                                 changed.push(old);
@@ -228,13 +244,13 @@ impl ShadowResources {
                     break;
                 }
             }
+            if reordered {
+                snapshot(&mut current);
+            }
             self.retained_static_roots = current;
             self.static_root_scratch = retained;
             self.changed_static_bounds = changed;
-            // A failed transaction can advance the root observation before
-            // the corresponding pixels commit. Its next delta alone cannot
-            // describe everything that must be redrawn on the retained faces.
-            self.changed_static_full = full || previous_root_signature != retained_root_signature;
+            self.changed_static_full = full;
         }
         let mut spatial_attempted = false;
         let mut spatial_complete = false;
@@ -287,10 +303,8 @@ impl ShadowResources {
                 demanded[index],
             );
             let (cube_signature, face_signatures) = retained.unwrap_or_else(|| {
-                // Only the exact signatures are consumed: face generation
-                // performs its own bounded caster walk. The spatial index
-                // visits only roots near this light; an incomplete index uses
-                // the exhaustive scan, which produces the identical hash.
+                // Keep admitted root indices in source order for generation.
+                // An incomplete index still uses the exhaustive scan.
                 if !spatial_attempted {
                     spatial_complete = prepared.static_spatial.rebuild(prepared.roots.as_slice());
                     spatial_attempted = true;
@@ -299,6 +313,7 @@ impl ShadowResources {
                     .then(|| {
                         prepared.static_spatial.signatures_for_light(
                             prepared.roots.as_slice(),
+                            index,
                             point.position,
                             point.cube_radius,
                             minimum_radius,

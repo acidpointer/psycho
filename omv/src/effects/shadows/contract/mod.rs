@@ -1359,6 +1359,24 @@ pub(super) fn sphere_intersects_cube_face(
         && side_b - forward <= conservative_radius
 }
 
+/// Classify all six point projections with one finite check and one radius
+/// expansion. The side planes and the near test use the same subtraction
+/// order as the single-face predicate, including the inverted Z pair.
+pub(super) fn cube_face_mask(center_from_light: [f32; 3], radius: f32) -> u8 {
+    if !center_from_light.into_iter().all(f32::is_finite) || !radius.is_finite() || radius < 0.0 {
+        return 0;
+    }
+    let [x, y, z] = center_from_light;
+    let [ax, ay, az] = center_from_light.map(f32::abs);
+    let expanded = radius * core::f32::consts::SQRT_2;
+    let touches =
+        |forward: f32, side: f32| u8::from(forward + radius >= 0.1 && side - forward <= expanded);
+    // For finite inputs the larger side is the limiting plane for both
+    // signs of the forward axis. Keep tangencies on both neighboring faces.
+    let pair = |forward: f32, side: f32| touches(forward, side) | (touches(-forward, side) << 1);
+    pair(x, ay.max(az)) | (pair(y, ax.max(az)) << 2) | (pair(-z, ax.max(ay)) << 4)
+}
+
 /// Apply NVR's bounded point-light influence admission without engine access.
 ///
 /// A light must have a useful shadow radius and overlap the fixed discovery

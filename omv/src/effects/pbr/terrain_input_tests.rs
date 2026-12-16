@@ -224,7 +224,7 @@ pub(crate) fn exercise_shaders(device: &Device9Ref<'_>, mut between: impl FnMut(
         for stage in 0..14 {
             let is_normal = match family {
                 Family::Close { .. } => stage >= 7,
-                Family::Lod => stage == 1 || stage == 7,
+                Family::Lod => stage == 1 || stage == 6,
                 Family::Fade => stage == 1,
             };
             device
@@ -266,6 +266,36 @@ pub(crate) fn exercise_shaders(device: &Device9Ref<'_>, mut between: impl FnMut(
             blend0: [1.0, 0.0, 0.0, 0.0],
             blend1: [0.0; 4],
         });
+        if !companion
+            && matches!(
+                family,
+                Family::Close {
+                    layers: 1,
+                    lights: 0 | 6
+                } | Family::Lod
+                    | Family::Fade
+            )
+        {
+            let draw = |alpha: u32| {
+                normal
+                    .write_level0_argb_pixel((alpha << 24) | 0x8080ff)
+                    .unwrap();
+                device.begin_scene().unwrap();
+                unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &triangle) }.unwrap();
+                device.end_scene().unwrap();
+                device.copy_render_target_data(&surface, &staging).unwrap();
+                let pixels = staging.read_rgba16f().unwrap();
+                assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+                pixels
+            };
+            check_terrain_highlights(device, family, draw);
+            device
+                .set_vertex_shader_constant_f(0, &vertex_constants)
+                .unwrap();
+            device
+                .set_pixel_shader_constant_f(0, &pixel_constants)
+                .unwrap();
+        }
         let mut unlit_center = None;
         for lit in [false, true] {
             // Near black fog must leave ambient-lit terrain visible. Fully applied
@@ -365,5 +395,89 @@ pub(crate) fn exercise_shaders(device: &Device9Ref<'_>, mut between: impl FnMut(
                 assert!(scope.restore(device));
             }
         }
+    }
+}
+
+// Compare the actual HDR buffers before fog. The point-light case retains
+// the original peak budget, while the solar disk redistributes that energy.
+fn check_terrain_highlights(
+    device: &Device9Ref<'_>,
+    family: Family,
+    draw: impl Fn(u32) -> Vec<[f32; 4]>,
+) {
+    // Isolate sunlight on a single neutral material, without LOD noise.
+    // Keep the shipped terrain light and roughness scales.
+    let mut inputs = Inputs {
+        family,
+        pixel: [[0.0; 4]; 60],
+        fog: [[1000.0, 500.0, 1.0, 0.0], [0.0; 4]],
+    };
+    inputs.pixel[0][0] = 30.0;
+    inputs.pixel[6][0] = 30.0;
+    inputs.pixel[4..6].copy_from_slice(&inputs.fog);
+    assert!(inputs.upload(device));
+    device.set_pixel_shader_constant_f(3, &[[0.25; 4]]).unwrap();
+    device
+        .set_pixel_shader_constant_f(89, &[[0.0, 1.276213, 1.202632, 1.0]])
+        .unwrap();
+
+    let slope = 1.0 / 255.0;
+    let point = matches!(family, Family::Close { lights: 6, .. });
+    if point {
+        // Align both rays with the decoded normal at the center texel.
+        device
+            .set_vertex_shader_constant_f(16, &[[9.5 * slope, 9.5 * slope, 10.0, 1.0]])
+            .unwrap();
+        device.set_pixel_shader_constant_f(3, &[[0.0; 4]]).unwrap();
+        inputs.pixel[7] = [0.25; 4];
+        inputs.pixel[31] = [1.5 * slope, 1.5 * slope, 2.0, 10.0];
+        inputs.pixel[56][0] = 1.0;
+        assert!(inputs.upload(device));
+    }
+
+    let mut previous = 0.0;
+    for alpha in [0, 128, 191, 207, 214, 224, 235, 255] {
+        let peak = draw(alpha).iter().map(|p| p[0]).fold(0.0_f32, f32::max);
+        assert!(
+            peak + 0.002 >= previous && peak <= 2.09,
+            "{family:?} alpha={alpha} peak={peak}, previous={previous}"
+        );
+        if alpha == 0 && !point {
+            assert!((peak - 0.399).abs() < 0.002);
+        }
+        if alpha >= 214 {
+            // At the retained maximum, the normal-incidence specular term
+            // contributes 1.685 over 0.396 ambient + diffuse. The sun disk
+            // normalization (Karis eqs. 10, 14) retains 86.95% of the specular
+            // peak. The point source has only its native radial attenuation.
+            let expected = if point { 2.0..=2.09 } else { 1.85..=1.87 };
+            assert!(
+                expected.contains(&peak),
+                "{family:?} alpha={alpha} peak={peak}"
+            );
+        }
+        previous = peak;
+    }
+    if point {
+        return;
+    }
+    // Aim the sun along the decoded 8-bit normal. At the center texel,
+    // reflected views inside the solar disk still see its full radiance.
+    let sun = [slope, slope, 1.0, 1.0];
+    device.set_pixel_shader_constant_f(18, &[sun]).unwrap();
+    device.set_vertex_shader_constant_f(25, &[sun]).unwrap();
+    let sample = |offset: f32| {
+        let eye = [(slope + offset) * 9.5, slope * 9.5, 10.0, 1.0];
+        device.set_vertex_shader_constant_f(16, &[eye]).unwrap();
+        draw(207)[8 * 16 + 8][0]
+    };
+    let center = sample(0.0);
+    for side in [-1.0, 1.0] {
+        let inside = sample(side * 0.008);
+        let outside = sample(side * 0.04);
+        assert!(
+            (center - inside).abs() <= 0.002 && outside < inside,
+            "{family:?} solar disk center={center}, inside={inside}, outside={outside}"
+        );
     }
 }

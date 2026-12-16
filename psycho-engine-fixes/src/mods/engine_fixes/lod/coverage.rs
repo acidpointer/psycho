@@ -311,6 +311,69 @@ mod tests {
         publication::{invalidate, publish},
         *,
     };
+
+    #[test]
+    #[ignore = "requires the supported FalloutNV.exe fixture"]
+    fn disabled_parent_decrement_does_not_strand_ready_segments() {
+        use super::super::{ALTERNATE_REMOVE_PREDECESSOR, alternate_remove_body, refresh};
+        use crate::mods::heap_replacer::allocation_state::native_fixture::NativeImage;
+        use std::cell::Cell;
+
+        let _guard = refresh::test_lock();
+        let image = NativeImage::load();
+        type Increment = unsafe extern "thiscall" fn(usize);
+        type Predicate = unsafe extern "thiscall" fn(usize) -> u8;
+        let increment: Increment = unsafe { std::mem::transmute(image.address(0x452390)) };
+        let predicate: Predicate = unsafe { std::mem::transmute(image.address(0x5495A0)) };
+        publication::initialize();
+        let words = [const { Cell::new(0u16) }; 0xAC / 2];
+        let cell = words.as_ptr() as usize;
+        let owner = cell as *mut c_void;
+        let total = &words[0xA8 / 2];
+        let ready = &words[0xAA / 2];
+        let allowed = || {
+            state::ready_gate(owner, total.get() as i16, ready.get() as i16, unsafe {
+                predicate(cell) != 0
+            })
+        };
+
+        // AddReference skips the initially disabled third reference's
+        // enrollment. InitItem still decrements for its disabled parent.
+        for reference in 1..=3 {
+            if reference != 3 {
+                state::reserve(cell, reference, 0x8000);
+                total.set(total.get() + 1);
+            }
+            state::publication_begin(cell);
+            state::publish(cell, reference, 0x8000, true);
+        }
+        let old =
+            ALTERNATE_REMOVE_PREDECESSOR.swap(image.address(0x55E1D0) as usize, Ordering::AcqRel);
+        unsafe { alternate_remove_body(owner, 3 as *mut _) };
+        ALTERNATE_REMOVE_PREDECESSOR.store(old, Ordering::Release);
+        assert_eq!(total.get(), 1);
+        state::reconcile(cell, &[1, 2, 3], 1);
+        for reference in 1..=2 {
+            let identity = state::ready_identity(cell, reference);
+            unsafe { increment(cell) };
+            assert!(state::observe_ready(
+                owner,
+                reference as *mut _,
+                1,
+                ready.get() as i16,
+                identity
+            ));
+            assert_ne!(unsafe { predicate(cell) }, 0);
+            assert_eq!(allowed(), reference == 2);
+        }
+        state::set_mode(cell, ORDINARY);
+        assert!(completion_allowed(allowed(), snapshot(cell)));
+        assert_eq!(select_hidden(1, snapshot(cell)), 1);
+        state::begin_reload(cell);
+        assert_eq!(select_hidden(1, snapshot(cell)), 0);
+        state::discard_cell(cell);
+    }
+
     #[test]
     fn concurrent_pending_publication_never_hides_ordinary_coverage() {
         let _guard = super::super::refresh::test_lock();

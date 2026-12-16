@@ -44,9 +44,10 @@ use libpsycho::os::windows::directx9::{
 use super::{
     contract::{
         AlphaCasterMode, CasterAdmission, CasterPolicy, SkinIndexEncoding, TraversalBudget,
-        alpha_caster_mode, complete_bounded_count, dismember_partition_is_renderable,
-        first_person_caster_is_excluded, skinned_submission_is_available,
-        sphere_intersects_cube_face, sphere_intersects_point_light,
+        alpha_caster_mode, complete_bounded_count, cube_face_mask,
+        dismember_partition_is_renderable, first_person_caster_is_excluded,
+        skinned_submission_is_available, sphere_intersects_cube_face,
+        sphere_intersects_point_light,
     },
     engine::{GeometryKind, NativeBound, NativeLayout, ShadowGenerationAbi, read_world_bound},
     math::{CascadeProjection, PointFaceScissor, Sphere, camera_relative_world_matrix},
@@ -649,7 +650,9 @@ impl TraversalScratch {
         context: DrawContext<'_>,
         geometry: *mut u8,
     ) -> Direct3DResult<Option<GeometryClassification>> {
-        if !unsafe { object_bound_within(context, geometry) } {
+        // Point collection already applied the same minimum and light sphere
+        // in object_face_mask. Directional traversal still needs its frustum.
+        if context.projection.is_some() && !unsafe { object_bound_within(context, geometry) } {
             return Ok(None);
         }
         let policy = ClassificationPolicy {
@@ -1159,7 +1162,7 @@ pub(super) unsafe fn actor_pose_fingerprint(root: *mut u8, nodes: &mut Vec<usize
 /// Produced once per light by [`collect_point_casters`] after the hierarchy and
 /// bound checks, so a face submission can skip re-walking the subtree. Fields
 /// are opaque to the caller; it only holds the vector.
-pub(super) struct PointCasterRecord {
+struct PointCasterRecord {
     /// Borrowed geometry identity kept as an integer so the record stays `Send`
     /// beside the device resources; it is only dereferenced on the render thread
     /// during the transaction that produced it.
@@ -1171,11 +1174,83 @@ pub(super) struct PointCasterRecord {
     face_mask: u8,
 }
 
-/// Return every cube face touched by the admitted records.
-pub(super) fn point_caster_faces(records: &[PointCasterRecord]) -> u8 {
-    records
-        .iter()
-        .fold(0, |faces, record| faces | record.face_mask)
+/// One light's ordered caster records and a compact index for each face.
+/// Each group of 32 records needs six words. Oversized collections retain
+/// the ordinary mask scan for the unindexed suffix without dropping draws.
+pub(super) struct PointCasterBatch {
+    records: Vec<PointCasterRecord>,
+    blocks: Vec<[u32; 6]>,
+    coverage: u8,
+}
+
+impl PointCasterBatch {
+    /// Reserve one traversal budget of index storage with the device.
+    pub(super) fn new() -> Self {
+        // A zero-capacity index routes the complete list to the mask scan.
+        let mut blocks = Vec::new();
+        let _ = blocks.try_reserve_exact(MAX_NODE_VISITS / 32);
+        Self {
+            records: Vec::new(),
+            blocks,
+            coverage: 0,
+        }
+    }
+
+    /// Discard the previous collection while retaining the allocations.
+    pub(super) fn clear(&mut self) {
+        self.records.clear();
+        self.blocks.clear();
+        self.coverage = 0;
+    }
+
+    /// Faces with at least one prepared submission in this collection.
+    pub(super) fn coverage(&self) -> u8 {
+        self.coverage
+    }
+
+    fn push(&mut self, record: PointCasterRecord) {
+        let index = self.records.len();
+        let mut faces = record.face_mask;
+        self.coverage |= faces;
+        if index < MAX_NODE_VISITS && index / 32 < self.blocks.capacity() {
+            if index.is_multiple_of(32) {
+                self.blocks.push([0; 6]);
+            }
+            let block = &mut self.blocks[index / 32];
+            while faces != 0 {
+                block[faces.trailing_zeros() as usize] |= 1 << (index % 32);
+                faces &= faces - 1;
+            }
+        }
+        self.records.push(record);
+    }
+
+    /// Visit in original traversal order. Every set bit was inserted with
+    /// its record. The last partial block has no bits beyond the slice.
+    fn for_face(&self, face: usize) -> impl Iterator<Item = &PointCasterRecord> {
+        let records = self.records.as_slice();
+        let indexed = self
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(move |(group, block)| {
+                let mut bits = block[face];
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let offset = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(&records[group * 32 + offset])
+                })
+            });
+        let tail = (self.blocks.len() * 32).min(records.len());
+        indexed.chain(
+            records[tail..]
+                .iter()
+                .filter(move |record| record.face_mask & (1 << face) != 0),
+        )
+    }
 }
 
 /// Resolve a geometry's classification and world matrix without submitting it.
@@ -1333,14 +1408,6 @@ fn object_face_mask(context: DrawContext<'_>, bound: Option<Sphere>, inherited: 
     cube_face_mask(center_from_light, bound.radius) & inherited
 }
 
-/// Disjunction of the six `sphere_intersects_cube_face` tests for one sphere
-/// offset from the light.
-fn cube_face_mask(center_from_light: [f32; 3], radius: f32) -> u8 {
-    (0..6).fold(0_u8, |mask, face| {
-        mask | ((sphere_intersects_cube_face(center_from_light, radius, face) as u8) << face)
-    })
-}
-
 /// Face mask of the multibound owned by `object`, or every cube face when it
 /// owns none, matching `point_multibound_sphere_within` as a disjunction over the
 /// six faces.
@@ -1395,13 +1462,12 @@ fn multibound_face_mask(
         return 0;
     }
     let center_from_light = std::array::from_fn(|axis| sphere.center[axis] - center[axis]);
-    (0..6).fold(0_u8, |mask, face| {
-        mask | ((sphere_intersects_cube_face(center_from_light, sphere.radius, face) as u8) << face)
-    })
+    cube_face_mask(center_from_light, sphere.radius)
 }
 
 /// Collect point casters under one root for cross-face reuse.
-/// Scissors narrow the leaf masks on faces with a scoped static refresh.
+/// Only requested faces consume records. Scissors further narrow the leaf
+/// masks on faces with a scoped static refresh.
 ///
 /// # Safety
 ///
@@ -1423,7 +1489,8 @@ pub(super) unsafe fn collect_point_casters(
     is_lod: bool,
     subset: CasterSubset,
     scratch: &mut TraversalScratch,
-    out: &mut Vec<PointCasterRecord>,
+    out: &mut PointCasterBatch,
+    requested_faces: u8,
     scissors: Option<&[Option<PointFaceScissor>; 6]>,
 ) -> Direct3DResult<()> {
     let context = DrawContext {
@@ -1442,7 +1509,7 @@ pub(super) unsafe fn collect_point_casters(
         subset,
         actor_overlay: false,
     };
-    unsafe { scratch.collect_point_subtree(context, root, out, scissors) }
+    unsafe { scratch.collect_point_subtree(context, root, out, requested_faces, scissors) }
 }
 
 /// Submit the collected records whose mask covers `face`.
@@ -1463,7 +1530,7 @@ pub(super) unsafe fn submit_point_casters(
     face: usize,
     subset: CasterSubset,
     scratch: &mut TraversalScratch,
-    records: &[PointCasterRecord],
+    records: &PointCasterBatch,
 ) -> Direct3DResult<()> {
     let context = DrawContext {
         device,
@@ -1481,11 +1548,7 @@ pub(super) unsafe fn submit_point_casters(
         subset,
         actor_overlay: false,
     };
-    let bit = 1_u8 << face;
-    for record in records {
-        if record.face_mask & bit == 0 {
-            continue;
-        }
+    for record in records.for_face(face) {
         unsafe {
             submit_caster_geometry(
                 context,

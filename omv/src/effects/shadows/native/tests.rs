@@ -654,6 +654,22 @@ fn point_static_planning_visits_only_influence_candidates() {
         visited, expected,
         "point planning classified roots outside every selected light's finite influence"
     );
+
+    // Fill the shared list, then force a second light onto the original
+    // spatial walk. No truncated list may hide a caster from that light.
+    spatial
+        .signatures_for_light(&roots, 0, [0.0; 3], 4_194_304.0, 0.5)
+        .expect("complete root inventory");
+    assert_eq!(spatial.caster_indices(0).unwrap().len(), roots.len());
+    let next = spatial.signatures_for_light(&roots, 1, [0.0; 3], 256.0, 0.5);
+    assert_eq!(
+        next,
+        Some(super::point_scene_static_signatures(
+            &roots, [0.0; 3], 256.0, 0.5
+        ))
+    );
+    assert_eq!(spatial.caster_indices(1), None);
+    assert_eq!(spatial.caster_indices(0).unwrap().len(), roots.len());
 }
 
 #[test]
@@ -722,9 +738,20 @@ fn point_static_spatial_masks_match_the_exhaustive_caster_contract() {
 
     assert_eq!(indexed, exhaustive);
     assert_eq!(
-        spatial.signatures_for_light(&roots, [0.0; 3], 64.0, 0.5),
+        spatial.signatures_for_light(&roots, 2, [0.0; 3], 64.0, 0.5),
         Some(exhaustive)
     );
+    // The bounded caster precedes the unbounded tail. The missing bound
+    // must survive even when the light moves away from the bounded root.
+    assert_eq!(spatial.caster_indices(2), Some(&[0, 1][..]));
+    spatial
+        .signatures_for_light(&roots, 0, [4096.0, 0.0, 0.0], 64.0, 0.5)
+        .unwrap();
+    assert_eq!(spatial.caster_indices(0), Some(&[2, 1][..]));
+    assert_eq!(spatial.caster_indices(2), Some(&[0, 1][..]));
+    assert_eq!(spatial.caster_indices(1), None);
+    assert!(spatial.rebuild(&roots));
+    assert_eq!(spatial.caster_indices(2), None);
     assert_eq!(spatial_masks, exhaustive_masks);
     assert_eq!(spatial.indices.capacity(), index_capacity);
     assert_eq!(spatial.nodes.capacity(), node_capacity);

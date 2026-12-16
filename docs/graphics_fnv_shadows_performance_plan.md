@@ -1,4 +1,246 @@
-# OMV interior shadow-map performance plan
+# OMV local shadow-map performance plan
+
+## Dense interiors and night exteriors (2026-12-16)
+
+Keep the selected lights, native positions and radii, resolution, same-frame
+motion, alpha coverage, four-tap receiver filter and discovery fade. The aim
+is to submit fewer casters and touch fewer texels for the same image. The
+earlier [interior work](#interior-improvements-already-implemented) is in the
+renderer. The producer changes below have static evidence only. Build, gameplay,
+image quality and timing remain unverified.
+
+### What grows with light density
+
+The [shipped settings](../omv/config/omv.toml#L363) default to 12 lights
+at 512 square. [Selection](../omv/src/effects/shadows/pipeline/mod.rs#L575)
+uses `interior_shadowed_lights` outdoors too, with [capacity 16](../omv/src/world/fnv_local_lights/mod.rs#L1869).
+Additional emitters can change membership even at the cap. There is no
+night multiplier in this selection. [Native energy](../omv/src/effects/shadows/native/mod.rs#L1957)
+affects eligibility. [Daylight](../omv/shaders/embedded/shadow_composite.hlsl#L74)
+affects exterior contrast independently. A darker shadow cannot establish
+how many maps were redrawn.
+
+- **Moving sources.** [Exact position or radius changes][point-plan] schedule
+  all six faces. An empty face already known to be clear is cheap. Each
+  occupied face clears color and depth and resubmits its casters. Five moving
+  lights with six occupied faces each mean 30 face passes and 7,864,320
+  face texels before overdraw. Twelve mean 72 and 18,874,368. A face can
+  contain many mesh and skin-partition draws.
+- **Stationary sources.** A single pose change can dirty a face shared by
+  several actors. Movable scenery can independently invalidate static depth.
+  Even zero-draw republication follows [CPU planning][producer].
+- **Memory.** [Two R32F cubes per provisioned slot plus one shared depth surface](../omv/src/effects/shadows/pipeline/map_resources.rs#L734)
+  cost 145 MiB for 12 High slots, 193 MiB for 16, before receiver targets or
+  driver overhead. Provisioned capacity grows with demand. Static-only
+  publication avoids copies but still reserves the backing cube.
+
+### Evidence and limits
+
+The [supported executable](graphics_fnv_nvr_shadows_engine_contract.md#L71)
+matches the local binary. In the supplied decompilation, see
+`.research/fnv_decomp/src/staging/blk_00500000_od.cpp` lines 2047-2120,
+`fallout_shared/gridcell.cpp` lines 146-153 and
+`generated/global_object_initializers.cpp` lines 2906-2907 under the same
+source root. [Radare2 excerpts](../analysis/radare2/output/graphics_fnv_shadow_light_movement_20261216.txt)
+confirm the flag tests at `0x0050DEAA` and `0x0050DEB8` (masks 0x08 and 0x40),
+the movement setting read at `0x0050E08F`, and the call at `0x0050E12B`
+to the local translation setter (`+0x58`). The queued or direct update path
+precedes a separate dimmer setter call at `0x0050E29D` (`+0xC4`).
+[OMV captures](../omv/src/world/fnv_local_lights/capture.rs#L183) world
+position at `+0x8C` and dimmer separately. A fixed fixture can therefore
+animate its light origin. Brightness alone does not change a retained
+projection. The evidence does not identify the moving sources in the
+reported scene. No engine intervention is proposed.
+
+The table reanalyzes two archived producer logs. Keep 1000-1100 ms windows
+with positive transactions. Group by moving lights per transaction, then
+take the median of each per-window face count divided by transactions.
+The extremes isolate two workloads. Intermediate windows are omitted.
+
+| Capture | Moving lights per transaction | Windows | Rebuilds | Static refreshes | Actor merges |
+|---|---:|---:|---:|---:|---:|
+| Oct 16c | 0 | 52 | 0 | 6.70 | 0 |
+| Oct 16c | >=3 | 91 | 29.60 | 4.05 | 1.21 |
+| Corvega log | 0 | 98 | 0 | 17.45 | 8.00 |
+| Corvega log | >=3 | 50 | 18.00 | 17.05 | 18.22 |
+
+Sources are `.reports/2026-10-16c-shadow-lod-exclusion-playtest.log` and
+`.reports/20261020-corvega-node-unload/omv-latest.log`. Both predate later
+cache and scissor improvements. These are operation counts from different
+sessions. Neither capture isolates night or measures current frame cost.
+
+### Implemented producer changes and work bounds
+
+The common shadow transaction owns the root list, candidate indices,
+palette journal and caster records. Static signatures and presentation
+weights retain their existing ownership. Neither native calls nor retained
+depth depend on an earlier frame's camera visibility.
+
+```text
+Before
+  spatial query -> signatures
+  spatial query -> root walk -> material and matrix -> trim leaf
+  each dirty face -> scan every record -> submit matches
+
+After
+  spatial query -> signatures + ordered root indices
+  indices -> root walk -> trim leaf -> material and matrix + face index
+  each dirty face -> visit indexed matches in traversal order -> submit
+```
+
+- [Static change detection](../omv/src/effects/shadows/pipeline/producer.rs#L162)
+  compares aligned identities in traversal order. Unchanged ordering needs
+  zero root sorts. A reorder sorts the two snapshots for the merge and copies
+  current traversal order back from the borrowed inventory. No third inventory
+  is allocated. The form profile adds one 32-bit word per entry in each
+  snapshot. The retained actor list already arrives sorted.
+- The [signature scan](../omv/src/effects/shadows/native/mod.rs#L390)
+  retains up to 32,768 admitted root indices across lights in one 64 KiB
+  buffer. Each complete list eliminates one repeated spatial query when
+  generating static depth. Ranges follow source indices through physical
+  slot reconciliation and reset at rebuild. An unscanned source, exhausted
+  buffer or failed optional reservation takes the original query path.
+  The exhaustive fallback remains available when the tree is incomplete.
+- [Root masks](../omv/src/effects/shadows/native/mod.rs#L1393) use world
+  coordinates. Even a zero-mask admitted static root stays in the list.
+  [Collection][collection] uses the renderer's camera-relative masks and
+  trims unused faces and disjoint scissor bounds before material and matrix
+  work. A disjoint branch can terminate early when the pending stack is
+  empty, so it cannot free visits for a different sibling. For each axis,
+  the larger absolute side is the limiting side plane for both signs.
+  [One mask calculation](../omv/src/effects/shadows/contract/mod.rs#L1365)
+  shares validation and radius expansion across six faces.
+- [Face indexing](../omv/src/effects/shadows/render/mod.rs#L1179)
+  adds six 32-bit words per 32 records. For N indexed records, six faces
+  inspect six times ceil(N/32) mask words plus the actual matching records.
+  Iterating groups and set bits in ascending order preserves submission
+  order. Static and actor indexes each request 24 KiB. Unindexed records
+  retain the original scan. The index does not combine native draws.
+- [Face generation][faces] still clears empty static refreshes and restores
+  departing silhouettes. No actor records means no actor merge, target
+  bind or depth clear for that merge. Direct draws need no actor rectangle
+  projection because they write unscissored and invalidate the backing on
+  actor faces. Stationary actor rectangles use the existing aligned masks.
+- [Static repair][scoping] can scope all six changed faces when all six
+  had valid sampled and static depth at the exact projection. The slot's
+  root epoch must also match the committed baseline. Missing changed bounds,
+  unmatched observations, uncertain projection and overflow retain full
+  repair. The existing successful publication boundary still owns validity.
+
+### Remaining work and evidence needed
+
+**1. Share traversal between overlapping lights.** Count repeated root walks. If that
+cost is material, share the hierarchy walk across dirty lights inside the
+native journal. A root affecting five moving lights could require one
+hierarchy read instead of five. Carry a six-bit mask, minimum radius,
+multibound result and visit budget per light. Preserve each light's own
+traversal order and [classification policy](../omv/src/effects/shadows/render/mod.rs#L648).
+Keep native submission live. If per-light ordering or bounded scratch
+cannot be preserved, use independent walks. Compare peak scratch space
+and CPU time with the simpler candidate lists before adopting this step.
+
+**2. Repair changed actor footprints on stationary lights.** The
+[pose comparison](../omv/src/effects/shadows/pipeline/producer.rs#L1171)
+reduces changes to six bits. The [region calculation](../omv/src/effects/shadows/pipeline/map_resources.rs#L384)
+then encloses *all* actors on each affected face. On an exact projection
+with valid backing, retain the old bound of each changed or departing actor
+and project both old and new bounds. Include any changed static area.
+Restore that damage from backing, clear depth there, and redraw every
+current actor touching it, including stationary actors revealed behind a
+departing one. Leave disjoint actors and their pixels untouched. Reuse the
+existing conservative leaf planes. Start with one rectangle per face.
+Consider separate rectangles only if the saved draws and area pay for
+extra submissions. A 128-square repair instead of a full 512-square repair
+reduces destination payload from 1 MiB to 64 KiB for that copy.
+
+Before restricting actor redraws further, prove that unchanged fingerprints
+also cover presentation visibility and active switch children, and pair
+old bounds with the actual successful pixel commit. Verify actor crossing,
+overlap, departures, simultaneous door motion, offscreen return and
+interrupted writes.
+
+**3. Make occupied moving faces cheaper.** In an illuminated room with
+the source in view, all six directions may matter. [Submission][submission]
+still binds transforms, geometry data, buffers and native draws for each
+surviving caster on each face. First benchmark a rigid opaque vertex/pixel
+pair using the exact existing transforms and radial depth, with no skin,
+UV, diffuse or clip path. Retain the cutout shader and its 0.2 threshold.
+Measure shader switches and compiled work before accepting the split.
+
+If small opaque draws dominate, prototype batching consecutive compatible
+rigid triangle lists into shared indexed geometry with a transform per
+object. Preserve primitive order, precision and exact per-face membership.
+A compatible run of N draws can become one within buffer and constant limits.
+This is the larger engineering investment. First prove native buffer revisions,
+dirty-flag ownership, draw side effects, device lifetime and bounded storage.
+Reject a design that requires synchronous readback or rebuilding the mesh per
+light. Keep native submission for every unsupported case. Compare total CPU
+and GPU time including preparation, uploads and state changes against the
+same captured draws. [D3D9 batching guidance](https://learn.microsoft.com/en-us/windows/win32/direct3d9/performance-optimizations)
+supports testing this approach.
+
+**4. Cull directions at the edge of the view.** [Demand today](../omv/src/effects/shadows/pipeline/mod.rs#L1257)
+rejects whole spheres. For a partly visible sphere, test each finite cube
+face pyramid against both captured frusta. Only exclude a face if neither
+view can sample it, including numerical guards, seam ties and the
+[four generation rays](../omv/shaders/embedded/shadow_point_accumulate.hlsl#L151).
+Cull receiver directions, never just offscreen casters. This offers little
+when the light center is inside the frustum. Record potential savings first.
+
+This requires changing the [six-valid-face publication rule](../omv/src/effects/shadows/contract/point_maps.rs#L308).
+Track required and physically valid faces separately, prove all consumers
+use the covered cameras, and repair before any newly exposed direction can
+be read. Unknown views require full coverage. Current [local fog](../omv/src/effects/lighting/atmosphere/passes.rs#L794)
+does not sample cubes, although the light epoch can still retain them.
+The [clustered shadow approach](https://www.cse.chalmers.se/~uffe/ClusteredWithShadows.pdf)
+uses visible geometry. OMV's [current opaque depth](../omv/src/effects/shadows/pipeline/receivers.rs#L30)
+arrives after generation. Previous-frame visibility cannot authorize a skip.
+
+**5. Follow the measured bottleneck.** When only projections move, the
+[spatial rebuild](../omv/src/effects/shadows/native/mod.rs#L255) can still
+repeat its sort. Consider retaining scalar index topology only after
+checking exact ordered membership, bounds, index mapping and cache domain.
+An order-independent signature cannot validate root indices.
+
+If memory pressure is material,
+evaluate a bounded pool of backing cubes assigned only to lights that need
+actor merges. Each unused High backing saves 6 MiB. Preserve a complete
+direct rebuild path on pool exhaustion and measure first-actor spikes.
+If composition dominates, tighten [eye-plane scissors](../omv/src/effects/shadows/contract/receiver_plan.rs#L308)
+for spheres outside the eye and benchmark the actual 1/6/12-light shader
+variants when choosing batches. The current planner charges a linear cost
+and crosses shader widths at 2 and 7 lights. Preserve accumulated energy,
+depth keys and filtered edges. The previous [8x8 depth-mask experiment](graphics_fnv_nvr_shadows_engine_contract.md#L8156)
+lost to the flat receiver. [Scissor area](https://learn.microsoft.com/en-us/windows/win32/direct3d9/scissor-test)
+alone cannot establish shader time saved.
+
+### Measurement and acceptance
+
+1. Capture the same dense exterior by day and night and a crowded interior.
+   Keep the build, weather, view, resolution, light limit, quality, sun and
+   atmosphere settings fixed across build comparisons. Record a stationary
+   view, a repeatable camera turn and walk, and actor or carried-light motion.
+   Include a sparse control. Enable the [lightweight shadow log][diagnostics].
+2. Align its one-second summaries with Workbench frame time, Shadow maps,
+   Shadow composition and Atmosphere. The [map span][timing] covers
+   `draw_maps`, including requested cascades. CPU input planning precedes it.
+   [GPU samples](../omv/src/world/gpu_timing.rs#L65) occur every eighth epoch.
+   For attribution only, repeat with local shadows off and other settings
+   unchanged. Separate directional work if active.
+3. Before further changes, extend the opt-in aggregates where needed with selected
+   and demanded counts, slot replacements, occupied direct faces, full versus
+   scoped refreshes, copy area, actor merges, actual rigid/cutout/skin draws,
+   and CPU planning/submission time. Associate sampled GPU spans with work
+   from the same epoch. Avoid per-draw logging, readback and blocking waits.
+4. Replay the shipped planner and D3D9 paths with captured inputs. Require
+   identical visible radial depth, nearest-actor merges and final filtered
+   pixels for work elimination. Check all tiers, depth directions, seam
+   crossings, railings, foliage, skin, camera turns, resets and re-entry.
+   Compare median and p95 frame and pass milliseconds over repeated matched
+   runs on the target low-end PC. Report timing spread and peak memory.
+   The owner confirms visual stability and gameplay performance in the game.
+
+## Interior improvements already implemented
 
 2026-12-08. Scoped draw rejection, sampled-face reuse, narrower actor
 restore copies, and the direct cube shader are implemented. The owner reported
@@ -115,9 +357,8 @@ An opaque-only variant could remove `clip` and the diffuse fetch at the cost
 of material-dependent shader selection. Its benefit depends on driver
 behavior and the mix of opaque and cutout draws.
 
-CPU SIMD ranks below draw elimination and cache reuse. The six-face bound
-predicate repeats scalar setup that can be shared first while preserving
-finite checks, arithmetic order and face masks. [Face predicate][face-bounds].
+The six-face mask now shares scalar setup across the six [face predicates][face-bounds].
+Consider SIMD only if that calculation remains a measured bottleneck.
 
 ## Static review gates
 
@@ -127,21 +368,21 @@ finite checks, arithmetic order and face masks. [Face predicate][face-bounds].
 - Report eliminated draws or face operations for the eligible path. The
   available evidence supports neither a millisecond forecast nor an FPS claim.
 
-[timing]: ../omv/src/effects/shadows/pipeline/mod.rs#L958
+[timing]: ../omv/src/effects/shadows/pipeline/mod.rs#L1036
 [scene]: ../omv/src/effects/shadows/contract/mod.rs#L520
 [diagnostics]: graphics_fnv_shadows_diagnostics.md
 [faces]: ../omv/src/effects/shadows/pipeline/point_faces.rs
 [collection]: ../omv/src/effects/shadows/render/submission.rs#L123
-[submission]: ../omv/src/effects/shadows/render/mod.rs#L1444
+[submission]: ../omv/src/effects/shadows/render/mod.rs#L1522
 [regions]: ../omv/src/effects/shadows/pipeline/map_resources.rs
 [frustum]: ../omv/src/effects/shadows/math.rs
 [validity]: ../omv/src/effects/shadows/contract/point_maps.rs#L58
-[point-plan]: ../omv/src/effects/shadows/contract/point_maps.rs#L549
-[operations]: ../omv/src/effects/shadows/contract/point_maps.rs#L306
-[scoping]: ../omv/src/effects/shadows/contract/point_maps.rs#L584
-[republish]: ../omv/src/effects/shadows/pipeline/mod.rs#L891
-[producer]: ../omv/src/effects/shadows/pipeline/producer.rs#L228
+[point-plan]: ../omv/src/effects/shadows/contract/point_maps.rs#L567
+[operations]: ../omv/src/effects/shadows/contract/point_maps.rs#L323
+[scoping]: ../omv/src/effects/shadows/contract/point_maps.rs#L618
+[republish]: ../omv/src/effects/shadows/pipeline/mod.rs#L800
+[producer]: ../omv/src/effects/shadows/pipeline/producer.rs#L11
 [cube-shader]: ../omv/shaders/embedded/shadow_cube.hlsl
-[caster-constants]: ../omv/src/effects/shadows/render/mod.rs#L1211
-[face-bounds]: ../omv/src/effects/shadows/contract/mod.rs#L1294
+[caster-constants]: ../omv/src/effects/shadows/render/mod.rs#L1297
+[face-bounds]: ../omv/src/effects/shadows/contract/mod.rs#L1332
 [scissor]: https://learn.microsoft.com/en-us/windows/win32/direct3d9/scissor-test

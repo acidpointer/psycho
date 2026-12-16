@@ -65,6 +65,16 @@ pub(in crate::effects::shadows) struct PointStaticFaceCache {
 }
 
 impl PointStaticFaceCache {
+    /// Whether the static pixels in this physical slot share the previous
+    /// scene snapshot. Deferred slots may still own an older root epoch.
+    pub(in crate::effects::shadows) fn owns_root_epoch(
+        &self,
+        slot: usize,
+        roots: Option<u64>,
+    ) -> bool {
+        roots.is_some() && self.root_signatures[slot] == roots
+    }
+
     fn dirty_faces(self, slot: usize, current: [u64; 6]) -> u8 {
         (0..6).fold(ALL_CUBE_FACES & !self.valid_faces[slot], |mask, face| {
             mask | (u8::from(self.signatures[slot][face] != current[face]) << face)
@@ -185,24 +195,19 @@ impl<const N: usize> PointMapPlan<N> {
         self.direct_faces[slot] != 0
     }
 
-    /// Whether static geometry must be collected ahead of the face loop.
-    pub(in crate::effects::shadows) fn cube_needs_static_casters(&self, slot: usize) -> bool {
-        self.static_faces[slot] | self.direct_faces[slot] != 0
+    /// Faces that consume static caster records, including direct rebuilds.
+    pub(in crate::effects::shadows) fn static_caster_faces(&self, slot: usize) -> u8 {
+        self.static_faces[slot] | self.direct_faces[slot]
     }
 
-    /// Whether animated geometry must be collected ahead of the face loop.
-    pub(in crate::effects::shadows) fn cube_needs_animated_casters(&self, slot: usize) -> bool {
-        self.dynamic_draw_faces[slot] & self.render_faces[slot] != 0
+    /// Faces that consume actor records, excluding unchanged actor coverage.
+    pub(in crate::effects::shadows) fn animated_caster_faces(&self, slot: usize) -> u8 {
+        self.dynamic_draw_faces[slot] & self.render_faces[slot]
     }
 
     /// Whether generation must visit this face.
     pub(in crate::effects::shadows) fn face_needs_draw(&self, slot: usize, face: usize) -> bool {
         self.render_faces[slot] & (1 << face) != 0
-    }
-
-    /// Whether this face draws the current animated region.
-    pub(in crate::effects::shadows) fn face_draws_actors(&self, slot: usize, face: usize) -> bool {
-        self.dynamic_draw_faces[slot] & (1 << face) != 0
     }
 
     /// Whether this face refreshes static geometry.
@@ -239,7 +244,7 @@ impl<const N: usize> PointMapPlan<N> {
     }
 
     /// Return the current selected-light index owned by one physical cube.
-    pub(in crate::effects::shadows) fn source_index(self, slot: usize) -> Option<usize> {
+    pub(in crate::effects::shadows) fn source_index(&self, slot: usize) -> Option<usize> {
         let index = *self.source_indices.get(slot)?;
         (index != u8::MAX).then_some(index as usize)
     }
@@ -305,7 +310,7 @@ impl<const N: usize> PointMapPlan<N> {
     }
 
     /// Whether a logical source owns six current sampled faces.
-    pub(in crate::effects::shadows) fn map_is_valid(self, slot: usize) -> bool {
+    pub(in crate::effects::shadows) fn map_is_valid(&self, slot: usize) -> bool {
         self.next.valid_faces.get(slot) == Some(&ALL_CUBE_FACES)
     }
 
@@ -409,7 +414,7 @@ impl PointMapCache {
                 .copied()
                 .enumerate()
                 .any(|(slot, retained)| {
-                    retained.projection_matches(current) && faces.root_signatures[slot] == roots
+                    retained.projection_matches(current) && faces.owns_root_epoch(slot, roots)
                 })
     }
 
@@ -607,9 +612,10 @@ impl PointMapCache {
                 let (was_sampled_only, old_actors) = if projection_matches {
                     let valid_contents = self.valid_faces[slot] & previous.valid_faces[slot];
                     backed_sampled_faces[slot] = valid_contents & !previous.sampled_only[slot];
-                    if static_faces[slot] != ALL_CUBE_FACES {
-                        // A direct actor draw can leave current sampled pixels
-                        // over an old backing. A partial refresh cannot seed it.
+                    // Independent local changes can reach all six faces. A
+                    // full set may be scoped only over six current surfaces.
+                    // Generation also checks the slot's physical root epoch.
+                    if static_faces[slot] != ALL_CUBE_FACES || valid_contents == ALL_CUBE_FACES {
                         scoped_static_faces[slot] = static_faces[slot] & valid_contents;
                     }
                     (previous.sampled_only[slot], self.dynamic_faces[slot])

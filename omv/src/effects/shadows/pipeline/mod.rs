@@ -254,6 +254,7 @@ struct RetainedActorPose {
 #[derive(Clone, Copy, Default)]
 struct RetainedStaticRoot {
     root: usize,
+    profile: u32,
     world_state: u32,
     bound: Option<[f32; 4]>,
 }
@@ -1525,9 +1526,7 @@ struct ShadowResources {
     point_actor_bounds: Vec<[f32; 4]>,
     point_actor_roots: Vec<DirectionalRoot>,
     point_actor_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
-    /// Root-aligned static face coverage for selected point lights.
-    /// Bounded root-index hierarchy rebuilt only when a selected light needs
-    /// regional static ownership. It never retains native scene pointers.
+    /// Bounded spatial index and source-ordered candidate lists for this call.
     point_static_spatial: native::PointStaticSpatialIndex,
     /// Face-local static identities allocated only with post-Deferred device
     /// resources, outside the frozen loader-visible pipeline owner.
@@ -1542,14 +1541,13 @@ struct ShadowResources {
     /// only for the opt-in `root_all_changed`/`root_nolod_changed` diagnostics.
     root_signature_all: Option<u64>,
     root_signature_non_lod: Option<u64>,
-    /// Retained per-root static world state and bound for region-scoped static
-    /// refresh, sorted by root, plus a reused build buffer.
+    /// Static roots in cell traversal order for the aligned change scan.
     retained_static_roots: Vec<RetainedStaticRoot>,
     static_root_scratch: Vec<RetainedStaticRoot>,
     /// World spheres of static roots that changed since the last transaction.
     changed_static_bounds: Vec<[f32; 4]>,
-    /// Set when a static change cannot be scissored (added/removed roots,
-    /// missing bounds, overflow, or the first observation) and the face must be
+    /// Set when a static change cannot be scissored (missing bounds,
+    /// overflow, or no matching observation) and the face must be
     /// rebuilt in full.
     changed_static_full: bool,
     /// Static directional roots of the last committed transaction, sorted by
@@ -1568,8 +1566,8 @@ struct ShadowResources {
     /// Per-light cross-face caster records, collected once and submitted per
     /// face. Device-scoped and cleared each collection; they never outlive the
     /// transaction that produced them.
-    static_caster_records: Vec<render::PointCasterRecord>,
-    dynamic_caster_records: Vec<render::PointCasterRecord>,
+    static_caster_records: render::PointCasterBatch,
+    dynamic_caster_records: render::PointCasterBatch,
     cascade_matrices: [[[f32; 4]; 4]; CASCADE_COUNT],
     cascade_projections: [Option<CascadeProjection>; CASCADE_COUNT],
     cascade_origins: [[f32; 3]; CASCADE_COUNT],
@@ -1862,8 +1860,8 @@ impl ShadowResources {
             directional_root_pending_valid: false,
             directional_root_sorted: Vec::new(),
             directional_root_changes: Vec::with_capacity(MAX_DIRECTIONAL_ROOT_CHANGES),
-            static_caster_records: Vec::new(),
-            dynamic_caster_records: Vec::new(),
+            static_caster_records: render::PointCasterBatch::new(),
+            dynamic_caster_records: render::PointCasterBatch::new(),
             directional_roots: Vec::with_capacity(DIRECTIONAL_ROOT_CACHE_CAPACITY),
             point_actor_bounds: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),
             point_actor_roots: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),

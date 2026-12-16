@@ -74,6 +74,15 @@ struct DirectAttachment {
     confirmed: bool,
 }
 
+/// InitItem keeps the physical member. A provider may replace it or change
+/// its enrollment, so compare both the instance and its role across the call.
+#[derive(PartialEq)]
+pub(super) struct DisableIdentity {
+    generation: u64,
+    instance: u64,
+    enrolled: bool,
+}
+
 // A native VWD decrement precedes the lock and can reenter before the
 // actual list mutation. Only the same uninterrupted removal may pair it.
 #[derive(PartialEq)]
@@ -308,18 +317,50 @@ impl CellState {
         );
     }
 
-    fn retire_enrollment(&mut self, reference: usize, now: u32) {
-        self.decrement = None;
+    fn disable_identity(&self, reference: usize) -> Option<DisableIdentity> {
+        let entry = self.references.get(&reference)?;
+        if self.resetting
+            || self.reload_recovery
+            || self.decrement.is_some()
+            || self.publications != 0
+            || !self.reservations.is_empty()
+            || entry.physical != 1
+            || entry.enrolled == entry.exempt
+        {
+            return None;
+        }
+        Some(DisableIdentity {
+            generation: self.generation,
+            instance: entry.instance,
+            enrolled: entry.enrolled,
+        })
+    }
+
+    fn retire_enrollment(
+        &mut self,
+        reference: usize,
+        identity: Option<DisableIdentity>,
+        total: i16,
+        now: u32,
+    ) {
+        if identity.is_none() || self.disable_identity(reference) != identity {
+            self.mark_uncertain(now);
+            return;
+        }
         self.direct.remove(&reference);
-        self.membership_verified = false;
         let Some(entry) = self.references.get_mut(&reference) else {
             self.mark_uncertain(now);
             return;
         };
-        if !entry.enrolled {
-            self.mark_uncertain(now);
+        if entry.exempt {
+            if total >= 0 {
+                self.exempt_removals += 1;
+            } else {
+                self.mark_uncertain(now);
+            }
             return;
         }
+        self.membership_verified = false;
         if entry.ready {
             self.ready_count = self.ready_count.saturating_sub(1);
         }
@@ -329,12 +370,20 @@ impl CellState {
     }
 
     fn begin_decrement(&mut self, frame: usize, reference: usize, before: i16, after: i16) {
+        // An exempt occurrence can leave before the first locked inventory.
+        // Keep the evidence, but require reconciliation before retirement.
+        // AddReference can also reserve the replacement before removing its
+        // own old occurrence. The reservation still blocks the gate.
         if self.decrement.take().is_some()
-            || !self.certain
             || self.resetting
             || self.reload_recovery
             || self.publications != 0
-            || !self.reservations.is_empty()
+            || self.reservations.len() > 1
+            || self
+                .reservations
+                .values()
+                .next()
+                .is_some_and(|&pending| pending != (reference, self.generation))
             || after < 0
             || after.checked_add(1) != Some(before)
             || !self
@@ -785,10 +834,21 @@ pub(super) fn publish(cell: usize, reference: usize, invocation: usize, canonica
     MEMBERSHIP_INSERTS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Retire disabled enrollment while preserving the physical list member.
-pub(super) fn retire_enrollment(cell: usize, reference: usize) {
+/// Capture the unique member before calling the native decrement provider.
+pub(super) fn disable_identity(cell: usize, reference: usize) -> Option<DisableIdentity> {
+    LEDGER.lock().cells.get(&cell)?.disable_identity(reference)
+}
+
+/// InitItem decrements after resolving an enable parent even if AddReference
+/// skipped enrollment. That exact decrement changes demand, never readiness.
+pub(super) fn retire_enrollment(
+    cell: usize,
+    reference: usize,
+    identity: Option<DisableIdentity>,
+    total: i16,
+) {
     mutate(cell, EVENT_REMOVE, reference, |state, now| {
-        state.retire_enrollment(reference, now)
+        state.retire_enrollment(reference, identity, total, now)
     });
 }
 
@@ -1728,13 +1788,61 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_disable_cannot_retire_a_reused_reference() {
+        let mut cell = observed_empty(1);
+        cell.publish(8, 2, true, 0);
+        let identity = cell.disable_identity(2);
+        cell.physical_remove(2, 1, 0, 1);
+        enrolled(&mut cell, 9, 2, 1);
+        cell.retire_enrollment(2, identity, 0, 2);
+        cell.reconcile(&[2], 0);
+        assert!(!cell.permits_hide(0, 1));
+        cell.reconcile(&[2], 1);
+        assert!(!cell.permits_hide(1, 1));
+        cell.publish_ready(2);
+        assert!(cell.permits_hide(1, 1));
+    }
+
+    #[test]
+    fn exempt_removal_before_first_gate_requires_complete_reconciliation() {
+        let mut cell = CellState::new(1);
+        enrolled(&mut cell, 7, 1, 0);
+        cell.publish(8, 2, true, 0);
+        cell.begin_decrement(9, 2, 1, 0);
+        cell.finish_removal(9, 2, (1, 0), 0, 1);
+        cell.publish_ready(1);
+        assert!(!cell.permits_hide(0, 1));
+        cell.reconcile(&[1, 3], 0);
+        assert!(!cell.permits_hide(0, 1));
+        cell.reconcile(&[1], 0);
+        assert!(cell.permits_hide(0, 1));
+    }
+
+    #[test]
+    fn same_cell_reenrollment_after_exemption_waits_for_new_model() {
+        let mut cell = observed_empty(1);
+        enrolled(&mut cell, 7, 1, 0);
+        cell.publish_ready(1);
+        cell.publish(8, 2, true, 0);
+        // AddReference reserves +1 before removing the old, exempt occurrence.
+        cell.reserve(9, 2, 1);
+        cell.begin_decrement(10, 2, 2, 1);
+        cell.finish_removal(10, 2, (1, 0), 1, 1);
+        assert!(!cell.permits_hide(1, 1));
+        cell.publish(9, 2, true, 1);
+        assert!(!cell.permits_hide(1, 1));
+        cell.publish_ready(2);
+        assert!(cell.permits_hide(1, 2));
+    }
+
+    #[test]
     fn only_a_paired_exempt_decrement_can_explain_a_short_total() {
         for (frame, after, expected) in [(8, 1, true), (9, 1, false), (8, 0, false)] {
             let mut cell = observed_empty(1);
             for r in 1..=3 {
                 enrolled(&mut cell, r, r, 0);
             }
-            cell.retire_enrollment(3, 1);
+            cell.retire_enrollment(3, cell.disable_identity(3), 2, 1);
             cell.publish_ready(1);
             cell.publish_ready(2);
             assert!(cell.permits_hide(2, 2));
@@ -1837,7 +1945,7 @@ mod tests {
         assert_eq!(cell.publish_ready(0x1000), ReadyResult::Stale);
         enrolled(&mut cell, 0x8000, 0x2000, 11);
         cell.publish_ready(0x2000);
-        cell.retire_enrollment(0x2000, 12);
+        cell.retire_enrollment(0x2000, cell.disable_identity(0x2000), 0, 12);
         assert_eq!((cell.references.len(), cell.ready_count), (2, 0));
         assert!(cell.allows_retirement(0));
         assert!(cell.ready_identity(0x2000).is_none());

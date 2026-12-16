@@ -74,29 +74,22 @@ float3 getVanillaLightingAtt(float3 lightDir, float att, float3 lightColor, floa
 }
 
 // PBR
+#if defined(ONLY_SPECULAR)
 float3 getPointLightLighting(float3 lightDir, float radius, float3 lightColor, float3 viewDir, float3 normal, PbrObjectSurface surface) {
-    lightColor = lightColor * TESR_PBRData.z;
-
-    float att = vanillaAtt(lightDir, radius);
-
-    #if defined(ONLY_SPECULAR)
-        return PBRBoundedSpecular(surface, att, normal, viewDir, lightDir, lightColor);
-    #elif defined(SPECULAR)
-        return PBRBounded(surface, att, normal, viewDir, lightDir, lightColor);
-    #else
-        return att * PBRDiffuse(surface, normal, viewDir, lightDir, lightColor);
-    #endif
+    return PBRBoundedSpecular(surface, vanillaAtt(lightDir, radius), normal, viewDir, lightDir, lightColor * TESR_PBRData.z);
 }
+#endif
 
-float3 getPointLightLightingAtt(float3 lightDir, float att, float3 lightColor, float3 viewDir, float3 normal, PbrObjectSurface surface) {
-    lightColor = lightColor * TESR_PBRData.z;
-
-    #if defined(ONLY_SPECULAR)
-        return PBRBoundedSpecular(surface, att, normal, viewDir, lightDir, lightColor);
-    #elif defined(SPECULAR)
-        return PBRBounded(surface, att, normal, viewDir, lightDir, lightColor);
+// Accumulate the native diffuse limit in the same space as ADTS10.
+// Ordinary gloss is independently bounded, so it stays outside this limit.
+float3 getMaterialLighting(float3 lightDir, float att, float3 color, float3 viewDir,
+                           float3 normal, PbrObjectSurface surface, inout float3 incident,
+                           inout float3 specularSum, bool directional = false) {
+    #ifdef SPECULAR
+        return PBRBounded(surface, normal, viewDir, lightDir, color, att, TESR_PBRData.z,
+                          incident, specularSum, directional);
     #else
-        return att * PBRDiffuse(surface, normal, viewDir, lightDir, lightColor);
+        return PBRDiffuse(lightDir, color, att, viewDir, normal, incident, directional);
     #endif
 }
 
@@ -133,31 +126,19 @@ float3 getBoundedLightingWithNativeCeiling(
     const float3 fresnel = Fresnel(float(0.04).rrr, (1.0).xxx, LdotH);
     const float distribution = pow(pbrNdotH, surface.materialResponse) * surface.distributionScale;
     const float3 radiance = NdotL * pbrLightColor * att;
-    const float3 diffuse = (1 - fresnel) * surface.diffuseColor * radiance * PI;
+    const float3 diffuse = (1 - fresnel) * surface.diffuseColor * radiance;
     const float3 specular = fresnel * distribution * radiance;
 
     const float nativeSpecular = gloss * pow(abs(nativeNdotH), glossPower);
     nativeLighting = albedo * NdotL * lightColor * att;
-    nativeLighting += (0.2 >= NdotL
-        ? nativeSpecular * saturate(NdotL + 0.5)
-        : nativeSpecular)
+    // Continue the native grazing ramp to unity. The package switches
+    // abruptly from 0.7 to 1 at N.L = 0.2, visible when the ceiling binds.
+    nativeLighting += nativeSpecular * saturate(NdotL + 0.5)
         * lightColor * att * surface.specularFade;
 
     return diffuse + saturate(specular * surface.specularStrength) * surface.specularFade;
 }
 #endif
-
-float3 getSunLighting(float3 lightDir, float3 lightColor, float3 viewDir, float3 normal, PbrObjectSurface surface) {
-    lightColor = lightColor * TESR_PBRData.z;
-
-    #if defined(ONLY_SPECULAR)
-        return PBRBoundedSpecular(surface, 1.0, normal, viewDir, lightDir, lightColor);
-    #elif defined(SPECULAR)
-        return PBRBounded(surface, 1.0, normal, viewDir, lightDir, lightColor, true);
-    #else
-        return PBRDiffuse(surface, normal, viewDir, lightDir, lightColor, true);
-    #endif
-}
 
 float3 getAmbientLighting(float3 ambient, float3 albedo) {
     return ambient * TESR_PBRData.w * albedo;

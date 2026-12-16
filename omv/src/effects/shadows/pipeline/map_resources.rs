@@ -383,18 +383,23 @@ impl PointActorRegion {
 /// texels cover rounding, D3D9 raster-center offset and cube sample selection.
 pub(super) fn point_actor_region(
     roots: &[DirectionalRoot],
-    point: &native::PointLight,
+    masks: &[[u8; POINT_LIGHT_CAPACITY]],
+    source: usize,
     matrix: [[f32; 4]; 4],
     origin: [f32; 3],
     face: usize,
     resolution: u32,
 ) -> PointActorRegion {
     let mut region = PointActorRegion::Empty;
-    for root in roots
-        .iter()
-        .copied()
-        .filter(|root| root.intersects_point_face(point.position, point.cube_radius, face))
-    {
+    // The compact actor inventory and masks are parallel and share the
+    // exact world-space sphere predicate used to schedule this face.
+    if roots.len() != masks.len() || source >= POINT_LIGHT_CAPACITY {
+        return PointActorRegion::Full;
+    }
+    for (root, faces) in roots.iter().zip(masks) {
+        if faces[source] & (1 << face) == 0 {
+            continue;
+        }
         let Some(bound) = root.world_sphere() else {
             return PointActorRegion::Full;
         };

@@ -29,7 +29,8 @@ struct PbrObjectSurface {
 
 PbrObjectSurface PreparePbrObjectSurface(float3 albedo, float materialResponse, float specularStrength, float specularFade) {
     PbrObjectSurface surface;
-    surface.diffuseColor = albedo / PI;
+    // Native direct-light units already include the Lambert PI factor.
+    surface.diffuseColor = albedo;
     surface.materialResponse = materialResponse;
     surface.distributionScale = (materialResponse + 2.0) * 0.125;
     surface.specularStrength = saturate(specularStrength);
@@ -97,21 +98,17 @@ float3 BRDF(float roughness, float3 fresnel, float NdotV, float NdotL, float Ndo
     return num/denom;
 }
 
-float3 PBRDiffuse(PbrObjectSurface surface, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor, bool directional = false) {
-    const float3 reflectance = float(0.04).rrr;
-
+// Accumulate incident and Fresnel-weighted light in parallel. The material
+// color and gain are uniform across the lights and applied once at the end.
+float3 PBRDiffuse(float3 lightDir, float3 color, float attenuation, float3 eyeDir,
+                  float3 normal, inout float3 incident, bool directional = false) {
     const float3 interpolatedLight = lightDir;
     lightDir = StableNormalize(lightDir);
-
-    const float3 halfway = StableHalfway(eyeDir, lightDir);
     const float NdotL = shades(normal, directional ? interpolatedLight : lightDir);
-    const float LdotH = shades(lightDir, halfway);
-
-    const float3 fresnel = Fresnel(reflectance, (1.0).xxx, LdotH);
-
-    const float3 diffuse = (1 - fresnel) * surface.diffuseColor;
-
-    return diffuse * NdotL * lightColor * PI;
+    const float3 radiance = NdotL * attenuation * color;
+    incident += radiance;
+    const float LdotH = shades(lightDir, StableHalfway(eyeDir, lightDir));
+    return radiance * (1.0 - Fresnel((0.04).xxx, (1.0).xxx, LdotH));
 }
 
 float3 PBRSpecular(float metallicness, float roughness, float3 albedo, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor) {
@@ -148,7 +145,9 @@ float3 PBRBoundedSpecular(PbrObjectSurface surface, float attenuation, float3 no
     return saturate(specular * surface.specularStrength) * surface.specularFade;
 }
 
-float3 PBRBounded(PbrObjectSurface surface, float attenuation, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor, bool directional = false) {
+float3 PBRBounded(PbrObjectSurface surface, float3 normal, float3 eyeDir, float3 lightDir,
+                  float3 color, float attenuation, float gain, inout float3 incident,
+                  inout float3 specularSum, bool directional) {
     const float3 reflectance = float(0.04).rrr;
 
     const float3 interpolatedLight = lightDir;
@@ -160,10 +159,12 @@ float3 PBRBounded(PbrObjectSurface surface, float attenuation, float3 normal, fl
     const float LdotH = shades(lightDir, halfway);
     const float3 fresnel = Fresnel(reflectance, (1.0).xxx, LdotH);
     const float distribution = pow(NdotH, surface.materialResponse) * surface.distributionScale;
-    const float3 radiance = NdotL * lightColor * attenuation;
-    const float3 diffuse = (1 - fresnel) * surface.diffuseColor * radiance * PI;
-    const float3 specular = fresnel * distribution * radiance;
-    return diffuse + saturate(specular * surface.specularStrength) * surface.specularFade;
+    const float3 radiance = NdotL * attenuation * color;
+    incident += radiance;
+    const float3 diffuse = (1 - fresnel) * radiance;
+    const float3 specular = fresnel * distribution * radiance * gain;
+    specularSum += saturate(specular * surface.specularStrength) * surface.specularFade;
+    return diffuse;
 }
 
 float3 PBR(float metallicness, float roughness, float3 albedo, float3 normal, float3 eyeDir, float3 lightDir, float3 lightColor) {

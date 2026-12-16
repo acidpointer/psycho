@@ -435,6 +435,20 @@ fn static_only_point_faces_publish_without_copying_and_restore_departing_actors(
     for face in 0..6 {
         assert_eq!(initial.face_operations(0, face), static_only);
     }
+    assert_eq!(initial.scoped_static_faces, [0]);
+    let mut tagged = initial;
+    tagged.tag_static_roots(Some(1));
+    let all_changed = tagged.next.plan_with_static_faces_and_delta(
+        tagged.next_static_faces,
+        light,
+        [[2; 6]],
+        [0],
+        [0],
+        1,
+    );
+    assert_eq!(all_changed.scoped_static_faces, [0x3f]);
+    assert!(tagged.next_static_faces.owns_root_epoch(0, Some(1)));
+    assert!(!tagged.next_static_faces.owns_root_epoch(0, Some(2)));
     faces[0][2] += 1;
     let changed = initial.next.plan_with_static_faces_and_delta(
         initial.next_static_faces,

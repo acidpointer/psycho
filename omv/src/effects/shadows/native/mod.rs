@@ -16,10 +16,10 @@ use libpsycho::os::windows::memory::validate_memory_range;
 use super::{
     contract::{
         ALL_CUBE_FACES, CASCADE_COUNT, DirectionalRootSetSignature, POINT_LIGHT_CAPACITY,
-        SceneKind, TraversalBudget, directional_actor_root_is_active,
+        SceneKind, TraversalBudget, cube_face_mask, directional_actor_root_is_active,
         directional_form_type_is_enabled, point_light_influence_is_eligible, point_light_radii,
-        point_light_sphere_reaches_view, sphere_intersects_cube_face,
-        sphere_intersects_point_light, stable_point_light_distance_squared,
+        point_light_sphere_reaches_view, sphere_intersects_point_light,
+        stable_point_light_distance_squared,
     },
     engine::{NativeBound, NativeLayout, read_world_bound},
     math::{ActorBounds, CascadeProjection, Sphere, dynamic_caster_cascade_mask},
@@ -135,7 +135,8 @@ impl DirectionalRoot {
         })
     }
 
-    fn signature_profile(self) -> u32 {
+    /// Form and LOD bits contributing to the retained root identity.
+    pub(super) fn signature_profile(self) -> u32 {
         u32::from(self.form_type.unwrap_or(0))
             | (u32::from(self.form_type.is_none()) << 8)
             | (u32::from(self.is_land) << 9)
@@ -157,36 +158,6 @@ impl DirectionalRoot {
                 bound[3],
                 light_position,
                 light_radius,
-            )
-        })
-    }
-
-    /// Return whether this root can touch one selected point-cube face.
-    ///
-    /// Root world bounds enclose their descendants. Rejecting an unrelated
-    /// face here avoids traversing and classifying the same skinned hierarchy
-    /// for every other actor-owned face in a crowded light volume. Missing
-    /// bounds remain conservatively admitted.
-    pub(super) fn intersects_point_face(
-        self,
-        light_position: [f32; 3],
-        light_radius: f32,
-        face: usize,
-    ) -> bool {
-        self.world_bound.is_none_or(|bound| {
-            sphere_intersects_point_light(
-                [bound[0], bound[1], bound[2]],
-                bound[3],
-                light_position,
-                light_radius,
-            ) && sphere_intersects_cube_face(
-                [
-                    bound[0] - light_position[0],
-                    bound[1] - light_position[1],
-                    bound[2] - light_position[2],
-                ],
-                bound[3],
-                face,
             )
         })
     }
@@ -246,6 +217,10 @@ pub(super) struct PointStaticSpatialIndex {
     indices: Vec<u16>,
     unbounded_start: usize,
     root_count: usize,
+    // Ordered root indices shared by the signature scan and the caster walk.
+    // A missing range means the source must use the full spatial query.
+    candidates: Vec<u16>,
+    ranges: [Option<std::ops::Range<usize>>; POINT_LIGHT_CAPACITY],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -259,11 +234,16 @@ struct PointSpatialNode {
 impl PointStaticSpatialIndex {
     /// Allocate the complete bounded index outside the per-frame path.
     pub(super) fn with_capacity() -> Self {
+        // Failure of the optional replay buffer keeps the spatial walk.
+        let mut candidates = Vec::new();
+        let _ = candidates.try_reserve_exact(DIRECTIONAL_ROOT_CACHE_CAPACITY);
         Self {
             nodes: Vec::with_capacity(POINT_SPATIAL_NODE_CAPACITY),
             indices: Vec::with_capacity(DIRECTIONAL_ROOT_CACHE_CAPACITY),
             unbounded_start: 0,
             root_count: 0,
+            candidates,
+            ranges: std::array::from_fn(|_| None),
         }
     }
 
@@ -275,6 +255,8 @@ impl PointStaticSpatialIndex {
     pub(super) fn rebuild(&mut self, roots: &[DirectionalRoot]) -> bool {
         self.nodes.clear();
         self.indices.clear();
+        self.candidates.clear();
+        self.ranges.fill(None);
         self.unbounded_start = 0;
         self.root_count = 0;
         if roots.len() > self.indices.capacity() {
@@ -403,17 +385,17 @@ impl PointStaticSpatialIndex {
         )
     }
 
-    /// Hash exact static ownership without materializing root-aligned masks.
-    ///
-    /// Production signature path: face generation walks its own casters, so
-    /// root-aligned masks would be written without a reader.
+    /// Hash static ownership and remember the exact traversal order for this
+    /// source until the next rebuild. Overflow discards only this light's list.
     pub(super) fn signatures_for_light(
-        &self,
+        &mut self,
         roots: &[DirectionalRoot],
+        source: usize,
         light_position: [f32; 3],
         light_radius: f32,
         minimum_radius: f32,
     ) -> Option<PointStaticSignatures> {
+        *self.ranges.get_mut(source)? = None;
         if roots.len() > self.indices.capacity()
             || !light_position.into_iter().all(f32::is_finite)
             || !light_radius.is_finite()
@@ -423,14 +405,28 @@ impl PointStaticSpatialIndex {
         }
         let mut cube = StaticSignatureAccumulator::default();
         let mut faces = [StaticSignatureAccumulator::default(); 6];
-        self.try_visit_light_candidates(
+        let mut candidates = core::mem::take(&mut self.candidates);
+        let start = candidates.len();
+        let limit = candidates.capacity().min(DIRECTIONAL_ROOT_CACHE_CAPACITY);
+        let mut complete = true;
+        let result = self.try_visit_light_candidates(
             roots,
             light_position,
             light_radius,
             |root_index| -> Result<(), ()> {
                 let root = roots[root_index];
-                let face_mask =
-                    point_static_root_face_mask(root, light_position, light_radius, minimum_radius);
+                if !root.is_point_static_caster(light_position, light_radius, minimum_radius) {
+                    return Ok(());
+                }
+                // Generation admits the root before evaluating camera-relative
+                // leaf masks. Preserve it even if its world-space mask is zero.
+                if candidates.len() < limit {
+                    // Rebuild bounds the root inventory to 32,768 entries.
+                    candidates.push(root_index as u16);
+                } else {
+                    complete = false;
+                }
+                let face_mask = point_static_root_face_mask(root, light_position);
                 if face_mask == 0 {
                     return Ok(());
                 }
@@ -443,12 +439,24 @@ impl PointStaticSpatialIndex {
                 }
                 Ok(())
             },
-        )
-        .ok()?;
+        );
+        if complete && result.is_ok() {
+            self.ranges[source] = Some(start..candidates.len());
+        } else {
+            candidates.truncate(start);
+        }
+        self.candidates = candidates;
+        result.ok()?;
         Some(PointStaticSignatures {
             cube: cube.finish(),
             faces: faces.map(StaticSignatureAccumulator::finish),
         })
+    }
+
+    /// Return a complete ordered caster list only for a source scanned in
+    /// this rebuild. The caller must use the same root slice and source order.
+    pub(super) fn caster_indices(&self, source: usize) -> Option<&[u16]> {
+        self.candidates.get(self.ranges.get(source)?.clone()?)
     }
 
     #[cfg(test)]
@@ -1368,8 +1376,7 @@ pub(super) fn point_scene_static_signatures(
         let mixed = point_static_root_identity(root);
         cube.include(mixed);
 
-        let face_mask =
-            point_static_root_face_mask(root, light_position, light_radius, minimum_radius);
+        let face_mask = point_static_root_face_mask(root, light_position);
         for (face, accumulator) in faces.iter_mut().enumerate() {
             if face_mask & (1 << face) != 0 {
                 accumulator.include(mixed);
@@ -1382,24 +1389,11 @@ pub(super) fn point_scene_static_signatures(
     }
 }
 
-fn point_static_root_face_mask(
-    root: DirectionalRoot,
-    light_position: [f32; 3],
-    light_radius: f32,
-    minimum_radius: f32,
-) -> u8 {
-    if !root.is_point_static_caster(light_position, light_radius, minimum_radius) {
-        return 0;
-    }
+/// Classify a root after finite light and size admission.
+fn point_static_root_face_mask(root: DirectionalRoot, light_position: [f32; 3]) -> u8 {
     root.world_bound.map_or(ALL_CUBE_FACES, |bound| {
         let center_from_light = std::array::from_fn(|axis| bound[axis] - light_position[axis]);
-        (0..6).fold(0_u8, |mask, face| {
-            mask | (u8::from(sphere_intersects_cube_face(
-                center_from_light,
-                bound[3],
-                face,
-            )) << face)
-        })
+        cube_face_mask(center_from_light, bound[3])
     })
 }
 
@@ -1416,7 +1410,11 @@ fn include_point_static_root(
     cube: &mut StaticSignatureAccumulator,
     faces: &mut [StaticSignatureAccumulator; 6],
 ) {
-    let face_mask = point_static_root_face_mask(root, light_position, light_radius, minimum_radius);
+    let face_mask = if root.is_point_static_caster(light_position, light_radius, minimum_radius) {
+        point_static_root_face_mask(root, light_position)
+    } else {
+        0
+    };
     masks[root_index][light] = face_mask;
     if face_mask == 0 {
         return;
@@ -1538,9 +1536,7 @@ fn point_actor_bound_faces(bound: [f32; 4], light_position: [f32; 3], light_radi
         return 0;
     }
     let center_from_light = std::array::from_fn(|axis| bound[axis] - light_position[axis]);
-    (0..6).fold(0_u8, |faces, face| {
-        faces | ((sphere_intersects_cube_face(center_from_light, bound[3], face) as u8) << face)
-    })
+    cube_face_mask(center_from_light, bound[3])
 }
 
 /// Build face masks aligned with the compact actor-root inventory.

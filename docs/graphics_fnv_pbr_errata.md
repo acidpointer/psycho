@@ -891,6 +891,109 @@ Megaton wearable neon (2026-08-19):
   requires the same-save Megaton sweep on the shirt, boys' hat, and Pip-Boy with
   PBR and bloom enabled; this candidate has not received that runtime result.
 
+#### ADTS10 diffuse continuity at the specular endpoint
+
+The combined high-light path limits the sum of direct lighting to the native
+material envelope. At zero specular fade this still limits diffuse energy.
+The diffuse-only ADTS10 rows previously dropped that limit, which produced a
+step with boosted object light even when the light list did not change.
+
+Both high-light paths now use the native diffuse envelope. Diffuse-only rows
+accumulate unscaled incident RGB alongside Fresnel-weighted RGB. Apply the
+material color and light gain once after the active lights, then bound each
+channel by incident RGB times vertex-modulated base color. Ambient and fog
+remain outside the bound. The specular rows keep the independent native
+halfway vectors and the existing bloom protection. A boosted gain can reach
+the ceiling sooner on diffuse-only rows.
+
+The D3D9 handoff check compares the production SLS2025/2034 and SLS2022/2031
+pairs, plus SLS2026/2035 and SLS2023/2032 for point-only OPT. It holds light
+membership fixed while varying count, gain and subpixel position. In OPT,
+the specular vertex row takes its count from c16.w and fade from c25.w. The
+diffuse vertex row instead takes its count from c25.w.
+
+For engine attribution, distinguish PPLighting GetRenderPasses at
+`0x00B67BE0` and its 2x path at `0x00BDF790` from Lighting30ShaderProperty
+at `0x00BB4740`. See the [light-selection disassembly](../analysis/radare2/output/fnv_pbr_object_light_selection.txt).
+The shader check cannot establish whether a particular object also switches
+light lists, geometry, EnvMap passes or replacement admission. Runtime
+acceptance requires approaching and retreating past the same lit object at
+neutral and boosted gain, plus repeating the wearable bloom check.
+
+#### Ordinary two-light attenuation and cross-family brightness
+
+The PPLighting property invalidates its pass key when distance crosses the
+specular endpoint. The 2x builder considers the specular flag and active
+non-shadow light count when choosing between ADTS10 and ordinary material
+passes. See the read-only decompilation in
+`.research/fnv_decomp/src/bsshader/bsshaderpplightingproperty.cpp`
+(`GetRenderPasses`) and `src/staging/blk_00bc0000_o2.cpp`
+(`BSShaderPPLightingProperty_GetRenderPasses_2x`, `AddPass_Opt` and
+`SelectTwoLightPass`). A pass switch can therefore change the lighting math
+even when the contributing lights stay the same.
+
+The ordinary OMV pair used the interpolated tangent-space light vector for
+both direction and range. Rotating vertex frames can shorten the interpolated
+vector enough to illuminate a surface entirely outside the light radius.
+ADTS10 measures distance in a shared coordinate system. Native
+[SLS2008](../analysis/shaders_disasm/shaderpackage019/SLS2008.vso.dis)
+and [SLS2016](../analysis/shaders_disasm/shaderpackage019/SLS2016.vso.dis)
+also separate the attenuation coordinates from the tangent-space direction.
+
+The paired OMV two-light material shaders now pass the object-space offset
+from the transformed vertex to c26.xyz, divided by the guarded radius, in
+TEXCOORD4.xyz. The pixel stage uses its squared length for analytic attenuation.
+The tangent-space direction still controls incidence and gloss. This costs
+one interpolated vector and five additional vertex instructions in these
+pairs. Additive rows retain their own interpolator and sampler contracts.
+
+At the fade endpoint both families limit direct diffuse RGB by the sum of
+incident RGB times vertex-modulated base color. This can limit boosted gain
+or albedo adjustments on ordinary objects. Ordinary specular remains a
+separate bounded sum. Ambient, glow and fog stay outside the diffuse limit.
+Applying the material scale once after accumulation saves pixel work on the
+two-light rows. No samplers, draws or engine constants were added.
+
+The D3D9 checks compare SLS2025/2034 at zero fade to SLS2008/2011 and
+SLS2016/2023 over rotating frames, inside and outside the light radius.
+SLS2000/2000 and SLS2012/2017 also check the ambient floor and the zero,
+half and full gloss response. These comparisons isolate shader behavior.
+They cannot identify the passes used by a particular object during gameplay.
+
+#### Grazing highlight limit
+
+The [native SLS2034 pixel shader](../analysis/shaders_disasm/shaderpackage019/SLS2034.pso.dis)
+switches the gloss multiplier from 0.7 to 1 just above N.L = 0.2.
+When the native envelope limits a bright highlight, the same jump appears
+in OMV. Continue the existing ramp up to unity at N.L = 0.5. This tightens
+the bound only between those angles and leaves the underlying PBR lobe and
+distance fade unchanged. The HDR check straddles the threshold with a glossy
+surface and compares the result to the executable native pixel shader.
+This local highlight effect is separate from a whole-object pass change.
+
+#### Inputs needed for directional ambient light
+
+Keep the ambient term unchanged until the shader can distinguish incident
+ambient light from material emission. The decompiled ShadowLightShader
+constant map in `.research/fnv_decomp/src/bsshader/shadowlightshader.cpp`
+binds PS c1 to the accumulator and c2 to emittance.
+`SetupGeometryConstants_AmbientEmittance` in
+`src/staging/blk_00b60000_o2.cpp` takes the accumulation path for passes
+195 through 214. In `src/staging/blk_00c00000_o2.cpp`,
+`AccumulateLightColor` adds the material contribution to the c1 source
+and can clamp the sum. The other helper, `ApplySourceColor`, writes the c2
+source separately. Applying sky visibility to all of c1 would also shade
+the accumulated material contribution.
+
+The world-space normal needs a separate input contract too. The VS c8
+entry named WorldTranspose has conditional writes in `SetupGeometryConstants_ObjToCube`
+in `src/staging/blk_00b60000_od_o2_nood_variant.cpp`. One path composes the
+transform with the first light's transform. Before adding sky and ground
+lighting, verify a stable world-space basis and independent ambient RGB
+across rigid, skinned and distant draws. Check that rotating a glowing
+object keeps its emission fixed and that changing passes preserves both
+the ambient level and the direction of the lighting.
+
 ### 8. Vertex Shader Replacement Must Match the Pixel Path
 
 Symptom:
@@ -1226,6 +1329,37 @@ All 339 OMV tests and the supported `i686-pc-windows-gnu` release build pass.
 Binary symbol inspection places the five terrain draw-cache owners in ordinary
 `.bss` and finds no OMV `TerrainLightDrawCache` TLS symbol. These checks prove
 the unsafe construction is absent; they do not replace the startup playtest.
+
+### 14. Terrain highlights collapsed at high gloss
+
+Close terrain, TerrainFade and LandLOD share the same GGX width convention.
+At normal alignment the old denominator reached its floor at
+`PI * roughness^8 = 1e-5`. Below that point the numerator continued to
+shrink, so increasing gloss made the highlight disappear. The shaders
+now constrain the width at that crossover (`0.20552103`) and evaluate the
+normalized distribution without clipping its denominator. Smoother inputs
+share a finite peak and width. This trades further narrowing for stability
+within the previous maximum distribution. The same bound applies to native
+and supplemental terrain point lights.
+
+For sunlight, project the reflected view onto the existing solar disk.
+The axial component stays at least the cosine of the disk radius and the
+tangent component is limited to its sine. This retains reflected directions
+inside the disk and avoids dividing by a vanishing tangent at either pole.
+The selected direction supplies the specular half-vector and Fresnel angle.
+Diffuse incidence still uses the disk center. Compensate for widening only
+the solar specular term using [Karis, equations 10 and 14](https://cgvr.informatik.uni-bremen.de/teaching/cg_literatur/Brian%20Karis%20-%20Real%20Shading%20in%20Unreal%20Engine%204%2C%202013%20Siggraph%20Course.pdf#page=16).
+The extra sunlight arithmetic runs once per pixel, outside the point loop,
+with the same shader variants, texture reads, registers at the draw boundary
+and pass count.
+
+The HAL regression sweeps normal alpha through the crossover, checks the
+HDR peak for sun and point sources, and moves the reflected view inside and
+beyond both sides of the disk. LandLOD uses s6 for parent normals and s7 for
+noise. This check isolates direct material response. In game, follow the
+same sunlit terrain across close, fade and distant draws, then revisit at
+night with a local light. Check moving highlights, bloom, fog, seams and
+frame time. Runtime acceptance is pending.
 
 ## Required Proof Before Broadening Close Terrain PBR
 

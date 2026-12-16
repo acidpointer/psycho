@@ -1,0 +1,159 @@
+# FalloutNV.exe 1.4.0.525, PE32 x86, 0x00400000, radare2 MCP disassembly excerpts
+# SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+# Enrollment checks and store
+0x00548250      mov ecx, dword [ebp + 8]
+0x00548253      call 0x564e60
+0x00548258      movzx eax, al
+0x0054825b      test eax, eax
+0x0054825d      je 0x548286
+0x0054825f      mov ecx, dword [ebp + 8]
+0x00548262      call 0x440da0
+0x00548267      movzx ecx, al
+0x0054826a      test ecx, ecx
+0x0054826c      jne 0x548286
+0x0054826e      mov edx, dword [ebp - 0x1c]
+0x00548271      mov ax, word [edx + 0xa8]
+0x00548278      add ax, 1
+0x0054827c      mov ecx, dword [ebp - 0x1c]
+0x0054827f      mov word [ecx + 0xa8], ax
+
+# Disabled flag
+0x00440da0      push ebp
+0x00440da1      mov ebp, esp
+0x00440da3      push ecx
+0x00440da4      mov dword [ebp - 4], ecx
+0x00440da7      mov eax, dword [ebp - 4]
+0x00440daa      mov ecx, dword [eax + 8]
+0x00440dad      and ecx, 0x800
+0x00440db3      setne al
+0x00440db6      mov esp, ebp
+0x00440db8      pop ebp
+0x00440db9      ret
+
+# Old owner removal and publication
+0x00548311      mov ecx, dword [ebp + 8]
+0x00548314      call 0x8d6f30
+0x00548319      mov dword [ebp - 8], eax
+0x0054831c      cmp dword [ebp - 8], 0
+0x00548320      je 0x54832e
+0x00548322      mov ecx, dword [ebp + 8]
+0x00548325      push ecx
+0x00548326      mov ecx, dword [ebp - 8]
+0x00548329      call 0x54ca90
+0x0054832e      mov ecx, dword [ebp - 0x1c]
+0x00548331      call 0x541ac0
+0x00548336      lea edx, [ebp + 8]
+0x00548339      push edx
+0x0054833a      mov ecx, dword [ebp - 0x1c]
+0x0054833d      call 0x9604f0
+0x00548342      mov ecx, eax
+0x00548344      call 0x5ae3d0
+
+# Physical removal counter
+0x0054ca90      push ebp
+0x0054ca91      mov ebp, esp
+0x0054ca93      sub esp, 0x1c
+0x0054ca96      mov dword [ebp - 0x1c], ecx
+0x0054ca99      cmp dword [ebp + 8], 0
+0x0054ca9d      jne 0x54caa4
+0x0054ca9f      jmp 0x54cd15
+0x0054caa4      mov ecx, dword [ebp + 8]
+0x0054caa7      call 0x564e60
+0x0054caac      movzx eax, al
+0x0054caaf      test eax, eax
+0x0054cab1      je 0x54cacb
+0x0054cab3      mov ecx, dword [ebp - 0x1c]
+0x0054cab6      mov dx, word [ecx + 0xa8]
+0x0054cabd      sub dx, 1
+0x0054cac1      mov eax, dword [ebp - 0x1c]
+0x0054cac4      mov word [eax + 0xa8], dx
+
+# Enable parent and alternate decrement
+0x0055ddbd      mov ecx, dword [ebp - 0x68]
+0x0055ddc0      call 0x56aa70
+0x0055ddc5      movzx ecx, al
+0x0055ddc8      test ecx, ecx
+0x0055ddca      je 0x55ddea
+0x0055ddcc      mov ecx, dword [ebp - 0x50]
+0x0055ddcf      call 0x440da0
+0x0055ddd4      movzx edx, al
+0x0055ddd7      test edx, edx
+0x0055ddd9      sete al
+0x0055dddc      movzx ecx, al
+0x0055dddf      push ecx
+0x0055dde0      mov ecx, dword [ebp - 0x68]
+0x0055dde3      call 0x484af0
+0x0055dde8      jmp 0x55ddfe
+0x0055ddea      mov ecx, dword [ebp - 0x50]
+0x0055dded      call 0x440da0
+0x0055ddf2      movzx edx, al
+0x0055ddf5      push edx
+0x0055ddf6      mov ecx, dword [ebp - 0x68]
+0x0055ddf9      call 0x484af0
+0x0055ddfe      mov ecx, dword [ebp - 0x68]
+0x0055de01      call 0x440da0
+0x0055de06      movzx eax, al
+0x0055de09      test eax, eax
+0x0055de0b      je 0x55de37
+0x0055de0d      mov ecx, dword [ebp - 0x68]
+0x0055de10      call 0x564e60
+0x0055de15      movzx ecx, al
+0x0055de18      test ecx, ecx
+0x0055de1a      je 0x55de37
+0x0055de1c      mov ecx, dword [ebp - 0x68]
+0x0055de1f      call 0x8d6f30
+0x0055de24      test eax, eax
+0x0055de26      je 0x55de37
+0x0055de28      mov ecx, dword [ebp - 0x68]
+0x0055de2b      call 0x8d6f30
+0x0055de30      mov ecx, eax
+0x0055de32      call 0x55e1d0
+0x0055de37      movzx edx, byte [ebp - 0x51]
+0x0055de3b      push edx
+0x0055de3c      mov ecx, dword [0x11de45c]
+
+# Alternate decrement
+0x0055e1d0      push ebp
+0x0055e1d1      mov ebp, esp
+0x0055e1d3      push ecx
+0x0055e1d4      mov dword [ebp - 4], ecx
+0x0055e1d7      mov eax, dword [ebp - 4]
+0x0055e1da      mov cx, word [eax + 0xa8]
+0x0055e1e1      sub cx, 1
+0x0055e1e5      mov edx, dword [ebp - 4]
+0x0055e1e8      mov word [edx + 0xa8], cx
+0x0055e1ef      mov esp, ebp
+0x0055e1f1      pop ebp
+0x0055e1f2      ret
+
+# Ready increment
+0x00452390      push ebp
+0x00452391      mov ebp, esp
+0x00452393      push ecx
+0x00452394      mov dword [ebp - 4], ecx
+0x00452397      mov eax, dword [ebp - 4]
+0x0045239a      mov cx, word [eax + 0xaa]
+0x004523a1      add cx, 1
+0x004523a5      mov edx, dword [ebp - 4]
+0x004523a8      mov word [edx + 0xaa], cx
+0x004523af      mov esp, ebp
+0x004523b1      pop ebp
+0x004523b2      ret
+
+# Ordinary predicate
+0x005495a0      push ebp
+0x005495a1      mov ebp, esp
+0x005495a3      push ecx
+0x005495a4      mov dword [ebp - 4], ecx
+0x005495a7      mov eax, dword [ebp - 4]
+0x005495aa      movsx ecx, word [eax + 0xa8]
+0x005495b1      mov edx, dword [ebp - 4]
+0x005495b4      movsx eax, word [edx + 0xaa]
+0x005495bb      xor edx, edx
+0x005495bd      cmp ecx, eax
+0x005495bf      setle dl
+0x005495c2      mov al, dl
+0x005495c4      mov esp, ebp
+0x005495c6      pop ebp
+0x005495c7      ret

@@ -49,15 +49,19 @@ impl ShadowResources {
                 point.cube_radius,
                 point_resolution,
             );
+            let scope_static = !self.changed_static_full
+                && !self.changed_static_bounds.is_empty()
+                && self
+                    .point_static_faces
+                    .owns_root_epoch(index, self.point_static_root_signature);
             let static_regions: [PointActorRegion; 6] = std::array::from_fn(|face| {
                 if !plan.face_refreshes_static(index, face) {
                     return PointActorRegion::Empty;
                 }
                 // Deferred faces may have missed earlier changed bounds and
                 // cannot refresh using this transaction's delta alone.
-                if plan.face_can_scope_static_refresh(index, face)
-                    && !self.changed_static_full
-                    && !self.changed_static_bounds.is_empty()
+                if scope_static
+                    && plan.face_can_scope_static_refresh(index, face)
                     && let PointActorRegion::Rect(rect) = point_bounds_region(
                         &self.changed_static_bounds,
                         point.position,
@@ -72,7 +76,8 @@ impl ShadowResources {
                 }
                 PointActorRegion::Full
             });
-            if plan.cube_needs_static_casters(index) {
+            let static_faces = plan.static_caster_faces(index);
+            if static_faces != 0 {
                 let scissors = std::array::from_fn(|face| match static_regions[face] {
                     PointActorRegion::Rect(rect) => {
                         PointFaceScissor::new(rect, point_resolution, views[face].world_to_shadow)
@@ -87,13 +92,15 @@ impl ShadowResources {
                         point,
                         casters.roots,
                         casters.static_spatial,
+                        source,
                         minimum_radius,
+                        static_faces,
                         scissors.iter().any(Option::is_some).then_some(&scissors),
                     )?
                 }
             }
-            let collects_actors = plan.cube_needs_animated_casters(index);
-            if collects_actors {
+            let actor_faces = plan.animated_caster_faces(index);
+            if actor_faces != 0 {
                 let dynamic_roots = if casters.actor_bounds_complete {
                     casters.actor_roots
                 } else {
@@ -112,32 +119,40 @@ impl ShadowResources {
                         dynamic_masks,
                         source,
                         minimum_radius,
+                        actor_faces,
                     )?
                 };
             }
-            let (moving_static_faces, moving_actor_faces) = if moving {
-                (
-                    render::point_caster_faces(&self.static_caster_records),
-                    if collects_actors {
-                        render::point_caster_faces(&self.dynamic_caster_records)
-                    } else {
-                        0
-                    },
-                )
+            // Bounds schedule conservative work. Only prepared records can
+            // actually write depth. Never read a previous light's records.
+            let static_coverage = if static_faces != 0 {
+                self.static_caster_records.coverage()
             } else {
-                (0, 0)
+                0
+            };
+            let actor_coverage = if actor_faces != 0 {
+                self.dynamic_caster_records.coverage()
+            } else {
+                0
             };
             for face in 0..6 {
                 if !plan.face_needs_draw(index, face) {
                     continue;
                 }
                 device.set_render_state(D3DRS_SCISSORTESTENABLE, 0)?;
-                let current_region = if !plan.face_draws_actors(index, face) {
+                let has_static = static_coverage & (1 << face) != 0;
+                let has_actors = actor_coverage & (1 << face) != 0;
+                let current_region = if !has_actors {
                     PointActorRegion::Empty
+                } else if moving {
+                    // Direct writes are unscissored. The first stationary
+                    // update must seed complete backing on actor faces.
+                    PointActorRegion::Full
                 } else if casters.actor_bounds_complete {
                     point_actor_region(
                         casters.actor_roots,
-                        point,
+                        casters.actor_face_masks,
+                        source,
                         views[face].world_to_shadow,
                         camera.world_transform.translation,
                         face,
@@ -157,10 +172,6 @@ impl ShadowResources {
                         PointFaceOperation::RebuildPublished => {
                             self.production_stage =
                                 ShadowProductionStage::PointDirect(index as u8, face as u8);
-                            let face_bit = 1 << face;
-                            let has_static = moving_static_faces & face_bit != 0;
-                            let has_actors = plan.face_draws_actors(index, face)
-                                && moving_actor_faces & face_bit != 0;
                             let cleared = self
                                 .points
                                 .as_ref()
@@ -227,6 +238,10 @@ impl ShadowResources {
                                     static_region,
                                     operation == PointFaceOperation::RefreshSampledStatic,
                                 )?;
+                            // Even an empty refresh must clear departed depth.
+                            if !has_static {
+                                continue;
+                            }
                             unsafe {
                                 self.submit_point_static_face(
                                     device,
@@ -272,6 +287,11 @@ impl ShadowResources {
                                 .publish_static_region(device, index, face, rect)?;
                         }
                         PointFaceOperation::MergeAnimated => {
+                            // The face now holds static depth. No current actor
+                            // pixels need a target or Z clear on an empty merge.
+                            let Some(rect) = current_region.rect(point_resolution) else {
+                                continue;
+                            };
                             self.debug_log.merge_faces =
                                 self.debug_log.merge_faces.saturating_add(1);
                             crate::graphics_diagnostics::add(
@@ -287,9 +307,6 @@ impl ShadowResources {
                             // The reusable D3D depth surface contains only
                             // this actor pass. The pixel shader therefore
                             // merges actor and retained static radial depths.
-                            let Some(rect) = current_region.rect(point_resolution) else {
-                                continue;
-                            };
                             device.clear_attachment_rect(
                                 &rect,
                                 D3DCLEAR_ZBUFFER as u32 | D3DCLEAR_STENCIL as u32,
@@ -344,16 +361,21 @@ impl ShadowResources {
         point: &native::PointLight,
         roots: &[DirectionalRoot],
         static_spatial: Option<&native::PointStaticSpatialIndex>,
+        source: usize,
         minimum_radius: f32,
+        requested_faces: u8,
         scissors: Option<&[Option<PointFaceScissor>; 6]>,
     ) -> Direct3DResult<()> {
         self.static_caster_records.clear();
         let programs = &self.programs;
         let scratch = &mut self.scratch;
         let records = &mut self.static_caster_records;
+        let cached = static_spatial.and_then(|spatial| spatial.caster_indices(source));
         let mut collect_candidate = |root_index: usize| -> Direct3DResult<()> {
             let root = roots[root_index];
-            if !root.is_point_static_caster(point.position, point.cube_radius, minimum_radius) {
+            if cached.is_none()
+                && !root.is_point_static_caster(point.position, point.cube_radius, minimum_radius)
+            {
                 return Ok(());
             }
             unsafe {
@@ -372,11 +394,16 @@ impl ShadowResources {
                     CasterSubset::Static,
                     scratch,
                     records,
+                    requested_faces,
                     scissors,
                 )
             }
         };
-        if let Some(spatial) = static_spatial {
+        if let Some(indices) = cached {
+            for &index in indices {
+                collect_candidate(usize::from(index))?;
+            }
+        } else if let Some(spatial) = static_spatial {
             spatial.try_visit_light_candidates(
                 roots,
                 point.position,
@@ -410,6 +437,7 @@ impl ShadowResources {
         actor_face_masks: Option<&[[u8; POINT_LIGHT_CAPACITY]]>,
         source: usize,
         minimum_radius: f32,
+        requested_faces: u8,
     ) -> Direct3DResult<()> {
         self.dynamic_caster_records.clear();
         let programs = &self.programs;
@@ -445,6 +473,7 @@ impl ShadowResources {
                     CasterSubset::DynamicDirect,
                     scratch,
                     records,
+                    requested_faces,
                     None,
                 )?
             };

@@ -1,0 +1,194 @@
+OMV point-light movement, 2026-12-16
+FalloutNV.exe 1.4.0.525, SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2 MCP show_info (selected lines)
+file     /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+arch     x86
+baddr    0x400000
+bits     32
+class    PE32
+relocs   false
+
+radare2 MCP disassemble excerpts, addresses at image base.
+TESObjectLIGH::Update, entry and flicker flags
+0x0050de60      push ebp
+0x0050de61      mov ebp, esp
+0x0050de63      push 0xffffffffffffffff
+0x0050de65      push 0xef3f68
+0x0050de6a      mov eax, dword fs:[0]
+0x0050de70      push eax
+0x0050de71      sub esp, 0xb4
+; [0x11c16bc:4]=0xbb40e64e
+0x0050de77      mov eax, dword [0x11c16bc]
+0x0050de7c      xor eax, ebp
+0x0050de7e      push eax
+0x0050de7f      lea eax, [ebp - 0xc]
+0x0050de82      mov dword fs:[0], eax
+0x0050de88      mov dword [ebp - 0x60], ecx
+0x0050de8b      mov dword [ebp - 4], 0
+0x0050de92      lea ecx, [ebp + 8]
+   ; 0x559450(0xfffffff0, 0x0, 0x4, 0x0)
+0x0050de95      call 0x559450
+0x0050de9a      mov dword [ebp - 0x10], eax
+0x0050de9d      mov byte [ebp - 0x11], 0
+0x0050dea1      mov eax, dword [ebp - 0x60]
+0x0050dea4      mov ecx, dword [eax + 0xa8]
+0x0050deaa      and ecx, 8
+   ; likely
+0x0050dead      jne 0x50dec1
+0x0050deaf      mov edx, dword [ebp - 0x60]
+0x0050deb2      mov eax, dword [edx + 0xa8]
+; 64
+0x0050deb8      and eax, 0x40
+   ; unlikely
+0x0050debb      je 0x50e2a7
+0x0050dec1      mov ecx, 0x11f6394
+   ; 0x84d030(0x40, 0x0, 0x11f6394, -1)
+0x0050dec6      call 0x84d030
+
+Movement setting, translation and update paths
+0x0050e08f      mov ecx, 0x11c8fcc
+   ; 0x403e20(0x40, 0x0, 0x11c8fcc, 0x40)
+0x0050e094      call 0x403e20
+0x0050e099      fld dword [eax]
+0x0050e09b      fstp dword [ebp - 0x28]
+0x0050e09e      fld dword [ebp - 0x28]
+0x0050e0a1      fmul dword [ebp - 0x2c]
+0x0050e0a4      fmul dword [ebp - 0x40]
+; [0x1011590:8]=0x4000000000000000
+0x0050e0a7      fdiv qword [0x1011590]
+0x0050e0ad      fstp dword [ebp - 0x18]
+0x0050e0b0      fld dword [ebp - 0x28]
+0x0050e0b3      fadd dword [ebp - 0x18]
+0x0050e0b6      fcomp qword [0x1012060]
+0x0050e0bc      fnstsw ax
+; 65
+0x0050e0be      test ah, 0x41
+   ; unlikely
+0x0050e0c1      jne 0x50e0ce
+0x0050e0c3      fld dword [ebp - 0x18]
+0x0050e0c6      fstp dword [ebp - 0x88]
+0x0050e0cc      jmp 0x50e0d6
+0x0050e0ce      fldz
+0x0050e0d0      fstp dword [ebp - 0x88]
+0x0050e0d6      fld dword [ebp - 0x88]
+0x0050e0dc      fstp dword [ebp - 0x28]
+0x0050e0df      fld dword [ebp - 0x30]
+0x0050e0e2      fmul dword [ebp - 0x28]
+0x0050e0e5      fstp dword [ebp - 0x8c]
+0x0050e0eb      fld dword [ebp - 0x8c]
+0x0050e0f1      push ecx
+0x0050e0f2      fstp dword [esp]
+0x0050e0f5      fld dword [ebp - 0x40]
+0x0050e0f8      fmul dword [ebp - 0x28]
+0x0050e0fb      fstp dword [ebp - 0x90]
+0x0050e101      fld dword [ebp - 0x90]
+0x0050e107      push ecx
+0x0050e108      fstp dword [esp]
+0x0050e10b      fld dword [ebp - 0x2c]
+0x0050e10e      fmul dword [ebp - 0x28]
+0x0050e111      fstp dword [ebp - 0x94]
+0x0050e117      fld dword [ebp - 0x94]
+0x0050e11d      push ecx
+0x0050e11e      fstp dword [esp]
+0x0050e121      lea ecx, [ebp + 8]
+   ; 0x559450(0x40, 0x0, 0x4, 0x40)
+0x0050e124      call 0x559450
+0x0050e129      mov ecx, eax
+   ; 0x4bc1f0(0x40, 0x0, 0x40, 0x40)
+0x0050e12b      call 0x4bc1f0
+   ; 0x8c7aa0(0x40, 0x0, 0x40, 0x40)
+0x0050e130      call 0x8c7aa0
+0x0050e135      movzx eax, al
+0x0050e138      test eax, eax
+   ; unlikely
+0x0050e13a      je 0x50e153
+0x0050e13c      lea ecx, [ebp + 8]
+   ; 0x559450(0x40, 0x0, 0x4, 0x40)
+0x0050e13f      call 0x559450
+0x0050e144      push eax
+   ; 0x4537b0(0x40, 0x0, 0x4, 0x40)
+0x0050e145      call 0x4537b0
+0x0050e14a      mov ecx, eax
+   ; 0x87ad50(0x40, 0x0, 0x40, 0x40)
+0x0050e14c      call 0x87ad50
+0x0050e151      jmp 0x50e178
+0x0050e153      push 0
+0x0050e155      push 0
+0x0050e157      push ecx
+0x0050e158      fldz
+0x0050e15a      fstp dword [esp]
+0x0050e15d      lea ecx, [ebp - 0x4c]
+   ; 0x43d410(0x40, 0x0, 0xffffffb0, 0x40)
+0x0050e160      call 0x43d410
+0x0050e165      lea ecx, [ebp - 0x4c]
+0x0050e168      push ecx
+0x0050e169      lea ecx, [ebp + 8]
+   ; 0x559450(0x40, 0x0, 0x4, 0x40)
+0x0050e16c      call 0x559450
+0x0050e171      mov ecx, eax
+   ; 0xa59c60(0x40, 0x0, 0x40, 0x40)
+0x0050e173      call 0xa59c60
+
+Dimmer call
+0x0050e26b      fld dword [ebp - 0x38]
+; [0x10290c0:8]=0x3fd99999a0000000
+0x0050e26e      fmul qword [0x10290c0]
+0x0050e274      fadd qword [0x10290b8]
+0x0050e27a      mov edx, dword [ebp - 0x60]
+0x0050e27d      fmul dword [edx + 0xb4]
+0x0050e283      fstp dword [ebp - 0xb4]
+0x0050e289      fld dword [ebp - 0xb4]
+0x0050e28f      push ecx
+0x0050e290      fstp dword [esp]
+0x0050e293      lea ecx, [ebp + 8]
+   ; 0x559450(0x0, 0x0, 0x8, -1)
+0x0050e296      call 0x559450
+0x0050e29b      mov ecx, eax
+   ; 0x50dd20(0x0, 0x0, 0x0, -1)
+0x0050e29d      call 0x50dd20
+0x0050e2a2      jmp 0x50e480
+
+NiAVObject::SetTranslate
+0x004bc1f0      push ebp
+0x004bc1f1      mov ebp, esp
+0x004bc1f3      sub esp, 0x10
+0x004bc1f6      mov dword [ebp - 0x10], ecx
+0x004bc1f9      push ecx
+0x004bc1fa      fld dword [ebp + 0x10]
+0x004bc1fd      fstp dword [esp]
+0x004bc200      push ecx
+0x004bc201      fld dword [ebp + 0xc]
+0x004bc204      fstp dword [esp]
+0x004bc207      push ecx
+0x004bc208      fld dword [ebp + 8]
+0x004bc20b      fstp dword [esp]
+0x004bc20e      lea ecx, [ebp - 0xc]
+   ; 0x416870(0x0, 0x0, 0xfffffff0, 0x0)
+0x004bc211      call 0x416870
+0x004bc216      mov ecx, dword [ebp - 0x10]
+; 88
+0x004bc219      add ecx, 0x58
+0x004bc21c      mov edx, dword [eax]
+0x004bc21e      mov dword [ecx], edx
+0x004bc220      mov edx, dword [eax + 4]
+0x004bc223      mov dword [ecx + 4], edx
+0x004bc226      mov eax, dword [eax + 8]
+0x004bc229      mov dword [ecx + 8], eax
+0x004bc22c      mov esp, ebp
+0x004bc22e      pop ebp
+0x004bc22f      ret 0xc
+
+Dimmer setter
+0x0050dd20      push ebp
+0x0050dd21      mov ebp, esp
+0x0050dd23      push ecx
+0x0050dd24      mov dword [ebp - 4], ecx
+0x0050dd27      mov eax, dword [ebp - 4]
+0x0050dd2a      fld dword [ebp + 8]
+0x0050dd2d      fstp dword [eax + 0xc4]
+0x0050dd33      mov ecx, dword [ebp - 4]
+   ; 0x4bc2c0(-1, 0x0, -1, 0x0)
+0x0050dd36      call 0x4bc2c0
+0x0050dd3b      mov esp, ebp
+0x0050dd3d      pop ebp
+0x0050dd3e      ret 4

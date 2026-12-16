@@ -659,6 +659,7 @@ unsafe extern "fastcall" fn alternate_remove_entry(_cell: *mut c_void) {
 
 unsafe extern "fastcall" fn alternate_remove_body(cell: *mut c_void, reference: *mut c_void) {
     let total_before = read_cell_counter(cell, CELL_VWD_TOTAL_OFFSET);
+    let identity = state::disable_identity(cell as usize, reference as usize);
     let predecessor = ALTERNATE_REMOVE_PREDECESSOR.load(Ordering::Acquire);
     if predecessor != 0 && predecessor != alternate_remove_entry as *const () as usize {
         let function =
@@ -669,9 +670,12 @@ unsafe extern "fastcall" fn alternate_remove_body(cell: *mut c_void, reference: 
 
     let total_after = read_cell_counter(cell, CELL_VWD_TOTAL_OFFSET);
     let ready_after = read_cell_counter(cell, CELL_VWD_READY_OFFSET).unwrap_or(i16::MIN);
-    if counter_decreased(total_before, total_after) && !reference.is_null() {
+    if let (Some(before), Some(after)) = (total_before, total_after)
+        && before.checked_sub(1) == Some(after)
+        && !reference.is_null()
+    {
         ALTERNATE_REMOVALS.fetch_add(1, Ordering::Relaxed);
-        state::retire_enrollment(cell as usize, reference as usize);
+        state::retire_enrollment(cell as usize, reference as usize, identity, after);
         return;
     }
 
@@ -756,12 +760,6 @@ fn counter_increased(before: Option<i16>, after: Option<i16>) -> bool {
     before
         .zip(after)
         .is_some_and(|(before, after)| after == before.wrapping_add(1))
-}
-
-fn counter_decreased(before: Option<i16>, after: Option<i16>) -> bool {
-    before
-        .zip(after)
-        .is_some_and(|(before, after)| after == before.wrapping_sub(1))
 }
 
 fn read_f32(base: *mut c_void, offset: usize) -> Option<f32> {

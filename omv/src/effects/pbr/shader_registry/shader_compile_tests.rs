@@ -565,50 +565,14 @@ fn object_registry_covers_the_complete_source_derived_family() {
 }
 
 #[test]
-fn combined_specular_handoff_converges_to_the_non_specular_equation() {
-    assert!(
-        NVR_PBR_INCLUDE_SOURCE.contains(
-            "const float3 diffuse = (1 - fresnel) * surface.diffuseColor * radiance * PI;"
-        )
-    );
-    assert!(NVR_PBR_INCLUDE_SOURCE.contains(
-        "return diffuse + saturate(specular * surface.specularStrength) * surface.specularFade;"
-    ));
-    assert!(NVR_PBR_INCLUDE_SOURCE.contains("return diffuse * NdotL * lightColor * PI;"));
-    assert!(
-        NVR_OBJECT_INCLUDE_SOURCE
-            .contains("return att * PBRDiffuse(surface, normal, viewDir, lightDir, lightColor);")
-    );
-    assert!(
-        NVR_OBJECT_TEMPLATE_SOURCE
-            .contains("lighting += getAmbientLighting(AmbientColor.rgb, materialAlbedo);")
-    );
-    let ambient = NVR_OBJECT_INCLUDE_SOURCE
-        .split_once("float3 getAmbientLighting")
-        .unwrap()
-        .1;
-    assert!(!ambient.contains("specularFade"));
-
-    for diffuse in [0.0f32, 0.125, 0.5, 2.0] {
-        for bounded_specular in [0.0f32, 0.25, 1.0] {
-            let non_specular_row = diffuse;
-            let combined_row_at_handoff = diffuse + bounded_specular.clamp(0.0, 1.0) * 0.0;
-            assert_eq!(combined_row_at_handoff, non_specular_row);
-        }
-    }
-}
-
-#[test]
 fn bounded_object_brdf_is_finite_bounded_and_fade_monotonic() {
     assert!(
         NVR_PBR_INCLUDE_SOURCE.contains(
             "return saturate(specular * surface.specularStrength) * surface.specularFade;"
         )
     );
-    assert!(NVR_PBR_INCLUDE_SOURCE.contains(
-        "return diffuse + saturate(specular * surface.specularStrength) * surface.specularFade;"
-    ));
-
+    // The combined-row fade and bound are exercised on actual shader
+    // outputs in object_shader_behavior, including the diffuse endpoint.
     let normals = [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [-0.8, 0.2, 0.565_685_45]];
     let directions = [
         [0.0, 0.0, 0.0],

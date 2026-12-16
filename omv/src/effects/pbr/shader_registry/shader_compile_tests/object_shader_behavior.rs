@@ -264,109 +264,129 @@ fn read_pixels(device: &Device9Ref<'_>, surface: &Surface9) -> Vec<[f32; 4]> {
     staging.read_rgba16f().expect("object shader HDR pixels")
 }
 
-#[test]
-fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
-    use libpsycho::os::windows::directx9::{
-        D3DDECLTYPE_FLOAT4, D3DDECLTYPE_UNUSED, D3DDECLUSAGE_BINORMAL, D3DDECLUSAGE_COLOR,
-        D3DDECLUSAGE_NORMAL, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TANGENT, D3DDECLUSAGE_TEXCOORD,
-        D3DVERTEXELEMENT9,
-    };
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ObjectVertex {
+    position: [f32; 4],
+    tangent: [f32; 4],
+    binormal: [f32; 4],
+    normal: [f32; 4],
+    uv: [f32; 4],
+    color: [f32; 4],
+}
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Vertex {
-        position: [f32; 4],
-        tangent: [f32; 4],
-        binormal: [f32; 4],
-        normal: [f32; 4],
-        uv: [f32; 4],
-        color: [f32; 4],
-    }
+struct ObjectDraw {
+    owner: Device9,
+    surface: Surface9,
+    vertices: [ObjectVertex; 6],
+    vs: [[f32; 4]; 35],
+    ps: [[f32; 4]; 34],
+}
 
-    let owner = raster_device();
-    let device = owner.as_ref();
-    let mut layout = [
-        D3DDECLUSAGE_POSITION,
-        D3DDECLUSAGE_TANGENT,
-        D3DDECLUSAGE_BINORMAL,
-        D3DDECLUSAGE_NORMAL,
-        D3DDECLUSAGE_TEXCOORD,
-        D3DDECLUSAGE_COLOR,
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, usage)| D3DVERTEXELEMENT9 {
-        Stream: 0,
-        Offset: (index * 16) as u16,
-        Type: D3DDECLTYPE_FLOAT4.0 as u8,
-        Usage: usage.0 as u8,
-        ..Default::default()
-    })
-    .collect::<Vec<_>>();
-    layout.push(D3DVERTEXELEMENT9 {
-        Stream: 0xFF,
-        Type: D3DDECLTYPE_UNUSED.0 as u8,
-        ..Default::default()
-    });
-    let declaration = device.create_vertex_declaration(&layout).unwrap();
-    device.set_vertex_declaration(&declaration).unwrap();
+impl ObjectDraw {
+    fn new() -> Self {
+        use libpsycho::os::windows::directx9::{
+            D3DDECLTYPE_FLOAT4, D3DDECLTYPE_UNUSED, D3DDECLUSAGE_BINORMAL, D3DDECLUSAGE_COLOR,
+            D3DDECLUSAGE_NORMAL, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TANGENT,
+            D3DDECLUSAGE_TEXCOORD, D3DVERTEXELEMENT9,
+        };
 
-    let target = device
-        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
-        .unwrap();
-    let surface = target.surface_level(0).unwrap();
-    device.set_render_target(0, &surface).unwrap();
-    device.set_depth_stencil_surface(None).unwrap();
-    device.set_render_state(D3DRS_ZENABLE, 0).unwrap();
-    device.set_render_state(D3DRS_ALPHABLENDENABLE, 0).unwrap();
-    device
-        .set_render_state(D3DRS_CULLMODE, D3DCULL_NONE.0 as u32)
-        .unwrap();
-    let mut textures = Vec::new();
-    for (slot, pixel) in [0xFFBCBCBC, 0xFF8080FF].into_iter().enumerate() {
-        let texture = device
-            .create_texture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+        let owner = raster_device();
+        let device = owner.as_ref();
+        let mut layout = [
+            D3DDECLUSAGE_POSITION,
+            D3DDECLUSAGE_TANGENT,
+            D3DDECLUSAGE_BINORMAL,
+            D3DDECLUSAGE_NORMAL,
+            D3DDECLUSAGE_TEXCOORD,
+            D3DDECLUSAGE_COLOR,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, usage)| D3DVERTEXELEMENT9 {
+            Stream: 0,
+            Offset: (index * 16) as u16,
+            Type: D3DDECLTYPE_FLOAT4.0 as u8,
+            Usage: usage.0 as u8,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+        layout.push(D3DVERTEXELEMENT9 {
+            Stream: 0xFF,
+            Type: D3DDECLTYPE_UNUSED.0 as u8,
+            ..Default::default()
+        });
+        let declaration = device.create_vertex_declaration(&layout).unwrap();
+        device.set_vertex_declaration(&declaration).unwrap();
+
+        let target = device
+            .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
             .unwrap();
-        texture.write_level0_argb_pixel(pixel).unwrap();
-        device.set_texture(slot as u32, &texture).unwrap();
-        set_point_clamp_sampler(&device, slot as u32);
-        textures.push(texture);
+        let surface = target.surface_level(0).unwrap();
+        device.set_render_target(0, &surface).unwrap();
+        device.set_depth_stencil_surface(None).unwrap();
+        device.set_render_state(D3DRS_ZENABLE, 0).unwrap();
+        device.set_render_state(D3DRS_ALPHABLENDENABLE, 0).unwrap();
+        device
+            .set_render_state(D3DRS_CULLMODE, D3DCULL_NONE.0 as u32)
+            .unwrap();
+        let mut textures = Vec::new();
+        for (slot, pixel) in [0xFFBCBCBC, 0xFF8080FF].into_iter().enumerate() {
+            let texture = device
+                .create_texture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+                .unwrap();
+            texture.write_level0_argb_pixel(pixel).unwrap();
+            device.set_texture(slot as u32, &texture).unwrap();
+            set_point_clamp_sampler(&device, slot as u32);
+            textures.push(texture);
+        }
+
+        // Valid orthonormal frames on opposite sides of a coarse rounded surface.
+        // Move the projected transition by subpixels without changing the sun.
+        let vertex = |x, y, facing: f32| ObjectVertex {
+            position: [x, y, 0.5, 1.0],
+            tangent: [0.2, 0.0, -facing, 0.0],
+            binormal: [0.0, 1.0, 0.0, 0.0],
+            normal: [facing, 0.0, 0.2, 0.0],
+            uv: [0.5; 4],
+            color: [1.0; 4],
+        };
+        let facing = 0.96_f32.sqrt();
+        let a = vertex(-1.2, -1.0, facing);
+        let b = vertex(1.2, -1.0, -facing);
+        let c = vertex(-1.2, 1.0, facing);
+        let d = vertex(1.2, 1.0, -facing);
+        let vertices = [a, b, c, c, b, d];
+        let mut vs = [[0.0; 4]; 35];
+        for (index, row) in vs[..4].iter_mut().enumerate() {
+            row[index] = 1.0;
+        }
+        vs[14] = [100.0, 1.0, 1.0, 0.0];
+        vs[16] = [0.0, 100.0, 0.0, 0.0];
+        vs[17][2] = 1.0;
+        vs[25] = [1.0, 0.0, 0.0, 0.0]; // Sun plus zero specular fade at the handoff.
+        let mut ps = [[0.0; 4]; 34];
+        ps[1][3] = 1.0;
+        ps[2][3] = 1.0;
+        ps[3] = [1.0, 1.0, 1.0, 0.0];
+        ps[27] = [1.0, 1.0, 60.0, 0.0];
+        ps[32] = [0.0, 1.0, 1.0, 1.0];
+        ps[33][0] = 1.0;
+
+        Self {
+            owner,
+            surface,
+            vertices,
+            vs,
+            ps,
+        }
     }
 
-    // Valid orthonormal frames on opposite sides of a coarse rounded surface.
-    // Move the projected transition by subpixels without changing the sun.
-    let vertex = |x, y, facing: f32| Vertex {
-        position: [x, y, 0.5, 1.0],
-        tangent: [0.2, 0.0, -facing, 0.0],
-        binormal: [0.0, 1.0, 0.0, 0.0],
-        normal: [facing, 0.0, 0.2, 0.0],
-        uv: [0.5; 4],
-        color: [1.0; 4],
-    };
-    let facing = 0.96_f32.sqrt();
-    let a = vertex(-1.2, -1.0, facing);
-    let b = vertex(1.2, -1.0, -facing);
-    let c = vertex(-1.2, 1.0, facing);
-    let d = vertex(1.2, 1.0, -facing);
-    let vertices = [a, b, c, c, b, d];
-    let mut vs = [[0.0; 4]; 35];
-    for (index, row) in vs[..4].iter_mut().enumerate() {
-        row[index] = 1.0;
-    }
-    vs[14] = [100.0, 1.0, 1.0, 0.0];
-    vs[16] = [0.0, 100.0, 0.0, 0.0];
-    vs[17][2] = 1.0;
-    vs[25] = [1.0, 0.0, 0.0, 0.0]; // Sun plus zero specular fade at the handoff.
-    let mut ps = [[0.0; 4]; 34];
-    ps[1][3] = 1.0;
-    ps[2][3] = 1.0;
-    ps[3] = [1.0, 1.0, 1.0, 0.0];
-    ps[27] = [1.0, 1.0, 60.0, 0.0];
-    ps[32] = [0.0, 1.0, 1.0, 1.0];
-    ps[33][0] = 1.0;
-    device.set_pixel_shader_constant_f(0, &ps).unwrap();
-
-    let mut render = |vertex: &[u32], pixel: &[u32]| {
+    fn render(&self, vertex: &[u32], pixel: &[u32]) -> [Vec<[f32; 4]>; 3] {
+        let device = self.owner.as_ref();
+        device.set_pixel_shader_constant_f(0, &self.ps).unwrap();
+        let mut vs = self.vs;
+        let mesh = &self.vertices;
         let vertex = device.create_vertex_shader(vertex).unwrap();
         let pixel = device.create_pixel_shader(pixel).unwrap();
         device.set_vertex_shader(&vertex).unwrap();
@@ -380,14 +400,16 @@ fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
             device.begin_scene().unwrap();
             unsafe {
                 device
-                    .draw_primitive_up(D3DPT_TRIANGLELIST, 2, &vertices)
+                    .draw_primitive_up(D3DPT_TRIANGLELIST, 2, mesh)
                     .unwrap()
             };
             device.end_scene().unwrap();
-            read_pixels(&device, &surface)
+            read_pixels(&device, &self.surface)
         })
-    };
-    let native = render(NATIVE_SUN_VERTEX, NATIVE_SUN_LOD_PIXEL);
+    }
+}
+
+fn object_pair((v, p): (u16, u16)) -> (Vec<u32>, Vec<u32>) {
     let compile = |stage, sls, target| {
         let template = object_template_id(stage, sls).unwrap().template;
         crate::shaders::compile_hlsl_source_target(
@@ -397,11 +419,20 @@ fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
         )
         .unwrap()
     };
+
+    (
+        compile(ShaderStage::Vertex, v, "vs_3_0"),
+        compile(ShaderStage::Pixel, p, "ps_3_0"),
+    )
+}
+
+#[test]
+fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
+    let draw = ObjectDraw::new();
+    let native = draw.render(NATIVE_SUN_VERTEX, NATIVE_SUN_LOD_PIXEL);
     for (v, p) in [(2000, 2002), (2012, 2017), (2022, 2031), (2025, 2034)] {
-        let output = render(
-            &compile(ShaderStage::Vertex, v, "vs_3_0"),
-            &compile(ShaderStage::Pixel, p, "ps_3_0"),
-        );
+        let (vertex, pixel) = object_pair((v, p));
+        let output = draw.render(&vertex, &pixel);
         for (actual, expected) in output.iter().zip(&native) {
             let row_start = (TEST_SIZE * (TEST_SIZE / 2)) as usize;
             let indices = row_start + 4..row_start + TEST_SIZE as usize - 4;
@@ -414,6 +445,162 @@ fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
                     x - row_start
                 );
                 assert!((actual[x][3] - expected[x][3]).abs() < 0.002);
+            }
+        }
+    }
+}
+
+#[test]
+fn high_light_grazing_highlight_is_continuous_under_the_native_limit() {
+    let mut draw = ObjectDraw::new();
+    let (high_v, high_p) = object_pair((2025, 2034));
+    draw.vertices = draw.vertices.map(|mut v| {
+        v.normal = [0.0, 0.0, 1.0, 0.0];
+        v.tangent = [1.0, 0.0, 0.0, 0.0];
+        v
+    });
+    // The native gloss limit changes abruptly at N.L = 0.2. Keep the
+    // halfway vector aligned with the sampled 0xFF8080FF normal and check
+    // adjacent incidences on either side against package 019.
+    draw.ps[27][2] = 128.0;
+    let highlights = [0.1999_f32, 0.2001].map(|cosine| {
+        let tangent = ((1.0 - cosine * cosine) * 0.5).sqrt();
+        let n = cosine / 65027.0_f32.sqrt();
+        draw.vs[25] = [n + tangent, n - tangent, n * 255.0, 1.0];
+        draw.vs[16] = [
+            1000.0 * (n - tangent),
+            1000.0 * (n + tangent),
+            0.5 + 255000.0 * n,
+            0.0,
+        ];
+        let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+        let actual = draw.render(&high_v, &high_p)[1][center][0];
+        let ceiling = draw.render(&high_v, NATIVE_2034)[1][center][0];
+        assert!(
+            actual > 0.7 && actual <= ceiling + 0.002,
+            "highlight {actual}, native {ceiling}"
+        );
+        actual
+    });
+    assert!(
+        (highlights[0] - highlights[1]).abs() <= 0.002,
+        "grazing step {highlights:?}"
+    );
+}
+
+#[test]
+fn combined_specular_handoff_converges_to_the_non_specular_equation() {
+    let mut draw = ObjectDraw::new();
+    // The 2x pass builder can leave ADTS10 for ordinary ADT2 when the
+    // specular flag drops. A point four units above this surface must have
+    // zero influence everywhere at radius 3.9, even across rotating frames.
+    let (high_v, high_p) = object_pair((2025, 2034));
+    let ordinary = [object_pair((2008, 2011)), object_pair((2016, 2023))];
+    draw.vs[17][2] = 2.0;
+    draw.ps[2][3] = 2.0;
+    draw.ps[3] = [0.0; 4];
+    draw.ps[4] = [1.0, 0.5, 0.25, 0.0];
+    for (radius, gain) in [(3.9, 1.0), (5.0, 1.0), (5.0, 1.315_789)] {
+        draw.ps[32][2] = gain;
+        draw.vs[26] = [0.0, 0.0, 4.5, radius];
+        draw.ps[19] = draw.vs[26];
+        let high = draw.render(&high_v, &high_p);
+        let peak = high.iter().flatten().map(|c| c[0]).fold(0.0, f32::max);
+        if radius < 4.0 {
+            assert_eq!(peak, 0.0);
+        } else {
+            assert!(peak > 0.1);
+        }
+        for (v, p) in &ordinary {
+            let low = draw.render(v, p);
+            for (a, b) in high.iter().flatten().zip(low.iter().flatten()) {
+                for channel in 0..4 {
+                    assert!(
+                        (a[channel] - b[channel]).abs() <= 0.002,
+                        "ADTS10 to ordinary point light radius={radius} gain={gain}: {a:?} -> {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Exercise the ordinary combined row from zero to full gloss. Ambient
+    // must survive the handoff and only the highlight should follow c25.w.
+    draw.ps[1] = [0.1, 0.2, 0.3, 1.0];
+    draw.ps[32][2] = 1.0;
+    draw.vs[16] = [0.0, 0.0, 100.0, 0.0];
+    draw.vs[25] = [0.0, 0.0, 1.0, 0.0];
+    let (v, p) = object_pair((2012, 2017));
+    let (dv, dp) = object_pair((2000, 2000));
+    let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+    let ambient = draw.render(&dv, &dp)[1][center];
+    draw.ps[3] = [1.0, 0.5, 0.25, 0.0];
+    let base = draw.render(&dv, &dp)[1][center];
+    let [off, mid, full] = [0.0, 0.5, 1.0].map(|fade| {
+        draw.vs[25][3] = fade;
+        draw.render(&v, &p)[1][center]
+    });
+    for c in 0..3 {
+        assert!((ambient[c] - draw.ps[1][c] * (188.0 / 255.0)).abs() <= 0.002);
+        assert!((base[c] - off[c]).abs() <= 0.002 && base[c] > ambient[c]);
+        assert!(
+            full[c] > off[c] && full[c] <= off[c] + 1.002,
+            "{off:?} {full:?}"
+        );
+        assert!((mid[c] - (off[c] + full[c]) * 0.5).abs() <= 0.002);
+    }
+}
+
+#[test]
+fn high_light_handoff_preserves_diffuse_at_each_light_count() {
+    let mut draw = ObjectDraw::new();
+    let vs = draw.vs;
+    let ps = draw.ps;
+    // At the endpoint, switching between the two ADTS10 rows must not change
+    // direct diffuse energy, including with boosted object lighting. OPT uses
+    // point lights only and moves the vertex count when c25.w holds the fade.
+    for (diffuse, specular, opt) in [
+        ((2022, 2031), (2025, 2034), false),
+        ((2023, 2032), (2026, 2035), true),
+    ] {
+        let (dv, dp) = object_pair(diffuse);
+        let (sv, sp) = object_pair(specular);
+        for count in 1..=3 {
+            let mut lit_vs = vs;
+            let mut lit_ps = ps;
+            if opt {
+                lit_vs[16][3] = count as f32;
+                lit_ps[3][3] = count as f32;
+                lit_ps[4][3] = 60.0;
+            } else {
+                lit_vs[17][2] = count as f32;
+                lit_ps[2][3] = count as f32;
+            }
+            for i in 0..3 {
+                lit_vs[26 + i] = [1.0 - i as f32, 0.0, 2.0, 5.0];
+                lit_ps[19 + i] = lit_vs[26 + i];
+            }
+            lit_ps[4][..3].copy_from_slice(&[0.8, 0.2, 0.4]);
+            lit_ps[5][..3].copy_from_slice(&[0.4, 0.6, 0.2]);
+            let mut diffuse_vs = lit_vs;
+            if opt {
+                diffuse_vs[25][3] = count as f32;
+            }
+            for gain in [1.0, 1.25, 2.0] {
+                lit_ps[32][2] = gain;
+                draw.ps = lit_ps;
+                draw.vs = lit_vs;
+                let near = draw.render(&sv, &sp);
+                draw.vs = diffuse_vs;
+                let far = draw.render(&dv, &dp);
+                for (a, b) in near.iter().flatten().zip(far.iter().flatten()) {
+                    for channel in 0..4 {
+                        assert!(
+                            (a[channel] - b[channel]).abs() <= 0.002,
+                            "ADTS10 handoff opt={opt} count={count} gain={gain}: {a:?} -> {b:?}"
+                        );
+                    }
+                }
             }
         }
     }
