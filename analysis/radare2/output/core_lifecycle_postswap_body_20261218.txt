@@ -1,0 +1,35 @@
+Psycho radare2 evidence
+UTC: 2026-12-18T22:52:37+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 24 @ 0x008705D0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 24 @ 0x008705D0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x008705d0      55             push ebp
+            0x008705d1      8bec           mov ebp, esp
+            0x008705d3      51             push ecx
+            0x008705d4      894dfc         mov dword [ebp - 4], ecx
+            0x008705d7      8b4dfc         mov ecx, dword [ebp - 4]
+            0x008705da      e861f0ffff     call 0x86f640
+            0x008705df      8b4dfc         mov ecx, dword [ebp - 4]
+            0x008705e2      e8a9f2ffff     call 0x86f890
+            0x008705e7      b9a43e1c01     mov ecx, 0x11c3ea4
+            0x008705ec      e8dfcebcff     call 0x43d4d0
+            0x008705f1      833801         cmp dword [eax], 1
+        ┌─< 0x008705f4      7e05           jle 0x8705fb
+        │   0x008705f6      e8751fceff     call 0x552570
+        └─> 0x008705fb      8b4dfc         mov ecx, dword [ebp - 4]
+            0x008705fe      e86df0ffff     call 0x86f670
+            0x00870603      8be5           mov esp, ebp
+            0x00870605      5d             pop ebp
+            0x00870606      c3             ret
+            0x00870607      cc             int3
+            0x00870608      cc             int3
+            0x00870609      cc             int3
+            0x0087060a      cc             int3
+            0x0087060b      cc             int3
+            0x0087060c      cc             int3

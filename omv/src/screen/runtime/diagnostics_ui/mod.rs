@@ -4,6 +4,9 @@ use super::*;
 
 mod gpu_chart;
 
+/// Horizontal gap between cards; the deck theme's item spacing.
+const CARD_GAP: f32 = 10.0;
+
 pub(super) fn draw_diagnostics_tab(
     ui: &mut psycho_imgui::Ui<'_>,
     menu_config: &GraphicsMenuConfig,
@@ -64,7 +67,7 @@ fn draw_diagnostics_issues(
         return;
     }
 
-    ui.separator_text(&cstring("ISSUES"));
+    menu_section(ui, "ISSUES");
     for source in sources
         .iter()
         .filter(|source| source.enabled && shader_has_error(source))
@@ -97,7 +100,7 @@ fn draw_system_at_a_glance(
     environment: &libpsycho::hardware::RuntimeInfo,
     environment_issue: Option<&str>,
 ) {
-    ui.separator_text(&cstring("SYSTEM AT A GLANCE"));
+    menu_section(ui, "SYSTEM AT A GLANCE");
 
     let available_width = ui.content_region_available_width().max(1.0);
     // Two cards read as one system summary on ordinary workbench widths. Stack
@@ -107,7 +110,7 @@ fn draw_system_at_a_glance(
     let summary_card_width = if summary_cards_stacked {
         available_width
     } else {
-        (available_width - 8.0) / 2.0
+        (available_width - CARD_GAP) / 2.0
     };
     let (gpu_name, gpu_detail, gpu_accent) = gpu_diagnostics_card(diagnostics);
     draw_diagnostics_summary_card(
@@ -238,7 +241,7 @@ fn environment_host_label(runtime: &libpsycho::hardware::RuntimeInfo) -> Option<
 }
 
 fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePacingSnapshot) {
-    ui.separator_text(&cstring("FRAME PACING"));
+    menu_section(ui, "FRAME PACING");
     if frame_pacing.samples().len() > 1 {
         let label = cstring("##frame_pacing");
         let warning_label = cstring("60 FPS");
@@ -257,7 +260,12 @@ fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePa
             impulse_from_zero: false,
             color_by_threshold: true,
             line_color: MENU_ACCENT_TEXT,
-            fill_color: [0.20, 0.78, 0.67, 0.18],
+            fill_color: [
+                MENU_ACCENT_TEXT[0],
+                MENU_ACCENT_TEXT[1],
+                MENU_ACCENT_TEXT[2],
+                0.12,
+            ],
             warning_label: &warning_label,
             critical_label: &critical_label,
             value_suffix: &suffix,
@@ -272,7 +280,7 @@ fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePa
         return;
     }
 
-    ui.separator_text(&cstring("AT A GLANCE"));
+    menu_section(ui, "AT A GLANCE");
     let available_width = ui.content_region_available_width().max(1.0);
     // Reflow the existing cards rather than forcing narrow windows to scroll
     // horizontally. The dashboard remains the only scrolling surface.
@@ -283,7 +291,7 @@ fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePa
     } else {
         1
     };
-    let card_width = (available_width - 8.0 * (columns - 1) as f32) / columns as f32;
+    let card_width = (available_width - CARD_GAP * (columns - 1) as f32) / columns as f32;
     draw_diagnostics_metric_card(
         ui,
         "frame_live",
@@ -321,7 +329,7 @@ fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePa
         card_width,
     );
 
-    ui.separator_text(&cstring("FRAME-TIME SHAPE"));
+    menu_section(ui, "FRAME-TIME SHAPE");
     draw_diagnostics_metric_card(
         ui,
         "frame_typical",
@@ -358,7 +366,7 @@ fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePa
 
     let paired_cards = available_width >= 400.0;
     let half_width = if paired_cards {
-        (available_width - 8.0) / 2.0
+        (available_width - CARD_GAP) / 2.0
     } else {
         available_width
     };
@@ -384,7 +392,7 @@ fn draw_frame_pacing_panel(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePa
         half_width,
     );
 
-    ui.separator_text(&cstring("TARGET DELIVERY"));
+    menu_section(ui, "TARGET DELIVERY");
     draw_diagnostics_metric_card(
         ui,
         "budget_60",
@@ -434,7 +442,7 @@ fn draw_diagnostics_metric_card(
     accent: [f32; 4],
     width: f32,
 ) {
-    draw_diagnostics_card(ui, id, title, value, detail, accent, width, 94.0, false);
+    draw_diagnostics_card(ui, id, title, value, detail, accent, width, false);
     // Keep statistical definitions available without turning every card into
     // a paragraph. The displayed values still use the original pacing data.
     let help = match id {
@@ -457,9 +465,12 @@ fn draw_diagnostics_summary_card(
     accent: [f32; 4],
     width: f32,
 ) {
-    draw_diagnostics_card(ui, id, title, value, detail, accent, width, 112.0, true);
+    draw_diagnostics_card(ui, id, title, value, detail, accent, width, true);
 }
 
+/// Deck value card. Only a status color draws a status dot; a card whose
+/// value can exceed its width (GPU names, Wine versions) repeats it in hover
+/// help so a clipped value stays readable.
 #[allow(clippy::too_many_arguments)]
 fn draw_diagnostics_card(
     ui: &mut psycho_imgui::Ui<'_>,
@@ -469,30 +480,29 @@ fn draw_diagnostics_card(
     detail: &str,
     accent: [f32; 4],
     width: f32,
-    height: f32,
-    wrap_value: bool,
+    long_value: bool,
 ) {
-    let card = ui.child_static(
+    ui.stat_tile(
         &cstring(format!("diagnostics_card_{id}")),
-        width,
-        height,
-        true,
-    );
-    if card.is_visible() {
-        ui.panel_background(accent);
-        ui.text_colored(MENU_MUTED_TEXT, &cstring(title));
-        if wrap_value {
-            ui.text_wrapped(&cstring(value));
+        &cstring(title),
+        &cstring(value),
+        &cstring(detail),
+        if is_status_color(accent) {
+            accent
         } else {
-            ui.text_colored(accent, &cstring(value));
-        }
-        ui.text_wrapped(&cstring(detail));
+            MENU_NONE
+        },
+        width,
+        0.0,
+    );
+    if long_value {
+        ui.hover_help(&cstring(format!("{value}\n{detail}")));
     }
 }
 
 fn draw_spike_summary(ui: &mut psycho_imgui::Ui<'_>, frame_pacing: &FramePacingSnapshot) {
     let spikes = frame_pacing.spikes;
-    ui.separator_text(&cstring("PACING EVENTS"));
+    menu_section(ui, "PACING EVENTS");
     if spikes.total_slow == 0 && spikes.total_fast == 0 {
         ui.text_colored(MENU_GOOD_TEXT, &cstring("No significant pacing events."));
         return;

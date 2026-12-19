@@ -34,6 +34,7 @@
 //! structural, registry and aliasing checks still apply, and unreadable
 //! storage is still rejected.
 
+use crate::mods::feature_probe::Evidence;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -596,6 +597,14 @@ fn log_detachment(
             total,
         );
     }
+}
+
+/// Admission and detached corrupt containers for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        INSTALLED.load(Ordering::Acquire),
+        DETACHED_DYNAMIC_ACTOR_CONTAINERS.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(test)]

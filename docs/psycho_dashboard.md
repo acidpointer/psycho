@@ -8,15 +8,21 @@ multi-line console report remains available only through the core's legacy ABI;
 the helper command now opens the dashboard because the game console truncates
 and wraps the report too aggressively to be a useful support tool.
 
-The control deck has five pages:
+The control deck has six pages, reached from a sidebar:
 
-- **Overview** presents memory health, active allocator mode, safety activity,
-  and the process values most useful for support.
-- **Memory dashboard** separates total virtual-address-space (VAS) availability
-  from the largest contiguous opening, shows allocator tiers, and presents two
-  purpose-built pressure timelines over the last 120 samples. The VAS timeline
+- **Overview** presents memory health, the committed allocator mode, how many
+  enabled features are verified live, safety activity, the address-space
+  meters and map, and the process values most useful for support.
+- **Memory** follows the allocator mode the core actually committed (see
+  [Mode-aware memory page](#mode-aware-memory-page)). Every mode shows the
+  address-space meters (free, largest opening, committed), the 4 GiB
+  occupancy map, the commit breakdown by Win32 memory type, process counters
+  and two pressure timelines over the last 120 samples. The VAS timeline
   includes explicit watch and critical pressure bands; the commit timeline uses
   a padded scale because it has no honest universal failure threshold.
+- **Patches** shows live evidence for every switchable feature: whether it is
+  present in the running game now and how often it did its work (see
+  [Feature evidence](#feature-evidence)).
 - **Runtime dashboard** is a card-based live view. Its **Occlusion planes**,
   **Save, form and task safety** and **Streaming activity** boards lead with
   three large counters each, then list the supporting values (save/form/task
@@ -35,9 +41,92 @@ The control deck has five pages:
   module prefixes are hidden by default, with compact context available on
   demand.
 
-The green-black presentation, status cards, restrained warning colors, and
-charts are deliberate, but decoration does not replace meaning. Every chart
-answers a time-series question. Scalar counters remain scalar.
+The dashboard uses the opt-in "deck" theme and widgets in
+`psycho-imgui/src/deck_widgets.cpp`. Its rules:
+
+- warm graphite surfaces with hairline borders, and one accent for data and
+  selection, in an ordinal ramp (full, mid, low) that the occupancy map, the
+  commit breakdown and the meters share. The host passes its ramp
+  (`deck::DeckAccent`) to `use_deck_theme`: the dashboard uses amber
+  (`DeckAccent::AMBER`), OMV's graphics workbench uses leaf green;
+- green, orange and red only for state, always with a word or a shape (dot
+  live, diamond not running, ring off), so state never rests on color alone;
+- text in text colors only; no glow, gradient or animation;
+- two faces from the vendored ImGui tree, both Apache License 2.0: Droid Sans
+  for body text, Roboto Medium for values, titles and small tracked capital
+  labels. `psycho_imgui::deck::FONTS` is a `const` over the vendored files,
+  so only a host that names it embeds the bytes. The helper and OMV pass it to
+  `Dx9Context::use_deck_theme` once, when each creates its ImGui context on
+  the render thread after `DeferredInit`. A release must ship the Apache 2.0
+  license text with both the helper and OMV.
+
+The widgets are a header with link status and close control, sidebar items,
+page and section titles, stat tiles, meters with threshold ticks, a meter
+list, segmented bars with in-block shares and a legend, feature rows and the
+address-space map. Each is one ImGui item, so hover help works as for stock
+widgets, and widgets keep no state between frames. The shared panel,
+telemetry chart, vertical splitter and timing timeline follow the theme only
+after `use_deck_theme`, through a flag and accent ramp that the context's
+destruction resets. Every chart answers a time-series question,
+every meter has a stated scale, and scalar counters remain scalar.
+
+### Mode-aware memory page
+
+The core sets one validity flag per data group from the committed mode, and
+the helper draws a group only when its flag is set:
+
+| Group | Flag | Modes |
+|---|---|---|
+| Process counters | `PROCESS_SAMPLE_VALID` | all |
+| VAS totals, commit breakdown | `VAS_VALID` | all |
+| Occupancy map | `VAS_MAP_VALID` | all, after the first dashboard walk |
+| Scrap-heap region capacity | `SCRAP_HEAP` | 1, 2, 3 |
+| gheap pools, metadata, block, direct VA, failures | `GHEAP_TIERS` | 2 |
+| Block-heap row | `BLOCK_SAMPLE_VALID` | 2, when the block lock was free |
+
+Mode 3 adds no allocator diagnostics; its page says that mimalloc's footprint
+is covered by the process and address-space data. Mode 0 says the game's own
+heaps run. When the requested mode differs from the committed one, a
+**FALLBACK** card names both. Opening the Memory page requests one VAS walk on
+the sampling worker so the map is current.
+
+The occupancy map has 128 cells of 32 MiB that tile the 4 GiB space. Each cell
+holds the share (0..=255) that is free, reserved, private-committed and
+other-committed (mapped or image), from the same `VirtualQuery` walk. The walk
+also records its own largest free range, so the map marks exactly the cells of
+that opening. Only the dashboard refresh builds the map; every other VAS
+caller walks exactly as before and the map adds no cost to them.
+
+### Feature evidence
+
+`psycho-engine-fixes/src/mods/feature_evidence.rs` collects one probe per
+config switch. Each area (`heap_replacer`, `engine_fixes`, `perf`) owns its
+probe list next to the code it observes, built from the leaf types in
+`mods/feature_probe.rs`. A probe reports:
+
+- **configured**: the startup config's switch;
+- **live**: what is in the process now: hook-container activation, the
+  replacement bytes read back from game code (`OwnedCodePatch::is_applied`, or
+  a `CALL rel32` target check for raw call patches), or the module's own
+  admission flag;
+- **events** (optional): the module's existing cumulative intervention or work
+  counter.
+
+Probes run on the helper's sampling worker each 1.5-second sample while the
+dashboard is open. They read atomics, hook state and a few bytes of game code;
+they never lock, block or write, and startup never calls them. Feature ids are
+positions in the probe concatenation. The helper resolves each id to its config
+key through ordinal 8 once per session and joins it to
+`dashboard_catalog.rs`, which also supplies the Configuration page's labels
+and help, so both pages always name a feature the same way. A key the catalog
+does not know is still shown under its raw key.
+
+Each feature row shows a green dot and "Live" when present, a green dot and
+its hit count when present with recorded work, an orange diamond and "Not
+running" when enabled but absent (its install check refused or a feature it
+needs is off; the core log says why), and a grey ring and "Off" when disabled.
+`install_path_registry_repair` has no probe: it is a one-time registry repair
+with no presence in the running process.
 
 ## Contextual help contract
 
@@ -112,7 +201,7 @@ bridge, DirectInput suppression, and D3D9 overlay lifecycle. The early-loaded
 counters. `psycho-imgui` owns the reusable Dear ImGui Win32/DX9 bridge.
 
 `psycho-imgui` exposes a small set of generic operations. Its bridge draws the
-delayed hover-help tooltip, wrapped colored text, and the gradient panel card.
+delayed hover-help tooltip, wrapped colored text, and the panel card.
 A label/value row stays one Dear ImGui item, uses the normal delayed-hover
 flags, and draws wrapped text inside its tooltip. The helper owns all product
 wording and page structure; the reusable renderer has no Psycho-specific
@@ -218,10 +307,28 @@ publishing a dead callback. The recovery does not load or initialize the core,
 inspect third-party DLLs, reserve mod-specific names, install hooks, or perform
 work after plugin load.
 
-No ImGui context, D3D hook, input hook, file sampler, or worker starts from
-`NVSEPlugin_Load`. `DeferredInit` only validates the optional core ABI and
-starts the sampler. The ImGui context and D3D9 Reset hook are created lazily on
-the first open request.
+No ImGui context, D3D hook, input hook, file sampler, logger, or worker starts
+from `NVSEPlugin_Load`. `DeferredInit` installs helper log forwarding,
+validates the optional core ABI, records the dashboard owner thread, and starts
+the sampler. The ImGui context and D3D9 Reset hook are created lazily on the
+first open request.
+
+### Helper diagnostics
+
+The helper has no log file or consumer thread of its own. At `DeferredInit` it
+installs a static `log` forwarder (`psycho-engine-fixes-helper/src/logging.rs`)
+that sends each INFO, WARN, and ERROR record through the core export
+`PsychoEngineFixes_LogMessage`, so `[HELPER]` and `[DASHBOARD]` lines appear in
+`psycho-engine-fixes-latest.log` and in the Log browser. The core applies its
+own level filter, truncates targets to 128 bytes and text to 4,096 bytes, and
+replaces invalid UTF-8. Records emitted before `DeferredInit` are dropped. If
+the core is absent or predates the export, every record is dropped; the missing
+core log is then itself the signal that the core never loaded.
+
+Before this forwarding existed, no logger was ever installed in the helper DLL,
+so every helper diagnostic was silently discarded. No supplied report contains a
+`[DASHBOARD]` line. Each helper log site is bounded: once per lifecycle step,
+open/close, or latched failure, never per frame or per window message.
 
 ## Render and input contract
 
@@ -245,6 +352,48 @@ coordinates use the renderer target, while WndProc chaining, foreground
 ownership, F10, Esc, keyboard, and text input use the top-level HWND.
 `psycho_imgui::Dx9Context::new_with_foreground_window` publishes that split
 without changing single-window clients.
+
+### Thread ownership and process exit
+
+xNVSE also dispatches `OnFramePresent` from the game's `LoadingMenu` thread.
+`LoadingMenuThread::ThreadProc` (`0x0078D490`) calls `0x0078D080` at
+`0x0078D557`, which calls `MenuMgr::RenderMenu` (`0x00713FB0`) at `0x0078D191`.
+`RenderMenu` reaches xNVSE's loading-screen present site `0x007147C4`. The main
+thread reaches `0x0078D080` through `0x007896D9`.
+
+The dashboard runtime therefore belongs to one owner thread: the thread that
+receives xNVSE `DeferredInit`. xNVSE dispatches that message from the game's
+main loop. That is the thread `main` uses to create the game window, so it
+also runs the window's WndProc. Direct3D9 requires `Reset` on the focus
+window's thread. Present, window-message, and Reset callbacks touch the runtime
+only on the owner thread. On any other thread they return at once and forward
+to the predecessor. Before this rule, a pending open request on a loading
+screen could build a second runtime on the loading thread, with its own config
+read and a second Dear ImGui context over the process-global ImGui state.
+
+The runtime is never dropped. Rust runs thread-local destructors from the
+`DLL_PROCESS_DETACH` TLS callback, and dropping the runtime there would shut
+down Dear ImGui and release Direct3D9 objects, including the backend's own
+device reference, under the loader lock while the process is terminating.
+Process exit reclaims the memory instead.
+
+`hooks.rs` owns WndProc, Reset, and their chaining. The dashboard registers its
+handlers there before installing either hook. Until it does, each detour
+forwards unchanged. The WndProc subclass is attempted once: a refused
+`SetWindowLongA`, or a top-level window that changes after installation, is
+latched and logged once. It never causes a per-frame retry.
+
+Evidence: `analysis/radare2/output/helper_dashboard_loading_render_callers_20261218.txt`,
+`helper_dashboard_loading_thread_callsite_20261218.txt`,
+`helper_dashboard_loading_rendermenu_call_20261218.txt`,
+`helper_dashboard_rendermenu_present_20261218.txt`,
+`helper_dashboard_mainloop_present_20261218.txt`; window creation in `main`
+and `LoadingMenuThread::ThreadProc` in `.research/fnv_decomp`
+(`src/fallout/misc/main.cpp`, `src/fallout/interface/menus/loadingmenu.cpp`;
+decompiler output is a hypothesis, the cross-references are the authority);
+xNVSE `Hooks_Gameplay.cpp` `DeferredInit` dispatch from the main-loop hook.
+
+### Rendering
 
 The dashboard renders only from `OnFramePresent`. It snapshots and restores
 D3D9 state through the shared ImGui backend. Its Reset VMT hook chains the
@@ -293,8 +442,9 @@ Evidence:
 
 ## Core/helper diagnostics ABI
 
-`PsychoEngineFixes_QueryDashboard` is export ordinal 5. ABI version 6 is a
-704-byte `repr(C)` caller-owned structure made only of fixed-width integers.
+`PsychoEngineFixes_QueryDashboard` is export ordinal 5. ABI version 7 is a
+2112-byte `repr(C)` caller-owned structure made only of fixed-width integers
+and integer arrays.
 Both DLLs have a compile-time size assertion. The request begins with
 `struct_size` and `abi_version`; the core reads only that mandatory prefix,
 rejects an undersized or mismatched request, fills a local snapshot, and then
@@ -323,7 +473,13 @@ The snapshot groups are:
   cell identity, tracked and camera-admitted counts, cached cells, session
   rebuild/creation/removal/cache-hit totals, and the last rebuild's candidate
   and kept counts plus its wall time;
-- process/VAS sample timestamps.
+- process/VAS sample timestamps;
+- version 7: the requested allocator mode, the `GHEAP_TIERS`, `SCRAP_HEAP`,
+  `VAS_MAP_VALID` and `FEATURES_VALID` flags, the largest-hole base,
+  second-largest hole, commit by memory type and region count, the occupancy
+  map with its own timestamp and largest range, and the feature table (count,
+  configured/live/counted bit masks for 96 slots, and per-feature counts).
+  `BLOCK_SAMPLE_VALID` is now set only in mode 2.
 
 `PsychoEngineFixes_RequestDashboardRefresh` is export ordinal 6. It accepts a
 fixed refresh kind and runs on the helper's sampling worker. Version 6 requires
@@ -336,6 +492,17 @@ presents any more; it also carries the version-5 occlusion-plane counters.
 Both sides still require the exact advertised version and complete storage, so
 mismatched helper/core DLLs fail unavailable instead of interpreting a shorter
 structure.
+
+`PsychoEngineFixes_LogMessage` is export ordinal 7. It takes a `log` level
+(1 error through 5 trace) and two caller-owned UTF-8 byte slices, target and
+text, and returns 1 when the record reached the core logger. It is callable from
+any thread and is optional: the dashboard does not require it, and a helper
+facing an older core simply drops its diagnostics.
+
+`PsychoEngineFixes_FeatureKey` is export ordinal 8. Given a feature id it
+writes the key length and returns a pointer to the static UTF-8 config key
+(`section.key`), or null past the last feature. The pointer stays valid for the
+process lifetime; the helper copies the keys once.
 
 Active engine counters are cumulative and read-only. The Runtime dashboard no
 longer presents the reserved routine LOD, cell, or SpeedTree fields as activity
@@ -570,7 +737,10 @@ index setup and **Lighting matrix copies**. The latter edits
 `lighting_matrix_copies` and defaults on independently of transform index
 setup. It controls the [two native lighting argument copies](fnv_location_performance_static_audit.md#fixed-size-object-lighting-copies).
 These controls edit the next-launch TOML only. Runtime counters do not
-attribute work to an individual optimization.
+attribute work to an individual optimization. **Multithreaded rendering**
+edits `[performance].mt_rendering`, defaults on, and controls whether Psycho
+forces the engine's `bMTRendering` render worker; turning it off leaves the
+game's INI value in force for the next launch.
 
 **Faster WAV loading** and **Faster sound updates** in **Performance** edit
 `[performance].audio_wav_loading` and `[performance].audio_voice_updates`.
@@ -585,7 +755,7 @@ and applies only after a full restart. The TOML comment uses imperative wording;
 the helper tooltip uses the same concise, third-person style as other fixes.
 The switch covers native music repairs, the synchronous scan and station
 bridges, and optional native policy and expansion optimizations. Turning it off
-skips their startup installation and DeferredInit publication. The allocator's
+skips their startup installation and engine-ready publication. The allocator's
 independent stale radio-form load guard remains part of gheap safety. Saving
 only edits the next-launch TOML and does not change live hooks or dashboard ABI.
 
@@ -615,9 +785,10 @@ next-launch core activation. The helper never resolves a FormID, inspects patrol
 data, or initializes the core guard; it only edits the next-launch setting and
 mirrors the existing fixed-width snapshot.
 
-The legacy `active_features` bitmap was removed in ABI version 6. The dashboard
-now reports work performed through the cumulative counters instead of a
-per-feature installed/active row.
+The legacy `active_features` bitmap was removed in ABI version 6. Version 7
+replaces it with the probed feature table described in
+[Feature evidence](#feature-evidence), which reads presence from the running
+game instead of trusting install-time flags alone.
 
 ## Failure behavior and compatibility boundary
 
@@ -643,9 +814,12 @@ per-feature installed/active row.
   input hook is installed that frame; xNVSE continues normally.
 - ImGui or Reset-hook failure: the helper logs the failure and does not alter
   core engine-fix behavior.
+- Refused WndProc subclass or a changed top-level window: logged once, latched,
+  and the dashboard stays closed; no per-frame retry.
+- Loading-screen frames on the `LoadingMenu` thread: ignored by the dashboard;
+  an open dashboard resumes on the next main-thread frame.
 
-The helper is optional. Removing it removes only the UI, command, and xNVSE
-event forwarding; core activation and safety do not depend on it. Conversely,
+The helper is optional. Removing it removes only the UI and command; core activation and safety do not depend on it. Conversely,
 installing the helper without an early-loaded core yields no partial engine-fix
 startup.
 
@@ -673,8 +847,19 @@ Automated coverage includes:
 - connection-state classification that reports connecting/starting/offline
   distinctly and never reports offline before the first sample;
 - binary (IEC) byte formatting shared with the chart MiB labels;
-- the complete engine-fix help catalog, including unique labels,
-  concise length bounds, ASCII font safety, and plain-language section groups;
+- the feature catalog: unique keys and labels, concise ASCII help, and a
+  rendered Configuration page that names every checkbox from the catalog;
+- headless renders of the Memory page for modes 0-3 and an allocator fallback,
+  proving each mode draws only the groups it produces and that missing samples
+  hide their numbers;
+- headless renders of the Patches page, proving tiles follow the core's live
+  evidence rather than the config, unknown keys still appear, and the off
+  filter;
+- core probes: unique keys within capacity, and a default config in a process
+  with no hooks reporting every feature configured as configured and nothing
+  as live;
+- the occupancy map built by the real dashboard walk, with a reserved range
+  shown as wholly reserved and bounded shares per cell;
 - config dirty-state tracking;
 - actor-container, encounter-zone, and cell-render-retirement default/disable
   parsing and comment-preserving serialization;
@@ -735,12 +920,32 @@ claim, playtest at least:
    VAS fragmentation and confirms the dashboard remains responsive;
 7. log rollover/growth, all five severity filters, context toggle, long-line
    horizontal scrolling, and behavior when the log is missing;
-8. at the same reported regression location, compare at least 60 seconds with
+8. helper diagnostics and ownership: after reaching the main menu,
+   `psycho-engine-fixes-latest.log` contains `[DASHBOARD] Ready`; the first F10
+   adds `Win32 input bridge installed`, `Direct3D9 reset bridge installed`, and
+   `Psycho control deck initialized`; press F10 repeatedly during loading
+   screens and open and close the dashboard just before and after loads (door,
+   fast travel, save load), and confirm loading screens render, nothing
+   crashes, and the dashboard opens normally afterwards; finally quit the game
+   with the dashboard opened at least once in the session and confirm the
+   process exits cleanly without hanging;
+9. at the same reported regression location, compare at least 60 seconds with
    the dashboard closed, open on Overview, and open on Log browser; confirm the
    frame-time chart has no cadence tied to 60 frames, 1.5 seconds, 5 seconds,
    10.5 seconds, or 60 seconds, and that every page continues updating when
    selected; confirm the sample stays fresh and manual VAS and driver refreshes
-   complete without stalling the frame thread.
+   complete without stalling the frame thread;
+10. deck UI and evidence: in each allocator mode 0-3, open Memory and confirm
+   only that mode's groups appear (no gheap tiers outside mode 2, no scrap heap
+   in mode 0), the map fills after opening the page, hovering a cell shows its
+   address range and shares, and the largest-opening cells are outlined; set
+   an unavailable allocator to confirm the FALLBACK card; open Patches and
+   confirm enabled features show a green dot, a feature disabled in the TOML
+   shows a grey ring and "Off", and hit counts rise after the matching activity
+   (for example a save for Save file integrity); confirm text renders in the
+   Droid Sans and Roboto faces with no missing glyphs, the header close
+   control, dragging the window by its background, and that OMV's own overlay
+   keeps its old style and font.
 
 The implementation establishes a bounded and composable design. “Works on any
 modlist” remains an acceptance target, not a proven universal fact, until this

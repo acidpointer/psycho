@@ -292,13 +292,13 @@ pub(crate) fn attach_top_level_window_from_later_owner(hwnd: *mut c_void) {
     attach_top_level_window_from(hwnd, AttachmentSource::LaterCreateOwner);
 }
 
-/// Retry attachment from the proven engine HWND global at late engine init.
+/// Retry attachment from the proven engine HWND global at engine ready.
 ///
 /// This recovers compatibility when a later IAT owner changes the bootstrap
 /// request before chaining, which prevents request-level identification. The
 /// engine has published the stable top-level HWND before this event.
-pub(super) fn observe_event(kind: u32) {
-    if kind != crate::events::DEFERRED_INIT
+pub(super) fn observe_event(event: crate::events::EngineEvent) {
+    if event != crate::events::EngineEvent::Ready
         || !CURSOR_LOCK_CONFIGURED.load(Ordering::Acquire)
         || ATTACHED_HWND.load(Ordering::Acquire) != 0
     {

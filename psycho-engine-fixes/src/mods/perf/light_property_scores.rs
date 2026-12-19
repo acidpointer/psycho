@@ -5,7 +5,7 @@
 //! sorter keeps the maximum processed score in its own frame. A new maximum
 //! needs no head search. Inversions retain the stable insertion search.
 //! The last comparison and cache invalidation finish in the native sorter.
-//! Preparation is transactional at the pre-CRT barrier; DeferredInit publishes
+//! Preparation is transactional at the pre-CRT barrier; engine ready publishes
 //! admission without code writes. No TLS, heap work, locks, or logs occur in a
 //! sort. Input validation adds a read-only O(k) prewalk and bounded code checks.
 //!
@@ -34,6 +34,11 @@ const MIN_LIGHTS: u32 = 8;
 const SITES: [usize; 3] = [0xB6823E, 0xBB4F0E, 0xC06075];
 #[cfg(not(test))]
 static SCORE: usize = 0xB9DBE0;
+/// Whether score reuse is admitted for the current sorter.
+pub(super) fn is_live() -> bool {
+    READY.load(Ordering::Acquire)
+}
+
 #[cfg(test)]
 static SCORE: AtomicUsize = AtomicUsize::new(0xB9DBE0);
 
@@ -98,15 +103,15 @@ pub(crate) fn install() -> Result<()> {
     transaction.commit();
     PREPARED.store(true, Ordering::Release);
     log::info!(
-        "[LIGHT_SCORES] Light-score reuse prepared; using the native path until DeferredInit"
+        "[LIGHT_SCORES] Light-score reuse prepared; using the native path until engine ready"
     );
     Ok(())
 }
 
-/// Publish candidate admission once through the core's existing DeferredInit.
+/// Publish candidate admission once through the core lifecycle `Ready` event.
 /// No hooks are created or modified here; failed qualification retains providers.
-pub(super) fn observe_event(kind: u32) {
-    if kind != crate::events::DEFERRED_INIT || !PREPARED.load(Ordering::Acquire) {
+pub(super) fn observe_event(event: crate::events::EngineEvent) {
+    if event != crate::events::EngineEvent::Ready || !PREPARED.load(Ordering::Acquire) {
         return;
     }
     // Safety: install validated process-lifetime native mappings before publishing.

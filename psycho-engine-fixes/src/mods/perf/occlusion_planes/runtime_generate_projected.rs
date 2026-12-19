@@ -10,21 +10,26 @@ use super::*;
 pub(super) enum Sides {
     Unknown,
     Front,
-    Back,
     Both,
 }
 
 impl Sides {
     /// NiStencilProperty flags: enabled stencil is not admitted. Modes 0/1
-    /// keep the positive world-winding side, 2 the negative, 3 both. The native
-    /// renderer flips its projection and cull mapping together for handedness.
+    /// keep the positive world-winding side and 3 both. The native renderer
+    /// flips its projection and cull mapping together for handedness.
+    ///
+    /// The batch renderer reads only `flags & 0xC00 == 0xC00` from geometry
+    /// `+0xAC` (`0x00B99CAF`) to select its cull-disabled group. Every other
+    /// mode shares group 0, and every `BSRenderState::SetCullMode`
+    /// (`0x00B984D0`) caller passes draw mode 1 or 3. Mode 2 therefore has
+    /// no proven rendered side and certifies nothing.
     pub(super) fn from_flags(flags: u16) -> Self {
         if flags & 1 != 0 {
             return Self::Unknown;
         }
         match (flags >> 10) & 3 {
             0 | 1 => Self::Front,
-            2 => Self::Back,
+            2 => Self::Unknown,
             _ => Self::Both,
         }
     }
@@ -34,7 +39,6 @@ impl Sides {
             && match self {
                 Self::Unknown => false,
                 Self::Front => sign > 0,
-                Self::Back => sign < 0,
                 Self::Both => true,
             }
     }

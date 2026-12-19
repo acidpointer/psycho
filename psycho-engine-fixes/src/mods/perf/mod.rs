@@ -1,9 +1,12 @@
 //! Core-owned performance interventions and lifecycle routing.
 //!
 //! Each subsystem owns its installation/failure policy. Startup prepares enabled
-//! interventions; light scoring and enumeration publish admission at
-//! DeferredInit without code writes and retain process-lifetime bridge storage.
+//! interventions; light scoring and enumeration publish admission at the
+//! lifecycle `Ready` event without code writes and retain process-lifetime
+//! bridge storage.
 //! Per-operation ownership and work budgets are documented in their modules.
+
+use crate::mods::feature_probe::{Evidence, Probe};
 
 mod light_property_scores;
 mod lighting_contract;
@@ -37,14 +40,71 @@ pub use post_load::install_post_load_reconciliation_prepass;
 pub use radio::install_radio_scan_fix;
 pub use rng::install_rng_hook;
 
-/// Routes engine lifecycle events to performance subsystems.
+/// Routes native lifecycle events to performance subsystems.
 ///
-/// Radio uses DeferredInit for optional native policy optimization. Its queries
+/// Radio uses `Ready` for optional native policy optimization. Its queries
 /// finish inside each scan; frame and teardown events require no radio work.
-/// Light scoring and enumeration publish admission at DeferredInit without code writes.
-pub(crate) fn observe_event(kind: u32, frame_phase: i32) {
-    radio::observe_event(kind);
-    light_property_scores::observe_event(kind);
-    scene_light_scan::observe_event(kind);
-    occlusion_planes::observe_event(kind, frame_phase);
+/// Light scoring and enumeration publish admission at `Ready` without code writes.
+pub(crate) fn observe_event(event: crate::events::EngineEvent) {
+    radio::observe_event(event);
+    light_property_scores::observe_event(event);
+    scene_light_scan::observe_event(event);
+    occlusion_planes::observe_event(event);
+}
+
+// Dashboard evidence for every performance switch. Patch features report
+// whether their replacement bytes are in game code; hook features report hook
+// activation; admission-gated features report the module's own readiness. See
+// `crate::mods::feature_evidence` for the threading and cost contract.
+
+macro_rules! perf {
+    ($field:ident, $live:expr) => {
+        Probe {
+            key: concat!("performance.", stringify!($field)),
+            configured: |config| config.performance.$field,
+            evidence: || Evidence::live($live()),
+        }
+    };
+}
+
+pub(crate) static PROBES: &[Probe] = &[
+    perf!(mt_rendering, mt_rendering::is_live),
+    perf!(rng, rng::is_live),
+    perf!(zlib, crate::mods::zlib::hooks_are_live),
+    Probe {
+        key: "performance.parallel_texture_creation",
+        configured: |config| config.performance.parallel_texture_creation,
+        evidence: textures::creation_evidence,
+    },
+    perf!(texture_cache, textures::cache_is_live),
+    perf!(audio_wav_loading, crate::mods::audio::wav_is_live),
+    perf!(audio_voice_updates, crate::mods::audio::voice_is_live),
+    perf!(post_load_reconciliation_prepass, post_load::is_live),
+    perf!(light_property_score_reuse, light_property_scores::is_live),
+    perf!(scene_light_sequential_scan, scene_light_scan::is_live),
+    perf!(multibound_frustum_tests, multibound::frustum_is_live),
+    perf!(multibound_vertex_setup, multibound::vertex_setup_is_live),
+    perf!(
+        multibound_loop_bookkeeping,
+        multibound::loop_bookkeeping_is_live
+    ),
+    perf!(scene_root_admission, scene_root_admission::is_live),
+    perf!(
+        inverse_world_index_setup,
+        object_lighting::index_setup_is_live
+    ),
+    perf!(
+        lighting_matrix_copies,
+        object_lighting::matrix_copies_are_live
+    ),
+    perf!(occlusion_planes, occlusion_planes_are_live),
+    Probe {
+        key: "engine_fixes.radio_fix",
+        configured: |config| config.engine_fixes.radio_fix,
+        evidence: || Evidence::live(radio::is_live()),
+    },
+];
+
+fn occlusion_planes_are_live() -> bool {
+    occlusion_planes::dashboard_counters().ready != 0
 }

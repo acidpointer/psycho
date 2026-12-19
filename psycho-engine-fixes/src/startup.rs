@@ -56,6 +56,7 @@ pub(crate) fn initialize() -> anyhow::Result<()> {
     initialize_memory(&cfg.memory)?;
     install_engine_fix_hooks(&cfg.engine_fixes, &cfg.io, &cfg.lod, &cfg.diagnostics)?;
     install_runtime_hooks(&cfg.performance, &cfg.engine_fixes)?;
+    install_lifecycle();
 
     crate::hardware_report::log_startup_hardware();
     log_runtime();
@@ -184,6 +185,16 @@ fn initialize_scrap_heap() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Enable the native lifecycle source after every subscriber is prepared.
+/// Failure keeps every lifecycle-gated feature on its native path.
+fn install_lifecycle() {
+    if let Err(error) = crate::mods::lifecycle::install() {
+        log::error!(
+            "[LIFECYCLE] Native lifecycle unavailable; ready-gated optimizations and occlusion planes stay off: {error:#}"
+        );
+    }
+}
+
 fn install_engine_fix_hooks(
     engine_fixes: &EngineFixesConfig,
     io: &IoConfig,
@@ -303,11 +314,14 @@ fn install_runtime_hooks(
     }
 
     // Prepare the native plane-publication bridges at the pre-CRT barrier.
-    // World/cache activation still waits for DeferredInit.
+    // World/cache activation waits for the lifecycle `Ready` event.
     install_occlusion_planes(performance);
-    // Not configurable: every installation runs the native MT renderer.
-    if let Err(error) = install_mt_rendering() {
-        log::warn!("[MT_RENDERING] Unavailable; the INI bMTRendering value remains: {error:#}");
+    if performance.mt_rendering {
+        if let Err(error) = install_mt_rendering() {
+            log::warn!("[MT_RENDERING] Unavailable; the INI bMTRendering value remains: {error:#}");
+        }
+    } else {
+        log::info!("[MT_RENDERING] Disabled by config; the INI bMTRendering value remains");
     }
 
     if performance.rng {

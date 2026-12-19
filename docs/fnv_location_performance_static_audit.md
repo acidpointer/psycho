@@ -1291,11 +1291,11 @@ They provide ownership-aware restoration, but do not establish quiescence,
 native ABI, object lifetime, or correctness of a proposed patch window.
 
 The current core installs performance hooks from `install_runtime_hooks`
-during startup, and performance lifecycle notifications already arrive through
-`PsychoEngineFixes_NotifyEvent`. The initial lifecycle design is to prepare
-any required inert bridges at the established quiescent pre-CRT boundary,
-then qualify ownership and publish optimization admission through the existing
-DeferredInit notification. Until admission, installed bridges must preserve
+during startup, and performance lifecycle events come from the core's own
+native hooks ([`core_engine_lifecycle.md`](core_engine_lifecycle.md)). The
+lifecycle design is to prepare any required inert bridges at the established
+quiescent pre-CRT boundary, then qualify ownership and publish optimization
+admission at the `Ready` event. Until admission, installed bridges must preserve
 native/provider behavior. Prove that the chosen call sites are quiescent;
 neither the event name nor a transaction makes executable writes atomic.
 Final installation/publication details remain a contract deliverable.

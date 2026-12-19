@@ -1,9 +1,10 @@
 # Fallout New Vegas multithreaded rendering contract
 
 Psycho Engine Fixes enables the engine's own multithreaded scene culling
-(`bMTRendering`) on every installation. This document records the native
-mechanism, the obligations it places on code that hooks the render frame, and
-the static audit of Psycho, OMV and Atom against it.
+(`bMTRendering`) by default through `[performance].mt_rendering`. This document
+records the native mechanism, the obligations it places on code that hooks the
+render frame, the configuration switch, and the static audit of Psycho, OMV
+and Atom against it.
 
 Evidence comes from radare2 on the supported `FalloutNV.exe`. Decompiled
 source under `.research/fnv_decomp` was used only to locate functions; every
@@ -32,13 +33,19 @@ products are not retained.
   is passed to `0x00AA6550`, which is an empty stub on PC (`ret 4`). The
   thread is created at normal priority.
 
-**Psycho activation.** `psycho-engine-fixes/src/mods/perf/mt_rendering/mod.rs`
+**Psycho activation.** `[performance].mt_rendering` defaults to true in both
+the core schema and the shipped TOML, and the in-game dashboard edits the same
+next-launch key. When enabled, `psycho-engine-fixes/src/mods/perf/mt_rendering/mod.rs`
 replaces `mov dl,[eax]; mov [0x011F94B4],dl` at `0x004DBE57` with
 `mov byte [0x011F94B4],1; nop`. The patch is applied at the pre-CRT barrier,
-which precedes `Renderer_Init`. It has no configuration switch, and an INI
-value of 0 is overridden. A signature mismatch leaves the INI value in force.
-The setting object itself is unchanged, so console `GetINISetting` still
-reports the INI value.
+which precedes `Renderer_Init`, so an INI value of 0 is overridden. When the
+setting is false, the entire MT transaction and its optional list/pass patches
+are skipped; the game's `bMTRendering` INI value remains in force and startup
+logs `[MT_RENDERING] Disabled by config; the INI bMTRendering value remains`.
+Intended as an escape hatch for isolating rendering defects, it defaults on.
+A signature mismatch or failed transaction leaves the INI value in force. The
+setting object itself is unchanged, so console `GetINISetting` still reports
+the INI value.
 
 ## Worker protocol
 
@@ -164,12 +171,13 @@ partial prefix during cleanup. Traversal remains linear and outside the lock.
 Each nonempty list needs one lock pair. Empty lists need none.
 
 `scene_lists.rs` installs both calls in a separate pre-CRT transaction.
-A mismatch leaves MT enabled with native cleanup. The detour checks the three
-bypassed bodies before mutating a list and delegates to the original entry
-if a later installation changed any of them. The offline native fixture
-exercises pop, append, cleanup, reuse and fallback. The owner accepted the
-cleanup change after playtesting. The in-game frame-time gain remains
-unquantified.
+A mismatch leaves MT enabled with native cleanup. The signature includes
+both rel32 calls, so an earlier callsite detour of either clear is never
+bypassed. The detour checks the three bypassed bodies
+before mutating a list and delegates to the original entry if a later
+installation changed any of them. The offline native fixture exercises pop,
+append, cleanup, reuse and fallback. The owner accepted the cleanup change
+after playtesting. The in-game frame-time gain remains unquantified.
 
 ### Batch renderer pass queues
 
@@ -301,7 +309,7 @@ a time, as the shared semaphores already require.
 | Atom world-route pose | It wraps the whole route at `0x0087074B`/`0x0087075E`. At route entry no stage is outstanding; at exit, stages up to `0x16` have been waited. | None needed. |
 | OMV world, water, image-space, depth, PBR, sky, grass and geometry hooks | They run on the main thread at draw, bind or route boundaries, and chain their predecessors. Around its predecessor, the water hook publishes only OMV state. The local-shadow slot hook calls its predecessor, which contains the slot's wait, before reading. | None needed. |
 | Psycho culling-path hooks (fade linked-owner guard, accumulator admission, multibound code patches, lighting candidates) | Their shared statics are atomics, `OnceLock`s and hook containers fixed at startup; per-call state is on the stack. Accumulator admission runs inside the native lock. | None needed. |
-| Psycho occlusion planes | Injection and maintenance run in `TES::UpdateMultiBoundVisibility`, outside the frame bracket. | None needed. The single-threaded parity bridge (section 17, C1) is removed, because its path is unreachable once MT is forced. |
+| Psycho occlusion planes | Injection and maintenance run from the core `WorldFrame` event in `Main::PostSwapProcess` (`docs/core_engine_lifecycle.md`), after `Main::Swap` returns and outside the frame bracket. | None needed. The single-threaded parity bridge (section 17, C1) is removed, because its path is unreachable once MT is forced. |
 | World accumulator | PC builds it with one batch renderer, and stage `0x15` registers into renderer 1. | Built with two renderers whenever MT is forced; see "World accumulator batch renderers". |
 | Native signalling | Missing, duplicate and out-of-bracket stage signals (see "Native signalling defects"). | Stage ledger. |
 | Allocator | Engine threads already allocate concurrently. Scrap-heap identities are per thread, and gheap serializes each pool. | None needed. |
@@ -339,6 +347,56 @@ why accumulator admission and the multibound frustum predicates, which are
 known culling-path hooks, are absent from the closure. Those modules were
 reviewed individually; the audit table records the result.
 
+### Terrain culling and the Point Lookout hole report
+
+A user reported holes in terrain with MT rendering enabled, most visible in
+Point Lookout. Static evidence confirms a real MT-only visibility difference
+but does not prove that it caused those holes:
+
+- Near terrain is the four `BSMultiBoundNode` quadrants under cell slot 2
+  (`TESObjectCELL::GetLandNode` -> `GetCellChildAt(2)` -> `GetChildAt(quad)`).
+  Exterior DrawScene adds every non-culled quadrant to the parity-selected
+  task or main list. Far terrain is the `LandLOD` child of `LODRoot` (SSN
+  child 2); `InitSceneGraph` gives `LODRoot` exactly three children
+  (`LandLOD`, `DistantRefLOD`, `WaterLOD`), and DrawScene adds all three to
+  the task list. None of these paths is dropped in the multithreaded branch.
+- The only visibility change that applies to terrain under MT is path D:
+  `BSCullingProcess::Process` receives the ShadowSceneNode compound frustum
+  (`SSN + 0x138`), which contains the authored and runtime-injected occlusion
+  planes, for both the task and main lists. In the single-threaded branch the
+  culler's `+0xC0` stays null and traversal uses the plain view frustum;
+  terrain still passes path A multibound classification, but not per-leaf
+  compound/occluder tests. The runtime `occlusion_planes` feature defaults on.
+- Path D is where Psycho's generated planes can reject terrain. Static
+  research found three defects that let a plane reject geometry behind a
+  surface the engine does not draw from the camera. Face planes stayed
+  active from behind sources with no drawn back face. App-culled or
+  controller-driven branches became sources. Draw mode 2 was mapped to the
+  wrong side. All three are fixed, as
+  [occlusion plan section 19](fnv_runtime_occlusion_plane_implementation_plan.md#19-drawn-surface-and-camera-side-proof-for-occluders-2026-12-19)
+  records. They explain why holes would appear only with MT on and planes
+  enabled. Without a reproduction they remain unconfirmed as the cause.
+- No defect was found in the MT token ledger, list partitioning, scene-list
+  cleanup, accumulator batch count, or pass queues that would omit terrain.
+- The reporter attributed the holes to a memory pool exceeding a heap size
+  limit. No log or setting name accompanied this claim, and it remains
+  unconfirmed. Psycho has no such setting. The only engine pool that Psycho's
+  MT code touches is the shared 12-byte list-node pool at `0x011C5F58`. It
+  has no capacity limit. When the pool is empty, `0x0043A080` allocates another
+  `[0x01188F7C]` (0x800) nodes through `0x00401000` ->
+  `MemoryManager::Allocate` `0x00AA3E40`. Nodes are never dropped, and
+  scene-list cleanup and spare-list recycling only return them. A failed
+  allocation would fault at the next node write rather than omit geometry.
+  See [the disassembly](../analysis/radare2/output/mt_pass_pool_growth_20261219.txt).
+  To pursue this claim, request the exact setting and the mod that owns it.
+  Also request the allocator mode, and logs from a session that shows holes.
+
+If holes are reported again on a build with these fixes, collect the save,
+position, facing and `psycho-engine-fixes-latest.log` with
+`occlusion_planes_debug_log = true`. Then compare `occlusion_planes = false`
+and `mt_rendering = false` at the same view. Either toggle isolates a path.
+Neither is a fix.
+
 ## Unknowns and acceptance
 
 - The reason the PC build ships with the default 0 is not recorded anywhere
@@ -357,8 +415,11 @@ reviewed individually; the audit table records the result.
 
 Runtime acceptance is pending the owner's playtest:
 
-- Cold start to gameplay. The log shows
-  `[MT_RENDERING] Multithreaded scene culling enabled`.
+- Cold start to gameplay with the default configuration. The log shows
+  `[MT_RENDERING] Multithreaded scene culling enabled`. With
+  `[performance].mt_rendering = false`, the log shows
+  `[MT_RENDERING] Disabled by config; the INI bMTRendering value remains`, and
+  the game takes its single-threaded render path when `bMTRendering=0`.
 - Load a save directly into a cell (exterior, and an interior with rooms) and
   play. Expected: no crash on "Rendering Task Thread 2", and no missing or
   duplicated objects in the parallel half of the scene.
@@ -371,4 +432,5 @@ Runtime acceptance is pending the owner's playtest:
 - Set `bUsePipboyMode=0` under `[Pipboy]` and open the Pip-Boy. Expected: no
   freeze.
 - OMV native shadows enabled and disabled per location, and Atom third person.
-- FPS at fixed exterior spots, compared with a build that lacks this patch.
+- FPS at fixed exterior spots, compared with `[performance].mt_rendering =
+  false` or a build that lacks this patch.

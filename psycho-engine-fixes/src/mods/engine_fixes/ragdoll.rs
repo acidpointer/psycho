@@ -14,6 +14,7 @@
 //! wrappers are void best-effort frame/update helpers, so we skip not-ready or
 //! mismatched frames and let the next valid controller state retry.
 
+use crate::mods::feature_probe::Evidence;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use libc::c_void;
@@ -371,5 +372,23 @@ fn format_ragdoll_state(ragdoll: *mut c_void) -> String {
         read_u32(base + RAGDOLL_BONE_TABLE_OFFSET).unwrap_or(0),
         read_u32(base + RAGDOLL_BONE_TABLE_COUNT_OFFSET).unwrap_or(u32::MAX),
         read_u32(base + RAGDOLL_BONE_TABLE_CAPACITY_OFFSET).unwrap_or(u32::MAX),
+    )
+}
+
+/// Live bone-table guards and deferred updates for the dashboard.
+pub(super) fn bone_evidence() -> Evidence {
+    Evidence::counted(
+        statics::RAGDOLL_BONE_TRANSFORM_UPDATE_HOOK.is_enabled()
+            && statics::RAGDOLL_ALTERNATE_UPDATE_HOOK.is_enabled()
+            && statics::RAGDOLL_SAVE_LOAD_WRITEBACK_HOOK.is_enabled(),
+        SKIPPED_UPDATES.load(Ordering::Relaxed),
+    )
+}
+
+/// Live raycast guard and detached-body misses for the dashboard.
+pub(super) fn phantom_evidence() -> Evidence {
+    Evidence::counted(
+        statics::RAGDOLL_PENETRATION_RAYCAST_HOOK.is_enabled(),
+        DETACHED_PHANTOM_SKIPS.load(Ordering::Relaxed),
     )
 }

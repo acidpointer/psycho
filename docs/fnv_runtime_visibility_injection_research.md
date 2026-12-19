@@ -455,9 +455,8 @@ production change. This document is research, not an implementation.
   commonly replace them in place with equivalent inlined atomics.
 - **Orientation is now a per-plane contract.** `0x00C358A0` short-circuits true
   when the constructor's `+0xEA` flag is set, which is the authored
-  `BSOcclusionPlane` behavior. The runtime keeps that flag for a face whose
-  support coverage is at least `TWO_SIDED_COVERAGE` and clears it otherwise; with
-  the flag clear, `0x00C358A0` runs the plane-through-three-corners side test and
+  `BSOcclusionPlane` behavior. The runtime clears that flag on every
+  face-derived plane (occlusion plan section 19); with the flag clear, `0x00C358A0` runs the plane-through-three-corners side test and
   activates the rectangle only when the camera is on its outward (+normal) side.
   A plane is a window whose occluded volume is the camera-through-rectangle
   pyramid; the normal selects the active side when the flag is clear. The owner's

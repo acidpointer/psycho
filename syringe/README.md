@@ -1,60 +1,57 @@
 # Syringe
 
-Early `dinput8.dll` proxy for Fallout New Vegas.
+An early mod loader for Fallout: New Vegas. Syringe is a `dinput8.dll` proxy
+that loads every DLL in the `syringe` folder before the game starts and before
+xNVSE plugins load.
 
-This crate is intentionally mod-agnostic. It is not an NVSE plugin, does not
-know about `psycho_engine_fixes.dll`, and must not call NVSE APIs. Its job is to
-load before later plugin systems run, proxy the real system `dinput8.dll`, and
-load every `*.dll` from `<game root>/syringe`.
+It works with any mod, not only Psycho Engine Fixes.
 
-The proxy is deliberately `no_std` and does not depend on `libpsycho`. Keep it
-limited to tiny Kernel32-only startup code; richer modding infrastructure belongs
-in loaded mods after `Syringe_ModInit`.
-
-DLLs are loaded in Windows ordinal case-insensitive filename order. Other
-developers can place their own early-load DLLs in the same directory without
-changing this loader.
-
-The proxy installs a small main-executable startup barrier from `DllMain`. The
-barrier runs outside loader lock, loads the real system `dinput8.dll`, and then
-discovers and initializes Syringe DLLs. A non-blocking worker is retained only
-as a compatibility fallback when the executable has no supported startup
-import. Proxy exports never wait for an active loader pass, avoiding a loader-
-lock deadlock. They also never start mod loading themselves.
-
-The worker does not claim the pre-CRT capability flag. A mod that rewrites
-executable code must require the barrier flag and reject worker activation.
-
-Loaded DLLs should not perform real initialization from `DllMain` or TLS
-callbacks. Instead, export this optional entrypoint:
+## Installation
 
 ```text
-Syringe_ModInit(const SyringeInfo* info) -> i32
+FalloutNV.exe
+dinput8.dll        Syringe
+syringe/
+  your_mod.dll     loaded early
 ```
 
-`syringe` calls it after `LoadLibraryExW` returns, so the mod has a clear
-startup point outside the loaded DLL's loader-lock callback. The export name
-must be exactly undecorated `Syringe_ModInit`; an i686 stdcall DLL should use a
-module definition file to guarantee that spelling. `info` is borrowed only for
-the callback and must not be retained.
+Syringe forwards DirectInput calls to the real system `dinput8.dll`.
 
-Mods that need to inspect the final early-mod state may also export:
+## Writing a mod
 
-```text
-Syringe_ModActivate(const SyringeInfo* info) -> i32
+Loading happens in three steps, each over all DLLs in case-insensitive filename
+order:
+
+1. Syringe loads every `syringe/*.dll`.
+2. It calls `Syringe_ModInit` in each DLL that exports it.
+3. It calls `Syringe_ModActivate` in each DLL that exports it.
+
+Both exports are optional:
+
+```c
+int32_t __stdcall Syringe_ModInit(const SyringeInfo* info);
+int32_t __stdcall Syringe_ModActivate(const SyringeInfo* info);
 ```
 
-Syringe loads every DLL first, calls every `Syringe_ModInit`, and only then
-calls every `Syringe_ModActivate`, using the same deterministic filename order
-for each phase. A zero return is reported for diagnostics but does not stop the
-remaining callbacks.
+- Do your setup in these functions, not in `DllMain` or TLS callbacks. They run
+  outside the Windows loader lock.
+- Export the names undecorated. On i686 use a `.def` file.
+- `info` is valid only during the call. Do not keep the pointer.
+- A return value of `0` is logged; the remaining mods still load.
 
-Build:
+`SyringeInfo` and its constants are defined in the
+[`syringe-api`](../syringe-api) crate. Syringe normally runs mods before the
+game's C runtime starts. If it has to fall back to a worker thread, it clears
+the `SYRINGE_INFO_PRE_CRT_BARRIER` flag. Mods that patch game code must check
+this flag and refuse to run without it.
 
-```text
-cargo build --release --target i686-pc-windows-gnu -p syringe -p psycho-engine-fixes -p psycho-engine-fixes-helper
+## Design
+
+Syringe is `no_std`, uses only Kernel32 and does not depend on `libpsycho`. It
+has no knowledge of the mods it loads and never calls xNVSE.
+
+## Build
+
+```bash
+cargo build --release --target i686-pc-windows-gnu -p syringe
 ```
-
-Deploy `dinput8.dll` next to the game executable. Any early-load DLL, including
-`psycho_engine_fixes.dll`, belongs in `<game root>/syringe/`. Host-specific helper
-DLLs remain wherever that host plugin manager expects them.

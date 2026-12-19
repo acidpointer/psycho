@@ -28,6 +28,7 @@
 
 mod native;
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::{c_char, c_void},
     sync::{
@@ -376,6 +377,14 @@ fn walk_entries(
         current = next;
     }
     Ok(())
+}
+
+/// Transaction admission and rejected saves for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        ADMITTED.load(Ordering::Acquire),
+        u64::from(REJECTIONS.load(Ordering::Relaxed)),
+    )
 }
 
 #[cfg(test)]

@@ -112,7 +112,7 @@ pub(super) fn publish() -> Result<()> {
     Ok(())
 }
 
-/// Drain any append that entered before DeferredInit without acquiring a new
+/// Drain any append that entered before engine ready without acquiring a new
 /// lazy owner or lock during startup. After ACTIVE's publication, every new
 /// append is serialized. SeqCst enroll-before-check makes a zero observation
 /// sufficient even when an entry races with publication. A busy first frame
@@ -140,7 +140,7 @@ unsafe extern "thiscall" fn append<const INDEX: usize>(graph: *mut c_void, plane
     let provider = unsafe { FnPtr::<AppendFn>::from_address_unchecked(pointer as usize).as_fn() };
     UNGUARDED.fetch_add(1, Ordering::SeqCst);
     if !ACTIVE.load(Ordering::SeqCst) {
-        // Before DeferredInit, forward without first-touching the recursive
+        // Before engine ready, forward without first-touching the recursive
         // mutex/TLS or introducing allocation into native startup.
         unsafe { provider(graph, plane) };
         UNGUARDED.fetch_sub(1, Ordering::SeqCst);

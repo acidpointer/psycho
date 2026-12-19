@@ -1,0 +1,102 @@
+WARN: Invalid certificate table
+#
+addr: 0x0043a080
+name: fcn.0043a080
+size: 214
+is-pure: false
+realsz: 214
+stackframe: 20
+callconv: cdecl
+cyclic-cost: 65
+cyclomatic-complexity: 3
+bits: 32
+type: fcn [NEW]
+num-bbs: 6
+num-instrs: 58
+edges: 7
+minaddr: 0x0043a080
+maxaddr: 0x0043a156
+is-lineal: true
+end-bbs: 1
+maxbbins: 24
+midbbins: 9.67
+ratbbins: 2.48
+noreturn: false
+recursive: false
+in-degree: 0
+out-degree: 1
+locals: 3
+args: 0
+
+┌ 214: fcn.0043a080 ();
+│ afv: vars(3:sp[0x8..0x10])
+│           0x0043a080      55             push ebp
+│           0x0043a081      8bec           mov ebp, esp
+│           0x0043a083      83ec0c         sub esp, 0xc
+│           0x0043a086      33c9           xor ecx, ecx
+│           0x0043a088      a17c8f1801     mov eax, dword [0x1188f7c]  ; [0x1188f7c:4]=0x800
+│           0x0043a08d      ba0c000000     mov edx, 0xc                ; 12
+│           0x0043a092      f7e2           mul edx
+│           0x0043a094      0f90c1         seto cl
+│           0x0043a097      f7d9           neg ecx
+│           0x0043a099      0bc8           or ecx, eax
+│           0x0043a09b      51             push ecx
+│           0x0043a09c      e85f6ffcff     call section..text
+│           0x0043a0a1      83c404         add esp, 4
+│           0x0043a0a4      8945f4         mov dword [var_ch], eax
+│           0x0043a0a7      8b45f4         mov eax, dword [var_ch]
+│           0x0043a0aa      a3585f1c01     mov dword [0x11c5f58], eax  ; [0x11c5f58:4]=0
+│           0x0043a0af      8b0d7c8f1801   mov ecx, dword [0x1188f7c]  ; [0x1188f7c:4]=0x800
+│           0x0043a0b5      6bc90c         imul ecx, ecx, 0xc          ; 12
+│           0x0043a0b8      8b15585f1c01   mov edx, dword [0x11c5f58]  ; [0x11c5f58:4]=0
+│           0x0043a0be      8d440af4       lea eax, [edx + ecx - 0xc]
+│           0x0043a0c2      8945f8         mov dword [var_8h], eax
+│           0x0043a0c5      8b4df8         mov ecx, dword [var_8h]
+│           0x0043a0c8      c70100000000   mov dword [ecx], 0
+│           0x0043a0ce      c745fc0100..   mov dword [var_4h], 1
+│       ┌─> 0x0043a0d5      8b55fc         mov edx, dword [var_4h]
+│       ╎   0x0043a0d8      6bd20c         imul edx, edx, 0xc          ; 12
+│       ╎   0x0043a0db      0315585f1c01   add edx, dword [0x11c5f58]  ; [0x11c5f58:4]=0
+│       ╎   0x0043a0e1      8955f8         mov dword [var_8h], edx
+│       ╎   0x0043a0e4      8b45f8         mov eax, dword [var_8h]
+│       ╎   0x0043a0e7      83c00c         add eax, 0xc                ; 12
+│       ╎   0x0043a0ea      8b4df8         mov ecx, dword [var_8h]
+│       ╎   0x0043a0ed      8901           mov dword [ecx], eax
+│       ╎   0x0043a0ef      8b157c8f1801   mov edx, dword [0x1188f7c]  ; [0x1188f7c:4]=0x800
+│       ╎   0x0043a0f5      83ea02         sub edx, 2
+│       ╎   0x0043a0f8      8b45fc         mov eax, dword [var_4h]
+│       ╎   0x0043a0fb      8b4dfc         mov ecx, dword [var_4h]
+│       ╎   0x0043a0fe      83c101         add ecx, 1
+│       ╎   0x0043a101      894dfc         mov dword [var_4h], ecx
+│       ╎   0x0043a104      3bc2           cmp eax, edx
+│       └─< 0x0043a106      72cd           jb 0x43a0d5
+│           0x0043a108      833d545f1c..   cmp dword [0x11c5f54], 0    ; [0x11c5f54:4]=0
+│       ┌─< 0x0043a10f      741b           je 0x43a12c
+│       │   0x0043a111      8b15585f1c01   mov edx, dword [0x11c5f58]  ; [0x11c5f58:4]=0
+│       │   0x0043a117      a1545f1c01     mov eax, dword [0x11c5f54]  ; [0x11c5f54:4]=0
+│       │   0x0043a11c      8902           mov dword [edx], eax
+│       │   0x0043a11e      8b0d585f1c01   mov ecx, dword [0x11c5f58]  ; [0x11c5f58:4]=0
+│       │   0x0043a124      890d545f1c01   mov dword [0x11c5f54], ecx  ; [0x11c5f54:4]=0
+│      ┌──< 0x0043a12a      eb17           jmp 0x43a143
+│      │└─> 0x0043a12c      8b15585f1c01   mov edx, dword [0x11c5f58]  ; [0x11c5f58:4]=0
+│      │    0x0043a132      8915545f1c01   mov dword [0x11c5f54], edx  ; [0x11c5f54:4]=0
+│      │    0x0043a138      a1545f1c01     mov eax, dword [0x11c5f54]  ; [0x11c5f54:4]=0
+│      │    0x0043a13d      c70000000000   mov dword [eax], 0
+│      │    ; CODE XREF from fcn.0043a080 @ 0x43a12a(x)
+│      └──> 0x0043a143      8b0d585f1c01   mov ecx, dword [0x11c5f58]  ; [0x11c5f58:4]=0
+│           0x0043a149      83c10c         add ecx, 0xc                ; 12
+│           0x0043a14c      890d585f1c01   mov dword [0x11c5f58], ecx  ; [0x11c5f58:4]=0
+│           0x0043a152      8be5           mov esp, ebp
+│           0x0043a154      5d             pop ebp
+└           0x0043a155      c3             ret
+┌ 21: fcn.00401000 (int32_t arg_8h);
+│ `- args(sp[0x4..0x4])
+│           0x00401000      55             push ebp                    ; [00] -r-x section size 12443648 named .text
+│           0x00401001      8bec           mov ebp, esp
+│           0x00401003      8b4508         mov eax, dword [arg_8h]
+│           0x00401006      50             push eax
+│           0x00401007      e814000000     call fcn.00401020
+│           0x0040100c      8bc8           mov ecx, eax
+│           0x0040100e      e82d2e6a00     call fcn.00aa3e40
+│           0x00401013      5d             pop ebp
+└           0x00401014      c3             ret

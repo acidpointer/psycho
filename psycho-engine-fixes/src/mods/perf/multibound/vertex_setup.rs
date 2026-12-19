@@ -140,3 +140,10 @@ pub(crate) fn install() -> Result<()> {
     log::info!("[MULTIBOUND_VERTICES] Removed redundant compound/portal setup at three sites");
     Ok(())
 }
+
+/// Whether every vertex setup patch is in game code.
+pub(crate) fn is_live() -> bool {
+    [&APPEND_SETUP, &PORTAL_SETUP, &PLANES_SETUP]
+        .iter()
+        .all(|patch| patch.is_applied())
+}

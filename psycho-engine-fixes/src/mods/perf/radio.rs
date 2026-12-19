@@ -15,11 +15,11 @@
 //! and playback-offset synchronization.
 //!
 //! All code bridges install transactionally at the quiescent pre-CRT boundary;
-//! DeferredInit verifies ownership and publishes optional capabilities. No job,
+//! Engine ready verifies ownership and publishes optional capabilities. No job,
 //! result, or engine pointer survives a scan. Expansion admission allocates
 //! nothing and reads no timers or diagnostics.
 //! The restart-only radio setting gates this entire installer; without its
-//! scan bridge, DeferredInit does not inspect or publish optional capabilities.
+//! scan bridge, engine ready does not inspect or publish optional capabilities.
 
 mod music;
 mod open_list;
@@ -255,7 +255,7 @@ pub fn install_radio_scan_fix() -> anyhow::Result<()> {
     );
 
     // Optional bridges start inert. No gameplay traversal exists at this
-    // pre-CRT boundary; DeferredInit performs no executable-memory writes.
+    // pre-CRT boundary; engine ready performs no executable-memory writes.
     if let Err(error) = install_door_policy_bypass_hooks() {
         log::warn!(
             "[RADIO] Native policy bridge unavailable; original queries retained: {error:#}"
@@ -271,8 +271,8 @@ pub fn install_radio_scan_fix() -> anyhow::Result<()> {
 
 /// Verifies and publishes optional optimization once after plugin loading.
 /// No executable code is written here; world/frame events need no radio work.
-pub(crate) fn observe_event(kind: u32) {
-    if kind != crate::events::DEFERRED_INIT
+pub(crate) fn observe_event(event: crate::events::EngineEvent) {
+    if event != crate::events::EngineEvent::Ready
         || !SCAN_HOOK.is_enabled()
         || POLICY_INSTALL_ATTEMPTED.swap(true, Ordering::AcqRel)
     {
@@ -683,6 +683,11 @@ fn verify_signature(address: usize, expected: &[u8], label: &str) -> anyhow::Res
 
 unsafe fn read_u32(base: *const u8, offset: usize) -> u32 {
     unsafe { core::ptr::read_unaligned(base.add(offset).cast()) }
+}
+
+/// Whether the radio scan and station update call sites are redirected.
+pub(super) fn is_live() -> bool {
+    SCAN_HOOK.is_enabled() && STATION_UPDATE_HOOK.is_enabled()
 }
 
 #[cfg(test)]

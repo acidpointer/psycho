@@ -276,6 +276,9 @@ pub struct PerformanceConfig {
     pub light_property_score_reuse: bool,
     /// Unreleased sequential scene-light enumeration candidate.
     pub scene_light_sequential_scan: bool,
+    /// Run scene culling on the engine's render worker thread. When false,
+    /// the game's own bMTRendering INI setting remains in force.
+    pub mt_rendering: bool,
     /// Remove redundant integer setup in the native AABB/frustum predicates.
     pub multibound_frustum_tests: bool,
     /// Existing configs may still contain removed radio optimization settings.
@@ -331,6 +334,7 @@ impl Default for PerformanceConfig {
             post_load_reconciliation_prepass: true,
             light_property_score_reuse: true,
             scene_light_sequential_scan: true,
+            mt_rendering: true,
             multibound_frustum_tests: true,
             obsolete_radio_configured: false,
             multibound_vertex_setup: true,
@@ -376,6 +380,7 @@ impl PerformanceConfig {
             scene_light_sequential_scan: raw
                 .scene_light_sequential_scan
                 .unwrap_or(default.scene_light_sequential_scan),
+            mt_rendering: raw.mt_rendering.unwrap_or(default.mt_rendering),
             multibound_frustum_tests: raw
                 .multibound_frustum_tests
                 .unwrap_or(default.multibound_frustum_tests),
@@ -776,6 +781,7 @@ struct RawPerformanceConfig {
     post_load_reconciliation_prepass: Option<bool>,
     light_property_score_reuse: Option<bool>,
     scene_light_sequential_scan: Option<bool>,
+    mt_rendering: Option<bool>,
     multibound_frustum_tests: Option<bool>,
     /// Removed keys retained only so startup can explain that they are ignored.
     radio_signal_scan_cache: Option<bool>,
@@ -967,6 +973,20 @@ mod tests {
                 Some(voices)
             );
         }
+    }
+
+    #[test]
+    fn mt_rendering_defaults_on_and_preserves_explicit_disable() {
+        let default: PsychoConfig = toml::from_str("").expect("empty configuration");
+        let shipped: PsychoConfig =
+            toml::from_str(include_str!("../config/psycho_engine_fixes.toml"))
+                .expect("shipped configuration");
+        assert!(default.performance.mt_rendering);
+        assert!(shipped.performance.mt_rendering);
+        let disabled: PsychoConfig = toml::from_str("[performance]\nmt_rendering = false\n")
+            .expect("explicitly disabled configuration");
+        let saved: PsychoConfig = toml::from_str(&toml::to_string(&disabled).unwrap()).unwrap();
+        assert!(!saved.performance.mt_rendering);
     }
 
     #[test]

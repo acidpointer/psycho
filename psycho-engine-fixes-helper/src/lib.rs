@@ -2,9 +2,10 @@
 
 //! xNVSE adapter for `psycho_engine_fixes.dll`.
 //!
-//! This DLL exists only because console commands and xNVSE messages must be
-//! registered from an xNVSE plugin. Core engine patches are owned by
-//! `psycho_engine_fixes.dll`, loaded earlier by `syringe`.
+//! This DLL exists only because the console command and the dashboard's xNVSE
+//! messages must be registered from an xNVSE plugin. Core engine patches and
+//! their lifecycle are owned by `psycho_engine_fixes.dll`, loaded earlier by
+//! `syringe`; the core works identically without this helper.
 //!
 //! Keep this helper boring. A previous style refactor split the load path into
 //! extra probing helpers and changed xNVSE startup behavior enough to reproduce
@@ -14,11 +15,16 @@
 
 mod commands;
 mod dashboard;
+mod dashboard_catalog;
 mod dashboard_config;
+mod dashboard_memory;
+mod dashboard_patches;
+mod dashboard_ui;
 mod engine_fixes;
 mod events;
 mod hooks;
 mod input;
+mod logging;
 mod plugininfo;
 
 use libnvse::plugin::PluginContext;
@@ -106,7 +112,7 @@ fn helper_load(nvse: *const NVSEInterfaceFFI) -> anyhow::Result<()> {
     // Avoid adding command-table probing or extra allocation-heavy discovery
     // here; the helper only adapts xNVSE services and should not perturb plugin
     // startup more than necessary.
-    ctx.on_message(events::forward_to_engine_fixes)?;
+    ctx.on_message(events::route_message)?;
 
     if let Err(err) = ctx.set_opcode_base(OPCODE_BASE) {
         log::error!("[HELPER] Opcode base 0x{OPCODE_BASE:X} unavailable: {err}");

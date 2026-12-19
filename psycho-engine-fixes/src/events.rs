@@ -1,16 +1,28 @@
-//! Event ids accepted from late host adapters.
+//! Core-owned engine lifecycle vocabulary.
 //!
-//! Keep these values in sync with `psycho-engine-fixes-helper/src/engine_fixes.rs`.
-//! They intentionally stay as plain integers to keep the exported ABI tiny.
+//! `crate::mods::lifecycle` derives every event from native engine boundaries
+//! that this DLL hooks itself, so no core behavior depends on xNVSE or the
+//! helper. Subsystems receive events through their `observe_event` routers.
+//! Handlers must stay bounded and must not block on engine locks:
+//! `WorldFrame` runs once per main-loop frame.
 
-pub(crate) const DEFERRED_INIT: u32 = 1;
-// These host ABI values remain reserved even when no core subsystem consumes
-// them. Shared adapters still forward them for compatibility.
-#[allow(dead_code)]
-pub(crate) const ON_FRAME_PRESENT: u32 = 6;
-#[allow(dead_code)]
-pub(crate) const PRE_LOAD_GAME: u32 = 7;
-#[allow(dead_code)]
-pub(crate) const EXIT_TO_MAIN_MENU: u32 = 8;
-#[allow(dead_code)]
-pub(crate) const NEW_GAME: u32 = 9;
+/// One engine lifecycle event, in the order the engine can produce them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EngineEvent {
+    /// Emitted once, on the main thread, before the first `WorldFrame`.
+    ///
+    /// This is the first main-loop frame. When xNVSE is installed, its
+    /// `DeferredInit` dispatch has already completed by then, so late plugin
+    /// hooks are in place.
+    Ready,
+    /// A completed main-loop frame on the main thread. `Main::Swap` (render,
+    /// UI and the rendering task-thread join) has returned, and the post-swap
+    /// world update has not started yet.
+    WorldFrame,
+    /// A menu rendered and presented outside a world frame, such as a loading
+    /// screen. It can run on any thread.
+    StandaloneMenuFrame,
+    /// The loaded world is about to be replaced (save load) or released
+    /// (game reset to the main menu). Emitted on the main thread.
+    WorldUnload,
+}

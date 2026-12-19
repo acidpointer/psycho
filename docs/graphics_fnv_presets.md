@@ -9,7 +9,7 @@ Activation copies a preset into the automatically persisted Current Look; it
 never mounts the preset as a live configuration layer. Only the explicit
 **Update Preset** publication action updates an existing preset file.
 
-The Presets and Customize tabs both show the current preset, its version and
+The Presets and Customize pages both show the current preset, its version and
 whether its visual settings have been edited. **Update Preset** and
 **Create a New Preset** remain visible beside that status:
 

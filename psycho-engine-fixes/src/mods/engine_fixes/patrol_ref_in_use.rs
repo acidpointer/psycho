@@ -23,6 +23,7 @@
 //! this synchronous call; the resolver itself does not pin the object. The
 //! guard inspects only the base type and FormID fields on the valid path.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ptr,
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -274,4 +275,12 @@ fn is_executable(address: usize) -> bool {
         return false;
     }
     virtual_query(address as *mut c_void).is_ok_and(|info| info.is_executable())
+}
+
+/// Admission and rejected stale owners for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        INSTALLED.load(Ordering::Acquire),
+        REJECTION_COUNT.load(Ordering::Relaxed),
+    )
 }

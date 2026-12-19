@@ -1,0 +1,51 @@
+Psycho radare2 evidence
+UTC: 2026-12-18T22:47:49+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 40 @ 0x0086B370 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 40 @ 0x0086B370
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x0086b370      15b9d8ee1d     adc eax, 0x1deed8b9
+            0x0086b375      01e8           add eax, ebp
+            0x0086b377      e5d9           in eax, 0xd9
+            0x0086b379      b9ff0fb608     mov ecx, 0x8b60fff
+            0x0086b37e      85c9           test ecx, ecx
+        ┌─< 0x0086b380      0f8470010000   je 0x86b4f6
+        │   0x0086b386      e82511bdff     call 0x43c4b0
+        │   0x0086b38b      8bc8           mov ecx, eax
+        │   0x0086b38d      e88e0cc7ff     call 0x4dc020
+        │   0x0086b392      8985a0fcffff   mov dword [ebp - 0x360], eax
+        │   0x0086b398      8b95a0fcffff   mov edx, dword [ebp - 0x360]
+        │   0x0086b39e      8b02           mov eax, dword [edx]
+        │   0x0086b3a0      8b8da0fcffff   mov ecx, dword [ebp - 0x360]
+        │   0x0086b3a6      51             push ecx
+        │   0x0086b3a7      8b500c         mov edx, dword [eax + 0xc]
+        │   0x0086b3aa      ffd2           call edx
+        │   0x0086b3ac      898514fdffff   mov dword [ebp - 0x2ec], eax
+        │   0x0086b3b2      83bd14fdff..   cmp dword [ebp - 0x2ec], 0
+       ┌──< 0x0086b3b9      7d22           jge 0x86b3dd
+       ││   0x0086b3bb      e8f010bdff     call 0x43c4b0
+       ││   0x0086b3c0      8bc8           mov ecx, eax
+       ││   0x0086b3c2      e849060000     call 0x86ba10
+       ││   0x0086b3c7      e8e410bdff     call 0x43c4b0
+       ││   0x0086b3cc      8bc8           mov ecx, eax
+       ││   0x0086b3ce      e8bd060000     call 0x86ba90
+       ││   0x0086b3d3      6a32           push 0x32                   ; '2' ; 50
+       ││   0x0086b3d5      ff1504f1fd00   call dword [sym.imp.KERNEL32.dll_Sleep] ; 0xfdf104 ; VOID Sleep(DWORD dwMilliseconds)
+      ┌───< 0x0086b3db      eb0b           jmp 0x86b3e8
+      │└──> 0x0086b3dd      8b0d0cea1d01   mov ecx, dword [0x11dea0c]  ; [0x11dea0c:4]=0
+      │ │   0x0086b3e3      e868320000     call 0x86e650
+      └───> 0x0086b3e8      0fb645f7       movzx eax, byte [ebp - 9]
+        │   0x0086b3ec      85c0           test eax, eax
+       ┌──< 0x0086b3ee      0f84d1000000   je 0x86b4c5
+       ││   0x0086b3f4      c645f700       mov byte [ebp - 9], 0
+       ││   0x0086b3f8      e87386beff     call 0x453a70
+       ││   0x0086b3fd      8bc8           mov ecx, eax
+       ││   0x0086b3ff      e83cd32600     call 0xad8740
+       ││   0x0086b404      e85752fcff     call 0x830660
+       ││   0x0086b409      6a00           push 0
+       ││   0x0086b40b      e8c076fcff     call 0x832ad0

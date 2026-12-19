@@ -684,7 +684,7 @@ impl PresetUiState {
                 )
             },
         );
-        ui.text_wrapped_colored(MENU_ACCENT_TEXT, &cstring(current));
+        ui.text_wrapped_colored(MENU_TEXT, &cstring(current));
         if ui.button_colored(
             &cstring("Update Preset##profile_update"),
             MENU_SAVE_BUTTON,
@@ -730,7 +730,7 @@ impl PresetUiState {
 
     fn draw_preset_library(&mut self, ui: &mut psycho_imgui::Ui<'_>) -> Option<MenuAction> {
         let mut action = None;
-        ui.text_colored(MENU_ACCENT_TEXT, &cstring("Choose a Look"));
+        menu_section(ui, "Choose a look");
         ui.text_colored(
             MENU_MUTED_TEXT,
             &cstring(
@@ -861,8 +861,8 @@ impl PresetUiState {
                         let active_is_modified = selected_is_active
                             && self.active.as_ref().is_some_and(|active| active.modified);
 
-                        ui.separator_text(&cstring("ABOUT THIS LOOK"));
-                        ui.text_colored(MENU_ACCENT_TEXT, &cstring(&display_name));
+                        menu_section(ui, "About this look");
+                        ui.text_colored(MENU_TEXT, &cstring(&display_name));
                         ui.label_value(
                             &cstring("Author"),
                             &cstring(if author.is_empty() {
@@ -918,7 +918,7 @@ impl PresetUiState {
                             ui.label_value(
                                 &cstring("Version"),
                                 &cstring(if version.is_empty() { "-" } else { &version }),
-                                MENU_GOOD_TEXT,
+                                MENU_TEXT,
                             );
                             ui.text_colored(MENU_MUTED_TEXT, &cstring(format!("File: {source}")));
                             if let Some(created_with) = created_with {
@@ -980,11 +980,11 @@ impl PresetUiState {
         match self.view {
             PresetUiView::Closed => {}
             PresetUiView::Manager => {
-                ui.separator_text(&cstring("Manage Presets"));
+                menu_section(ui, "Manage Presets");
                 ui.text_wrapped(&cstring("Update your active user preset, or create an independent preset from the current look."));
             }
             PresetUiView::Update => {
-                ui.separator_text(&cstring("Update Preset"));
+                menu_section(ui, "Update Preset");
                 if let Some(active) = self.active.as_ref() {
                     ui.text_wrapped(&cstring(format!("Publish your current look as a newer version of {} {}. Its filename and family stay the same.", active.name, active.version)));
                 }
@@ -1006,7 +1006,7 @@ impl PresetUiState {
                 }
             }
             PresetUiView::Create => {
-                ui.separator_text(&cstring("Create a New Preset"));
+                menu_section(ui, "Create a New Preset");
                 ui.text_wrapped(&cstring("Save the current look as an independent preset. Names and authors allow 80 characters; descriptions allow 512 characters and line breaks."));
                 draw_labeled_input_text(ui, "Name", "##preset_name", &mut self.creator().name);
                 draw_labeled_input_text(

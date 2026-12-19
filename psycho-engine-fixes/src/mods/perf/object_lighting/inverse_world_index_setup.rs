@@ -143,3 +143,8 @@ pub(super) fn install() -> Result<()> {
     log::info!("[INVERSE_WORLD_INDEX] Redundant object-transform index calculations removed");
     Ok(())
 }
+
+/// Whether every index setup patch is in game code.
+pub(super) fn is_live() -> bool {
+    PATCHES.iter().all(|(patch, _)| patch.is_applied())
+}

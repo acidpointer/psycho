@@ -52,7 +52,7 @@ implementation is likewise owned by
 | File | Responsibility |
 |---|---|
 | `io/mod.rs` | Installs shared-state safety before enabling parallel scheduling and publishes subsystem status. |
-| `io/scheduler.rs` | Owns worker construction, bounded admission and quantum, priority, per-thread map capacity, BSFile recovery, per-form cell-owner serialization, and the AutoWater build transaction. |
+| `io/scheduler.rs` | Owns worker construction, bounded admission and quantum, priority, per-thread map capacity, BSFile recovery, region-list publication, per-form cell-owner serialization, and the AutoWater build transaction. |
 | `io/speedtree_lifetime.rs` | Serializes the two slow BSTree materializers, SpeedTree clone lifetime, and process-global Compute state while leaving published-tree lookup concurrent. |
 | `io/vertex_buffers.rs` | Owns static vertex-buffer allocation, retirement, and publication safety. |
 | `../model_postprocess.rs` | Independently serializes process-global EditorMarker traversal for vanilla and parallel I/O. |
@@ -148,6 +148,7 @@ The worker-count patch is committed only with all scheduler prerequisites:
 | `0x0044C270` | LockFreeMap constructor family B | Expand per-thread capacity for the additional worker. |
 | `0x00665CB0` | BSTree private LockFreeMap constructor | Expand capacity from two participating threads to three: main thread plus two workers. |
 | `0x00AFF490` | BSFile open/cache initialization | Preserve an open stream and use native direct reads if optional whole-file cache allocation fails. |
+| `0x00542A33`, `0x0055B6FE` | Cell and reference extra-data loads | Serialize XCLR through synchronous region publication at both callers. |
 | `0x00550500` | Per-form cell construction | Serialize the exact transaction that publishes and clears the process-global current-cell owner. |
 | `0x0049C860` | BGSAutoWater cell build | Serialize teardown, initialization, geometry construction, and publication of both process-global AutoWater scratch owners. |
 | `0x00C3EE70` | Worker construction | Capture native identity and establish supplemental priority before resume. |
@@ -213,6 +214,46 @@ the conflicting global is published and cleared inside it. File reads, task
 setup, iteration between forms, task release, queue ownership, and completion
 remain native and no longer occupy the lock. Reentrancy preserves nested
 same-thread form construction.
+
+### Region-list publication during exterior travel
+
+The 2026-12-16 Capital Wasteland crash occurred after 47:41 of play. The
+player was in cell `060012FD` while an exterior task loaded `06001334`.
+Crash Logger recorded a null previous-node link during a rehash of the
+process-wide merged region map. The faulting comparison at hNVSE +0x5953
+read through ECX = 0. Two IO workers were enabled. The report identifies
+the broken link, but contains no second stack or history of the write.
+Concurrent modification is a possible cause. The guard excludes overlap
+through the verified engine callers regardless of which extensions are loaded.
+
+`TESWorldSpace::LoadCell` selects a thread-specific file at `0x00585BE5`.
+Its calls to `TESDataHandler::LoadForm` at `0x00585CF0` and `0x00585D17`
+precede the guarded temporary-data call at `0x00585D26`. The cell and
+reference loaders both dispatch XCLR to `ExtraDataList::Load` at
+`0x004144A0`. These are its two direct callers. ECX holds the extra list
+(cell +0x28 or reference +0x44), followed by TESFile and owner on the stack.
+The function returns with `ret 8`. All three objects remain engine-owned
+for the synchronous call. Psycho retains no pointers.
+
+Both callsites must target the verified native parser before the worker
+count changes. A mismatch rolls back parallel IO. The detour reads the
+cached chunk ID at TESFile +0x258. A zero ID lets `0x004726B0` read a new
+header, so that case also takes the lock without advancing the cursor.
+Other cached tags pay one tag check and continue without locking.
+
+One reentrant lock covers the original parser through `SetRegionList`
+at `0x004151FD`, synchronous consumers and cleanup. Different cells share
+the same index. The lock is independent of the temporary-form lock, which
+can enclose reference parsing. The XCLR branch returns without starting a
+temporary-form load. The supplemental worker uses the existing scoped
+priority guard. The engine retains record order within each load, allocation
+ownership and malformed-record handling. No change is made inside the
+parser or to any extension. The guard cannot cover asynchronous consumers
+or direct writes outside these calls.
+
+See the [crash and caller evidence](../analysis/radare2/output/wasteland_region_20261216.txt).
+Offline tests exercise exclusion and progress for unrelated chunks.
+Runtime acceptance remains pending.
 
 ### AutoWater cell construction
 
@@ -1025,6 +1066,11 @@ mutual exclusion. They do not prove that the complete game workload is fixed.
 9. Repeat the Capital Wasteland exterior stress route beyond 12 minutes and
    3 seconds. Require no `0x0049F24C <- 0x0049DC12` AutoWater point-copy
    crash, while exterior water continues to construct and render normally.
+10. Keep region merging and parallel IO enabled. Repeat the December 16
+    exterior route around `060012FD` and `06001334` across cold starts,
+    loading fresh cells beyond the original 47:41 session. Require both
+    workers active, normal region transitions and continued streaming
+    without a hang or recurrence of the region-map fault.
 
 ## Evidence and reuse index
 

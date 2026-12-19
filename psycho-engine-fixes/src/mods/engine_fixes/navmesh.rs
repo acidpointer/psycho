@@ -18,6 +18,7 @@
 //! helper, which already returns null for null input, or explicitly
 //! branch on a zero result.
 
+use crate::mods::feature_probe::Evidence;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use libc::c_void;
@@ -62,4 +63,12 @@ fn log_small_pointer_skip(addr: usize) {
             n,
         );
     }
+}
+
+/// Live hook and invalid-pointer skips for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        statics::NAVMESH_NAME_HELPER_HOOK.is_enabled(),
+        SMALL_PTR_SKIPS.load(Ordering::Relaxed),
+    )
 }

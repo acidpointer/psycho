@@ -84,11 +84,12 @@ mod present;
 
 mod menu;
 use menu::{
-    EngineFeatureStatus, FinishingPanel, GpuDiagnosticsProfile, MENU_ACCENT_TEXT, MENU_ERROR_TEXT,
-    MENU_GOOD_TEXT, MENU_MUTED_TEXT, MENU_SAVE_BUTTON, MENU_SAVE_BUTTON_ACTIVE,
-    MENU_SAVE_BUTTON_HOVERED, MENU_WARN_TEXT, MenuAction, MenuFrameResult, MenuPersistenceView,
-    MenuSelection, MenuTab, diagnostics_should_be_active, draw_labeled_input_text,
-    draw_labeled_input_text_multiline, draw_pbr_preparation_window, draw_shader_menu,
+    EngineFeatureStatus, FinishingPanel, GpuDiagnosticsProfile, MENU_ACCENT_RAMP, MENU_ACCENT_TEXT,
+    MENU_ERROR_TEXT, MENU_GOOD_TEXT, MENU_MUTED_TEXT, MENU_NONE, MENU_SAVE_BUTTON,
+    MENU_SAVE_BUTTON_ACTIVE, MENU_SAVE_BUTTON_HOVERED, MENU_TEXT, MENU_WARN_TEXT, MenuAction,
+    MenuFrameResult, MenuPersistenceView, MenuSelection, MenuTab, diagnostics_should_be_active,
+    draw_labeled_input_text, draw_labeled_input_text_multiline, draw_pbr_preparation_window,
+    draw_shader_menu, is_status_color, menu_section,
 };
 
 mod effect_controls;
@@ -884,14 +885,12 @@ pub(crate) fn handle_window_message(
 
     let toggle_key = MENU_TOGGLE_KEY.load(Ordering::Acquire) as usize;
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wparam == toggle_key {
-        let open = !menu_open;
-        MENU_OPEN.store(open, Ordering::Release);
-        set_menu_diagnostics_active(false);
-        crate::input::set_menu_input_blocked(open);
-        if !open {
-            MENU_KEY_CAPTURE_ACTIVE.store(false, Ordering::Release);
-            PENDING_MENU_TOGGLE_KEY.store(0, Ordering::Release);
-            CURRENT_LOOK_FLUSH_REQUEST.store(true, Ordering::Release);
+        if menu_open {
+            close_menu();
+        } else {
+            MENU_OPEN.store(true, Ordering::Release);
+            set_menu_diagnostics_active(false);
+            crate::input::set_menu_input_blocked(true);
         }
         return Some(0);
     }
@@ -907,6 +906,18 @@ pub(crate) fn handle_window_message(
     }
 
     None
+}
+
+/// Close the workbench: the toggle key and the banner's close control share
+/// this path. It touches only atomics and the input gate's atomic swap, so the
+/// window procedure and the render thread may both call it.
+fn close_menu() {
+    MENU_OPEN.store(false, Ordering::Release);
+    set_menu_diagnostics_active(false);
+    crate::input::set_menu_input_blocked(false);
+    MENU_KEY_CAPTURE_ACTIVE.store(false, Ordering::Release);
+    PENDING_MENU_TOGGLE_KEY.store(0, Ordering::Release);
+    CURRENT_LOOK_FLUSH_REQUEST.store(true, Ordering::Release);
 }
 
 /// Frozen value copied into the global runtime during `NVSEPlugin_Load`.
@@ -1228,7 +1239,13 @@ impl ScreenShaderRuntime {
         }
 
         match unsafe { psycho_imgui::Dx9Context::new(hwnd, device.as_raw()) } {
-            Ok(imgui) => {
+            Ok(mut imgui) => {
+                // Shared Psycho deck theme and faces, with OMV's green ramp.
+                // The atlas reads the 'static font bytes for the context's
+                // lifetime; glyphs are baked by the backend on first draw.
+                if !imgui.use_deck_theme(psycho_imgui::deck::FONTS, MENU_ACCENT_RAMP) {
+                    log::warn!("[IMGUI] Deck fonts unavailable; the menu uses the default font");
+                }
                 self.imgui = Some(imgui);
                 self.imgui_needs_device_objects = false;
                 IMGUI_READY.store(true, Ordering::Release);

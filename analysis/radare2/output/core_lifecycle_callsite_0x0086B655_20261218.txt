@@ -1,0 +1,18 @@
+Psycho radare2 evidence
+UTC: 2026-12-18T22:58:23+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 7 @ 0x0086B655 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 7 @ 0x0086B655
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+        ╎   0x0086b655      0fb6c0         movzx eax, al
+        ╎   0x0086b658      85c0           test eax, eax
+       ┌──< 0x0086b65a      740d           je 0x86b669
+       │╎   0x0086b65c      6a01           push 1                      ; 1
+       │╎   0x0086b65e      8b0d0cea1d01   mov ecx, dword [0x11dea0c]  ; [0x11dea0c:4]=0
+       │╎   0x0086b664      e837be0000     call 0x8774a0
+       └└─< 0x0086b669      e993fcffff     jmp 0x86b301

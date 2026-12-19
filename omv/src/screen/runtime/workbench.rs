@@ -99,6 +99,9 @@ impl ScreenShaderRuntime {
         shadow_settings_before: crate::config::NativeShadowsConfig,
         native_shadows: crate::config::NativeShadowsConfig,
     ) {
+        if menu_frame.close_requested {
+            close_menu();
+        }
         if self.current_look_autosave.is_reloading() {
             return;
         }

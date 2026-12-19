@@ -306,3 +306,19 @@ unsafe extern "C" fn converter_entry_bridge() {
         abort = sym super::bridge_abort_at_converter,
     );
 }
+
+/// Whether all three creation calls reach the out-of-lock creators.
+///
+/// The bridges are written in the same transaction before these calls, so
+/// redirected calls imply live bridges.
+pub(super) fn calls_are_live() -> bool {
+    let creators = [
+        super::create_from_source_texture as *const () as usize,
+        super::create_from_prepare as *const () as usize,
+        super::create_from_precache as *const () as usize,
+    ];
+    CALL_SITES
+        .iter()
+        .zip(creators)
+        .all(|((site, _, _), creator)| crate::mods::feature_probe::calls(*site, creator))
+}

@@ -499,6 +499,11 @@ pub(crate) fn install() -> Result<()> {
     Ok(())
 }
 
+/// Whether every compound loop patch is in game code.
+pub(crate) fn is_live() -> bool {
+    PATCHES.iter().all(|patch| patch.is_applied())
+}
+
 #[cfg(test)]
 #[path = "mask_tests.rs"]
 mod mask_tests;

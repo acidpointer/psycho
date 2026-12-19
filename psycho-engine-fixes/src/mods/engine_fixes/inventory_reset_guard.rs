@@ -20,6 +20,7 @@
 //! cost. Only the first rejection logs. The helper edits next-launch config;
 //! see docs/crash_20261020_levelup_inventory_plan.md for native proof and limits.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -605,6 +606,11 @@ unsafe fn guarded_reset(provider: &AtomicPtr<c_void>, reference: *mut c_void, mo
     // SAFETY: Both providers have the verified Reset ABI and process lifetime.
     let original: Reset = unsafe { std::mem::transmute(provider) };
     unsafe { original(reference, mode) };
+}
+
+/// Transaction admission for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::live(ADMITTED.load(Ordering::Acquire))
 }
 
 #[cfg(test)]

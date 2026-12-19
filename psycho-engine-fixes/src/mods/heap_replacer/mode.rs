@@ -73,6 +73,14 @@ pub fn decide_mode(cfg: &MemoryConfig) -> AllocatorMode {
     })
 }
 
+/// Return the mode the config asked for, once startup has decided it.
+///
+/// It differs from [`current_mode`] when a requested allocator failed to
+/// install and startup fell back.
+pub fn requested_mode() -> Option<AllocatorMode> {
+    REQUESTED_MODE.get().copied()
+}
+
 /// Return the mode that actually committed.
 ///
 /// This remains `None` while startup is still deciding or preparing a mode,

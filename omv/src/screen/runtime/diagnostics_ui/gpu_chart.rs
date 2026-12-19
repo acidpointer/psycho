@@ -8,7 +8,8 @@ const CHART_SCALES: [f32; 8] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
 const PASS_COUNT: usize = GpuPass::ALL.len();
 
 pub(super) fn draw(ui: &mut psycho_imgui::Ui<'_>, chart: GpuChart<'_>) {
-    ui.separator_text(c"GPU Time by Effect");
+    ui.spacing();
+    ui.section_title(c"GPU TIME BY EFFECT");
     let history = match chart {
         GpuChart::History(history) => history,
         GpuChart::Waiting => {

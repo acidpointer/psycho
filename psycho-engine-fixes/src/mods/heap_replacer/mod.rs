@@ -22,6 +22,15 @@ mod mode;
 pub mod scrap_heap;
 
 pub(crate) use install::install_gheap_and_sheap_hooks;
+
+/// Dashboard evidence for allocator switches. The allocator mode itself is
+/// reported separately as the active and requested mode.
+pub(crate) static PROBES: &[crate::mods::feature_probe::Probe] =
+    &[crate::mods::feature_probe::Probe {
+        key: "memory.gheap_periodic_pdd_purge",
+        configured: |config| config.memory.gheap_periodic_pdd_purge,
+        evidence: gheap::hooks::periodic_purge_evidence,
+    }];
 pub use install::{
     initialize_gheap_runtime, initialize_sheap_runtime, install_sheap_hooks, prepare_gheap_hooks,
     prepare_sheap_hooks,
@@ -32,7 +41,7 @@ pub(crate) use install::{
 pub use manifest::{AllocatorPatchPlan, preflight};
 pub use mimalloc::initialize_mimalloc;
 pub(crate) use mode::set_active_mode;
-pub use mode::{AllocatorMode, current_mode, decide_mode};
+pub use mode::{AllocatorMode, current_mode, decide_mode, requested_mode};
 
 use libc::c_void;
 

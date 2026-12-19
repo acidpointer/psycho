@@ -84,6 +84,8 @@ pub(crate) struct EditableConfig {
     pub light_property_score_reuse: bool,
     /// Restart-only sequential scene-light enumeration preference.
     pub scene_light_sequential_scan: bool,
+    /// Restart-only multithreaded scene-culling preference.
+    pub mt_rendering: bool,
     /// Restart-only native AABB/frustum setup reduction preference.
     pub multibound_frustum_tests: bool,
     /// Restart-only native compound/portal setup reduction preference.
@@ -190,6 +192,7 @@ impl Default for EditableConfig {
             post_load_reconciliation_prepass: true,
             light_property_score_reuse: true,
             scene_light_sequential_scan: true,
+            mt_rendering: true,
             multibound_frustum_tests: true,
             multibound_vertex_setup: true,
             multibound_loop_bookkeeping: true,
@@ -492,6 +495,7 @@ impl EditableConfig {
                 "scene_light_sequential_scan",
                 defaults.scene_light_sequential_scan,
             ),
+            mt_rendering: bool_or(doc, "performance", "mt_rendering", defaults.mt_rendering),
             multibound_frustum_tests: bool_or(
                 doc,
                 "performance",
@@ -698,7 +702,7 @@ impl ConfigEditor {
         Self::load_path(resolve_config_path())
     }
 
-    fn load_path(path: PathBuf) -> Self {
+    pub(crate) fn load_path(path: PathBuf) -> Self {
         let content = match read_config_content(&path) {
             Ok(content) => content,
             Err(error) => {
@@ -1010,6 +1014,7 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
         "scene_light_sequential_scan",
         scene_light_sequential_scan
     );
+    setting!("performance", "mt_rendering", mt_rendering);
     setting!(
         "performance",
         "multibound_frustum_tests",
@@ -1307,6 +1312,7 @@ mod_owned_key = "untouched"
         config.post_load_reconciliation_prepass = !config.post_load_reconciliation_prepass;
         config.light_property_score_reuse = !config.light_property_score_reuse;
         config.scene_light_sequential_scan = !config.scene_light_sequential_scan;
+        config.mt_rendering = !config.mt_rendering;
         config.multibound_frustum_tests = !config.multibound_frustum_tests;
         config.multibound_vertex_setup = !config.multibound_vertex_setup;
         config.multibound_loop_bookkeeping = !config.multibound_loop_bookkeeping;

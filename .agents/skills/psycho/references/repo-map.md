@@ -5,7 +5,7 @@
 | Area | Responsibility |
 |---|---|
 | `psycho-engine-fixes` | Early-loaded core DLL. Engine patches, allocator, IO/LOD, diagnostics, command ABI. |
-| `psycho-engine-fixes-helper` | Late xNVSE dashboard and command forwarder. Never loads or initializes the core. |
+| `psycho-engine-fixes-helper` | Late xNVSE dashboard and command host. Never loads or initializes the core; no core behavior depends on it. |
 | `syringe` | Generic `no_std` `dinput8.dll` proxy. No `libpsycho`, no NVSE, no game knowledge. |
 | `syringe-api` | Small callback ABI for early-loaded DLLs. |
 | `omv` | xNVSE graphics plugin. Owns D3D9 stages, resources, shaders, presets, and graphics tests. |
@@ -37,7 +37,8 @@ before `DeferredInit`.
 | `psycho-engine-fixes/src/entry.rs` | Loader exports, Syringe validation, activation state. |
 | `psycho-engine-fixes/src/startup.rs` | Config load, logging, allocator, fix and hook installation order. |
 | `psycho-engine-fixes/src/config.rs` | Immutable core config, raw migration, defaults, validation. |
-| `psycho-engine-fixes/src/events.rs` | Numeric host event ABI. |
+| `psycho-engine-fixes/src/events.rs` | `EngineEvent` lifecycle vocabulary. |
+| `psycho-engine-fixes/src/mods/lifecycle.rs` | Native lifecycle call-site hooks and event dispatch (`docs/core_engine_lifecycle.md`). |
 | `psycho-engine-fixes/src/command_api.rs` | Command and dashboard ABI shared with the helper. |
 | `psycho-engine-fixes/src/mods/engine_fixes/mod.rs` | Install order, dashboard feature bits, counters. |
 | `psycho-engine-fixes/src/mods/engine_fixes/statics.rs` | Hook containers and fixed game addresses. |
@@ -83,11 +84,11 @@ before `DeferredInit`.
 
 | Path | Owns |
 |---|---|
-| `psycho-engine-fixes-helper/src/engine_fixes.rs` | Late-bound core exports, event and dashboard ABI mirrors. |
+| `psycho-engine-fixes-helper/src/engine_fixes.rs` | Late-bound core exports and dashboard ABI mirror. |
 | `psycho-engine-fixes-helper/src/commands.rs` | xNVSE commands. |
 | `psycho-engine-fixes-helper/src/dashboard.rs` | ImGui dashboard pages and runtime view. |
 | `psycho-engine-fixes-helper/src/dashboard_config.rs` | Restart-only TOML editing. |
-| `psycho-engine-fixes-helper/src/events.rs` | xNVSE message translation. |
+| `psycho-engine-fixes-helper/src/events.rs` | xNVSE message routing for the dashboard only. |
 | `psycho-engine-fixes-helper/src/input.rs` | Win32 input bridge and DirectInput suppression. |
 
 ## libpsycho file map

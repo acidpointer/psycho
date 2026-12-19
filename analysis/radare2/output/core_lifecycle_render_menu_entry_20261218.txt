@@ -1,0 +1,27 @@
+Psycho radare2 evidence
+UTC: 2026-12-18T22:54:12+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 16 @ 0x00713FB0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 16 @ 0x00713FB0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00713fb0      55             push ebp
+            0x00713fb1      8bec           mov ebp, esp
+            0x00713fb3      6aff           push 0xffffffffffffffff
+            0x00713fb5      689181f000     push 0xf08191
+            0x00713fba      64a100000000   mov eax, dword fs:[0]
+            0x00713fc0      50             push eax
+            0x00713fc1      81ecf0010000   sub esp, 0x1f0
+            0x00713fc7      a1bc161c01     mov eax, dword [0x11c16bc]  ; [0x11c16bc:4]=0xbb40e64e
+            0x00713fcc      33c5           xor eax, ebp
+            0x00713fce      50             push eax
+            0x00713fcf      8d45f4         lea eax, [ebp - 0xc]
+            0x00713fd2      64a300000000   mov dword fs:[0], eax
+            0x00713fd8      898da8feffff   mov dword [ebp - 0x158], ecx
+            0x00713fde      e8cd84d2ff     call 0x43c4b0
+            0x00713fe3      8945e4         mov dword [ebp - 0x1c], eax
+            0x00713fe6      c68517ffff..   mov byte [ebp - 0xe9], 0

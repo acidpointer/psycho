@@ -1,17 +1,46 @@
-//! Compose the graphics workbench tabs and return actions to the runtime owner.
+//! Compose the graphics workbench pages and return actions to the runtime owner.
+//!
+//! The workbench uses the shared Psycho deck theme and widgets
+//! (`psycho_imgui::deck`) with OMV's green accent ramp: a banner with the
+//! frame rate and a close control, a sidebar of pages, and page content.
+//! Drawing runs on the serialized render thread inside the Present state
+//! transaction; it allocates only short label strings per drawn item.
 
 use super::*;
+use psycho_imgui::deck::{DeckAccent, rgb};
 
+/// Workbench pages, in sidebar order. The workbench opens on Presets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MenuTab {
-    Configuration,
     Presets,
+    Configuration,
     Diagnostics,
 }
 
 impl Default for MenuTab {
     fn default() -> Self {
-        Self::Configuration
+        Self::Presets
+    }
+}
+
+impl MenuTab {
+    const ALL: [Self; 3] = [Self::Presets, Self::Configuration, Self::Diagnostics];
+
+    /// Sidebar label; unique inside the sidebar child.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Presets => "Presets",
+            Self::Configuration => "Customize",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::Presets => "Choose a look, or save the current look as a preset.",
+            Self::Configuration => "Tune engine features and effects. Changes apply immediately.",
+            Self::Diagnostics => "Frame pacing, GPU time by effect and system details.",
+        }
     }
 }
 
@@ -206,11 +235,15 @@ pub(super) struct MenuFrameResult {
     pub(super) changed: bool,
     pub(super) action: MenuAction,
     pub(super) diagnostics_visible: bool,
+    /// The banner's close control was clicked; the runtime closes the menu
+    /// exactly as the toggle key does.
+    pub(super) close_requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct MenuToolbarResult {
     pub(super) action: MenuAction,
+    pub(super) close_requested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -220,17 +253,45 @@ pub(super) struct MenuPersistenceView<'a> {
     pub(super) error: Option<&'a str>,
 }
 
-pub(super) const MENU_MUTED_TEXT: [f32; 4] = [0.56, 0.62, 0.67, 1.0];
-pub(super) const MENU_GOOD_TEXT: [f32; 4] = [0.35, 0.88, 0.78, 1.0];
-pub(super) const MENU_WARN_TEXT: [f32; 4] = [0.95, 0.70, 0.30, 1.0];
-pub(super) const MENU_ERROR_TEXT: [f32; 4] = [1.0, 0.40, 0.35, 1.0];
-pub(super) const MENU_ACCENT_TEXT: [f32; 4] = [0.58, 0.86, 0.96, 1.0];
-pub(super) const MENU_SAVE_BUTTON: [f32; 4] = [0.10, 0.42, 0.29, 1.0];
-pub(super) const MENU_SAVE_BUTTON_HOVERED: [f32; 4] = [0.14, 0.61, 0.39, 1.0];
-pub(super) const MENU_SAVE_BUTTON_ACTIVE: [f32; 4] = [0.08, 0.74, 0.44, 1.0];
-const MENU_RELOAD_BUTTON: [f32; 4] = [0.43, 0.27, 0.08, 1.0];
-const MENU_RELOAD_BUTTON_HOVERED: [f32; 4] = [0.67, 0.42, 0.10, 1.0];
-const MENU_RELOAD_BUTTON_ACTIVE: [f32; 4] = [0.86, 0.54, 0.12, 1.0];
+/// OMV's deck accent ramp: leaf green in place of the dashboard's amber.
+/// Each step is a monotone lightness step on the deck panel, like the amber
+/// ramp it replaces. It is hue-separated from the status green (`GOOD`), and
+/// status is always paired with a word or a mark.
+pub(super) const MENU_ACCENT_RAMP: DeckAccent = DeckAccent {
+    full: rgb(139, 203, 122),
+    mid: rgb(98, 141, 89),
+    low: rgb(60, 82, 58),
+};
+
+// Deck palette; keep in step with `psycho-imgui/src/deck_widgets.cpp`. Text
+// colors carry text; the accent ramp carries data and selection; GOOD, WARN
+// and ERROR carry state only.
+pub(super) const MENU_TEXT: [f32; 4] = [0.925, 0.910, 0.882, 1.0];
+pub(super) const MENU_MUTED_TEXT: [f32; 4] = [0.627, 0.612, 0.584, 1.0];
+pub(super) const MENU_FAINT_TEXT: [f32; 4] = [0.420, 0.412, 0.392, 1.0];
+pub(super) const MENU_GOOD_TEXT: [f32; 4] = [0.247, 0.710, 0.435, 1.0];
+pub(super) const MENU_WARN_TEXT: [f32; 4] = [0.933, 0.541, 0.341, 1.0];
+pub(super) const MENU_ERROR_TEXT: [f32; 4] = [0.851, 0.251, 0.247, 1.0];
+pub(super) const MENU_ACCENT_TEXT: [f32; 4] = MENU_ACCENT_RAMP.full;
+/// No color: deck widgets and panels draw no status mark.
+pub(super) const MENU_NONE: [f32; 4] = [0.0; 4];
+pub(super) const MENU_SAVE_BUTTON: [f32; 4] = MENU_ACCENT_RAMP.low;
+pub(super) const MENU_SAVE_BUTTON_HOVERED: [f32; 4] = rgb(79, 111, 73);
+pub(super) const MENU_SAVE_BUTTON_ACTIVE: [f32; 4] = MENU_ACCENT_RAMP.mid;
+const MENU_RELOAD_BUTTON: [f32; 4] = [0.122, 0.133, 0.149, 1.0];
+const MENU_RELOAD_BUTTON_HOVERED: [f32; 4] = [0.165, 0.180, 0.200, 1.0];
+const MENU_RELOAD_BUTTON_ACTIVE: [f32; 4] = [0.200, 0.216, 0.240, 1.0];
+
+/// Whether a color states a status; only those earn a status mark.
+pub(super) fn is_status_color(color: [f32; 4]) -> bool {
+    [MENU_GOOD_TEXT, MENU_WARN_TEXT, MENU_ERROR_TEXT].contains(&color)
+}
+
+/// Section break inside a page: small tracked capitals with a hairline.
+pub(super) fn menu_section(ui: &mut psycho_imgui::Ui<'_>, title: &str) {
+    ui.spacing();
+    ui.section_title(&cstring(title.to_uppercase()));
+}
 
 pub(super) fn draw_pbr_preparation_window(
     ui: &mut psycho_imgui::Ui<'_>,
@@ -245,11 +306,11 @@ pub(super) fn draw_pbr_preparation_window(
         240.0,
         psycho_imgui::Condition::Always,
     );
-    let title = cstring("OH MY VEGAS // LOCAL SHADER PREPARATION");
-    let window = ui.window(&title, None);
+    let window = ui.deck_window(c"omv_shader_preparation");
     if !window.is_visible() {
         return;
     }
+    ui.page_title(c"Oh My Vegas", c"Local shader preparation");
 
     let stage = match status.phase {
         pbr::PbrPreparationPhase::Inventory => "Checking the local shader cache",
@@ -262,8 +323,8 @@ pub(super) fn draw_pbr_preparation_window(
     ui.text_wrapped(&cstring(
         "OMV ships shader source only. This preparation runs after an install or shader change; later launches reuse the verified local cache.",
     ));
-    ui.separator();
-    ui.text_colored(MENU_ACCENT_TEXT, &cstring(stage));
+    ui.spacing();
+    ui.text(&cstring(stage));
 
     let (completed, total, detail) = match status.phase {
         pbr::PbrPreparationPhase::Inventory => (
@@ -334,42 +395,66 @@ pub(super) fn draw_shader_menu(
         psycho_imgui::Condition::FirstUseEver,
     );
 
-    let title = cstring("Oh My Vegas - Graphics");
-    let window = ui.window(&title, None);
+    let window = ui.deck_window(c"Oh My Vegas Graphics Workbench");
     if !window.is_visible() {
         return MenuFrameResult::default();
     }
 
     let mut result = MenuFrameResult::default();
-    result.action =
-        draw_shader_menu_toolbar(ui, persistence.external_change, persistence.error).action;
+    let toolbar = draw_shader_menu_toolbar(ui, persistence.external_change, persistence.error);
+    result.action = toolbar.action;
+    result.close_requested = toolbar.close_requested;
 
     // Reload owns the whole working look, including detached shadow state.
     if persistence.reloading {
         ui.text_wrapped(&cstring(
             "Reloading files from disk. Editing resumes when the reload finishes.",
         ));
-        return MenuFrameResult::default();
-    }
-    let tabs = ui.tab_bar(&cstring("graphics_workbench_tabs"));
-    if !tabs.is_visible() {
-        return result;
+        return MenuFrameResult {
+            close_requested: toolbar.close_requested,
+            ..MenuFrameResult::default()
+        };
     }
 
+    let available_width = ui.content_region_available_width().max(1.0);
+    let nav_width = (available_width * 0.16).clamp(150.0, 200.0);
     {
-        let presets = ui.tab_item(&cstring("Presets##workbench_presets"));
-        if presets.is_visible() {
-            *active_tab = MenuTab::Presets;
+        let nav = ui.child_static(c"graphics_workbench_nav", nav_width, 0.0, true);
+        if nav.is_visible() {
+            ui.panel_background(MENU_NONE);
+            for tab in MenuTab::ALL {
+                if ui.nav_item(&cstring(tab.label()), *active_tab == tab) {
+                    *active_tab = tab;
+                }
+            }
+            ui.spacing();
+            ui.spacing();
+            ui.text_wrapped_colored(
+                MENU_FAINT_TEXT,
+                &cstring(format!(
+                    "{} opens and closes this menu.",
+                    virtual_key_label(menu_config.menu_toggle_key)
+                )),
+            );
+        }
+    }
+    ui.same_line();
+
+    let page = ui.child(c"graphics_workbench_page", 0.0, 0.0, false);
+    if !page.is_visible() {
+        return result;
+    }
+    ui.page_title(
+        &cstring(active_tab.label()),
+        &cstring(active_tab.subtitle()),
+    );
+    match *active_tab {
+        MenuTab::Presets => {
             if let Some(action) = preset_ui.draw_presets_tab(ui) {
                 result.action = action;
             }
         }
-    }
-
-    {
-        let configuration = ui.tab_item(&cstring("Customize##workbench_configuration"));
-        if configuration.is_visible() {
-            *active_tab = MenuTab::Configuration;
+        MenuTab::Configuration => {
             preset_ui.draw_profile_actions(ui);
             if preset_ui.has_open_editor() {
                 if let Some(action) = preset_ui.draw_preset_manager(ui) {
@@ -387,12 +472,7 @@ pub(super) fn draw_shader_menu(
                 );
             }
         }
-    }
-
-    {
-        let diagnostics = ui.tab_item(&cstring("Diagnostics##workbench_diagnostics"));
-        if diagnostics.is_visible() {
-            *active_tab = MenuTab::Diagnostics;
+        MenuTab::Diagnostics => {
             result.diagnostics_visible = true;
             result.changed |= draw_diagnostics_tab(
                 ui,
@@ -421,20 +501,14 @@ fn draw_shader_menu_toolbar(
             format!("{frame_rate:.1} FPS"),
         )
     } else {
-        (MENU_MUTED_TEXT, "-- FPS".to_owned())
+        (MENU_NONE, "-- FPS".to_owned())
     };
-
-    {
-        let header = ui.child_static(&cstring("graphics_workbench_header"), 0.0, 46.0, true);
-        if header.is_visible() {
-            ui.panel_background([0.22, 0.90, 0.72, 0.82]);
-            ui.text_colored(MENU_ACCENT_TEXT, &cstring("OH MY VEGAS"));
-            ui.same_line();
-            ui.text_colored(MENU_MUTED_TEXT, &cstring("GRAPHICS"));
-            ui.same_line();
-            ui.text_colored(frame_rate_color, &cstring(frame_rate_text));
-        }
-    }
+    result.close_requested = ui.deck_banner(
+        c"Oh My Vegas",
+        c"Graphics presets, effects and diagnostics",
+        &cstring(frame_rate_text),
+        frame_rate_color,
+    );
 
     if external_change {
         result.action = draw_external_change_panel(ui).action;
@@ -451,8 +525,8 @@ fn draw_external_change_panel(ui: &mut psycho_imgui::Ui<'_>) -> MenuToolbarResul
     let mut result = MenuToolbarResult::default();
     let panel = ui.child_static(&cstring("graphics_external_changes"), 0.0, 128.0, true);
     if panel.is_visible() {
-        ui.panel_background([0.95, 0.70, 0.30, 0.82]);
-        ui.text_colored(MENU_WARN_TEXT, &cstring("FILES CHANGED OUTSIDE THE GAME"));
+        ui.panel_background(MENU_WARN_TEXT);
+        ui.text_colored(MENU_WARN_TEXT, &cstring("Files changed outside the game"));
         ui.text_wrapped(&cstring(
             "Automatic saving is paused so OMV cannot overwrite an external edit. Load those files, or explicitly keep the look currently visible in game.",
         ));
@@ -586,7 +660,7 @@ fn draw_render_stack_config(
     sources: &mut [ScreenShaderSource],
 ) -> bool {
     let (enabled_count, error_count, scene_count, final_count) = shader_counts(sources);
-    ui.separator_text(&cstring("EFFECT STACK"));
+    menu_section(ui, "Effect stack");
     let summary = cstring(format!(
         "{} effects, {} enabled, {} scene, {} final, {} issue{}",
         sources.len(),

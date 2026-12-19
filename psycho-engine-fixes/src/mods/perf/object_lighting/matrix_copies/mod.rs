@@ -120,5 +120,12 @@ global_asm!(
     entry = sym psycho_copy_lighting_matrix,
 );
 
+/// Whether both fixed-size copy calls are in game code.
+pub(super) fn is_live() -> bool {
+    let code = replacements([LIGHT, EYE]);
+    crate::mods::feature_probe::code_matches(LIGHT, &code[0])
+        && crate::mods::feature_probe::code_matches(EYE, &code[1])
+}
+
 #[cfg(test)]
 mod tests;

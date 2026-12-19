@@ -11,6 +11,7 @@ use std::{
 
 use thiserror::Error;
 
+pub mod deck;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 

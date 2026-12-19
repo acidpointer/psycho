@@ -144,28 +144,23 @@ fn actual_rock_generates_scoped_planes_and_rejects_expired_cameras() {
         camera,
         Sides::Both
     ));
-    let front = projected::patch_supported(
-        &plane,
-        &patch,
-        &vertices,
-        &triangles,
-        &world,
-        camera,
-        Sides::from_flags(0x4180),
-    );
-    let back = projected::patch_supported(
-        &plane,
-        &patch,
-        &vertices,
-        &triangles,
-        &world,
-        camera,
-        Sides::from_flags(0x4980),
-    );
-    assert_ne!(
-        front, back,
-        "opposite source cull modes cannot admit the same patch side"
-    );
+    // Draw mode 2 never selects a distinct cull mode in the batch renderer
+    // (`0x00B99CAF`; every `0x00B984D0` caller passes 1 or 3). No rendered
+    // side is proven for it, so it certifies nothing. With reversed winding
+    // the old negative-side mapping certified triangles that mode-1 culling
+    // removes from this camera.
+    let reversed: Vec<_> = triangles.iter().map(|&[a, b, c]| [a, c, b]).collect();
+    for triangles in [&triangles, &reversed] {
+        assert!(!projected::patch_supported(
+            &plane,
+            &patch,
+            &vertices,
+            triangles,
+            &world,
+            camera,
+            Sides::from_flags(0x4980)
+        ));
+    }
     assert!(!projected::patch_supported(
         &plane,
         &patch,
@@ -847,4 +842,74 @@ fn actual_uv_seams_do_not_split_solid_walls() {
             "face {face}"
         );
     }
+}
+
+/// Run the production owned scheduler on the actual rock for one viewpoint.
+fn rock_scoped_output(camera: [f32; 3]) -> Vec<PlaneRecord> {
+    let (_, _, vertices, triangles, world, _) = rock_plane();
+    let mut generation = Generation::new(128, Some(camera));
+    generation.camera = Some((camera, 7));
+    generation.done = true;
+    generation.stats.refs = 1;
+    generation.snapshots.push_back(MeshSnapshot {
+        surface: surface_cache::capture(finite_aabb_of(&vertices), &vertices, &triangles).unwrap(),
+        world,
+        source_form_id: 0,
+        reference: ReferenceIdentity {
+            form_id: 0,
+            address: 0,
+        },
+        geometry: 0,
+        recorded: true,
+        face: 0,
+        produced: false,
+        sides: Sides::Both,
+    });
+    while !generation.advance(std::time::Instant::now()) {}
+    let (output, _, ready, _) = generation.finish();
+    assert!(ready);
+    output
+}
+
+#[test]
+fn camera_motion_does_not_keep_unchanged_sources_unsettled() {
+    let (_, _, _, _, _, camera) = rock_plane();
+    let mut moved = camera;
+    moved[1] += 32.0;
+    // Actual WoodShack box faces: source-derived records that the same pass
+    // publishes beside the rock's camera-scoped record.
+    let (vertices, triangles) = mesh();
+    let mut legacy = Vec::new();
+    faces_from_oriented_box(
+        &finite_aabb_of(&vertices),
+        &WorldTransform {
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            translation: [0.0; 3],
+            scale: 1.0,
+        },
+        &vertices,
+        &triangles,
+        &mut legacy,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut CoverageScratch::default(),
+    );
+    assert!(!legacy.is_empty());
+    let pass = |camera| {
+        let mut planes: Vec<_> = legacy.iter().map(|(_, plane)| *plane).collect();
+        planes.extend(rock_scoped_output(camera));
+        planes
+    };
+    let (first, second) = (pass(camera), pass(moved));
+    assert!(first.iter().chain(&second).any(|p| p.camera.is_some()));
+    // The viewpoint-scoped records follow the camera by construction ...
+    assert_ne!(
+        super::super::runtime::plane_signature(&first),
+        super::super::runtime::plane_signature(&second)
+    );
+    // ... but unchanged sources settle after the second observed pass.
+    let settle = super::super::runtime::settle_signature(&first);
+    assert_eq!(settle, super::super::runtime::settle_signature(&second));
+    assert_eq!(settle.len(), legacy.len());
 }

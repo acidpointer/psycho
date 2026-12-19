@@ -1,6 +1,9 @@
 use std::env;
 use std::path::PathBuf;
 
+#[path = "../build_support/version_resource.rs"]
+mod version_resource;
+
 fn main() {
     let Some(manifest_dir) = env::var_os("CARGO_MANIFEST_DIR") else {
         println!("cargo:warning=CARGO_MANIFEST_DIR is not set for syringe build script");
@@ -18,4 +21,16 @@ fn main() {
     println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-all-symbols");
     println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-symbols=DllMain");
     println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-symbols=rust_eh_personality");
+
+    let repository = manifest_dir.parent().unwrap_or(manifest_dir.as_path());
+    version_resource::embed(
+        &version_resource::Product {
+            product_name: "Psycho Engine Fixes",
+            file_description: "Syringe early loader for Psycho Engine Fixes",
+            internal_name: "syringe",
+            original_filename: "dinput8.dll",
+        },
+        &version_resource::git_version(repository),
+    );
+    version_resource::watch_git(repository, &[manifest_dir.as_path()]);
 }

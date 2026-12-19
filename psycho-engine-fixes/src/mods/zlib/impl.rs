@@ -57,6 +57,15 @@ const Z_MEM_ERROR: i32 = ReturnCode::MemError as i32;
 const Z_BUF_ERROR: i32 = ReturnCode::BufError as i32;
 const Z_VERSION_ERROR: i32 = ReturnCode::VersionError as i32;
 
+/// Whether TES and BSA inflate calls reach the replacement decoders.
+pub(crate) fn hooks_are_live() -> bool {
+    crate::mods::feature_probe::calls(GAME_TES_INFLATE, hook_tesfile_inflate as *const () as usize)
+        && crate::mods::feature_probe::calls(
+            GAME_BSA_INFLATE,
+            hook_bsa_inflate as *const () as usize,
+        )
+}
+
 #[cfg(test)]
 const Z_SYNC_FLUSH: i32 = InflateFlush::SyncFlush as i32;
 #[cfg(test)]

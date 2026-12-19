@@ -7,6 +7,16 @@ use crate::config::PerformanceConfig;
 mod inverse_world_index_setup;
 mod matrix_copies;
 
+/// Whether the inverse-world index optimization is in game code.
+pub(crate) fn index_setup_is_live() -> bool {
+    inverse_world_index_setup::is_live()
+}
+
+/// Whether the fixed-size matrix copies are in game code.
+pub(crate) fn matrix_copies_are_live() -> bool {
+    matrix_copies::is_live()
+}
+
 /// Apply each enabled optimization independently at the pre-CRT barrier.
 /// A failed preflight leaves that operation native and permits the other.
 pub(crate) fn install(performance: &PerformanceConfig) {

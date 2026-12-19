@@ -8,22 +8,37 @@
 
 use std::{
     cell::RefCell,
-    ffi::{CString, c_void},
+    ffi::c_void,
     fs::File,
     io::{Read, Seek, SeekFrom},
+    mem::ManuallyDrop,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
-    time::Duration,
 };
 
-use libpsycho::os::windows::directx9::Device9Ref;
+use libpsycho::os::windows::{directx9::Device9Ref, winapi::get_current_thread_id};
 use parking_lot::{Condvar, Mutex, RwLock};
-use psycho_imgui::{Condition, Dx9Context, TelemetryChart, Ui};
+use psycho_imgui::{Condition, Dx9Context, Ui};
 
-use crate::{dashboard_config::ConfigEditor, engine_fixes, hooks, input};
+use crate::{
+    dashboard_catalog,
+    dashboard_config::ConfigEditor,
+    dashboard_memory::{self, MemoryHealth, MemoryTrends, Mode},
+    dashboard_patches::{self, FeatureIndex},
+    dashboard_ui::{
+        self, ACCENT, ERROR, FAINT, GOOD, HOVER_HELP_HINT, MUTED, NONE, RELOAD_ACTIVE,
+        RELOAD_BUTTON, RELOAD_HOVERED, SAMPLE_INTERVAL, SAVE_ACTIVE, SAVE_BUTTON, SAVE_HOVERED,
+        TEXT, WARN, activity_color, alert_color, bytes, card_width, checkbox_help, compact_count,
+        cstring, draw_value_help, hover_help, input_text_string, metric_card, notice_card,
+        page_heading, radio_help, sample_age_seconds, section,
+    },
+    engine_fixes,
+    hooks::{self, HookHandlers},
+    input,
+};
 
 const NIDX9_RENDERER_SINGLETON_PTR: usize = 0x011C73B4;
 const NIDX9_RENDERER_DEVICE_OFFSET: usize = 0x288;
@@ -47,162 +62,10 @@ const WM_MBUTTONUP: u32 = 0x0208;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
 
-const SAMPLE_INTERVAL: Duration = Duration::from_millis(1_500);
 const LOG_PATH: &str = "./psycho-engine-fixes-latest.log";
 const LOG_TAIL_BYTES: u64 = 160 * 1024;
 const MAX_LOG_LINES: usize = 320;
 const MAX_LOG_LINE_CHARS: usize = 8 * 1024;
-const HISTORY: usize = 120;
-
-const MUTED: [f32; 4] = [0.49, 0.58, 0.54, 1.0];
-const GOOD: [f32; 4] = [0.38, 0.94, 0.62, 1.0];
-const ACCENT: [f32; 4] = [0.44, 0.88, 0.77, 1.0];
-const BLUE: [f32; 4] = [0.51, 0.78, 1.0, 1.0];
-const WARN: [f32; 4] = [1.0, 0.70, 0.27, 1.0];
-const ERROR: [f32; 4] = [1.0, 0.37, 0.35, 1.0];
-const SAVE_BUTTON: [f32; 4] = [0.08, 0.39, 0.25, 1.0];
-const SAVE_HOVERED: [f32; 4] = [0.12, 0.59, 0.35, 1.0];
-const SAVE_ACTIVE: [f32; 4] = [0.09, 0.72, 0.42, 1.0];
-const RELOAD_BUTTON: [f32; 4] = [0.40, 0.25, 0.07, 1.0];
-const RELOAD_HOVERED: [f32; 4] = [0.62, 0.39, 0.10, 1.0];
-const RELOAD_ACTIVE: [f32; 4] = [0.82, 0.51, 0.12, 1.0];
-
-const HOVER_HELP_HINT: &str = "Hover any setting for a short, plain-language explanation.";
-
-const ENGINE_FIX_HELP: [(&str, &str); 33] = [
-    (
-        "Fullscreen / Alt-Tab fix",
-        "Fixes broken fullscreen size, placement, and Alt-Tab behavior. Normal window handling stays unchanged.",
-    ),
-    (
-        "Save file integrity",
-        "Writes saves durably and rejects corrupt load records. A failed save never replaces your previous save.",
-    ),
-    (
-        "Pathfinding pointer guard",
-        "Treats a tiny invalid pathfinding pointer as no path instead of crashing. Valid paths are unchanged.",
-    ),
-    (
-        "Inventory entry guard",
-        "Drops broken inventory entries during save or load. Inventory save guard rejects the whole save instead when active.",
-    ),
-    (
-        "Inventory save guard",
-        "Rejects broken inventory saves instead of crashing. Valid inventories are unchanged; a failed save keeps your previous save. Requires Save file integrity.",
-    ),
-    (
-        "Actor container guard",
-        "Detaches a corrupt generated-actor inventory list before destruction. Valid lists are untouched; a corrupt list may leak.",
-    ),
-    (
-        "Inventory reset guard",
-        "Skips inventory resets with broken base-item lists instead of crashing. Valid inventories are unchanged; rejected resets leave items untouched.",
-    ),
-    (
-        "Animation cleanup guard",
-        "Prevents a crash when a broken animation is cleaned up. Valid animations are unchanged.",
-    ),
-    (
-        "Ownership data guard",
-        "Treats an invalid item owner as no owner instead of following a bad pointer. Valid ownership is unchanged.",
-    ),
-    (
-        "Encounter-zone guard",
-        "Removes an invalid encounter-zone link and falls back to a valid cell or worldspace zone.",
-    ),
-    (
-        "Patrol owner guard",
-        "Ignores a stale patrol owner ID that now belongs to a different kind of form. Valid patrols are unchanged.",
-    ),
-    (
-        "Cell cleanup fix",
-        "Removes a dead reference from its cell render list before it is used. Live references are untouched.",
-    ),
-    (
-        "Linked-reference cleanup",
-        "Ignores a stale linked-reference child list during a save transition. Valid links are unchanged.",
-    ),
-    (
-        "Linked-reference target guard",
-        "Skips a linked reference whose target has a broken base form. Valid links still work.",
-    ),
-    (
-        "Object fading guard",
-        "Skips unreadable actor links during object fading instead of crashing. Normal fading is unchanged.",
-    ),
-    (
-        "Scene owner guard",
-        "Skips unreadable object links during physics lookups instead of crashing. Valid links are unchanged.",
-    ),
-    (
-        "Occlusion link guard",
-        "Skips occlusion-plane data without native read and cache-write access during visibility checks. Valid occlusion is unchanged.",
-    ),
-    (
-        "List cleanup guard",
-        "Stops cleanup at broken list links instead of crashing. Valid lists are unchanged; a damaged tail may leak.",
-    ),
-    (
-        "Ragdoll bone guard",
-        "Skips a ragdoll update until its bone table is ready, then retries. Normal ragdolls are unchanged.",
-    ),
-    (
-        "Ragdoll raycast guard",
-        "Treats a ragdoll raycast against a detached physics body as no hit for that frame.",
-    ),
-    (
-        "Physics add-batch guard",
-        "Skips empty slots when adding physics entities. Valid entities still load.",
-    ),
-    (
-        "Physics pending-add guard",
-        "Skips empty slots in the pending physics add list. Valid pending objects still load.",
-    ),
-    (
-        "Physics collision-pair guard",
-        "Drops an invalid collision pair before physics dispatch. Valid collisions are unchanged.",
-    ),
-    (
-        "Physics callback guard",
-        "Skips the AddedToWorld callback when physics supplies no entity. Valid callbacks still run.",
-    ),
-    (
-        "Physics unlock guard",
-        "Removes an unsafe second read during physics-agent removal. The required unlock is preserved.",
-    ),
-    (
-        "Out-of-memory write guard",
-        "Stops two out-of-memory paths from writing through a null pointer. It also aborts an incomplete texture conversion instead of crashing.",
-    ),
-    (
-        "Actor location-list guard",
-        "Keeps actor location lists from freeing references they do not own, and contains corrupt entries while saving.",
-    ),
-    (
-        "Model load serialization",
-        "Prevents model loading from racing over shared model-processing state. Model output is unchanged.",
-    ),
-    (
-        "Model cache guard",
-        "Ignores a model-cache entry with a missing name instead of crashing. Valid model lookups are unchanged.",
-    ),
-    (
-        "Queued-task guard",
-        "Rejects dead or malformed background tasks before dispatch or release. Valid tasks are unchanged.",
-    ),
-    (
-        "Texture cache guard",
-        "Rejects an invalid texture-cache object before its callbacks are used. Valid textures are unchanged.",
-    ),
-    (
-        "Tile cleanup guard",
-        "Removes empty slots from a UI tile value list before lookup. Valid tile values are untouched.",
-    ),
-    (
-        "Radio fixes",
-        "Repairs repeating or missing radio music and reduces station-scan work. The game still chooses stations and checks their signal.",
-    ),
-];
 
 static READY: AtomicBool = AtomicBool::new(false);
 static OPEN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -210,8 +73,19 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static SHARED: OnceLock<Arc<RwLock<SharedData>>> = OnceLock::new();
 static SAMPLING: OnceLock<Arc<SamplingControl>> = OnceLock::new();
 
+/// Thread allowed to touch `RUNTIME`; zero until `deferred_init`.
+static OWNER_THREAD: AtomicU32 = AtomicU32::new(0);
+
 thread_local! {
-    static RUNTIME: RefCell<DashboardRuntime> = RefCell::new(DashboardRuntime::new());
+    /// The dashboard runtime, built on first use by its owner thread.
+    ///
+    /// `ManuallyDrop` keeps it alive through process exit. Rust runs
+    /// thread-local destructors from the `DLL_PROCESS_DETACH` TLS callback;
+    /// dropping here would shut down Dear ImGui and release Direct3D9 objects,
+    /// including ImGui's own device reference, under the loader lock while the
+    /// process is terminating. Process exit reclaims everything instead.
+    static RUNTIME: ManuallyDrop<RefCell<DashboardRuntime>> =
+        ManuallyDrop::new(RefCell::new(DashboardRuntime::new()));
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -335,9 +209,32 @@ enum Page {
     #[default]
     Overview,
     Memory,
+    Patches,
     Runtime,
     Configuration,
     Logs,
+}
+
+impl Page {
+    const ALL: [Self; 6] = [
+        Self::Overview,
+        Self::Memory,
+        Self::Patches,
+        Self::Runtime,
+        Self::Configuration,
+        Self::Logs,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Memory => "Memory",
+            Self::Patches => "Patches",
+            Self::Runtime => "Runtime",
+            Self::Configuration => "Configuration",
+            Self::Logs => "Logs",
+        }
+    }
 }
 
 /// Header-level connection state for the core telemetry.
@@ -366,10 +263,10 @@ impl CoreLink {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Connecting => "CONNECTING",
-            Self::Starting => "STARTING",
-            Self::Connected => "CONNECTED",
-            Self::Offline => "CORE OFFLINE",
+            Self::Connecting => "Connecting",
+            Self::Starting => "Starting",
+            Self::Connected => "Connected",
+            Self::Offline => "Core offline",
         }
     }
 
@@ -397,55 +294,6 @@ impl Default for LogFilters {
     }
 }
 
-struct History {
-    values: [f32; HISTORY],
-    count: usize,
-}
-
-impl Default for History {
-    fn default() -> Self {
-        Self {
-            values: [0.0; HISTORY],
-            count: 0,
-        }
-    }
-}
-
-impl History {
-    fn push(&mut self, value: f32) {
-        if self.count < HISTORY {
-            self.values[self.count] = value;
-            self.count += 1;
-        } else {
-            self.values.copy_within(1..HISTORY, 0);
-            self.values[HISTORY - 1] = value;
-        }
-    }
-
-    fn values(&self) -> &[f32] {
-        &self.values[..self.count]
-    }
-
-    fn last(&self) -> Option<f32> {
-        self.values().last().copied()
-    }
-
-    fn min(&self) -> Option<f32> {
-        self.values().iter().copied().reduce(f32::min)
-    }
-
-    fn max(&self) -> Option<f32> {
-        self.values().iter().copied().reduce(f32::max)
-    }
-
-    fn delta(&self) -> f32 {
-        match (self.values().first(), self.values().last()) {
-            (Some(first), Some(last)) => last - first,
-            _ => 0.0,
-        }
-    }
-}
-
 struct DashboardRuntime {
     imgui: Option<Dx9Context>,
     imgui_device: usize,
@@ -455,8 +303,10 @@ struct DashboardRuntime {
     open: bool,
     page: Page,
     config: ConfigEditor,
-    commit_history: History,
-    hole_history: History,
+    /// The deck theme is applied on the first frame of each ImGui context.
+    trends: MemoryTrends,
+    features: FeatureIndex,
+    hide_off_features: bool,
     last_core_sample_ms: u64,
     /// Last successfully published core snapshot.
     ///
@@ -494,8 +344,9 @@ impl DashboardRuntime {
             open: false,
             page: Page::Overview,
             config: ConfigEditor::load(),
-            commit_history: History::default(),
-            hole_history: History::default(),
+            trends: MemoryTrends::default(),
+            features: FeatureIndex::default(),
+            hide_off_features: false,
             last_core_sample_ms: 0,
             last_core: None,
             ever_linked: false,
@@ -587,7 +438,12 @@ impl DashboardRuntime {
                     handles.device,
                 )
             } {
-                Ok(context) => {
+                Ok(mut context) => {
+                    if !context.use_deck_theme(dashboard_ui::FONTS, dashboard_ui::ACCENT_RAMP) {
+                        log::warn!(
+                            "[DASHBOARD] Deck fonts unavailable; the dashboard uses the default font"
+                        );
+                    }
                     self.imgui = Some(context);
                     self.ui_error = None;
                     log::info!(
@@ -643,31 +499,22 @@ impl DashboardRuntime {
             return;
         }
         self.last_core_sample_ms = core.sample_time_ms;
-        if core.flags & engine_fixes::DASHBOARD_FLAG_PROCESS_SAMPLE_VALID != 0 {
-            self.commit_history
-                .push(core.process_commit_bytes as f32 / (1024.0 * 1024.0));
-        }
-        if core.flags & engine_fixes::DASHBOARD_FLAG_VAS_VALID != 0 {
-            self.hole_history
-                .push(core.vas_largest_hole_bytes as f32 / (1024.0 * 1024.0));
-        }
+        self.trends.push(&core);
     }
 
     fn draw(&mut self, ui: &mut Ui<'_>) -> bool {
         ui.set_next_window_centered(
             0.88,
             0.88,
-            900.0,
-            600.0,
-            1360.0,
-            920.0,
+            960.0,
+            640.0,
+            1440.0,
+            960.0,
             Condition::FirstUseEver,
         );
-        let mut open = true;
-        let title = cstring("Psycho Engine Fixes Dashboard");
-        let window = ui.window(&title, Some(&mut open));
+        let window = ui.deck_window(c"Psycho Engine Fixes Dashboard");
         if !window.is_visible() {
-            return open;
+            return true;
         }
 
         let shared = SHARED.get().cloned();
@@ -690,27 +537,36 @@ impl DashboardRuntime {
         if let Some(core) = core {
             self.update_core_history(core);
         }
+        self.features.ensure_loaded(core.as_ref());
         let link = CoreLink::from_parts(core, self.ever_linked);
 
-        self.draw_header(ui, link);
-        ui.separator();
+        let open = !self.draw_header(ui, link);
         let available = ui.content_region_available_width().max(1.0);
-        let nav_width = (available * 0.20).clamp(190.0, 250.0);
+        let nav_width = (available * 0.19).clamp(190.0, 240.0);
         {
-            let id = cstring("dashboard_nav");
-            let child = ui.child(&id, nav_width, 0.0, true);
+            let child = ui.child_static(c"dashboard_nav", nav_width, 0.0, true);
             if child.is_visible() {
+                ui.panel_background(NONE);
                 self.draw_navigation(ui);
             }
         }
         ui.same_line();
         {
-            let id = cstring("dashboard_content");
-            let child = ui.child(&id, 0.0, 0.0, false);
+            let child = ui.child(c"dashboard_content", 0.0, 0.0, false);
             if child.is_visible() {
                 match self.page {
                     Page::Overview => self.draw_overview(ui, core, link),
-                    Page::Memory => self.draw_memory(ui, core),
+                    Page::Memory => {
+                        if dashboard_memory::draw_memory_page(ui, core.as_ref(), &self.trends) {
+                            self.request_vas_refresh();
+                        }
+                    }
+                    Page::Patches => dashboard_patches::draw_patches_page(
+                        ui,
+                        core.as_ref(),
+                        &self.features,
+                        &mut self.hide_off_features,
+                    ),
                     Page::Runtime => self.draw_runtime(ui, core),
                     Page::Configuration => {
                         draw_configuration(ui, &mut self.config, &mut self.pending_reload)
@@ -722,54 +578,49 @@ impl DashboardRuntime {
         open
     }
 
-    fn draw_header(&self, ui: &mut Ui<'_>, link: CoreLink) {
-        ui.text_colored(ACCENT, &cstring("PSYCHO ENGINE FIXES"));
-        ui.same_line();
-        ui.text_colored(link.color(), &cstring(link.label()));
-        if self.config.is_dirty() {
-            ui.same_line();
-            ui.text_colored(WARN, &cstring("UNSAVED SETTINGS"));
-        }
-        ui.text_colored(
-            MUTED,
-            &cstring("Live diagnostics, support telemetry, logs, and next-launch configuration."),
+    /// Banner with live status. Returns true when the reader closed the deck.
+    fn draw_header(&self, ui: &mut Ui<'_>, link: CoreLink) -> bool {
+        let status = if self.config.is_dirty() {
+            format!("{} - unsaved settings", link.label())
+        } else {
+            link.label().to_owned()
+        };
+        let color = if self.config.is_dirty() && link == CoreLink::Connected {
+            WARN
+        } else {
+            link.color()
+        };
+        let close = ui.deck_banner(
+            c"Psycho Engine Fixes",
+            c"Engine evidence, memory, logs and next-launch settings",
+            &cstring(status),
+            color,
         );
         if let Some(error) = &self.ui_error {
             ui.text_colored(ERROR, &cstring(error));
         }
+        close
     }
 
     fn draw_navigation(&mut self, ui: &mut Ui<'_>) {
-        ui.separator_text(&cstring("Pages"));
         let previous_page = self.page;
-        for (page, label) in [
-            (Page::Overview, "Overview"),
-            (Page::Memory, "Memory"),
-            (Page::Runtime, "Runtime"),
-            (Page::Configuration, "Configuration"),
-            (Page::Logs, "Logs"),
-        ] {
-            if ui.selectable(&cstring(label), self.page == page) {
+        for page in Page::ALL {
+            if ui.nav_item(&cstring(page.label()), self.page == page) {
                 self.page = page;
             }
         }
         if self.page != previous_page {
-            if self.page == Page::Overview {
-                self.texture_refresh_requested = true;
+            match self.page {
+                Page::Overview => self.texture_refresh_requested = true,
+                // Open the address-space map with a current walk.
+                Page::Memory => self.request_vas_refresh(),
+                _ => {}
             }
             self.publish_sampling_state();
         }
         ui.spacing();
-        ui.separator_text(&cstring("Session"));
-        ui.text_wrapped(&cstring(
-            "Telemetry refreshes every 1.5 seconds. Settings apply after a full game restart.",
-        ));
         ui.spacing();
-        ui.text_wrapped_colored(
-            MUTED,
-            &cstring("F10 toggles this dashboard. Esc closes it."),
-        );
-        ui.text_wrapped_colored(MUTED, &cstring("Reopen any time with F10 or PsychoInfo."));
+        ui.text_wrapped_colored(FAINT, c"F10 or PsychoInfo opens the deck. Esc closes it.");
     }
 
     fn draw_overview(
@@ -783,8 +634,6 @@ impl DashboardRuntime {
             "Overview",
             "A concise health check for the current game session.",
         );
-        ui.text_colored(MUTED, &cstring(HOVER_HELP_HINT));
-        ui.separator_text(&cstring("Session status"));
         let Some(core) = core else {
             let message = match link {
                 CoreLink::Offline => {
@@ -796,7 +645,9 @@ impl DashboardRuntime {
             return;
         };
         let health = MemoryHealth::from_snapshot(&core);
-        let width = ((ui.content_region_available_width() - 18.0) / 3.0).max(170.0);
+        let mode = Mode::from_raw(core.allocator_mode);
+        let patches = dashboard_patches::summarize(&self.features, &core);
+        let width = card_width(ui, 4, 150.0);
         metric_card(
             ui,
             "health_card",
@@ -812,11 +663,31 @@ impl DashboardRuntime {
             ui,
             "allocator_card",
             "ALLOCATOR MODE",
-            allocator_name(core.allocator_mode),
-            ACCENT,
-            format!("{} live pool cells", core.pool_live_cells),
+            mode.name(),
+            NONE,
+            mode.summary(),
             width,
-            "Which main memory allocator Psycho selected at startup. Vanilla uses the original heaps, scrap-only replaces temporary heaps, full gheap replaces both, and mimalloc replaces both with mimalloc as the main heap.",
+            "Which main memory allocator Psycho committed at startup. Vanilla uses the original heaps, scrap-only replaces temporary heaps, full gheap replaces both, and mimalloc replaces both with mimalloc as the main heap.",
+        );
+        ui.same_line();
+        let enabled = patches.live + patches.not_running;
+        metric_card(
+            ui,
+            "patches_card",
+            "PATCHES LIVE",
+            &if self.features.is_empty() {
+                "--".to_owned()
+            } else {
+                format!("{}/{enabled}", patches.live)
+            },
+            if patches.not_running == 0 { GOOD } else { WARN },
+            if patches.not_running == 0 {
+                "Every enabled feature verified".to_owned()
+            } else {
+                format!("{} enabled but not running", patches.not_running)
+            },
+            width,
+            "Enabled features the core found present in the running game. The Patches page lists each one with its evidence.",
         );
         ui.same_line();
         metric_card(
@@ -828,35 +699,19 @@ impl DashboardRuntime {
                     .saturating_add(core.task_tombstones)
                     .saturating_add(core.save_rejections),
             ),
-            BLUE,
-            "Prevented unsafe lifetime/save paths",
+            NONE,
+            "Unsafe task and save paths stopped",
             width,
             "How many known unsafe task or save situations Psycho stopped this session. A nonzero value means a guard did useful work, not necessarily that the session is unstable.",
         );
 
-        ui.spacing();
-        ui.separator_text(&cstring("Current memory state"));
-        draw_value_help(
-            ui,
-            "Process commit",
-            bytes(core.process_commit_bytes),
-            ACCENT,
-            "Memory Windows has promised to back for this game with RAM or the page file. It includes more than what is physically in RAM right now.",
-        );
-        draw_value_help(
-            ui,
-            "Largest VAS opening",
-            bytes(core.vas_largest_hole_bytes),
-            health.color(),
-            "The biggest single unused range in New Vegas' 32-bit virtual address space. Large textures and models need one opening big enough to contain them.",
-        );
-        draw_value_help(
-            ui,
-            "Current RSS",
-            bytes(core.process_rss_bytes),
-            BLUE,
-            "Resident Set Size: the game's memory currently held in physical RAM. It can be lower than process commit because some committed pages are not resident.",
-        );
+        section(ui, "Address space");
+        dashboard_memory::draw_vas_meters(ui, &core);
+        if dashboard_memory::draw_vas_map(ui, &core) {
+            self.request_vas_refresh();
+        }
+
+        section(ui, "Session");
         let texture_estimate = if self.texture_sample_time_ms == 0 {
             "Not sampled".to_owned()
         } else {
@@ -873,285 +728,28 @@ impl DashboardRuntime {
             MUTED,
             "The D3D9 driver's estimate of texture memory in use. Treat it as a directional estimate, not an exact VRAM meter.",
         );
+        let boundary = core.has(engine_fixes::DASHBOARD_FLAG_PRE_CRT_BOUNDARY);
         draw_value_help(
             ui,
             "Early startup boundary",
-            if core.flags & engine_fixes::DASHBOARD_FLAG_PRE_CRT_BOUNDARY != 0 {
-                "CONFIRMED"
-            } else {
-                "NOT REACHED"
-            },
-            if core.flags & engine_fixes::DASHBOARD_FLAG_PRE_CRT_BOUNDARY != 0 {
-                GOOD
-            } else {
-                ERROR
-            },
+            if boundary { "Confirmed" } else { "Not reached" },
+            if boundary { GOOD } else { ERROR },
             "Confirms Psycho loaded before the game's normal C runtime and allocators started. Full gheap requires this early ownership boundary.",
         );
-
-        if ui.button(&cstring("Refresh driver estimate")) {
+        if ui.button(c"Refresh driver estimate") {
             self.texture_refresh_requested = true;
         }
         hover_help(
             ui,
             "Requests a fresh D3D9 driver estimate. The query runs only on demand because drivers may make it relatively expensive.",
         );
-        ui.same_line();
-        if ui.button(&cstring("Refresh VAS map")) {
-            self.request_vas_refresh();
-        }
-        hover_help(
-            ui,
-            "Walks the game's complete 32-bit address map now. Use it after loading or travelling when you want a current fragmentation reading.",
-        );
-
         ui.spacing();
-        ui.text_colored(
-            MUTED,
-            &cstring(
-                "For the full address-space and allocator breakdown, open the Memory dashboard.",
-            ),
-        );
-        let explanation = match health {
-            MemoryHealth::Stable => {
-                "Address-space shape is healthy for ordinary streaming. Keep watching the largest opening on extreme texture lists."
-            }
-            MemoryHealth::Watch => {
-                "The process is becoming fragmented. Large texture or model allocations have less contiguous room even when total free space looks adequate."
-            }
-            MemoryHealth::Critical => {
-                "The largest contiguous opening is below Psycho's critical threshold. A large texture/model allocation may fail before total memory is exhausted."
-            }
-            MemoryHealth::Unknown => {
-                "The current VirtualQuery address-space sample is unavailable. Memory health cannot be rated safely."
-            }
-        };
-        notice_card(ui, "overview_memory_note", explanation, health.color());
-    }
-
-    fn draw_memory(&mut self, ui: &mut Ui<'_>, core: Option<engine_fixes::DashboardSnapshot>) {
-        page_heading(
-            ui,
-            "Memory dashboard",
-            "Address-space headroom and allocator pressure for texture-heavy setups.",
-        );
         ui.text_colored(MUTED, &cstring(HOVER_HELP_HINT));
-        ui.separator_text(&cstring("32-bit address space"));
-        let Some(core) = core else {
-            ui.text_colored(
-                ERROR,
-                &cstring("Structured memory telemetry is unavailable."),
-            );
-            return;
-        };
-        let health = MemoryHealth::from_snapshot(&core);
-        draw_value_help(
+        notice_card(
             ui,
-            "Free address space",
-            bytes(core.vas_free_bytes),
+            "overview_memory_note",
+            health.guidance(),
             health.color(),
-            "All unused ranges added together inside New Vegas' 32-bit virtual address space. Fragmentation can make this look healthy even when no large opening remains.",
-        );
-        draw_value_help(
-            ui,
-            "Largest contiguous opening",
-            bytes(core.vas_largest_hole_bytes),
-            health.color(),
-            "The largest single unused address range. This is the most useful number for judging whether one large texture or model mapping can still fit.",
-        );
-        draw_value_help(
-            ui,
-            "Committed mappings",
-            bytes(core.vas_committed_bytes),
-            ACCENT,
-            "Address ranges with storage promised by Windows. Committed memory may be in RAM or the page file and is not the same as current physical RAM use.",
-        );
-        draw_value_help(
-            ui,
-            "Reserved mappings",
-            bytes(core.vas_reserved_bytes),
-            MUTED,
-            "Address ranges set aside for future use but not yet backed by RAM or the page file. Reservation consumes address space, not physical memory by itself.",
-        );
-        draw_value_help(
-            ui,
-            "Free-region count",
-            core.vas_holes,
-            MUTED,
-            "How many separate free openings exist. More openings can indicate fragmentation; their sizes matter more than the count alone.",
-        );
-        draw_value_help(
-            ui,
-            "VAS sample age",
-            if core.flags & engine_fixes::DASHBOARD_FLAG_VAS_VALID != 0 {
-                format!("{}s", sample_age_seconds(core.vas_sample_time_ms))
-            } else {
-                "Unavailable".to_owned()
-            },
-            MUTED,
-            "How long ago Psycho last walked the full virtual address space. Refresh after a major load when current fragmentation matters.",
-        );
-        if ui.button(&cstring("Refresh VAS map")) {
-            self.request_vas_refresh();
-        }
-        hover_help(
-            ui,
-            "Walks the game's complete 32-bit address map now. The normal fast snapshot reuses the last full map to avoid repeated frame stalls.",
-        );
-        ui.text_colored(MUTED, &cstring("Largest opening predicts big texture/model allocation viability better than total free bytes."));
-
-        ui.spacing();
-        ui.separator_text(&cstring("Recent pressure trends"));
-        self.draw_memory_charts(ui);
-
-        ui.spacing();
-        ui.separator_text(&cstring("Allocator usage"));
-        tier_bar_help(
-            ui,
-            "Cell pools",
-            core.pool_committed_bytes,
-            core.pool_reserved_bytes,
-            format!("{} live cells", core.pool_live_cells),
-            "Fixed-size storage for small game objects. Psycho groups equal-size allocations so common object creation and destruction stay fast.",
-        );
-        tier_bar_help(
-            ui,
-            "Pool metadata",
-            core.pool_metadata_bytes,
-            core.pool_metadata_reserved_bytes,
-            "Out-of-band zombie-safe freelists".to_owned(),
-            "Bookkeeping kept outside game objects: which small cells exist, are free, or remain readable for stale-pointer protection.",
-        );
-        tier_bar_help(
-            ui,
-            "Block heap",
-            core.block_live_bytes,
-            core.block_committed_bytes,
-            format!(
-                "{} allocations across {} slots",
-                core.block_live_allocations, core.block_slots
-            ),
-            "Storage for medium-sized allocations that do not fit a small fixed-size pool. Slots are independent 16 MiB regions.",
-        );
-        if core.flags & engine_fixes::DASHBOARD_FLAG_BLOCK_SAMPLE_VALID == 0 {
-            ui.text_colored(
-                MUTED,
-                &cstring("Block heap was busy; the cached row is intentionally non-blocking."),
-            );
-        }
-        tier_bar_help(
-            ui,
-            "Direct VA",
-            core.direct_live_bytes,
-            core.direct_peak_bytes.max(core.direct_live_bytes),
-            format!(
-                "Largest request {}",
-                bytes(core.direct_max_allocation_bytes)
-            ),
-            "Very large allocations mapped directly through Windows virtual memory instead of passing through a small or medium heap.",
-        );
-        draw_value_help(
-            ui,
-            "Scrap heap live",
-            bytes(core.scrap_live_bytes),
-            BLUE,
-            "Short-lived temporary memory used during loading and frame work. Psycho can discard complete retired scrap regions together.",
-        );
-
-        ui.spacing();
-        ui.separator_text(&cstring("Allocation fallbacks and failures"));
-        draw_value_help(
-            ui,
-            "Pool exhaustion fallbacks",
-            core.pool_exhaustions,
-            activity_color(core.pool_exhaustions),
-            "A small-object pool had no immediately available cell, so Psycho served the request through a larger fallback tier. Occasional events are recoverable.",
-        );
-        draw_value_help(
-            ui,
-            "Block-tier overflows",
-            core.block_overflows,
-            activity_color(core.block_overflows),
-            "A medium allocation could not fit in the existing block slots and had to use another supported allocation path.",
-        );
-        draw_value_help(
-            ui,
-            "Block reserve/commit failures",
-            core.block_failures,
-            alert_color(core.block_failures),
-            "Windows refused to reserve address space or back pages for a medium block. Any nonzero count is important in a memory-related bug report.",
-        );
-        draw_value_help(
-            ui,
-            "Direct VA failures",
-            core.direct_failures,
-            alert_color(core.direct_failures),
-            "Windows could not map one very large allocation. This usually means insufficient contiguous address space, not simply low free RAM.",
-        );
-        draw_value_help(
-            ui,
-            "Direct VA lifecycle",
-            format!(
-                "{} alloc / {} free",
-                core.direct_allocations, core.direct_frees
-            ),
-            MUTED,
-            "How many very large direct mappings Psycho created and released this session. The difference is the currently live mapping count.",
-        );
-    }
-
-    fn draw_memory_charts(&self, ui: &mut Ui<'_>) {
-        let available = ui.content_region_available_width().max(1.0);
-        let width = ((available - 10.0) / 2.0).max(280.0);
-        let (commit_min, commit_max) = padded_history_bounds(&self.commit_history, 64.0, 0.0);
-        telemetry_card(
-            ui,
-            "commit_chart_card",
-            "PROCESS COMMIT",
-            self.commit_history.last().map_or_else(
-                || "Collecting...".to_owned(),
-                |value| format!("{value:.0} MiB"),
-            ),
-            history_delta_label(self.commit_history.delta()),
-            history_delta_color(self.commit_history.delta(), false),
-            &self.commit_history,
-            commit_min,
-            commit_max,
-            f32::NAN,
-            f32::NAN,
-            false,
-            ACCENT,
-            [0.18, 0.72, 0.56, 0.16],
-            "",
-            "",
-            "Committed process memory. Rising is normal during loading; sustained growth needs attention.",
-            width,
-        );
-        ui.same_line();
-
-        let hole_max = self.hole_history.max().unwrap_or(512.0).max(512.0) * 1.08;
-        telemetry_card(
-            ui,
-            "vas_chart_card",
-            "LARGEST VAS OPENING",
-            self.hole_history.last().map_or_else(
-                || "Collecting...".to_owned(),
-                |value| format!("{value:.0} MiB"),
-            ),
-            history_delta_label(self.hole_history.delta()),
-            history_delta_color(self.hole_history.delta(), true),
-            &self.hole_history,
-            0.0,
-            hole_max,
-            384.0,
-            128.0,
-            true,
-            BLUE,
-            [0.28, 0.61, 0.92, 0.15],
-            "WATCH 384 MiB",
-            "CRITICAL 128 MiB",
-            "Contiguous headroom for large texture and model mappings. Higher is safer.",
-            width,
         );
     }
 
@@ -1388,54 +986,6 @@ impl LogLevel {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum MemoryHealth {
-    Stable,
-    Watch,
-    Critical,
-    Unknown,
-}
-
-impl MemoryHealth {
-    fn from_snapshot(snapshot: &engine_fixes::DashboardSnapshot) -> Self {
-        if snapshot.flags & engine_fixes::DASHBOARD_FLAG_VAS_VALID == 0 {
-            return Self::Unknown;
-        }
-        const MB: u64 = 1024 * 1024;
-        if snapshot.vas_largest_hole_bytes < 128 * MB {
-            Self::Critical
-        } else if snapshot.vas_largest_hole_bytes < 384 * MB || snapshot.vas_free_bytes < 512 * MB {
-            Self::Watch
-        } else {
-            Self::Stable
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Stable => "STABLE",
-            Self::Watch => "WATCH",
-            Self::Critical => "CRITICAL",
-            Self::Unknown => "UNKNOWN",
-        }
-    }
-
-    fn color(self) -> [f32; 4] {
-        match self {
-            Self::Stable => GOOD,
-            Self::Watch => WARN,
-            Self::Critical | Self::Unknown => ERROR,
-        }
-    }
-
-    fn detail(self, snapshot: &engine_fixes::DashboardSnapshot) -> String {
-        match self {
-            Self::Unknown => "VAS walk unavailable".to_owned(),
-            _ => format!("Largest opening {}", bytes(snapshot.vas_largest_hole_bytes)),
-        }
-    }
-}
-
 pub(crate) fn deferred_init() {
     if READY.swap(true, Ordering::AcqRel) {
         return;
@@ -1445,6 +995,16 @@ pub(crate) fn deferred_init() {
         READY.store(false, Ordering::Release);
         return;
     }
+
+    // xNVSE dispatches DeferredInit from the game's main loop, on the thread
+    // that created the game window and therefore runs its WndProc and every
+    // `IDirect3DDevice9::Reset`. That thread owns the dashboard runtime.
+    OWNER_THREAD.store(get_current_thread_id(), Ordering::Release);
+    hooks::set_handlers(HookHandlers {
+        window_message: handle_window_message,
+        before_reset: before_device_reset,
+        after_reset: after_device_reset,
+    });
 
     let shared = Arc::new(RwLock::new(SharedData::default()));
     let sampling = Arc::new(SamplingControl::default());
@@ -1456,9 +1016,7 @@ pub(crate) fn deferred_init() {
     {
         log::warn!("[DASHBOARD] Sampling worker unavailable: {error}");
     }
-    RUNTIME.with(|runtime| {
-        let _ = runtime.borrow();
-    });
+    with_runtime(|_| ());
     log::info!("[DASHBOARD] Ready; press F10 or run PsychoInfo");
 }
 
@@ -1468,6 +1026,22 @@ pub(crate) fn request_open() -> bool {
     }
     OPEN_REQUESTED.store(true, Ordering::Release);
     true
+}
+
+/// Run `f` on the dashboard runtime from its owner thread.
+///
+/// Returns `None` on any other thread, or while the runtime is already
+/// borrowed further up the same stack. xNVSE also reports loading-screen
+/// frames from the game's LoadingMenu thread; those must never build a second
+/// runtime or touch the process-global Dear ImGui state.
+fn with_runtime<R>(f: impl FnOnce(&mut DashboardRuntime) -> R) -> Option<R> {
+    if OWNER_THREAD.load(Ordering::Acquire) != get_current_thread_id() {
+        return None;
+    }
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.try_borrow_mut().ok()?;
+        Some(f(&mut runtime))
+    })
 }
 
 pub(crate) fn on_frame_present() {
@@ -1480,25 +1054,20 @@ pub(crate) fn on_frame_present() {
     {
         return;
     }
+    if OWNER_THREAD.load(Ordering::Acquire) != get_current_thread_id() {
+        return;
+    }
     let Some(handles) = game_render_handles() else {
         return;
     };
-    if let Err(error) = hooks::ensure_window_proc(handles.input_hwnd) {
-        log::warn!("[DASHBOARD] Input bridge unavailable: {error:#}");
+    if !hooks::ensure_window_proc(handles.input_hwnd) {
         return;
     }
-    RUNTIME.with(|runtime| {
-        if let Ok(mut runtime) = runtime.try_borrow_mut() {
-            runtime.render_present(handles);
-        }
-    });
+    with_runtime(|runtime| runtime.render_present(handles));
 }
 
-pub(crate) fn before_device_reset(device: *mut c_void) {
-    RUNTIME.with(|runtime| {
-        let Ok(mut runtime) = runtime.try_borrow_mut() else {
-            return;
-        };
+fn before_device_reset(device: *mut c_void) {
+    with_runtime(|runtime| {
         if runtime.imgui_device == device as usize
             && let Some(imgui) = runtime.imgui.as_mut()
         {
@@ -1508,14 +1077,11 @@ pub(crate) fn before_device_reset(device: *mut c_void) {
     });
 }
 
-pub(crate) fn after_device_reset(device: *mut c_void, succeeded: bool) {
+fn after_device_reset(device: *mut c_void, succeeded: bool) {
     if !succeeded {
         return;
     }
-    RUNTIME.with(|runtime| {
-        let Ok(mut runtime) = runtime.try_borrow_mut() else {
-            return;
-        };
+    with_runtime(|runtime| {
         if runtime.imgui_device == device as usize {
             runtime.needs_device_objects = true;
             if runtime.page == Page::Overview {
@@ -1525,7 +1091,7 @@ pub(crate) fn after_device_reset(device: *mut c_void, succeeded: bool) {
     });
 }
 
-pub(crate) fn handle_window_message(
+fn handle_window_message(
     hwnd: *mut c_void,
     msg: u32,
     wparam: usize,
@@ -1536,23 +1102,17 @@ pub(crate) fn handle_window_message(
         // dashboard open and closed. Bit 30 of lParam is the prior-key-state
         // flag: set on a repeat, clear on the first press.
         if (lparam as usize) & (1 << 30) == 0 {
-            RUNTIME.with(|runtime| {
-                if let Ok(mut runtime) = runtime.try_borrow_mut() {
-                    let open = !runtime.open;
-                    runtime.set_open(open);
-                }
+            with_runtime(|runtime| {
+                let open = !runtime.open;
+                runtime.set_open(open);
             });
         }
         return Some(0);
     }
 
-    let mut captured = None;
-    RUNTIME.with(|runtime| {
-        let Ok(mut runtime) = runtime.try_borrow_mut() else {
-            return;
-        };
+    with_runtime(|runtime| {
         if !runtime.open {
-            return;
+            return None;
         }
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wparam == VK_ESCAPE {
             // While a text field is active, Esc must cancel the edit instead
@@ -1560,20 +1120,20 @@ pub(crate) fn handle_window_message(
             let editing_text = runtime.imgui.is_some() && psycho_imgui::want_text_input();
             if !editing_text {
                 runtime.set_open(false);
-                captured = Some(0);
-                return;
+                return Some(0);
             }
         }
         if runtime.imgui.is_some() {
             let handled = unsafe { psycho_imgui::wndproc(hwnd, msg, wparam, lparam) };
             if handled != 0 || is_input_message(msg) {
-                captured = Some(1);
+                return Some(1);
             }
         } else if is_input_message(msg) {
-            captured = Some(1);
+            return Some(1);
         }
-    });
-    captured
+        None
+    })
+    .flatten()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1812,16 +1372,14 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 /// Shared header for a Runtime dashboard board.
 fn board_heading(ui: &mut Ui<'_>, title: &str, subtitle: &str) {
-    ui.spacing();
-    ui.separator_text(&cstring(title));
+    section(ui, title);
     ui.text_colored(MUTED, &cstring(subtitle));
     ui.spacing();
 }
 
 /// Width of one of the three equal cards in a board row.
 fn board_card_widths(ui: &Ui<'_>) -> f32 {
-    let gap = 18.0;
-    ((ui.content_region_available_width() - 2.0 * gap) / 3.0).max(150.0)
+    card_width(ui, 3, 150.0)
 }
 
 /// Save, form and task safety board.
@@ -1921,7 +1479,7 @@ fn draw_safety_board(ui: &mut Ui<'_>, core: &engine_fixes::DashboardSnapshot) {
         ui,
         "Release guards / tombstones",
         format!("{} / {}", core.task_release_guards, core.task_tombstones),
-        BLUE,
+        TEXT,
         "Release guards stop an unsafe final release. Tombstones are compact records of already-dead tasks used to reject later stale references.",
     );
 }
@@ -1953,7 +1511,7 @@ fn draw_streaming_board(ui: &mut Ui<'_>, core: &engine_fixes::DashboardSnapshot)
         "stream_cells_card",
         "TRACKED CELLS",
         &cells,
-        BLUE,
+        TEXT,
         format!("{} references", core.lod_current_references),
         width,
         "Current distant-world cells whose ownership Psycho is tracking for safe handoff and retirement.",
@@ -1975,7 +1533,7 @@ fn draw_streaming_board(ui: &mut Ui<'_>, core: &engine_fixes::DashboardSnapshot)
         ui,
         "IO scheduler",
         "primary-first · one supplemental task",
-        BLUE,
+        TEXT,
         "The supplemental worker is admitted only while the primary is active, runs below normal priority, and returns to wait after one task.",
     );
     draw_value_help(
@@ -2067,7 +1625,7 @@ fn draw_occlusion_board(ui: &mut Ui<'_>, core: &engine_fixes::DashboardSnapshot)
         "occlusion_cache_card",
         "CELLS CACHED",
         &cached_value,
-        BLUE,
+        TEXT,
         "Loaded cell records",
         width,
         "World rectangles retained for loaded cells. Neighbor reuse requires matching live sources. Only reusable local mesh analysis is saved to disk.",
@@ -2162,7 +1720,7 @@ fn draw_occlusion_board(ui: &mut Ui<'_>, core: &engine_fixes::DashboardSnapshot)
                 "{} created · {} removed",
                 core.occlusion_last_created, core.occlusion_last_removed
             ),
-            BLUE,
+            TEXT,
             "Native rectangles added and removed during the last rebuild.",
         );
         draw_value_help(
@@ -2193,7 +1751,7 @@ fn draw_occlusion_board(ui: &mut Ui<'_>, core: &engine_fixes::DashboardSnapshot)
             "{} / {}",
             core.occlusion_planes_created, core.occlusion_planes_removed
         ),
-        BLUE,
+        TEXT,
         "Total native occlusion rectangles created and removed this session.",
     );
     draw_value_help(
@@ -2261,11 +1819,10 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
             config.allocator = index;
         }
     }
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Periodic full cleanup purge (experimental)",
+        "memory.gheap_periodic_pdd_purge",
         &mut config.gheap_periodic_pdd_purge,
-        "Forces the game's cleanup queue to fully drain every 10 seconds in mode 2. May cause hitches; leave off for normal play.",
     );
 
     ui.spacing();
@@ -2289,29 +1846,25 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
 
     ui.spacing();
     ui.separator_text(&cstring("Window and input"));
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Borderless windowed",
+        "engine_fixes.display_borderless_windowed",
         &mut config.display_borderless_windowed,
-        "Removes the window frame when bFull Screen=0. bFull Screen=1 stays native fullscreen.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Resolution fixes",
+        "engine_fixes.resolution_fixes",
         &mut config.resolution_fixes,
-        "Improves Pip-Boy, terminal, and character creation screen resolution and fade coverage at all resolutions.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Lock cursor to game window",
+        "engine_fixes.window_cursor_lock",
         &mut config.window_cursor_lock,
-        "Keeps the mouse inside the game window while active. Framed title bars and resize borders stay usable; the cursor is released when the game loses focus.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Allow system and media keys",
+        "engine_fixes.input_system_key_passthrough",
         &mut config.input_system_key_passthrough,
-        "Lets Windows receive the Windows key, PrintScreen, and media keys while playing. Normal game input still works.",
     );
 
     ui.spacing();
@@ -2320,90 +1873,197 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         MUTED,
         &cstring("These prevent known crashes. Leave them on unless testing a conflict."),
     );
-    let engine_fix_values: [&mut bool; ENGINE_FIX_HELP.len()] = [
+    ui.spacing();
+    ui.separator_text(c"Display and saves");
+    feature_checkbox(
+        ui,
+        "engine_fixes.display_alt_tab",
         &mut config.display_alt_tab,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.save_integrity_fix",
         &mut config.save_integrity_fix,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.navmesh_low_pointer_guard",
         &mut config.navmesh_low_pointer_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.entrydata_invalid_form_guard",
         &mut config.entrydata_invalid_form_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.inventory_list_save_guard",
         &mut config.inventory_list_save_guard,
+    );
+    ui.spacing();
+    ui.separator_text(c"Actors and world");
+    feature_checkbox(
+        ui,
+        "engine_fixes.actor_container_retirement_guard",
         &mut config.actor_container_retirement_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.inventory_reset_guard",
         &mut config.inventory_reset_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.animation_sequence_idtag_retirement_guard",
         &mut config.animation_sequence_idtag_retirement_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.extraownership_invalid_owner_guard",
         &mut config.extraownership_invalid_owner_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.encounter_zone_invalid_form_guard",
         &mut config.encounter_zone_invalid_form_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.patrol_owner_form_id_guard",
         &mut config.patrol_owner_form_id_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.cell_render_reference_retirement_fix",
         &mut config.cell_render_reference_retirement_fix,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.linked_ref_children_stale_list_guard",
         &mut config.linked_ref_children_stale_list_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.linked_ref_target_base_form_guard",
         &mut config.linked_ref_target_base_form_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.fade_linked_owner_guard",
         &mut config.fade_linked_owner_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.scene_reference_owner_guard",
         &mut config.scene_reference_owner_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.occlusion_link_guard",
         &mut config.occlusion_link_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.list_cleanup_guard",
         &mut config.list_cleanup_guard,
+    );
+    ui.spacing();
+    ui.separator_text(c"Physics");
+    feature_checkbox(
+        ui,
+        "engine_fixes.ragdoll_null_bone_guard",
         &mut config.ragdoll_null_bone_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.ragdoll_detached_phantom_guard",
         &mut config.ragdoll_detached_phantom_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.havok_add_entity_batch_null_guard",
         &mut config.havok_add_entity_batch_null_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.havok_pending_add_null_guard",
         &mut config.havok_pending_add_null_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.havok_narrowphase_invalid_pair_guard",
         &mut config.havok_narrowphase_invalid_pair_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.havok_post_add_null_entity_guard",
         &mut config.havok_post_add_null_entity_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.havok_remove_agent_null_reread_guard",
         &mut config.havok_remove_agent_null_reread_guard,
+    );
+    ui.spacing();
+    ui.separator_text(c"Memory and tasks");
+    feature_checkbox(
+        ui,
+        "engine_fixes.memset_null_dst_guard",
         &mut config.memset_null_dst_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.lowprocess_generic_locations_fix",
         &mut config.lowprocess_generic_locations_fix,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.model_postprocess_serialization_fix",
         &mut config.model_postprocess_serialization_fix,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.model_cache_keys",
         &mut config.model_cache_keys,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.queued_task_lifetime_guard",
         &mut config.queued_task_lifetime_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.source_texture_cache_publication_guard",
         &mut config.source_texture_cache_publication_guard,
+    );
+    feature_checkbox(
+        ui,
+        "engine_fixes.tile_value_null_slot_guard",
         &mut config.tile_value_null_slot_guard,
-        &mut config.radio_fix,
-    ];
-    for (index, ((label, help), value)) in ENGINE_FIX_HELP
-        .into_iter()
-        .zip(engine_fix_values)
-        .enumerate()
-    {
-        if let Some(header) = engine_fix_group(index) {
-            ui.spacing();
-            ui.separator_text(&cstring(header));
-        }
-        checkbox_help(ui, label, value, help);
-    }
+    );
+    ui.spacing();
+    ui.separator_text(c"Audio");
+    feature_checkbox(ui, "engine_fixes.radio_fix", &mut config.radio_fix);
 
     ui.spacing();
     ui.separator_text(&cstring("Loading and distant world"));
-    checkbox_help(
+    feature_checkbox(ui, "io.parallel_enabled", &mut config.parallel_io);
+    feature_checkbox(ui, "lod.enabled", &mut config.lod_enabled);
+    feature_checkbox(ui, "lod.prefetch_enabled", &mut config.lod_prefetch_enabled);
+    feature_checkbox(
         ui,
-        "Parallel loading",
-        &mut config.parallel_io,
-        "Uses two game loading workers while guarding shared state. Faster loading with the same content.",
-    );
-    checkbox_help(
-        ui,
-        "Distant-world streaming",
-        &mut config.lod_enabled,
-        "Enables Psycho's distant-world streaming fixes.",
-    );
-    checkbox_help(
-        ui,
-        "Distant prefetch",
-        &mut config.lod_prefetch_enabled,
-        "Requests distant scenery slightly earlier to reduce pop-in.",
-    );
-    checkbox_help(
-        ui,
-        "Distant handoff repair",
+        "lod.handoff_fix_enabled",
         &mut config.lod_handoff_fix_enabled,
-        "Stops stale lifetime counters from unloading distant scenery that is still needed.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Visible-load priority",
+        "lod.priority_boost_enabled",
         &mut config.lod_priority_boost_enabled,
-        "Gives visible distant loading priority over background prefetch work.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Attachment budget",
+        "lod.attachment_budget_enabled",
         &mut config.lod_attachment_budget_enabled,
-        "Limits ordinary model attachment work at the game's loading deadline. Restart required.",
     );
     precise_multiplier(
         ui,
@@ -2450,92 +2110,71 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
 
     ui.spacing();
     ui.separator_text(&cstring("Performance"));
-    checkbox_help(
+    feature_checkbox(ui, "performance.rng", &mut config.rng);
+    feature_checkbox(ui, "performance.zlib", &mut config.zlib);
+    feature_checkbox(
         ui,
-        "Faster random numbers",
-        &mut config.rng,
-        "Faster random numbers. Ranges and game cases match vanilla; the exact sequence does not.",
-    );
-    checkbox_help(
-        ui,
-        "Faster decompression",
-        &mut config.zlib,
-        "Faster decompression for saves and archives. Content is unchanged.",
-    );
-    checkbox_help(
-        ui,
-        "Faster WAV loading",
+        "performance.audio_wav_loading",
         &mut config.audio_wav_loading,
-        "Copies sound data in blocks to reduce loading work. The original samples are preserved.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Faster sound updates",
+        "performance.audio_voice_updates",
         &mut config.audio_voice_updates,
-        "Reduces CPU work for each active sound while keeping the same update rate.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Post-load cleanup",
+        "performance.post_load_reconciliation_prepass",
         &mut config.post_load_reconciliation_prepass,
-        "Finishes post-load cleanup before the first playable frame, reducing the initial stall.",
     );
-    checkbox_help(
+    feature_checkbox(ui, "performance.mt_rendering", &mut config.mt_rendering);
+    feature_checkbox(
         ui,
-        "Light sorting speedup",
+        "performance.light_property_score_reuse",
         &mut config.light_property_score_reuse,
-        "Removes repeated light math inside one object's light sort. The final lighting is unchanged.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Light list search speedup",
+        "performance.scene_light_sequential_scan",
         &mut config.scene_light_sequential_scan,
-        "Searches each light list once instead of restarting. The selected lights are unchanged.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Bounds visibility speedup",
+        "performance.multibound_frustum_tests",
         &mut config.multibound_frustum_tests,
-        "Removes redundant setup in object-bounds visibility checks. Visibility results are unchanged.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Compound visibility speedup",
+        "performance.multibound_vertex_setup",
         &mut config.multibound_vertex_setup,
-        "Removes redundant setup in compound and portal visibility bounds. Rendered geometry is unchanged.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Compound loop speedup",
+        "performance.multibound_loop_bookkeeping",
         &mut config.multibound_loop_bookkeeping,
-        "Speeds up per-object occluder tests and visibility mask saves and restores. With Psycho's scrap heap, it also reuses temporary buffers to reduce per-object allocations.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Room lookup speedup",
+        "performance.scene_root_admission",
         &mut config.scene_root_admission,
-        "Combines the room lookup and insert, avoiding a duplicate search for the same room.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Transform index speedup",
+        "performance.inverse_world_index_setup",
         &mut config.inverse_world_index_setup,
-        "Removes redundant index work in the game's transform expansion. Object placement is unchanged.",
     );
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Lighting matrix copies",
+        "performance.lighting_matrix_copies",
         &mut config.lighting_matrix_copies,
-        "Copies object transforms faster during lighting setup. Keeps all lights and rendering passes.",
     );
 
     ui.spacing();
     ui.separator_text(&cstring("Occlusion planes"));
-    checkbox_help(
+    feature_checkbox(
         ui,
-        "Generated occlusion planes",
+        "performance.occlusion_planes",
         &mut config.occlusion_planes,
-        "Adds invisible occluders to cells without authored visibility data. Hidden objects behind large solid buildings are rejected earlier.",
     );
     precise_count(
         ui,
@@ -2602,19 +2241,11 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
     config_actions(ui, editor, pending_reload, "bottom");
 }
 
-/// Section headers for the engine-fix checkboxes.
-///
-/// The indexes match `ENGINE_FIX_HELP` and keep related fixes together without
-/// duplicating the checkbox catalog.
-fn engine_fix_group(index: usize) -> Option<&'static str> {
-    match index {
-        0 => Some("Display and saves"),
-        5 => Some("Actors and world"),
-        18 => Some("Physics"),
-        25 => Some("Memory and tasks"),
-        32 => Some("Audio"),
-        _ => None,
-    }
+/// Checkbox for a catalog feature: its label and help come from the catalog
+/// shared with the Patches page.
+fn feature_checkbox(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
+    let feature = dashboard_catalog::get(key);
+    checkbox_help(ui, feature.label, value, feature.help)
 }
 
 /// Draw the Save / Reload / Discard controls shared by the top and bottom of
@@ -2717,200 +2348,6 @@ fn precise_count(
     hover_help(ui, help);
 }
 
-fn page_heading(ui: &mut Ui<'_>, title: &str, subtitle: &str) {
-    ui.text_colored(ACCENT, &cstring(title));
-    ui.text_colored(MUTED, &cstring(subtitle));
-    ui.spacing();
-}
-
-fn notice_card(ui: &mut Ui<'_>, id: &str, text: &str, color: [f32; 4]) {
-    let child = ui.child(&cstring(id), 0.0, 82.0, true);
-    if child.is_visible() {
-        ui.text_colored(color, &cstring("GUIDANCE"));
-        ui.text_wrapped(&cstring(text));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn telemetry_card(
-    ui: &mut Ui<'_>,
-    id: &str,
-    title: &str,
-    value: String,
-    delta: String,
-    delta_color: [f32; 4],
-    history: &History,
-    scale_min: f32,
-    scale_max: f32,
-    warning_threshold: f32,
-    critical_threshold: f32,
-    danger_below: bool,
-    line_color: [f32; 4],
-    fill_color: [f32; 4],
-    warning_label: &str,
-    critical_label: &str,
-    detail: &str,
-    width: f32,
-) {
-    let child = ui.child(&cstring(id), width, 226.0, true);
-    if !child.is_visible() {
-        return;
-    }
-
-    ui.text_colored(MUTED, &cstring(title));
-    hover_help(ui, detail);
-    ui.text_colored(line_color, &cstring(value));
-    ui.same_line();
-    ui.text_colored(delta_color, &cstring(delta));
-
-    if history.values().len() > 1 {
-        let warning_label = cstring(warning_label);
-        let critical_label = cstring(critical_label);
-        let suffix = cstring(" MiB");
-        let chart = TelemetryChart {
-            values: history.values(),
-            scale_min,
-            scale_max,
-            width: 0.0,
-            height: 112.0,
-            warning_threshold,
-            critical_threshold,
-            danger_below,
-            sample_interval_seconds: SAMPLE_INTERVAL.as_secs_f32(),
-            impulse_from_zero: false,
-            color_by_threshold: false,
-            line_color,
-            fill_color,
-            warning_label: &warning_label,
-            critical_label: &critical_label,
-            value_suffix: &suffix,
-        };
-        ui.telemetry_chart(&cstring(format!("##{id}_timeline")), &chart);
-    } else {
-        let collecting = ui.child(&cstring(format!("##{id}_empty")), 0.0, 112.0, true);
-        if collecting.is_visible() {
-            ui.text_colored(MUTED, &cstring("Collecting trend samples..."));
-        }
-    }
-    ui.text_wrapped(&cstring(detail));
-}
-
-fn padded_history_bounds(history: &History, minimum_span: f32, floor: f32) -> (f32, f32) {
-    let minimum = history.min().unwrap_or(floor).max(floor);
-    let maximum = history.max().unwrap_or(floor + minimum_span).max(minimum);
-    let span = (maximum - minimum).max(minimum_span);
-    ((minimum - span * 0.15).max(floor), maximum + span * 0.15)
-}
-
-fn history_delta_label(delta: f32) -> String {
-    if delta.abs() < 0.5 {
-        return "No net change".to_owned();
-    }
-    format!("{delta:+.0} MiB over window")
-}
-
-fn history_delta_color(delta: f32, good_when_positive: bool) -> [f32; 4] {
-    if delta.abs() < 0.5 {
-        MUTED
-    } else if (delta > 0.0) == good_when_positive {
-        GOOD
-    } else {
-        WARN
-    }
-}
-
-fn metric_card(
-    ui: &mut Ui<'_>,
-    id: &str,
-    label: &str,
-    value: &str,
-    color: [f32; 4],
-    detail: impl AsRef<str>,
-    width: f32,
-    help: &str,
-) {
-    let child = ui.child(&cstring(id), width, 104.0, true);
-    if child.is_visible() {
-        ui.text_colored(MUTED, &cstring(label));
-        hover_help(ui, help);
-        ui.text_colored(color, &cstring(value));
-        ui.text_wrapped(&cstring(detail));
-    }
-}
-
-fn draw_value(ui: &mut Ui<'_>, label: &str, value: impl std::fmt::Display, color: [f32; 4]) {
-    ui.label_value(&cstring(label), &cstring(value.to_string()), color);
-}
-
-fn draw_value_help(
-    ui: &mut Ui<'_>,
-    label: &str,
-    value: impl std::fmt::Display,
-    color: [f32; 4],
-    help: &str,
-) {
-    draw_value(ui, label, value, color);
-    hover_help(ui, help);
-}
-
-fn tier_bar_help(
-    ui: &mut Ui<'_>,
-    label: &str,
-    live: u64,
-    capacity: u64,
-    detail: String,
-    help: &str,
-) {
-    let fraction = if capacity == 0 {
-        0.0
-    } else {
-        (live as f64 / capacity as f64).clamp(0.0, 1.0) as f32
-    };
-    ui.label_value(&cstring(label), &cstring(detail), MUTED);
-    hover_help(ui, help);
-    let overlay = cstring(format!("{} / {}", bytes(live), bytes(capacity)));
-    ui.progress_bar(fraction, ui.content_region_available_width(), 0.0, &overlay);
-    hover_help(ui, help);
-}
-
-fn checkbox_help(ui: &mut Ui<'_>, label: &str, value: &mut bool, help: &str) -> bool {
-    let changed = ui.checkbox(&cstring(label), value);
-    hover_help(ui, help);
-    changed
-}
-
-fn radio_help(ui: &mut Ui<'_>, label: &str, active: bool, help: &str) -> bool {
-    let clicked = ui.radio_button(&cstring(label), active);
-    hover_help(ui, help);
-    clicked
-}
-
-fn input_text_string(ui: &mut Ui<'_>, label: &str, value: &mut String, help: &str) -> bool {
-    const BUFFER_BYTES: usize = 1024;
-
-    let mut buffer = [0u8; BUFFER_BYTES];
-    let mut copy_len = value.len().min(buffer.len() - 1);
-    while !value.is_char_boundary(copy_len) {
-        copy_len -= 1;
-    }
-    buffer[..copy_len].copy_from_slice(&value.as_bytes()[..copy_len]);
-
-    let changed = ui.input_text(&cstring(label), &mut buffer);
-    hover_help(ui, help);
-    if changed {
-        let length = buffer
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(buffer.len());
-        *value = String::from_utf8_lossy(&buffer[..length]).into_owned();
-    }
-    changed
-}
-
-fn hover_help(ui: &mut Ui<'_>, help: &str) {
-    ui.hover_help(&cstring(help));
-}
-
 fn log_context(line: &LogLine) -> String {
     match (line.timestamp.is_empty(), line.source.is_empty()) {
         (false, false) => format!("{}  {}", line.timestamp, line.source),
@@ -2918,45 +2355,6 @@ fn log_context(line: &LogLine) -> String {
         (true, false) => line.source.clone(),
         (true, true) => String::new(),
     }
-}
-
-fn allocator_name(mode: u32) -> &'static str {
-    match mode {
-        0 => "VANILLA",
-        1 => "SCRAP ONLY",
-        2 => "FULL GHEAP",
-        3 => "MIMALLOC",
-        _ => "STARTING",
-    }
-}
-
-/// Format a byte count with binary (1024-based) IEC units.
-///
-/// The dashboard charts, thresholds, and delta labels all display MiB, so the
-/// scalar rows use the same family to avoid mixing "MB" and "MiB" on one page.
-fn bytes(value: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-
-    let value = value as f64;
-    if value >= GIB {
-        format!("{:.1} GiB", value / GIB)
-    } else if value >= MIB {
-        format!("{:.1} MiB", value / MIB)
-    } else if value >= KIB {
-        format!("{:.1} KiB", value / KIB)
-    } else {
-        format!("{} B", value as u64)
-    }
-}
-
-fn sample_age_seconds(sample_time_ms: u64) -> u64 {
-    if sample_time_ms == 0 {
-        return 0;
-    }
-    u64::from(libpsycho::os::windows::winapi::get_tick_count().wrapping_sub(sample_time_ms as u32))
-        / 1_000
 }
 
 fn take_driver_refresh(page: Page, requested: &mut bool) -> bool {
@@ -2967,46 +2365,22 @@ fn take_driver_refresh(page: Page, requested: &mut bool) -> bool {
     true
 }
 
-fn compact_count(value: u64) -> String {
-    if value >= 1_000_000 {
-        format!("{:.1}M", value as f64 / 1_000_000.0)
-    } else if value >= 1_000 {
-        format!("{:.1}K", value as f64 / 1_000.0)
-    } else {
-        value.to_string()
-    }
-}
-
-/// Zero is nominal; nonzero fallback or guard activity is informational.
-///
-/// Recoverable allocator fallbacks and guard rejections are expected during
-/// heavy streaming, so they must not read as failures.
-fn activity_color(value: u64) -> [f32; 4] {
-    if value == 0 { GOOD } else { BLUE }
-}
-
-/// Zero is nominal; any nonzero value is support-relevant failure evidence.
-fn alert_color(value: u64) -> [f32; 4] {
-    if value == 0 { GOOD } else { WARN }
-}
-
 fn log_color(level: LogLevel) -> [f32; 4] {
     match level {
         LogLevel::Error => ERROR,
         LogLevel::Warning => WARN,
-        LogLevel::Info => GOOD,
-        LogLevel::Debug => BLUE,
-        LogLevel::Trace => MUTED,
+        LogLevel::Info => MUTED,
+        LogLevel::Debug | LogLevel::Trace => FAINT,
     }
 }
 
 fn log_message_color(level: LogLevel) -> [f32; 4] {
     match level {
-        LogLevel::Error => [1.0, 0.72, 0.70, 1.0],
-        LogLevel::Warning => [0.94, 0.84, 0.65, 1.0],
-        LogLevel::Info => [0.80, 0.87, 0.83, 1.0],
-        LogLevel::Debug => [0.68, 0.77, 0.74, 1.0],
-        LogLevel::Trace => [0.53, 0.61, 0.58, 1.0],
+        LogLevel::Error => [0.96, 0.78, 0.76, 1.0],
+        LogLevel::Warning => [0.95, 0.86, 0.75, 1.0],
+        LogLevel::Info => TEXT,
+        LogLevel::Debug => MUTED,
+        LogLevel::Trace => FAINT,
     }
 }
 
@@ -3030,24 +2404,13 @@ fn is_input_message(msg: u32) -> bool {
     )
 }
 
-fn cstring(text: impl AsRef<str>) -> CString {
-    let mut bytes = text.as_ref().as_bytes().to_vec();
-    for byte in &mut bytes {
-        if *byte == 0 {
-            *byte = b' ';
-        }
-    }
-    bytes.push(0);
-    unsafe { CString::from_vec_with_nul_unchecked(bytes) }
-}
-
 #[cfg(test)]
 mod tests {
     use core::ffi::c_void;
 
     use super::{
-        CoreLink, ENGINE_FIX_HELP, GameRenderHandles, LogFilters, LogLevel, LogLine, LogTailReader,
-        MemoryHealth, Page, SamplingState, bytes, contains_ignore_ascii_case, engine_fix_group,
+        ConfigEditor, CoreLink, GameRenderHandles, LogFilters, LogLevel, LogLine, LogTailReader,
+        MemoryHealth, Page, SamplingState, bytes, contains_ignore_ascii_case, draw_configuration,
         log_line_visible, parse_log_line, take_driver_refresh,
     };
     use crate::engine_fixes::{
@@ -3091,58 +2454,25 @@ mod tests {
     }
 
     #[test]
-    fn every_engine_fix_has_concise_unique_hover_help() {
-        assert_eq!(ENGINE_FIX_HELP.len(), 33);
-        for (index, expected) in [
-            (0, "Fullscreen / Alt-Tab fix"),
-            (1, "Save file integrity"),
-            (2, "Pathfinding pointer guard"),
-            (3, "Inventory entry guard"),
-            (4, "Inventory save guard"),
-            (5, "Actor container guard"),
-            (7, "Animation cleanup guard"),
-            (8, "Ownership data guard"),
-            (9, "Encounter-zone guard"),
-            (10, "Patrol owner guard"),
-            (11, "Cell cleanup fix"),
-            (12, "Linked-reference cleanup"),
-            (13, "Linked-reference target guard"),
-            (17, "List cleanup guard"),
-            (18, "Ragdoll bone guard"),
-            (19, "Ragdoll raycast guard"),
-            (20, "Physics add-batch guard"),
-            (21, "Physics pending-add guard"),
-            (22, "Physics collision-pair guard"),
-            (23, "Physics callback guard"),
-            (24, "Physics unlock guard"),
-            (25, "Out-of-memory write guard"),
-            (26, "Actor location-list guard"),
-            (27, "Model load serialization"),
-            (29, "Queued-task guard"),
-            (30, "Texture cache guard"),
-            (31, "Tile cleanup guard"),
+    fn configuration_page_names_every_setting_from_the_catalog() {
+        let mut editor = ConfigEditor::load_path(std::path::PathBuf::from(
+            "psycho-dashboard-test-missing-config.toml",
+        ));
+        let mut pending = false;
+        let text = crate::dashboard_ui::render_text(1280.0, 20_000.0, |ui| {
+            draw_configuration(ui, &mut editor, &mut pending)
+        });
+        assert!(
+            !text.contains("Unknown setting"),
+            "a checkbox names a missing catalog key"
+        );
+        for label in [
+            "Save file integrity",
+            "Multithreaded rendering",
+            "Parallel loading",
+            "Radio fixes",
         ] {
-            assert_eq!(ENGINE_FIX_HELP[index].0, expected);
-        }
-        assert_eq!(engine_fix_group(0), Some("Display and saves"));
-        assert_eq!(engine_fix_group(5), Some("Actors and world"));
-        assert_eq!(engine_fix_group(18), Some("Physics"));
-        assert_eq!(engine_fix_group(25), Some("Memory and tasks"));
-        assert_eq!(engine_fix_group(1), None);
-        assert_eq!(engine_fix_group(26), None);
-        let mut labels = std::collections::BTreeSet::new();
-        for (label, help) in ENGINE_FIX_HELP {
-            assert!(!label.trim().is_empty());
-            assert!(labels.insert(label), "duplicate engine-fix label: {label}");
-            assert!(
-                (40..=160).contains(&help.len()),
-                "hover help should stay short and useful: {label} ({})",
-                help.len(),
-            );
-            assert!(
-                help.is_ascii(),
-                "hover help must remain safe for the game UI font: {label}",
-            );
+            assert!(text.contains(label), "{label} missing from Configuration");
         }
     }
 

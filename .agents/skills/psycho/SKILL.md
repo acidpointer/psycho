@@ -46,7 +46,7 @@ Repository paths below are relative to the repository root.
 
 | Task | Read first | Edit |
 |---|---|---|
-| Core startup/lifecycle | `docs/nvse_startup_phase_safety.md`; `psycho-engine-fixes/src/{entry,startup,events}.rs` | entry, startup, events |
+| Core startup/lifecycle | `docs/nvse_startup_phase_safety.md`; `docs/core_engine_lifecycle.md`; `psycho-engine-fixes/src/{entry,startup,events}.rs`, `mods/lifecycle.rs` | entry, startup, events, lifecycle |
 | New engine fix/hook | owning `docs/crash_*.md` or contract; `mods/engine_fixes/{mod,statics,types,patching}.rs` | new module, install, config, dashboard |
 | Performance hook | `docs/fnv_location_performance_static_audit.md`; `mods/perf` | module, signatures, tests |
 | Allocator/gheap | `psycho-engine-fixes/src/mods/heap_replacer/gheap/AGENTS.md`; `docs/gheap_large_modlist_compatibility.md` | `heap_replacer/*` |

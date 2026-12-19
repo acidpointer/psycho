@@ -370,6 +370,11 @@ pub(super) fn snapshot() -> Snapshot {
     }
 }
 
+/// Whether the LOD task priority hooks were committed.
+pub(super) fn priority_installed() -> bool {
+    PRIORITY_INSTALLED.load(Ordering::Acquire)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

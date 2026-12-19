@@ -219,6 +219,16 @@ impl OwnedCodePatch {
         self.original.address()
     }
 
+    /// Whether the replacement bytes are present in the process right now.
+    ///
+    /// Read-only evidence for diagnostics: it reports the live code whichever
+    /// component wrote it, and is false when the range cannot be read.
+    pub fn is_applied(self) -> bool {
+        self.original
+            .read()
+            .is_ok_and(|observed| observed == self.replacement)
+    }
+
     /// Accept either the configured original pattern or the replacement.
     ///
     /// Accepting an existing replacement makes preflight idempotent without

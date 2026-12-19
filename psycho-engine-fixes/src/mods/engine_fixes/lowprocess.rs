@@ -88,7 +88,7 @@ use libpsycho::{
     },
 };
 
-use crate::{events, mods::diagnostics};
+use crate::{events::EngineEvent, mods::diagnostics};
 
 use super::{
     list_cleanup_guard, patching, statics,
@@ -783,10 +783,10 @@ pub(super) fn install_late_boundary() -> anyhow::Result<()> {
 
 /// Gives the LowProcess fix an engine lifecycle event.
 ///
-/// `DEFERRED_INIT` performs an immediate observation so protection is present
+/// `Ready` performs an immediate observation so protection is present
 /// before the first wrapped task-drain call.
-pub(super) fn observe_event(kind: u32) {
-    if kind == events::DEFERRED_INIT {
+pub(super) fn observe_event(event: EngineEvent) {
+    if event == EngineEvent::Ready {
         ensure_slots_wrapped();
     }
 }
@@ -1829,6 +1829,14 @@ fn is_executable(address: usize) -> bool {
         return false;
     };
     info.is_executable()
+}
+
+/// Whether slot wrapping is enabled and its main-thread boundary is installed.
+///
+/// `ENABLED` alone defaults to true before installation, so it is not
+/// evidence by itself.
+pub(super) fn is_live() -> bool {
+    ENABLED.load(Ordering::Acquire) && MAIN_BOUNDARY_INSTALLED.load(Ordering::Acquire)
 }
 
 #[cfg(test)]

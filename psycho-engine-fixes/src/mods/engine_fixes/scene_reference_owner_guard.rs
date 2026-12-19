@@ -14,6 +14,7 @@
 //! and executable-page queries add unmeasured OS cost; valid calls allocate,
 //! lock, log, and count nothing. Only the first rejection emits a warning.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -217,6 +218,11 @@ unsafe extern "C" fn lookup(node: *mut c_void) -> *mut c_void {
     // enter here and remains callable for rollback survivors. Forward once.
     let original: LookupFn = unsafe { std::mem::transmute(PROVIDER.load(Ordering::Acquire)) };
     unsafe { original(node) }
+}
+
+/// Transaction admission for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::live(ADMITTED.load(Ordering::Acquire))
 }
 
 #[cfg(test)]

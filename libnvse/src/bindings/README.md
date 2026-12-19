@@ -1,3 +1,3 @@
 # Bindings
 
-Generated bindings will be available here after bindgen
+`build.rs` generates `nvse.rs` here on every build. The file is not tracked.

@@ -915,10 +915,22 @@ fn workbench_frame(
     context: &mut psycho_imgui::test_support::TestContext,
     runtime: &mut ScreenShaderRuntime,
 ) {
+    workbench_frame_with(context, runtime, false);
+}
+
+/// One workbench frame; `capture` records the text ImGui emitted.
+fn workbench_frame_with(
+    context: &mut psycho_imgui::test_support::TestContext,
+    runtime: &mut ScreenShaderRuntime,
+    capture: bool,
+) {
     let mut shadows = crate::effects::shadows::runtime_config();
     let before = shadows;
     let result = {
         let mut ui = context.new_frame(1280.0, 900.0);
+        if capture {
+            ui.capture_text();
+        }
         draw_shader_menu(
             &mut ui,
             &mut runtime.settings.menu_config,
@@ -954,7 +966,7 @@ fn click_workbench(
     let [x, y] = context
         .button_center(label)
         .unwrap_or_else(|| panic!("native widget is not visible: {label:?}"));
-    // Tabs allow overlap and require one hovered frame before a click.
+    // Hover first so ImGui sees the pointer over the item before the press.
     context.pointer(x, y, false);
     workbench_frame(context, runtime);
     context.pointer(x, y, true);
@@ -976,11 +988,7 @@ fn customize_has_an_update_action_and_local_edits_preserve_visual_status() {
     let mut context = psycho_imgui::test_support::TestContext::default();
     workbench_frame(&mut context, &mut runtime);
     workbench_frame(&mut context, &mut runtime);
-    click_workbench(
-        &mut context,
-        &mut runtime,
-        c"Customize##workbench_configuration",
-    );
+    click_workbench(&mut context, &mut runtime, c"Customize");
     workbench_frame(&mut context, &mut runtime);
     assert_eq!(runtime.active_menu_tab, MenuTab::Configuration);
     assert!(
@@ -1005,6 +1013,93 @@ fn customize_has_an_update_action_and_local_edits_preserve_visual_status() {
         !runtime.preset_ui.active.as_ref().unwrap().modified,
         "a local preference is not a visual preset edit"
     );
+}
+
+#[test]
+fn deck_themed_workbench_navigates_every_page_from_the_sidebar() {
+    let Some(_workspace) = isolated(
+        "runtime::profile_tests::deck_themed_workbench_navigates_every_page_from_the_sidebar",
+    ) else {
+        return;
+    };
+    let mut runtime = runtime();
+    let mut context = psycho_imgui::test_support::TestContext::default();
+    assert!(
+        context.use_deck_theme(psycho_imgui::deck::FONTS, MENU_ACCENT_RAMP),
+        "the shipped deck faces load"
+    );
+    let page_text = |context: &mut psycho_imgui::test_support::TestContext,
+                     runtime: &mut ScreenShaderRuntime| {
+        workbench_frame(context, runtime);
+        workbench_frame_with(context, runtime, true);
+        context.rendered_text().to_string_lossy().into_owned()
+    };
+
+    let text = page_text(&mut context, &mut runtime);
+    assert_eq!(
+        runtime.active_menu_tab,
+        MenuTab::Presets,
+        "opens on Presets"
+    );
+    for expected in [
+        "Oh My Vegas",
+        "Presets",
+        "Customize",
+        "Diagnostics",
+        "CHOOSE A LOOK",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+    assert!(context.button_center(c"##deck_close").is_some());
+
+    click_workbench(&mut context, &mut runtime, c"Customize");
+    assert_eq!(runtime.active_menu_tab, MenuTab::Configuration);
+    let text = page_text(&mut context, &mut runtime);
+    for expected in ["ENGINE FEATURES", "General", "Changes apply immediately."] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+    assert!(
+        context
+            .button_center(c"Update Preset##profile_update")
+            .is_some()
+    );
+
+    click_workbench(&mut context, &mut runtime, c"Diagnostics");
+    assert_eq!(runtime.active_menu_tab, MenuTab::Diagnostics);
+    let text = page_text(&mut context, &mut runtime);
+    for expected in ["SYSTEM AT A GLANCE", "FRAME PACING", "GPU TIME BY EFFECT"] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+
+    click_workbench(&mut context, &mut runtime, c"Presets");
+    assert_eq!(runtime.active_menu_tab, MenuTab::Presets);
+}
+
+#[test]
+fn banner_close_control_closes_the_workbench_like_the_toggle_key() {
+    let Some(_workspace) = isolated(
+        "runtime::profile_tests::banner_close_control_closes_the_workbench_like_the_toggle_key",
+    ) else {
+        return;
+    };
+    let mut runtime = runtime();
+    let mut context = psycho_imgui::test_support::TestContext::default();
+    MENU_OPEN.store(true, Ordering::Release);
+    MENU_KEY_CAPTURE_ACTIVE.store(true, Ordering::Release);
+    PENDING_MENU_TOGGLE_KEY.store(0x41, Ordering::Release);
+    crate::input::set_menu_input_blocked_for_test(true);
+    workbench_frame(&mut context, &mut runtime);
+    workbench_frame(&mut context, &mut runtime);
+    assert!(
+        MENU_OPEN.load(Ordering::Acquire),
+        "drawing alone keeps it open"
+    );
+    click_workbench(&mut context, &mut runtime, c"##deck_close");
+    assert!(!MENU_OPEN.load(Ordering::Acquire));
+    assert!(!MENU_KEY_CAPTURE_ACTIVE.load(Ordering::Acquire));
+    assert_eq!(PENDING_MENU_TOGGLE_KEY.load(Ordering::Acquire), 0);
+    assert!(!crate::input::menu_input_blocked_for_test());
+    assert!(CURRENT_LOOK_FLUSH_REQUEST.load(Ordering::Acquire));
 }
 
 #[test]
@@ -1055,11 +1150,7 @@ fn native_shadow_preferences_apply_without_modifying_the_active_preset() {
     let mut context = psycho_imgui::test_support::TestContext::default();
     workbench_frame(&mut context, &mut runtime);
     workbench_frame(&mut context, &mut runtime);
-    click_workbench(
-        &mut context,
-        &mut runtime,
-        c"Customize##workbench_configuration",
-    );
+    click_workbench(&mut context, &mut runtime, c"Customize");
     workbench_frame(&mut context, &mut runtime);
     let before = crate::effects::shadows::runtime_config().enabled;
     let label = cstring(configured_feature_label(

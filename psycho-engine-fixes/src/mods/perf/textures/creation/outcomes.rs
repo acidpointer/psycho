@@ -180,3 +180,8 @@ fn status_line(requests: u64) -> String {
     }
     line
 }
+
+/// Texture creations routed through the out-of-lock path this session.
+pub(super) fn requests() -> u64 {
+    REQUESTS.load(Ordering::Relaxed)
+}

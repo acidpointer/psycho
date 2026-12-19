@@ -30,6 +30,7 @@ For task routing and authority chains, see
 | Document | Title | Type |
 |---|---|---|
 | [`nvse_startup_phase_safety.md`](nvse_startup_phase_safety.md) | Pre-DeferredInit startup compatibility and BaseObjectSwapper crash contract | contract |
+| [`core_engine_lifecycle.md`](core_engine_lifecycle.md) | Core-owned native engine lifecycle, independent of the helper | contract |
 | [`psycho_engine_fix_exception.md`](psycho_engine_fix_exception.md) | Reporter-only Psycho engine-fix exception | contract |
 | [`parallel_io_engine_contract.md`](parallel_io_engine_contract.md) | Native parallel IO and SpeedTree engine contract | contract |
 | [`lod_streaming_handoff_engine_fix_plan.md`](lod_streaming_handoff_engine_fix_plan.md) | LOD streaming and handoff engine-fix plan | plan/research |
@@ -58,7 +59,7 @@ For task routing and authority chains, see
 | [`fnv_actor_input_contract.md`](fnv_actor_input_contract.md) | Fallout: New Vegas actor input contract | contract |
 | [`libpsycho_hardware_detection.md`](libpsycho_hardware_detection.md) | libpsycho hardware detection | reference |
 | [`fnv_runtime_visibility_injection_research.md`](fnv_runtime_visibility_injection_research.md) | Runtime visibility injection for unoptimized locations | plan/research |
-| [`fnv_mt_rendering.md`](fnv_mt_rendering.md) | Forced multithreaded scene culling and render-hook obligations | contract |
+| [`fnv_mt_rendering.md`](fnv_mt_rendering.md) | Configurable multithreaded scene culling and render-hook obligations | contract |
 | [`fnv_runtime_occlusion_plane_implementation_plan.md`](fnv_runtime_occlusion_plane_implementation_plan.md) | Runtime occlusion-plane injection, stability investigation and repair plan | plan/research |
 
 ## OMV graphics

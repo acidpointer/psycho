@@ -16,6 +16,7 @@
 //! the saved EntryData count only after `0x004BED60` returns, so skipping
 //! inside the body-save function would desync the serialized count.
 
+use crate::mods::feature_probe::Evidence;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -326,6 +327,16 @@ fn log_invalid_entry(counter: &AtomicU64, reason: &'static str, entry: *mut Entr
         count_delta,
         extend_data,
     );
+}
+
+/// Live load guard and dropped or skipped entries for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        super::statics::ENTRYDATA_LOAD_HOOK.is_enabled(),
+        SAVE_SKIP_COUNT
+            .load(Ordering::Relaxed)
+            .saturating_add(LOAD_DROP_COUNT.load(Ordering::Relaxed)),
+    )
 }
 
 #[cfg(test)]

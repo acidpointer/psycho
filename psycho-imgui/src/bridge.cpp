@@ -9,6 +9,32 @@
 #include "backends/imgui_impl_dx9.h"
 #include "backends/imgui_impl_win32.h"
 
+// Opt-in deck theme state (deck_widgets.cpp). Shared widgets such as the
+// telemetry chart, splitter and timing timeline read the flag to match the
+// theme. The accent ramp (full, mid, low) is the host's choice; amber until a
+// host passes another. All of it resets whenever the owning context is
+// destroyed. Every initializer is a constant expression, so none of this adds
+// static-initialization work at DLL load.
+static bool g_deck_theme = false;
+static ImFont* g_deck_strong_font = nullptr;
+#define PSYCHO_DECK_AMBER_FULL IM_COL32(242, 169, 59, 255)
+#define PSYCHO_DECK_AMBER_MID IM_COL32(168, 118, 46, 255)
+#define PSYCHO_DECK_AMBER_LOW IM_COL32(94, 71, 38, 255)
+static ImU32 g_deck_accent[3] = {PSYCHO_DECK_AMBER_FULL, PSYCHO_DECK_AMBER_MID, PSYCHO_DECK_AMBER_LOW};
+
+static void reset_deck_state() {
+	g_deck_theme = false;
+	g_deck_strong_font = nullptr;
+	g_deck_accent[0] = PSYCHO_DECK_AMBER_FULL;
+	g_deck_accent[1] = PSYCHO_DECK_AMBER_MID;
+	g_deck_accent[2] = PSYCHO_DECK_AMBER_LOW;
+}
+
+// The deck color when the theme is active, otherwise the stock color.
+static ImU32 deck_or(ImU32 deck, ImU32 stock) {
+	return g_deck_theme ? deck : stock;
+}
+
 #ifdef PSYCHO_IMGUI_TEST_SUPPORT
 #include "test_support.h"
 #else
@@ -264,6 +290,7 @@ void psycho_imgui_shutdown() {
 	ImGui_ImplDX9_Shutdown();
 	ImGui_ImplWin32_Shutdown();
 	ImGui::DestroyContext();
+	reset_deck_state();
 	g_render_hwnd = nullptr;
 	g_foreground_hwnd = nullptr;
 }
@@ -418,6 +445,17 @@ void psycho_imgui_panel_background(float r, float g, float b, float a) {
 		clamp_float(g, 0.0f, 1.0f),
 		clamp_float(b, 0.0f, 1.0f),
 		clamp_float(a, 0.0f, 1.0f)));
+	if (g_deck_theme) {
+		// Deck card: flat panel and hairline; a visible accent becomes a
+		// short status bar on the left edge.
+		const float rounding = ImGui::GetStyle().ChildRounding;
+		draw_list->AddRectFilled(min, max, IM_COL32(23, 25, 28, 255), rounding);
+		if (a > 0.0f) {
+			draw_list->AddRectFilled(
+				ImVec2(min.x, min.y + 12.0f), ImVec2(min.x + 2.0f, max.y - 12.0f), accent, 1.0f);
+		}
+		return;
+	}
 	draw_list->AddRectFilledMultiColor(
 		min,
 		max,
@@ -584,10 +622,10 @@ bool psycho_imgui_vertical_splitter(
 	const ImVec2 max = ImGui::GetItemRectMax();
 	const float center = (min.x + max.x) * 0.5f;
 	const ImU32 color = active
-		? IM_COL32(102, 235, 194, 230)
+		? deck_or(g_deck_accent[0], IM_COL32(102, 235, 194, 230))
 		: hovered
-			? IM_COL32(86, 203, 170, 190)
-			: IM_COL32(52, 104, 86, 105);
+			? deck_or(IM_COL32(107, 105, 100, 255), IM_COL32(86, 203, 170, 190))
+			: deck_or(IM_COL32(43, 46, 51, 255), IM_COL32(52, 104, 86, 105));
 	ImGui::GetWindowDrawList()->AddLine(
 		ImVec2(center, min.y + 3.0f),
 		ImVec2(center, max.y - 3.0f),
@@ -817,13 +855,14 @@ static ImU32 telemetry_frame_time_color(
 	if (!std::isfinite(warning_threshold) || !std::isfinite(critical_threshold)) {
 		return fallback;
 	}
+	// Deck status colors: error, caution and good.
 	if (value > critical_threshold) {
-		return IM_COL32(255, 82, 76, alpha);
+		return deck_or(IM_COL32(217, 64, 63, alpha), IM_COL32(255, 82, 76, alpha));
 	}
 	if (value > warning_threshold) {
-		return IM_COL32(255, 185, 72, alpha);
+		return deck_or(IM_COL32(238, 138, 87, alpha), IM_COL32(255, 185, 72, alpha));
 	}
-	return IM_COL32(75, 232, 184, alpha);
+	return deck_or(IM_COL32(63, 181, 111, alpha), IM_COL32(75, 232, 184, alpha));
 }
 
 static float telemetry_y(float value, float scale_min, float scale_max, float top, float bottom) {
@@ -977,21 +1016,28 @@ static int32_t draw_timeline_legend(const PsychoImguiTimelineSeries* series, int
 			}
 			ImDrawList* draw = ImGui::GetWindowDrawList();
 			const ImU32 accent = telemetry_color(entry.color);
-			draw->AddRectFilled(min, max, active ? IM_COL32(23, 48, 46, 255) : IM_COL32(15, 28, 29, 255), 6.0f);
-			draw->AddRect(min, max, active ? accent : IM_COL32(38, 60, 59, 255), 6.0f);
+			draw->AddRectFilled(min, max,
+				active ? deck_or(IM_COL32(31, 34, 38, 255), IM_COL32(23, 48, 46, 255))
+					   : deck_or(IM_COL32(23, 25, 28, 255), IM_COL32(15, 28, 29, 255)),
+				6.0f);
+			draw->AddRect(min, max, active ? accent : deck_or(IM_COL32(43, 46, 51, 255), IM_COL32(38, 60, 59, 255)), 6.0f);
 			const float y = min.y + padding;
 			const float swatch_y = y + unit * 0.5f;
 			draw->AddLine(ImVec2(min.x + padding, swatch_y), ImVec2(min.x + inset - padding * 0.55f, swatch_y),
-				available ? accent : IM_COL32(98, 125, 123, 255), active ? 3.0f : 2.0f);
+				available ? accent : deck_or(IM_COL32(107, 105, 100, 255), IM_COL32(98, 125, 123, 255)),
+				active ? 3.0f : 2.0f);
 			draw->AddText(ImGui::GetFont(), unit, ImVec2(min.x + inset, y),
-				available ? IM_COL32(220, 236, 234, 255) : IM_COL32(156, 181, 178, 255),
+				available ? deck_or(IM_COL32(236, 232, 225, 255), IM_COL32(220, 236, 234, 255))
+						  : deck_or(IM_COL32(160, 156, 149, 255), IM_COL32(156, 181, 178, 255)),
 				entry.label, nullptr, stack ? label_width : 0.0f);
 			char value[64];
 			const float ms = available ? entry.samples[latest] : NAN;
 			timeline_value(value, ms);
 			const float value_x = stack ? min.x + inset : max.x - padding - ImGui::CalcTextSize(value).x;
 			draw->AddText(ImVec2(value_x, stack ? y + label_height : y),
-				std::isfinite(ms) ? IM_COL32(237, 248, 245, 255) : IM_COL32(154, 178, 174, 255), value);
+				std::isfinite(ms) ? deck_or(IM_COL32(236, 232, 225, 255), IM_COL32(237, 248, 245, 255))
+								  : deck_or(IM_COL32(160, 156, 149, 255), IM_COL32(154, 178, 174, 255)),
+				value);
 		}
 		if (!available) {
 			ImGui::EndDisabled();
@@ -1096,18 +1142,18 @@ void psycho_imgui_timing_timeline(
 	}
 
 	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(frame_min, frame_max, IM_COL32(10, 22, 25, 255), 8.0f);
-	draw->AddRect(frame_min, frame_max, IM_COL32(42, 74, 73, 255), 8.0f);
-	const ImU32 text = IM_COL32(163, 190, 186, 255);
+	draw->AddRectFilled(frame_min, frame_max, deck_or(IM_COL32(20, 22, 25, 255), IM_COL32(10, 22, 25, 255)), 8.0f);
+	draw->AddRect(frame_min, frame_max, deck_or(IM_COL32(43, 46, 51, 255), IM_COL32(42, 74, 73, 255)), 8.0f);
+	const ImU32 text = deck_or(IM_COL32(107, 105, 100, 255), IM_COL32(163, 190, 186, 255));
 	for (int tick = 0; tick <= 4; ++tick) {
 		const float fraction = static_cast<float>(tick) / 4.0f;
 		const float y = plot.max.y - (plot.max.y - plot.min.y) * fraction;
-		draw->AddLine(ImVec2(plot.min.x, y), ImVec2(plot.max.x, y), IM_COL32(61, 97, 94, 95));
+		draw->AddLine(ImVec2(plot.min.x, y), ImVec2(plot.max.x, y), deck_or(IM_COL32(43, 46, 51, 255), IM_COL32(61, 97, 94, 95)));
 		char label[24];
 		std::snprintf(label, sizeof(label), "%.3g ms", scale * fraction);
 		draw->AddText(ImVec2(plot.min.x - unit * 0.8f - ImGui::CalcTextSize(label).x, y - unit * 0.5f), text, label);
 		const float x = plot.min.x + (plot.max.x - plot.min.x) * fraction;
-		draw->AddLine(ImVec2(x, plot.min.y), ImVec2(x, plot.max.y), IM_COL32(61, 97, 94, 58));
+		draw->AddLine(ImVec2(x, plot.min.y), ImVec2(x, plot.max.y), deck_or(IM_COL32(43, 46, 51, 120), IM_COL32(61, 97, 94, 58)));
 	}
 	const float axis_y = plot.max.y + unit * 0.7f;
 	const float latest_x = plot.max.x - ImGui::CalcTextSize("Latest").x;
@@ -1134,8 +1180,9 @@ void psycho_imgui_timing_timeline(
 		draw_timeline_curve(draw, plot, entry, true, false);
 		if (hovered >= 0) {
 			const ImVec2 point = plot.point(entry.samples, sample);
-			draw->AddLine(ImVec2(point.x, plot.min.y), ImVec2(point.x, plot.max.y), IM_COL32(178, 218, 212, 120));
-			draw->AddCircleFilled(point, 5.0f, IM_COL32(10, 22, 25, 255));
+			draw->AddLine(ImVec2(point.x, plot.min.y), ImVec2(point.x, plot.max.y),
+				deck_or(IM_COL32(236, 232, 225, 70), IM_COL32(178, 218, 212, 120)));
+			draw->AddCircleFilled(point, 5.0f, deck_or(IM_COL32(20, 22, 25, 255), IM_COL32(10, 22, 25, 255)));
 			draw->AddCircle(point, 4.0f, telemetry_color(entry.color), 0, 2.0f);
 		}
 	}
@@ -1186,7 +1233,7 @@ static void telemetry_threshold_label(
 	draw_list->AddRectFilled(
 		ImVec2(text_pos.x - 3.0f, text_pos.y - 1.0f),
 		ImVec2(text_pos.x + size.x + 3.0f, text_pos.y + size.y + 1.0f),
-		IM_COL32(8, 13, 12, 218),
+		deck_or(IM_COL32(20, 22, 25, 230), IM_COL32(8, 13, 12, 218)),
 		3.0f);
 	draw_list->AddText(text_pos, color, label);
 }
@@ -1211,21 +1258,26 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 	const ImVec2 plot_max(frame_max.x - 9.0f, frame_max.y - 23.0f);
 	ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
-	draw_list->AddRectFilledMultiColor(
-		frame_min,
-		frame_max,
-		IM_COL32(7, 20, 22, 248),
-		IM_COL32(10, 15, 27, 248),
-		IM_COL32(4, 9, 15, 248),
-		IM_COL32(4, 15, 15, 248));
-	draw_list->AddRect(frame_min, frame_max, IM_COL32(53, 134, 113, 185), 5.0f, 0, 1.0f);
-	draw_list->AddRect(
-		ImVec2(frame_min.x + 1.0f, frame_min.y + 1.0f),
-		ImVec2(frame_max.x - 1.0f, frame_max.y - 1.0f),
-		IM_COL32(80, 217, 175, 35),
-		4.0f,
-		0,
-		1.0f);
+	if (g_deck_theme) {
+		// The deck places charts inside a card: no frame of their own.
+		draw_list->AddRectFilled(frame_min, frame_max, IM_COL32(20, 22, 25, 255), 6.0f);
+	} else {
+		draw_list->AddRectFilledMultiColor(
+			frame_min,
+			frame_max,
+			IM_COL32(7, 20, 22, 248),
+			IM_COL32(10, 15, 27, 248),
+			IM_COL32(4, 9, 15, 248),
+			IM_COL32(4, 15, 15, 248));
+		draw_list->AddRect(frame_min, frame_max, IM_COL32(53, 134, 113, 185), 5.0f, 0, 1.0f);
+		draw_list->AddRect(
+			ImVec2(frame_min.x + 1.0f, frame_min.y + 1.0f),
+			ImVec2(frame_max.x - 1.0f, frame_max.y - 1.0f),
+			IM_COL32(80, 217, 175, 35),
+			4.0f,
+			0,
+			1.0f);
+	}
 
 	const float elapsed_seconds = static_cast<float>(chart->count - 1)
 		* chart->sample_interval_seconds;
@@ -1250,7 +1302,7 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 			"%d SEC AGO",
 			static_cast<int32_t>(elapsed_seconds + 0.5f));
 	}
-	const ImU32 axis_color = IM_COL32(115, 144, 132, 170);
+	const ImU32 axis_color = g_deck_theme ? IM_COL32(107, 105, 100, 255) : IM_COL32(115, 144, 132, 170);
 	const ImVec2 elapsed_size = ImGui::CalcTextSize(elapsed_label);
 	const ImVec2 now_size = ImGui::CalcTextSize("NOW");
 	const float axis_y = frame_max.y - elapsed_size.y - 3.0f;
@@ -1262,7 +1314,7 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 		draw_list->AddLine(
 			ImVec2(plot_min.x, y),
 			ImVec2(plot_max.x, y),
-			IM_COL32(75, 111, 98, 34));
+			g_deck_theme ? IM_COL32(43, 46, 51, 255) : IM_COL32(75, 111, 98, 34));
 	}
 	for (int32_t column = 1; column < 6; ++column) {
 		const float x = plot_min.x
@@ -1270,7 +1322,7 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 		draw_list->AddLine(
 			ImVec2(x, plot_min.y),
 			ImVec2(x, plot_max.y),
-			IM_COL32(75, 111, 98, 24));
+			g_deck_theme ? IM_COL32(43, 46, 51, 120) : IM_COL32(75, 111, 98, 24));
 	}
 
 	const bool has_warning = std::isfinite(chart->warning_threshold);
@@ -1423,7 +1475,9 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 				ImVec2(x1, plot_max.y),
 				ImVec2(x0, plot_max.y),
 				segment_fill);
-			draw_list->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), segment_glow, 6.0f);
+			if (!g_deck_theme) {
+				draw_list->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), segment_glow, 6.0f);
+			}
 			draw_list->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), segment_line, 2.0f);
 		}
 
@@ -1453,7 +1507,9 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 				static_cast<uint8_t>(chart->line_color[1] * 255.0f),
 				static_cast<uint8_t>(chart->line_color[2] * 255.0f),
 				70);
-		draw_list->AddCircleFilled(ImVec2(plot_max.x, last_y), 7.0f, last_glow);
+		if (!g_deck_theme) {
+			draw_list->AddCircleFilled(ImVec2(plot_max.x, last_y), 7.0f, last_glow);
+		}
 		draw_list->AddCircleFilled(ImVec2(plot_max.x, last_y), 3.4f, last_color);
 	}
 
@@ -1494,7 +1550,7 @@ void psycho_imgui_telemetry_chart(const char* id, const PsychoImguiTelemetryChar
 		draw_list->AddLine(
 			ImVec2(x, plot_min.y),
 			ImVec2(x, plot_max.y),
-			IM_COL32(185, 229, 207, 95));
+			g_deck_theme ? IM_COL32(236, 232, 225, 70) : IM_COL32(185, 229, 207, 95));
 		draw_list->AddCircleFilled(ImVec2(x, y), 4.0f, line_color);
 		ImGui::BeginTooltip();
 		const int32_t frames_ago = chart->count - 1 - index;
@@ -1576,3 +1632,5 @@ void psycho_imgui_display_size(float* width, float* height) {
 }
 
 } // extern "C"
+
+#include "deck_widgets.cpp"

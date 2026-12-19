@@ -12,6 +12,15 @@ jobs:
   release:
     name: Build and publish release
     runs-on: ubuntu-latest
+    # Official Arch Linux build image: rolling, current mingw-w64 (UCRT
+    # runtime) and current stable Rust. The toolchain versions are logged
+    # below because every release is built with whatever is current then.
+    container:
+      image: archlinux:base-devel
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Check tag format
@@ -36,18 +45,38 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "title=Psycho Engine Fixes $tag" >> "$GITHUB_OUTPUT"
 
+      # Git must exist before checkout; without it actions/checkout falls back
+      # to a REST download that cannot fetch submodules.
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed \
+            git mingw-w64-gcc clang rustup zip unzip diffutils github-cli
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang gcc-mingw-w64-i686 g++-mingw-w64-i686 libclang-dev unzip zip
+      # The container user does not own the workspace; without this, git
+      # rejects it and build scripts record "unknown" commit metadata.
+      - name: Trust workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Install Rust target
-        run: rustup target add i686-pc-windows-gnu
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target i686-pc-windows-gnu
+          rustup default stable
+
+      - name: Record toolchain versions
+        run: |
+          set -euo pipefail
+          rustc -vV
+          cargo -V
+          i686-w64-mingw32-gcc --version | head -n 1
+          i686-w64-mingw32-ld --version | head -n 1
+          pacman -Q mingw-w64-gcc mingw-w64-binutils mingw-w64-crt mingw-w64-headers mingw-w64-winpthreads clang
 
       - name: Build release archives
         run: bash ./.github/scripts/package_release.sh "${{ steps.tag.outputs.tag }}"
@@ -141,6 +170,7 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.tag.outputs.tag }}
           TITLE: ${{ steps.tag.outputs.title }}
           PRERELEASE: ${{ steps.tag.outputs.prerelease }}

@@ -11,11 +11,11 @@ use std::{mem::size_of, ptr};
 use libmimalloc::process_info::MiMallocProcessInfo;
 
 use crate::mods::{
-    engine_fixes,
+    engine_fixes, feature_evidence,
     heap_replacer::{
         AllocatorMode, current_mode,
         gheap::{allocator, block, pool, va_alloc, vas, watchdog},
-        mem_report, mem_stats,
+        mem_report, mem_stats, requested_mode,
     },
 };
 
@@ -81,13 +81,27 @@ pub struct CommandOutput {
 }
 
 /// Exact dashboard structure revision shared with the late-bound helper.
-pub const DASHBOARD_ABI_VERSION: u32 = 6;
+pub const DASHBOARD_ABI_VERSION: u32 = 7;
 
 pub const DASHBOARD_FLAG_CORE_READY: u32 = 1 << 0;
 pub const DASHBOARD_FLAG_PRE_CRT_BOUNDARY: u32 = 1 << 1;
 pub const DASHBOARD_FLAG_VAS_VALID: u32 = 1 << 2;
 pub const DASHBOARD_FLAG_BLOCK_SAMPLE_VALID: u32 = 1 << 3;
 pub const DASHBOARD_FLAG_PROCESS_SAMPLE_VALID: u32 = 1 << 4;
+/// gheap pool, metadata, block and direct-VA fields describe live tiers (mode 2).
+pub const DASHBOARD_FLAG_GHEAP_TIERS: u32 = 1 << 5;
+/// `scrap_live_bytes` describes the replacement scrap heap (modes 1, 2, 3).
+pub const DASHBOARD_FLAG_SCRAP_HEAP: u32 = 1 << 6;
+/// The `vas_map_*` fields hold a completed dashboard walk.
+pub const DASHBOARD_FLAG_VAS_MAP_VALID: u32 = 1 << 7;
+/// The `feature_*` fields hold a live feature sample.
+pub const DASHBOARD_FLAG_FEATURES_VALID: u32 = 1 << 8;
+
+/// Address-space map cells; see `vas::OccupancyMap`.
+pub const DASHBOARD_VAS_MAP_CELLS: usize = vas::MAP_CELLS;
+/// Feature slots; see `crate::mods::feature_evidence`.
+pub const DASHBOARD_FEATURE_CAPACITY: usize = feature_evidence::CAPACITY;
+const FEATURE_WORDS: usize = DASHBOARD_FEATURE_CAPACITY.div_ceil(64);
 
 const DASHBOARD_REFRESH_VAS: u32 = 1;
 
@@ -179,7 +193,7 @@ pub struct DashboardSnapshot {
     pub cell_render_patch_ownership_losses: u64,
     /// Occlusion planes: configured (1) or off (0).
     pub occlusion_configured: u64,
-    /// Occlusion planes: activated after `DeferredInit` (1) or not (0).
+    /// Occlusion planes: activated at the lifecycle `Ready` event (1) or not (0).
     pub occlusion_ready: u64,
     /// Occlusion planes: a cell walk is in flight (1) or idle (0).
     pub occlusion_generation_running: u64,
@@ -223,9 +237,37 @@ pub struct DashboardSnapshot {
     pub occlusion_last_removed: u64,
     /// Occlusion planes: last rebuild came from the cache (1) or regenerated (0).
     pub occlusion_last_from_cache: u64,
+    /// Mode the config asked for (`u32::MAX` until startup decides). It differs
+    /// from `allocator_mode` after an allocator fallback.
+    pub requested_allocator_mode: u32,
+    /// Features described by the `feature_*` fields.
+    pub feature_count: u32,
+    pub vas_largest_hole_base: u64,
+    pub vas_second_hole_bytes: u64,
+    pub vas_commit_private_bytes: u64,
+    pub vas_commit_mapped_bytes: u64,
+    pub vas_commit_image_bytes: u64,
+    pub vas_regions: u64,
+    pub vas_map_sample_time_ms: u64,
+    /// Largest free range of the map's own walk.
+    pub vas_map_largest_base: u64,
+    pub vas_map_largest_bytes: u64,
+    /// Share of each 32 MiB cell (0..=255) per state; see `vas::OccupancyMap`.
+    pub vas_map_free: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub vas_map_reserved: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub vas_map_private: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub vas_map_other: [u8; DASHBOARD_VAS_MAP_CELLS],
+    /// Bit `i` set: the startup config enabled feature `i`.
+    pub feature_configured: [u64; FEATURE_WORDS],
+    /// Bit `i` set: feature `i` is present in the process now.
+    pub feature_live: [u64; FEATURE_WORDS],
+    /// Bit `i` set: `feature_events[i]` is a real activity count.
+    pub feature_counted: [u64; FEATURE_WORDS],
+    /// Cumulative interventions or work per feature this session.
+    pub feature_events: [u64; DASHBOARD_FEATURE_CAPACITY],
 }
 
-const _: () = assert!(size_of::<DashboardSnapshot>() == 704);
+const _: () = assert!(size_of::<DashboardSnapshot>() == 2112);
 
 impl Default for DashboardSnapshot {
     fn default() -> Self {
@@ -320,6 +362,25 @@ impl Default for DashboardSnapshot {
             occlusion_last_created: 0,
             occlusion_last_removed: 0,
             occlusion_last_from_cache: 0,
+            requested_allocator_mode: u32::MAX,
+            feature_count: 0,
+            vas_largest_hole_base: 0,
+            vas_second_hole_bytes: 0,
+            vas_commit_private_bytes: 0,
+            vas_commit_mapped_bytes: 0,
+            vas_commit_image_bytes: 0,
+            vas_regions: 0,
+            vas_map_sample_time_ms: 0,
+            vas_map_largest_base: 0,
+            vas_map_largest_bytes: 0,
+            vas_map_free: [0; DASHBOARD_VAS_MAP_CELLS],
+            vas_map_reserved: [0; DASHBOARD_VAS_MAP_CELLS],
+            vas_map_private: [0; DASHBOARD_VAS_MAP_CELLS],
+            vas_map_other: [0; DASHBOARD_VAS_MAP_CELLS],
+            feature_configured: [0; FEATURE_WORDS],
+            feature_live: [0; FEATURE_WORDS],
+            feature_counted: [0; FEATURE_WORDS],
+            feature_events: [0; DASHBOARD_FEATURE_CAPACITY],
         }
     }
 }
@@ -373,6 +434,8 @@ pub unsafe extern "system" fn PsychoEngineFixes_QueryDashboard(
     let mut snapshot = DashboardSnapshot {
         flags: DASHBOARD_FLAG_CORE_READY,
         allocator_mode: mode.map_or(u32::MAX, |mode| u32::from(mode.config_value())),
+        requested_allocator_mode: requested_mode()
+            .map_or(u32::MAX, |mode| u32::from(mode.config_value())),
         sample_time_ms: u64::from(libpsycho::os::windows::winapi::get_tick_count()),
         pool_live_cells: pool::live_cells() as u64,
         pool_committed_bytes: pool::committed_bytes() as u64,
@@ -467,8 +530,42 @@ pub unsafe extern "system" fn PsychoEngineFixes_QueryDashboard(
         snapshot.vas_committed_bytes = summary.total_commit as u64;
         snapshot.vas_reserved_bytes = summary.total_reserve as u64;
         snapshot.vas_holes = u64::from(summary.holes);
+        snapshot.vas_largest_hole_base = summary.largest_base as u64;
+        snapshot.vas_second_hole_bytes = summary.second_free as u64;
+        snapshot.vas_commit_private_bytes = summary.commit_private as u64;
+        snapshot.vas_commit_mapped_bytes = summary.commit_mapped as u64;
+        snapshot.vas_commit_image_bytes =
+            summary.commit_image.saturating_add(summary.commit_unknown) as u64;
+        snapshot.vas_regions = u64::from(summary.regions);
     }
-    if let Some(blocks) = block::try_snapshot() {
+    if let Some(map) = vas::cached_map() {
+        snapshot.flags |= DASHBOARD_FLAG_VAS_MAP_VALID;
+        snapshot.vas_map_sample_time_ms = u64::from(map.sampled_at_ms);
+        snapshot.vas_map_largest_base = map.largest_base as u64;
+        snapshot.vas_map_largest_bytes = map.largest_free as u64;
+        snapshot.vas_map_free = map.free;
+        snapshot.vas_map_reserved = map.reserved;
+        snapshot.vas_map_private = map.private;
+        snapshot.vas_map_other = map.other;
+    }
+    if let Ok(config) = crate::config::get_config() {
+        let features = feature_evidence::sample(config);
+        snapshot.flags |= DASHBOARD_FLAG_FEATURES_VALID;
+        snapshot.feature_count = features.count;
+        snapshot.feature_configured = features.configured;
+        snapshot.feature_live = features.live;
+        snapshot.feature_counted = features.counted;
+        snapshot.feature_events = features.events;
+    }
+    // Allocator fields are meaningful only for the committed mode that owns them.
+    let gheap = mode == Some(AllocatorMode::GheapAndScrapHeap);
+    if mode.is_some_and(|mode| mode != AllocatorMode::Disabled) {
+        snapshot.flags |= DASHBOARD_FLAG_SCRAP_HEAP;
+    }
+    if gheap {
+        snapshot.flags |= DASHBOARD_FLAG_GHEAP_TIERS;
+    }
+    if let Some(blocks) = block::try_snapshot().filter(|_| gheap) {
         snapshot.flags |= DASHBOARD_FLAG_BLOCK_SAMPLE_VALID;
         snapshot.block_slots = blocks.slots as u64;
         snapshot.block_live_allocations = blocks.live_allocations as u64;
@@ -488,6 +585,99 @@ pub unsafe extern "system" fn PsychoEngineFixes_RequestDashboardRefresh(kind: u3
     }
 
     i32::from(vas::refresh_for_dashboard().is_some())
+}
+
+/// Config key of dashboard feature `index`, as UTF-8 without a terminator.
+///
+/// Writes the key length to `len` and returns a pointer to static core data
+/// that stays valid for the process lifetime, or null past the last feature.
+/// Feature ids index the `feature_*` snapshot fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn PsychoEngineFixes_FeatureKey(index: u32, len: *mut u32) -> *const u8 {
+    if len.is_null() || !crate::entry::is_initialized() {
+        return ptr::null();
+    }
+    let Some(key) = feature_evidence::key(index as usize) else {
+        return ptr::null();
+    };
+    // Keys are short literals; the length always fits.
+    unsafe { len.write(key.len() as u32) };
+    key.as_ptr()
+}
+
+/// Longest helper log message accepted, in bytes. Longer text is truncated.
+const HOST_LOG_MAX_TEXT_BYTES: usize = 4096;
+/// Longest helper log target accepted, in bytes. Longer targets are truncated.
+const HOST_LOG_MAX_TARGET_BYTES: usize = 128;
+
+/// Write one log record from a host adapter into the core log.
+///
+/// The helper DLL has no log file of its own; its diagnostics belong next to
+/// the core's so a single log explains a session. `level` uses the `log`
+/// crate's numbering (1 = error through 5 = trace). Both strings are
+/// caller-owned UTF-8 slices; invalid bytes are replaced. Callable from any
+/// thread. Returns 1 when the record was handed to the core logger and 0 when
+/// it was rejected or filtered out.
+///
+/// # Safety
+/// Each non-null pointer must be readable for its stated length for the
+/// duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn PsychoEngineFixes_LogMessage(
+    level: u32,
+    target: *const u8,
+    target_len: u32,
+    text: *const u8,
+    text_len: u32,
+) -> i32 {
+    let Some(level) = host_log_level(level) else {
+        return 0;
+    };
+    if level > log::max_level() {
+        return 0;
+    }
+    let (Some(target), Some(text)) = (
+        unsafe { host_log_str(target, target_len, HOST_LOG_MAX_TARGET_BYTES) },
+        unsafe { host_log_str(text, text_len, HOST_LOG_MAX_TEXT_BYTES) },
+    ) else {
+        return 0;
+    };
+
+    log::logger().log(
+        &log::Record::builder()
+            .level(level)
+            .target(&target)
+            .args(format_args!("{text}"))
+            .build(),
+    );
+    1
+}
+
+fn host_log_level(level: u32) -> Option<log::Level> {
+    match level {
+        1 => Some(log::Level::Error),
+        2 => Some(log::Level::Warn),
+        3 => Some(log::Level::Info),
+        4 => Some(log::Level::Debug),
+        5 => Some(log::Level::Trace),
+        _ => None,
+    }
+}
+
+/// Borrow a caller-owned byte slice as text, truncated to `max` bytes.
+///
+/// # Safety
+/// A non-null `ptr` must be readable for `len` bytes.
+unsafe fn host_log_str(ptr: *const u8, len: u32, max: usize) -> Option<String> {
+    let len = usize::try_from(len).ok()?.min(max);
+    if len == 0 {
+        return Some(String::new());
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
 fn dashboard_process_snapshot(mode: Option<AllocatorMode>) -> Option<watchdog::ProcessSnapshot> {
@@ -514,9 +704,10 @@ fn dashboard_header_supported(header: &DashboardHeader) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DASHBOARD_ABI_VERSION, DashboardHeader, DashboardSnapshot, dashboard_header_supported,
+        DASHBOARD_ABI_VERSION, DashboardHeader, DashboardSnapshot, HOST_LOG_MAX_TEXT_BYTES,
+        PsychoEngineFixes_LogMessage, dashboard_header_supported,
     };
-    use std::mem::size_of;
+    use std::{mem::size_of, sync::Mutex};
 
     #[test]
     fn dashboard_abi_requires_matching_version_and_complete_storage() {
@@ -538,5 +729,73 @@ mod tests {
             snapshot.struct_size as usize,
             size_of::<DashboardSnapshot>()
         );
+    }
+
+    struct CaptureLogger(Mutex<Vec<(log::Level, String, String)>>);
+
+    impl log::Log for CaptureLogger {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            // Other tests in this binary log in parallel; keep only ours.
+            if !record.target().starts_with(TEST_TARGET) {
+                return;
+            }
+            self.0.lock().unwrap().push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
+        }
+
+        fn flush(&self) {}
+    }
+
+    static CAPTURE: CaptureLogger = CaptureLogger(Mutex::new(Vec::new()));
+    const TEST_TARGET: &str = "psycho_engine_fixes_helper::log_test";
+
+    #[test]
+    fn helper_log_records_reach_the_core_logger() {
+        // This is the only test in the core binary that installs a logger.
+        log::set_logger(&CAPTURE).expect("install capture logger");
+        log::set_max_level(log::LevelFilter::Info);
+        let target = TEST_TARGET;
+        let text = "[DASHBOARD] Ready";
+        let call = |level: u32, target: &str, text: &[u8]| unsafe {
+            PsychoEngineFixes_LogMessage(
+                level,
+                target.as_ptr(),
+                target.len() as u32,
+                text.as_ptr(),
+                text.len() as u32,
+            )
+        };
+
+        assert_eq!(call(3, target, text.as_bytes()), 1);
+        // Above the core's level, an unknown level, and a null non-empty
+        // slice are all rejected without reaching the logger.
+        assert_eq!(call(4, target, b"debug"), 0);
+        assert_eq!(call(9, target, b"bogus"), 0);
+        assert_eq!(
+            unsafe { PsychoEngineFixes_LogMessage(2, std::ptr::null(), 4, text.as_ptr(), 1) },
+            0
+        );
+        // Oversized text is truncated and invalid UTF-8 is replaced.
+        let long = vec![b'x'; HOST_LOG_MAX_TEXT_BYTES + 10];
+        assert_eq!(call(2, target, &long), 1);
+        assert_eq!(call(1, target, b"bad \xFF byte"), 1);
+
+        let records = CAPTURE.0.lock().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records[0],
+            (log::Level::Info, target.to_owned(), text.to_owned())
+        );
+        assert_eq!(records[1].0, log::Level::Warn);
+        assert_eq!(records[1].2.len(), HOST_LOG_MAX_TEXT_BYTES);
+        assert_eq!(records[2].0, log::Level::Error);
+        assert_eq!(records[2].2, "bad \u{FFFD} byte");
     }
 }

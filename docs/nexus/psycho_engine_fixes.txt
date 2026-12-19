@@ -1,26 +1,95 @@
-[center][size=6][b]Psycho Engine Fixes[/b][/size][/center]
-[center][i]Strong(er) chems for your Gamebryo[/i][/center]
+[center][size=6][b]Psycho Engine Fixes[/b][/size]
+[i]Strong(er) chems for your Gamebryo[/i][/center]
 
+[center]Engine repair and optimization for Fallout: New Vegas and Tale of Two Wastelands.
+Fewer crashes, faster loading, smoother frame pacing.[/center]
 
-[center]Comprehensive engine repair and optimizations. You want more fps? You want better game stability? Here you go![/center]
-[center][/center]
-[center][size=5]Feature list:[/size][/center]
-[left][list]
-[*][b]Heap replacer[/b] - deep repair for game's memory management[/*]
-[*][b]Zlib patch[/b] - better loading times and assets streaming[/*]
-[*][b]Display tweaks[/b] - fix for multi monitor setups, alt-tab fix, multimedia keys fix[/*]
-[*][b]Resolution fix[/b] - fixes in-game UIs on high resolutions, no additional mods needed[/*]
-[*][b]Multi-threaded LOD streaming[/b] - much better loading for LODs, fix for stale LODs[/*]
-[*][b]Save integrity fix[/b] - stop save corruption by true validation of save file content[/*]
-[*][b]Radio fix[/b] - fix high CPU usage for stations scan, music play, etc. ([i]in simple words - you get more stable framepacing chart[/i])[/*]
-[*][b]Runtime occlusion planes[/b] - the first true engine native draw calls fixer! Places correct occlusion planes in runtime, thus game stop rendering invisible geometry, objects, npcs, etc. Just some free fps[/*]
-[*]Many [b]engine guards[/b] to fix various crashes - at least [b][u]40[/u][/b] (!!!) confirmed crash sources were guarded. Read config description for details. ([i]huge appreciation to all feedback i get[/i])[/*]
+[line]
+
+[size=5][b]Features[/b][/size]
+
+[b]Stability[/b]
+[list]
+[*][b]Memory replacement[/b]: a modern allocator that reduces 32-bit address-space fragmentation, so large modlists run out of memory less often.[/*]
+[*][b]Crash guards[/b]: more than 30 confirmed crash sources in AI, physics, inventory, saves and background loading are guarded. Each one is described in the settings file. Thanks to everyone who sent logs.[/*]
+[*][b]Save integrity[/b]: saves are written safely and checked on load. A failed save never replaces your previous one.[/*]
 [/list]
-[/left]
-[center][/center]
-[center][/center]
-[center][size=5]Detailed config:[/size][/center]
-[left][b][i]All configuration can be done interactively via ImGui menu in-game. Just install psycho nvse helper and press F10[/i][/b]
+
+[b]Performance[/b]
+[list]
+[*][b]Faster loading[/b]: two loading workers, faster decompression of saves and archives, and textures created on several threads.[/*]
+[*][b]Texture cache[/b]: textures the game has to resize or rebuild mipmaps for are cached on disk, so later loads skip that work.[/*]
+[*][b]LOD streaming[/b]: distant terrain, objects and trees load earlier and are no longer unloaded while still needed. Less pop-in, no stale LOD.[/*]
+[*][b]Multithreaded rendering[/b]: the engine's own multithreaded renderer, which the PC release ships switched off.[/*]
+[*][b]Occlusion planes[/b]: invisible occluders are added to cells that have none, so the game stops drawing objects hidden behind large buildings.[/*]
+[*][b]Lighting and visibility[/b]: repeated CPU work removed. The image is unchanged.[/*]
+[*][b]Audio and radio[/b]: faster WAV loading and sound updates, less CPU work for radio station scans, and repeating or missing radio music fixed.[/*]
+[/list]
+
+[b]Display and input[/b]
+[list]
+[*][b]Fullscreen and Alt-Tab[/b]: correct size and placement, working Alt-Tab, and borderless windowed when fullscreen is off.[/*]
+[*][b]High resolutions[/b]: Pip-Boy, terminals and character creation display correctly at any resolution. No extra mod needed.[/*]
+[*][b]Cursor and keys[/b]: the mouse stays in the game window, and the Windows, PrintScreen and media keys work while you play.[/*]
+[/list]
+
+[line]
+
+[size=5][b]Requirements[/b][/size]
+[list]
+[*]Fallout: New Vegas 1.4.0.525. TTW works too.[/*]
+[*][url=https://github.com/xNVSE/NVSE]xNVSE[/url], only for the optional Helper.[/*]
+[/list]
+
+[size=5][b]Installation[/b][/size]
+[list=1]
+[*]Extract [b]psycho-engine-fixes-vX.Y.Z.zip[/b] into the folder that contains [b]FalloutNV.exe[/b].[/*]
+[*](Optional) Install [b]psycho-engine-fixes-nvse-helper-vX.Y.Z.zip[/b] with your mod manager.[/*]
+[*](Optional) Follow the [url=https://performance.moddinglinked.com/falloutnv.html]Viva New Vegas performance guide[/url].[/*]
+[/list]
+
+Your game folder should then contain:
+[code]FalloutNV.exe
+dinput8.dll
+syringe/
+  psycho_engine_fixes.dll
+  psycho_engine_fixes.toml
+Data/NVSE/Plugins/
+  psycho_engine_fixes_helper.dll   (Helper only)[/code]
+
+[b]Engine Fixes loads through dinput8.dll[/b]. Only one file with that name can sit next to FalloutNV.exe. If another mod already uses it, back that file up first.
+
+[b]Updating from an old version?[/b] Delete these files if you still have them:
+[code]Data/NVSE/Plugins/psycho_nvse.dll
+Data/NVSE/Plugins/psycho_nvse_helper.dll
+Data/NVSE/Plugins/psycho.toml
+Data/NVSE/Plugins/psycho-nvse.toml
+mods/psycho.dll
+mods/psycho.toml[/code]
+
+[b]To uninstall[/b], delete [b]dinput8.dll[/b] and the [b]syringe[/b] folder. It is safe to install and remove at any time.
+
+[center][b][color=#ffd966]Linux (Proton and Wine) is fully supported and tested.[/color][/b][/center]
+
+[line]
+
+[size=5][b]Engine Fixes Helper (optional)[/b][/size]
+
+An in-game dashboard. Press [b]F10[/b], or type [b]PsychoInfo[/b] in the console.
+[list]
+[*][b]Overview[/b] and [b]Memory[/b]: memory health and address-space usage, live.[/*]
+[*][b]Patches[/b]: which features are active and how often they did their work.[/*]
+[*][b]Configuration[/b]: edit every setting. Changes are saved for the next launch.[/*]
+[*][b]Log browser[/b]: read and filter the log without leaving the game.[/*]
+[/list]
+
+[line]
+
+[size=5][b]Settings[/b][/size]
+
+The defaults suit almost everyone. Settings live in [b]syringe/psycho_engine_fixes.toml[/b], or press F10 with the Helper. Restart the game after a change, and change one setting at a time when you are looking for a conflict.
+
+[spoiler]
 [code]# =============================================================================
 # PSYCHO ENGINE FIXES - USER CONFIGURATION
 # =============================================================================
@@ -41,12 +110,18 @@
 [memory]
 
 # Allocator mode:
-#   2 = Full gheap + scrap heap. Best performance. Recommended.
-#   1 = Scrap heap only. Safer fallback; leaves the main object heap vanilla.
-#   0 = Vanilla allocators. Diagnostic only; disables both replacements.
+#   3 = mimalloc game heap + scrap heap. Experimental, but worth trying: can
+#       feel faster than mode 2. Freed memory stays readable until up to
+#       64 MB of later frees push it out (at least two AI cycles), and double
+#       frees are ignored. Frees memory pages back to Windows only where the
+#       vanilla game does (load screens, cell changes, low-memory cleanup).
+#   2 = Full gheap + scrap heap. Default. Psycho's own allocator; reserves
+#       memory carefully to reduce 32-bit address-space fragmentation.
+#   1 = Scrap heap only. Safer fallback; leaves the main object heap vanilla.
+#   0 = Vanilla allocators. Diagnostic only; disables both replacements.
 #
-# The game is 32-bit. Mode 2 reserves memory carefully to reduce address-space
-# fragmentation. If mode 2 seems involved in a crash, test mode 1, then mode 0.
+# If mode 3 seems involved in a crash, return to mode 2. If mode 2 seems
+# involved, test mode 1, then mode 0.
 allocator = 2
 
 # Experimental: force the game's cleanup queue to fully drain every 10 seconds
@@ -71,8 +146,8 @@ install_path_registry_repair = true
 # Optional Fallout 3 folder for TTW and tools that use Bethesda's Fallout 3
 # registry key. Empty = repair FalloutNV only. Relative paths are resolved from
 # the folder containing FalloutNV.exe. Examples:
-#   fallout3_install_path = '..\Fallout 3'
-#   fallout3_install_path = 'Z:\Games\Fallout 3'
+#   fallout3_install_path = '..\Fallout 3'
+#   fallout3_install_path = 'Z:\Games\Fallout 3'
 fallout3_install_path = ''
 
 # --- Display and input ------------------------------------------------------
@@ -283,8 +358,21 @@ rng = true
 # Faster decompression for saves and archives. Content is unchanged.
 zlib = true
 
+# Copy WAV samples in blocks when loading sounds. Keep the original audio data.
+audio_wav_loading = true
+# Reduce repeated work when updating active sounds. Keep the same update rate.
+audio_voice_updates = true
+
 # Finish post-load cleanup before the first playable frame.
 post_load_reconciliation_prepass = true
+
+# Multithreaded rendering. Before each frame is drawn, the game works out
+# which objects are visible. Split that work across two threads so a second
+# CPU core can help and the main game thread does less. The engine has this
+# mode built in, but the PC release ships with it off. Keep it on; turn it off
+# only to test whether a visual problem comes from it. When off, the game's
+# own bMTRendering INI setting applies.
+mt_rendering = true
 
 # Visibility and lighting speedups. They remove repeated CPU work; the final
 # image and visibility decisions are unchanged.
@@ -297,13 +385,28 @@ scene_light_sequential_scan = true
 multibound_frustum_tests = true
 # Remove redundant setup in compound and portal visibility bounds.
 multibound_vertex_setup = true
-# Save and restore visibility masks faster during compound culling.
+# Speed up per-object occluder tests and visibility mask saves and restores.
 # With Psycho's scrap heap, reuse temporary buffers to reduce per-object allocations.
 multibound_loop_bookkeeping = true
 # Combine room lookup and insertion into one search.
 scene_root_admission = true
 # Remove redundant index work when building object transforms.
 inverse_world_index_setup = true
+# Copy object transforms faster during lighting setup. Keep every lighting pass.
+lighting_matrix_copies = true
+
+# Build textures on several loading threads at once instead of one at a time.
+# Loaded textures are unchanged. Set false to restore one-at-a-time creation.
+parallel_texture_creation = true
+
+# Save textures the game has to resize or add mipmaps to, and reuse them on
+# later loads instead of rebuilding them. Saved textures are identical to
+# rebuilt ones. A new driver, GPU, or graphics runtime starts a fresh cache.
+texture_cache = true
+# Cache folder, relative to the game folder or absolute.
+texture_cache_path = "syringe/psycho_texture_cache"
+# Disk space limit in MiB (64 to 65536). When full, new textures are not saved.
+texture_cache_max_mib = 4096
 
 # Add invisible occluders to cells without authored visibility data, so hidden
 # objects behind large solid buildings are rejected earlier.
@@ -341,74 +444,43 @@ task_lifetime_trace = false
 
 # Record LOD streaming events for troubleshooting.
 lod_streaming_trace = false[/code]
-[/left]
-[center][/center]
-[center][size=5][b]Known incompatibilities[/b][/size]
-[left][/left]
-[left]- [url=https://www.nexusmods.com/newvegas/mods/69779]NVHR[/url] - [u]ABSOLUTELY INCOMPATIBLE! [/u]Delete all NVHR dlls before use this mod[/left]
-[left]- [url=https://www.nexusmods.com/newvegas/mods/85267]zlibUpdated[/url] - Psycho handle this with zlib patch[/left]
-[left]- [url=https://www.nexusmods.com/newvegas/mods/96982]Faster Decompression[/url] - Psycho handle this with zlib patch[/left]
-[left]- [url=https://www.nexusmods.com/newvegas/mods/79211]One Tweak[/url] - Psycho handle this with display fixes patch[/left]
-[left]- [url=https://www.nexusmods.com/newvegas/mods/94219]RPMalloc overdrive[/url] - Psycho handle memory in different, incompatible way
-- [url=https://www.nexusmods.com/newvegas/mods/77989]High resolution screens[/url] - Psycho now handle this automatically
-- [url=https://www.nexusmods.com/newvegas/mods/68621]Ultrawide Black Box Fix[/url] - Psycho now handle this automatically[/left]
-[left]- G.E.C.K - psycho currently doesn't gets automatically disabled in geck, disable manually to use it.[/left]
-[/center]
-[center][/center]
-[center][/center]
-[center][color=#00ff00][size=5][b]INSTALLATION[/b][/size][/color][/center]
-[center][/center]
-[list=1]
-[*]Extract [b]psycho-engine-fixes-vX.Y.Z.zip[/b] into the folder where [b]FalloutNV.exe[/b] is located.[/*]
-[*][url=https://performance.moddinglinked.com/falloutnv.html][/url]Install [b]psycho-engine-fixes-nvse-helper-vX.Y.Z.zip[/b] as regular NVSE mod [/*]
-[*](Optional) Follow [url=https://performance.moddinglinked.com/falloutnv.html]VNV performance guide[/url][/*]
+[/spoiler]
+
+[line]
+
+[size=5][b]Compatibility[/b][/size]
+
+[b]Do not use with:[/b]
+[list]
+[*][url=https://www.nexusmods.com/newvegas/mods/69779]NVHR[/url]: [b]fully incompatible[/b]. Delete every NVHR DLL first.[/*]
+[*][url=https://www.nexusmods.com/newvegas/mods/94219]RPMalloc Overdrive[/url]: replaces memory management in an incompatible way.[/*]
 [/list]
 
-[b]After install of main mod, you should have:[/b]
-[code]FalloutNV/
-  FalloutNV.exe
-  dinput8.dll
-  syringe/
-    psycho_engine_fixes.dll
-    psycho_engine_fixes.toml[/code]
-
-[b]After install of nvse-helper mod, you should have:[/b]
-[code]FalloutNV/
-  Data/
-    NVSE/
-      plugins/
-        psycho_engine_fixes_helper.dll[/code]
-
-[b]Remove old files if they exist:[/b]
-[code]FalloutNV/Data/NVSE/Plugins/psycho_nvse.dll
-FalloutNV/Data/NVSE/Plugins/psycho_nvse_helper.dll
-FalloutNV/Data/NVSE/Plugins/psycho.toml
-FalloutNV/Data/NVSE/Plugins/psycho-nvse.toml
-
-FalloutNV/mods/psycho.dll
-FalloutNV/mods/psycho.toml[/code]
-
-
-[center][i][b][size=5][color=#ffd966]SAFE TO INSTALL/UNINSTALL ANYTIME[/color][/size]
-
-
-[color=#ffff00][size=5]Linux is 100% supported and tested[/size][/color][/b][/i][/center]
-
-[center][/center]
-[center][/center]
-[center][/center]
-[center][b][size=5]Source Code & SDK[/size][/b][/center]
-[center][/center]
-[center][size=4]Source is available on GitHub: [/size][url=https://github.com/acidpointer/psycho][b][size=4]https://github.com/acidpointer/psycho[/size][/b][/url][/center]
-
-[center][/center]
-[center][b][size=5]Feedback & Bug Reports[/size][/b][/center]
-[center][/center]
-[b][size=4]What you need to post high quality bug/problem report?[/size][/b]
-
-[list=1]
-[*][size=4]Enable debug logs[/size][/*]
-[*][size=4]After debug logs enabled, replay and crash your game. Or produce in-game action.[/size][/*]
-[*][size=4]Prepare [b]psycho-engine-fixes-latest.log[/b] and [b]CrashLogger.log  - [/b]both available in game directory[/size][/*]
-[*][size=4]Explain issue in all details and attach both logs. [u][b]Without this i totally unable to help[/b][/u][/size][/*]
+[b]Not needed, already included:[/b]
+[list]
+[*][url=https://www.nexusmods.com/newvegas/mods/85267]zlibUpdated[/url] and [url=https://www.nexusmods.com/newvegas/mods/96982]Faster Decompression[/url]: covered by the zlib patch.[/*]
+[*][url=https://www.nexusmods.com/newvegas/mods/79211]OneTweak[/url]: covered by the display fixes.[/*]
+[*][url=https://www.nexusmods.com/newvegas/mods/77989]High Resolution Screens[/url] and [url=https://www.nexusmods.com/newvegas/mods/68621]Ultrawide Black Box Fix[/url]: covered by the resolution fixes.[/*]
 [/list]
+
+[b]Works with one setting changed:[/b]
+[list]
+[*][b]lStewieAl's Tweaks[/b]: set [b]bMisc = 0[/b] under [b][Inlines][/b] in [b]nvse_stewie_tweaks.ini[/b]. Otherwise Stewie's Tweaks takes over decompression of plugin records, and the Helper shows Faster decompression as not running. The game works either way. That switch also turns off Stewie's other small code inlines.[/*]
+[/list]
+
+[b]GECK:[/b] Engine Fixes does not switch itself off for the GECK yet. Move dinput8.dll out of the game folder while you use it.
+
+[line]
+
+[size=5][b]Reporting a problem[/b][/size]
+[list=1]
+[*]Reproduce the problem. Detailed logging is on by default.[/*]
+[*]Take [b]psycho-engine-fixes-latest.log[/b] from the game folder, plus [b]CrashLogger.log[/b] if the game crashed.[/*]
+[*]Post both logs and describe what you were doing.[/*]
+[/list]
+[b]Without the logs I cannot help.[/b]
+
+[line]
+
+[center][size=4][b]Source code[/b][/size]
+[url=https://github.com/acidpointer/psycho]github.com/acidpointer/psycho[/url][/center]

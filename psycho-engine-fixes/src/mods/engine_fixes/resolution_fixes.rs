@@ -421,8 +421,8 @@ fn apply() -> anyhow::Result<u8> {
 }
 
 /// Observe post-plugin-load ownership once without writing live instructions.
-pub(super) fn observe_event(kind: u32) {
-    if kind != crate::events::DEFERRED_INIT
+pub(super) fn observe_event(event: crate::events::EngineEvent) {
+    if event != crate::events::EngineEvent::Ready
         || STATUS.load(Ordering::Acquire) != ACTIVE
         || OBSERVED_DEFERRED.swap(true, Ordering::AcqRel)
     {

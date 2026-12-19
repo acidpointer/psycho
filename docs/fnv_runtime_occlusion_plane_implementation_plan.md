@@ -37,8 +37,8 @@ exterior cells and for uncovered interiors later.
 In scope:
 
 - runtime creation, ownership, insertion and removal of `BSOcclusionPlane`;
-- a per-frame cell/scene-graph reconciliation on the already-wired xNVSE
-  `OnFramePresent` host event;
+- a per-frame cell/scene-graph reconciliation on the core's native
+  `WorldFrame` lifecycle event;
 - an offline generator that emits per-cell plane data for later injection;
 - configuration, logging and failure containment.
 
@@ -108,15 +108,11 @@ face normal into the rectangle's local Z axis and made the plane edge-on.
 corners and has separate code paths for the camera being on either side of the
 rectangle. `0x00C358A0` short-circuits to true when the constructor's `+0xEA`
 flag is set, which it is for planes created through `0x00C335D0`; the authored
-`XOCP` planes therefore behave as two-sided windows. The runtime keeps that flag
-for a face whose support rectangle covers at least `TWO_SIDED_COVERAGE` (0.35,
-a floor that only rejects a strongly non-rectangular hull) of its vertex hull
-**and** whose mesh is at least `MIN_FACE_THICKNESS` (16 units) thick along that
-face's normal, and clears it otherwise. The thickness condition excludes thin
-panels, decals and one-sided facade quads whose back side may be invisible,
-where a two-sided window could false-cull from behind. The scan line reports
-`thin` and `low_cov`, the emitted faces each condition kept one-sided, so a
-playtest shows which gate limits the two-sided planes. With the flag clear,
+`XOCP` planes therefore behave as two-sided windows. The runtime clears the flag
+on every face-derived plane (section 19). Support proves source triangles from
+the outward side only, and no box thickness or hull test proves that the
+source is drawn from behind. Only camera-scoped planes keep the flag, because
+their admission guard certifies the camera side. With the flag clear,
 `0x00C358A0` then runs the side test:
 `0x00C35C10` produces `p0 = +A+B`, `p1 = +A-B`, `p2 = -A-B`, `0x00A699D0`
 computes `(p1-p0) x (p2-p1)` (the stored local +Y column), and `0x0049DA80`
@@ -238,19 +234,18 @@ Evidence: [cross-cell visibility contract](../analysis/radare2/output/fnv_runtim
 
 ### 2.6 Host events
 
-`psycho-engine-fixes-helper` already forwards xNVSE messages as numeric event
-ids (`psycho-engine-fixes/src/events.rs`):
+Since 2026-12-19 the core sources these events from its own native call-site
+hooks; the helper forwards nothing. The sites, ordering proof and parity with
+the former xNVSE messages are in [`core_engine_lifecycle.md`](core_engine_lifecycle.md).
 
-| Event | Id | Use |
-|---|---:|---|
-| `DEFERRED_INIT` | 1 | mark ready, read data |
-| `ON_FRAME_PRESENT` | 6 | per-frame cell/scene-graph check |
-| `PRE_LOAD_GAME` | 7 | clear before a save load |
-| `EXIT_TO_MAIN_MENU` | 8 | clear |
-| `NEW_GAME` | 9 | clear |
+| `EngineEvent` | Former xNVSE message | Use |
+|---|---|---|
+| `Ready` | `DeferredInit` | mark ready, record the main thread, read data |
+| `WorldFrame` | `OnFramePresent`, normal | per-frame cell/scene-graph check |
+| `StandaloneMenuFrame` | `OnFramePresent`, loading | invalidate |
+| `WorldUnload` | `PreLoadGame`, `ExitToMainMenu` | invalidate, request a cache save |
 
-`perf::observe_event` already receives these ids; option A adds handling there.
-No new host ABI is required.
+`perf::observe_event` routes them to `occlusion_planes::observe_event`.
 
 ### 2.7 Function byte signatures
 
@@ -279,9 +274,10 @@ psycho-engine-fixes
   perf::observe_event -> occlusion_planes::observe_event
         |
         v
-  DeferredInit  : ready, load cache
-  OnFramePresent: reconcile(player, cell, scene_graph)
-  load/new/exit : invalidate; next normal present unlinks and releases
+  Ready              : ready, load cache
+  WorldFrame         : reconcile(player, cell, scene_graph)
+  StandaloneMenuFrame,
+  WorldUnload        : invalidate; next WorldFrame unlinks and releases
         |
         v
   native BSOcclusionPlane in scene_graph+8
@@ -339,9 +335,8 @@ implemented by the engine's own retain/release and is immune to mods that
 inline or replace those entries.
 
 `+0xEA` is not a called engine entry either. The constructor sets it to 1
-(two-sided); `create_plane` keeps that for a face whose support coverage is at
-least `TWO_SIDED_COVERAGE`, so a well-shaped solid face behaves exactly like an
-authored `XOCP` plane and occludes from both sides. For a lower-coverage face
+(two-sided). `create_plane` keeps that only for camera-scoped records, whose
+admission guard certifies the camera side. For every face-derived record
 `create_plane` writes 0, and `0x00C358A0` then builds the plane through
 `p0 = +A+B`, `p1 = +A-B`, `p2 = -A-B`, computes `(p1-p0) x (p2-p1)` and
 activates the plane while the camera is on that plane's negative side. The face
@@ -372,7 +367,7 @@ Active -> Reset pending (loading/unknown/load/new/exit: invalidate epoch only)
 Reset pending -> Ready (normal main presentation: unlink + release owned state)
 ```
 
-Normal presentation admits native work only on the DeferredInit thread after
+Normal presentation admits native work only on the `Ready` (main) thread after
 pre-publication native publishers drain. Pending world invalidation retires the
 owned graph before player/cell lookup. A target contains the world epoch, full
 `CellKey`, current cell address and current graph address. Stored addresses are
@@ -640,15 +635,11 @@ still receives periodic repair. Route through
     shared `occlusion_planes_max_per_cell` budget. This is the injected set;
     the native pair cost stays bounded even though the collector now covers
     several cells.
-14. Set `+0xEA` on the created object from the face's side confidence: keep the
-    constructor's two-sided window for a face at or above
-    `TWO_SIDED_COVERAGE` (0.35) whose mesh is also at least `MIN_FACE_THICKNESS`
-    (16 units) thick along the face normal, and clear it otherwise. The coverage
-    floor only rejects a strongly non-rectangular hull; the thickness condition
-    is the one that excludes thin one-sided panels. With `+0xEA` clear,
-    `0x00C358A0` activates the plane only while the camera is on the rectangle's
-    outward side; both paths need no per-frame Rust work and reverse
-    automatically when the camera moves around the object.
+14. Clear `+0xEA` on every face-derived plane (section 19). With `+0xEA`
+    clear, `0x00C358A0` activates the plane only while the camera is on the
+    rectangle's outward side. It needs no per-frame Rust work and reverses
+    automatically when the camera moves around the object. Camera-scoped
+    records keep the constructor's value under their admission guard.
 
 ### 5.2.1 Limits and risks
 
@@ -670,17 +661,9 @@ their dynamic variants are now decoded and the declared `m_usTriangles` count is
 cross-checked before use. Evidence:
 [triangle/alpha layout](../analysis/radare2/output/fnv_occlusion_triangle_and_alpha_layout_20261019.txt).
 
-One residual false-cull class remains documented:
-
-- **One-sided meshes.** A mesh rendered with backface culling can be invisible
-  from its back, where a two-sided window would false-cull. The thickness guard
-  excludes the common thin panel/facade case, but a thick one-sided mesh is not
-  distinguished without the mesh's stencil/backface flag. Research so far: the
-  `NiStencilProperty` vtable is `0x0101e07c`, its flags word is at `+0x18`
-  (constructor default `0x4180`), but the bit that means two-sided and the path
-  from a live `NiGeometry` to its stencil property are not yet closed, so the
-  guard stays a thickness heuristic. A window opening is now handled by the
-  triangle coverage test, not by this flag.
+The former residual false-cull class, a two-sided window on a mesh that is
+not drawn from behind, is closed by section 19. Every face-derived plane is
+now one-sided. A window opening is handled by the triangle coverage test.
 
 ### 5.3 Content-validated local cache and ephemeral placements
 
@@ -833,9 +816,10 @@ Behavioral (real runtime, owner-run):
 |---|---|
 | False culling through windows/open doors | Triangle coverage test: the rectangle is reduced to the largest area with no opening boundary crossing it and no uncovered sample. A geometry without readable triangles emits nothing |
 | A transparent surface admitted as an occluder | `NiAlphaProperty` vtable corrected to `0x0101_62DC`; blend/test geometries are skipped |
-| False culling through windows/gaps | Vertex support fit, oriented faces, horizontal-face rejection, size limits, support-coverage gate that keeps an irregular face one-sided, shrink margin, owner visual check |
+| False culling through windows/gaps | Vertex support fit, oriented faces, horizontal-face rejection, size limits, one-sided face planes, shrink margin, owner visual check |
+| Occluder from a surface the engine never draws | App-culled and controller-driven branches are pruned before capture (section 19) |
 | Camera-side sign is wrong | The contract test proves the current corner order; a wrong sign deactivates the one-sided plane from the intended side and must be caught by the owner's visual check |
-| `B*O` pair cost outweighs savings | One shared budget across all covered cells; per-cell candidate cap of 128 by default; support-coverage gate; lower the cap if a dense cell regresses |
+| `B*O` pair cost outweighs savings | One shared budget across all covered cells; per-cell candidate cap of 128 by default; lower the cap if a dense cell regresses |
 | Neighbor generation costs frame time | Default radius zero bypasses neighbors. Other radii validate cached sources in bounded slices without rectangle generation |
 | A loaded grid slot changes under the collector | The neighborhood rebuild re-reads the grid array and matches cells by key, and a 60-frame validation drops planes for cells that left the grid |
 | Shared budget starves the player's own cell | The union is scored by solid angle, so the near player-cell planes normally win; the default radius `0` keeps the original player-cell-only set |
@@ -1055,6 +1039,10 @@ not establish exclusion from simultaneous native readers.
 
 ### 10.4 Frame phase, collection and synchronization
 
+Historical analysis. The helper/xNVSE event path described here was replaced
+on 2026-12-19 by the core's native lifecycle
+([`core_engine_lifecycle.md`](core_engine_lifecycle.md)).
+
 Local xNVSE source and the
 [upstream implementation](https://github.com/xNVSE/NVSE/blob/master/nvse/nvse/Hooks_Gameplay.cpp)
 define `DisplayFrameHook<false>` for the main loop and
@@ -1271,10 +1259,11 @@ Native reader coverage was extended against the same verified executable:
 | `0x0045B070`, outer visibility pass | Found caller `0x0086EC18` in main frame `0x0086E650`. |
 
 The main frame calls render owner `0x0086FF70` at `0x0086EDE8`, after the
-synchronous visibility pass. Its normal present call is `0x0087055E`, where
-xNVSE dispatches the normal presentation message. Injector list changes are
+synchronous visibility pass. Its normal present call is `0x0087055E`. The core
+`WorldFrame` event runs at `0x008705DA`, after `0x0086FF70` has returned and
+the rendering task threads have been joined. Injector list changes are
 confined to that main-thread callback, after these readers have returned.
-The thread ID is captured at DeferredInit; a foreign-thread invocation cancels
+The thread ID is captured at `Ready`; a foreign-thread invocation cancels
 work without entering the engine. This contract covers the verified native
 references and normal chained providers, not arbitrary external code that
 introduces an asynchronous engine-list reader outside the native contract.
@@ -1306,14 +1295,13 @@ frame delay. A rollback survivor always retains its original provider.
 
 ### World identity and collection lifetime
 
-The helper decodes xNVSE's four-byte integer presentation payload into the
-existing host ABI scalar: zero normal, one loading, minus one unknown. It does
-not treat that integer pointer as PostLoadGame's pointer-valued boolean. No
-host export, configuration layout, event number or dashboard structure changed.
-Other subsystems retain their existing event routing.
+The core's lifecycle source distinguishes `WorldFrame` from
+`StandaloneMenuFrame` natively, on the same predicate that gates xNVSE's
+loading present ([`core_engine_lifecycle.md`](core_engine_lifecycle.md)). No
+configuration layout or dashboard structure changed.
 
-Loading/unknown presentations and pre-load/new-game/menu events only advance
-the world epoch and mark reset pending. The next normal main-thread callback
+`StandaloneMenuFrame` and `WorldUnload` only advance the world epoch and mark
+reset pending. The next normal main-thread callback
 retires the retained injection and cancels Rust generation/neighborhood state
 before player/cell lookup, so menu cleanup does not require a live player.
 An interrupted generation must match epoch, full cell key, cell address and
@@ -2314,8 +2302,9 @@ boundary, shared cap and user-only runtime acceptance.
 
 No native fact on which these proposals depend remains open. Section 17
 supersedes proposal 1: the executable default is `bMTRendering=0`. Psycho
-now forces the flag on (`docs/fnv_mt_rendering.md`), so path D is always
-active.
+forces the flag on by default (`[performance].mt_rendering = true`,
+`docs/fnv_mt_rendering.md`), so path D is active unless that setting is
+explicitly disabled and the INI value remains 0.
 
 ## 17. Static research results and change plan, 2026-12-11
 
@@ -2460,13 +2449,14 @@ new culling math and no Rust-side visibility test.
   Offline checks: byte and contract verification, the crate suite and the
   release build.
 
-**C1 status (2026-12-11): superseded, code removed.** Psycho now forces
-`bMTRendering` on for every installation, as described in
-`docs/fnv_mt_rendering.md`. DrawScene therefore always takes the native
-multithreaded partition (path D), which applies the ShadowSceneNode frustum
-on both threads. The single-threaded bridge never engages in that mode, so it
-was removed before release. The static gates it closed still describe the
-native partition **(r2)**:
+**C1 status (2026-12-11): superseded, code removed.** Psycho forces
+`bMTRendering` on by default through `[performance].mt_rendering`, as described
+in `docs/fnv_mt_rendering.md`. With the default configuration DrawScene takes
+the native multithreaded partition (path D), which applies the ShadowSceneNode
+frustum on both threads; disabling the setting leaves the INI value in force.
+The single-threaded bridge never engages in MT mode, so it was removed before
+release. The static gates it closed still describe the native partition
+**(r2)**:
 
 - SSN children 4 and 5 go to the common list (`0x00873E34`, `0x00873E62`).
 - Child 6 goes to the task list (`0x00873E90`), and children 7 and up
@@ -2606,3 +2596,188 @@ Owner playtest at the same exterior spots as before: FPS with
 `occlusion_planes = true` versus `false`, and no popping of statics, actors,
 land or distant objects behind walls. Expect one regeneration pass per
 cell, because revision-12 analysis replaces the revision-11 cache.
+
+## 19. Drawn-surface and camera-side proof for occluders, 2026-12-19
+
+A user reported terrain holes with multithreaded rendering, most visible in
+Point Lookout. No log, save or position was supplied, and the owner cannot
+reproduce the report. Static research found three ways a generated plane
+could reject terrain behind a surface that the engine does not draw from the
+camera. With MT on, DrawScene culls the static scene, including land
+quadrants, against these planes (section 17, path D). None of the three is
+proven to be the reported cause, but each is a defect on its own evidence.
+Raw evidence is in
+`analysis/radare2/output/occlusion_sidedness_visibility_20261219.txt`
+(FalloutNV.exe 1.4.0.525).
+
+**Proof.**
+
+- `NiAVObject::Cull` `0x00A59E00` returns at `0x00A59E04` when bit 0 of
+  `+0x30` (app-culled) is set, so nothing in that branch is drawn.
+  `NiObjectNET::GetController` `0x00A5C570` reads the controller list at
+  `+0x0C`. A controller can move or hide its branch after capture.
+- `0x00C358A0` returns active at `0x00C358C0` when `+0xEA` is nonzero, so it
+  skips the camera-side test. With `+0xEA = 0` the same function runs that
+  test, so one-sided activation is a subset of two-sided activation.
+- `BSBatchRenderer::AddPassToGroup` `0x00B99C90` reads the stencil property at
+  geometry `+0xAC`. It tests only `flags & 0xC00 == 0xC00` (`0x00B99CC5` to
+  `0x00B99CD6`) to select the cull-disabled groups. Every other draw mode
+  shares group 0. All 11 callers of `BSRenderState::SetCullMode` `0x00B984D0`
+  pass draw mode 1, 3 or `2 * flag + 1` (`0x00BE2145`). Draw mode 2 is
+  therefore never applied as a distinct cull mode on this path.
+- `TESObjectREFR::Disable` `0x00574400` calls `Set3D(null)` through vtable
+  `+0x1CC` (`0x005702E0`) at `0x0057443E`. A disabled reference has no
+  render node, and capture already rejects it (`node_null`).
+
+**Defects and fixes.**
+
+1. The face walker descended into every child. NIF-hidden geometry and
+   controller-driven branches could become occluders for surfaces that are
+   never drawn, or that move after capture. The walk now prunes any object,
+   including the reference root, that is app-culled or has a controller. It
+   prunes before replay bookkeeping, so a change between slices restarts
+   capture. The scan line reports the pruned count as `hidden`. The
+   camera-scoped path applies the same predicate through its parent check.
+2. Face-derived planes kept the two-sided window when the box was at least
+   16 units thick and support covered 35% of the hull. Neither test proves
+   that the source is drawn from behind. A thick open shell (a cliff or
+   facade piece open at the back or base) or a backface-culled mesh is
+   invisible there. A camera behind the face, for example under an
+   overhang or behind a cliff piece, then rejected everything wholly inside
+   the rectangle's pyramid, including land quadrants. Every face-derived plane
+   now writes `+0xEA = 0`. The engine activates it only while the camera is
+   on its outward side, where the support triangles lie. The `thin` and
+   `low_cov` scan counters and `MIN_FACE_THICKNESS` are removed. The cached
+   local support coverage remains in the PSOC format, but it no longer
+   selects side policy. Camera-scoped records keep `+0xEA = 1` under their
+   certified camera box.
+3. The camera-scoped path mapped draw mode 2 to the negative winding side.
+   The batch renderer renders mode 2 with group 0's cull mode, so a
+   mode-2 source with reversed winding was certified for the side that
+   culling removes. Mode 2 now has no proven side and certifies nothing.
+
+**Cost.** A closed solid still has a one-sided plane on each outward face that
+the camera can see, so most of its occlusion remains. Planes can no longer be
+activated from behind their source face. No per-frame work was added. The
+walker reads two fields per visited object. Removing a listed
+generation constant changes the cache signature, so one regeneration of
+local analysis is expected per mesh.
+
+**Tests.** `legacy_box_faces_stay_one_sided` runs the production face builder
+on a thin panel and on a solid box, and requires `+0xEA = 0` for every face.
+It failed on the old policy. The real archived rock fixture in
+`actual_rock_generates_scoped_planes_and_rejects_expired_cameras` now also
+certifies mode 2 with reversed winding. It failed on the old mapping and
+passes now. The hidden-branch prune reads live engine objects and has no
+offline behavioral test. Its evidence is the binary contract above.
+
+**Unknowns.**
+
+- The draw-mode 0/1 mapping to the positive world-winding side is unchanged
+  and not re-proven here. A D3D cull-table search did not locate the
+  `NiDX9RenderState` table at `+0xD4`, indexed by
+  `handedness + 2 * mode` (`0x00E879BF`).
+- The support depth tolerance (5% of the box extent) still allows an oblique
+  ray near the rectangle's edge to pass in front of the support triangles.
+  `PLANE_SHRINK` remains the mitigation.
+
+**Acceptance.** Runtime acceptance is pending the owner. A dedicated
+reproduction is not required. During normal play with the default
+configuration, no terrain, land LOD or statics should disappear behind
+cliffs, overhangs or building facades. Exterior FPS should stay close to the
+previous build at the same spots.
+
+## 20. Settling, settled-source watch and abandoned targets, 2026-12-19
+
+Owner request: find remaining occlusion-plane defects and improve stability
+and cost. No runtime statistics exist; recent owner logs carry only the two
+startup lines because debug logging is off. The findings below come from the
+current source. The first one also has an offline behavioral test.
+
+**Defects and fixes.**
+
+1. **Camera-dependent settling.** `reconcile` treated a pass as stable when its
+   complete plane signature equaled the previous pass. A camera-scoped record
+   carries its certified camera box in `PlaneIdentity`, and the box is centred
+   on the pass's camera. Any camera movement between passes therefore kept a
+   cell with camera-scoped records unsettled. It spent all five settle
+   retries, then left `RESCAN_PENDING` set. A full cold regeneration
+   followed every `CACHE_SAVE_INTERVAL_FRAMES` for as long as the player
+   stayed in the cell. Settling now compares `settle_signature`, the sorted
+   identities of the source-derived (non-camera-scoped) records. Selection
+   ranks every source-derived record above camera-scoped ones
+   (`runtime_generate_work.rs`, `Scored::cmp`), so that subset does not depend
+   on the viewpoint. When a stable pass changed only its camera-scoped
+   records, the pass publishes them through `apply_union` before it returns.
+   The identity diff keeps every unchanged native plane linked.
+2. **Settled sources were never rechecked.** After a cell settled, the frame
+   tick ran only neighbor validation (none at the default radius 0) and
+   presence maintenance. Presence maintenance compares list membership and
+   re-creates missing nodes from a Rust snapshot. The planes of a STAT or
+   SCOL reference that a script disabled (`Set3D(null)`, section 19), moved,
+   reloaded or hid while the player stayed in the cell stayed published. Such
+   a plane culls the geometry visible through the space the source left.
+   Generation now records each admitted reference's root state when its
+   capture starts: render state, root node, root world transform and the
+   `fixed_visible` predicate. `runtime_generate_watch.rs` keeps that record
+   with the admitted membership. After the settle window the runtime re-reads
+   it every `SOURCE_WATCH_INTERVAL_FRAMES` (30) under CellRefLock, through
+   the generator's own eligibility walk (`admitted_references`). Any
+   difference in membership, truncation or root state withdraws the
+   published set (`withdraw_published`) and forgets its identity. The
+   unchanged target is then confirmed and regenerated from fresh sources like
+   a new cell entry. A reference that is enabled after capture (no root node
+   at capture) also trips the watch, so its new planes arrive without waiting
+   for the 30 s rescan.
+3. **An abandoned target emptied the previous cell for good.** A forced pass
+   for a new target removed the previous cell's planes, but the published
+   identity (`CURRENT_*`) changed only when that pass completed. If the
+   player returned to the previous cell before the new walk finished, the
+   in-flight job was dropped. The previous cell then matched `CURRENT_*`
+   and counted as settled with an empty list. Presence repair did not run,
+   because the tracked count was zero and no allocation had failed. The
+   forced pass now calls `withdraw_published`, so the return is a new target
+   and is regenerated.
+
+**Cost.** The source watch walks the cell's object list once, sorts the
+admitted identities and reads seventeen words per captured reference every 30
+frames on settled cells. It does no mesh access, hashing or allocation after
+the first check. Fix 1 removes up to four full regenerations per cell entry
+and the periodic 30 s cold regeneration in cells with camera-scoped records.
+A watch trip costs one full regeneration, during which the cell has no
+generated planes. That is lost occlusion, never a false cull.
+
+**Tests.** `camera_motion_does_not_keep_unchanged_sources_unsettled` runs the
+production owned scheduler on the real archived rock from two camera
+positions, together with the real WoodShack box faces. On unchanged code the
+settle criterion (full signature) differed between the passes and the test
+failed. The settle signature is now equal and keeps every source-derived
+record. The source watch and the withdrawal read and mutate live engine state
+and have no offline behavioral test. Their evidence is the code path above
+and the `Disable` contract in section 19.
+
+**Not changed.**
+
+- A camera-scoped refresh (the camera leaving a certified box) still runs a
+  full source capture, because a capture is also what revalidates the sources.
+- Each capture slice re-walks the reference list for membership (O(R) per
+  slice).
+- Cells with a permanently missing source (`render_null`/`node_null`, for
+  example an initially disabled static) still rescan every 30 s. For a later
+  Enable, the watch now reacts first.
+- After a load or door transition, the first frame may still use the previous
+  cell's planes, unless the engine clears the list on unload. That is not
+  established (callers of `0x004ED900` are not attributed).
+
+**Acceptance.** Runtime acceptance is pending the owner, through normal play
+with the default configuration:
+
+- Walking through dense exterior and interior cells, FPS should be no lower
+  than the previous build, with no periodic hitch about every 30 s while
+  standing in one cell.
+- When a quest or script removes or replaces static structures in view, no
+  hole should remain where the removed object stood.
+- Crossing a cell border and quickly stepping back should not leave the cell
+  with visibly less occlusion. Once its walk completes, the Runtime
+  dashboard's occlusion board should not stay at "No rectangles placed" in a
+  cell that had planes before.

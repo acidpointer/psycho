@@ -356,3 +356,8 @@ fn observe_nested_wait() {
         );
     }
 }
+
+/// Live out-of-lock creation and the creations it handled.
+pub(crate) fn evidence() -> crate::mods::feature_probe::Evidence {
+    crate::mods::feature_probe::Evidence::counted(native::calls_are_live(), outcomes::requests())
+}

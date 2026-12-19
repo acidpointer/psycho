@@ -1,24 +1,32 @@
 # libpsycho
 
-Windows-native building blocks for game modding and related systems work.
+A Rust library for writing native Windows game mods. It is the shared base of
+Psycho Engine Fixes, Oh My Vegas! and Atom.
 
 ## Features
 
-- Import address table(aka IAT) hooking
-- Virtual method table(aka VMT) hooking
-- Inline hooking via JMP instruction and trampoline
-- Wrappers for common WinAPI calls (better safety and easier to use)
-- `EventEmitter` inspired by Node.Js
-- Various utilities for FFI: `FFIRef<T>`, `FnPtr<T>`, etc.
-- 32-bit packed-version helpers (see `common/packed_version.rs`)
-- No unexpected panics! All abstractions propagates result.
+- **Hooks:** inline (JMP with trampoline), import table (IAT), virtual table
+  (VMT) and call-site hooks
+- **Patching:** verified code patches, with rollback when a group of changes
+  fails part way
+- **WinAPI:** safe wrappers for the Win32 calls the mods need
+- **Direct3D 9:** device, resource and state wrappers, plus runtime HLSL
+  compilation
+- **Support:** threaded logger, TOML config loader, PE parsing, CPU detection,
+  an event emitter and FFI helpers
 
-## TODO
+Every fallible operation returns a `Result`. The library does not panic on
+bad input.
 
-- Memory patching. Direct patching of memory regions with `NOOP` or other instructions. Should be revertable
-- Memory search by pattern. Feature which exists in all mature hacking libraries
-- Support for Rust closures as detours instead function pointers. It's much better if hook can accept closure and own it. It's much better type-checking and more possibilities for business logic.
+## Usage
 
-## Why?
+```toml
+[dependencies]
+libpsycho = { path = "../libpsycho" }
+```
 
-World lacks of pure Rust all-in-one game hacking library.
+The only supported target is `i686-pc-windows-gnu`:
+
+```bash
+cargo build --release --target i686-pc-windows-gnu -p libpsycho
+```

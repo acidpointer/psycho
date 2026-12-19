@@ -90,6 +90,19 @@ fn maybe_drain_pdd() {
 
     // Full blocking PDD purge, no Havok involvement, no PPL drain.
     unsafe { globals::pdd_purge() };
+    PERIODIC_PURGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Periodic blocking purges completed this session.
+static PERIODIC_PURGES: AtomicU64 = AtomicU64::new(0);
+
+/// Live periodic purge and purges it ran, for the dashboard.
+pub(crate) fn periodic_purge_evidence() -> crate::mods::feature_probe::Evidence {
+    let enabled = crate::config::get_config().is_ok_and(|c| c.memory.gheap_periodic_pdd_purge);
+    crate::mods::feature_probe::Evidence::counted(
+        enabled && statics::PER_FRAME_QUEUE_DRAIN_HOOK.is_enabled(),
+        PERIODIC_PURGES.load(Ordering::Relaxed),
+    )
 }
 
 /// Phase 10: post-render maintenance (before AI_JOIN).

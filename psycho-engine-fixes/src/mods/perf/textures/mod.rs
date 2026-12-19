@@ -11,5 +11,7 @@
 mod cache;
 mod creation;
 
+pub(super) use cache::is_live as cache_is_live;
 pub(crate) use cache::{Settings as TextureCacheSettings, install as install_texture_cache};
+pub(super) use creation::evidence as creation_evidence;
 pub(crate) use creation::install as install_parallel_texture_creation;

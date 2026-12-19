@@ -12,11 +12,13 @@
 //! outside the mesh, so geometry without readable vertices is skipped. No
 //! offline data and no authored `OBND` are required.
 //!
-//! A face whose support rectangle nearly fills its vertex hull is trusted as
-//! solid and keeps the engine's two-sided window (`+0xEA = 1`); a lower
-//! coverage face stays one-sided, so the engine's own camera-side test rejects
-//! it whenever the camera is behind its face. Horizontal faces (ground and
-//! roofs) are skipped, and a face whose support hull cannot contain a useful
+//! Every face stays one-sided (`+0xEA = 0`), so the engine's own camera-side
+//! test rejects it whenever the camera is behind its face. Support proves
+//! triangles from the outward side only; box thickness and hull shape do not
+//! prove that an open shell or a backface-culled mesh is drawn from behind.
+//! Branches the engine never draws (app-culled) and branches whose transform
+//! or visibility a controller can change are skipped. Horizontal faces (ground
+//! and roofs) are skipped, and a face whose support hull cannot contain a useful
 //! rectangle is rejected. Merge tolerances remain a conservativeness research
 //! gate; this regression correction does not expand geometric coverage policy.
 //!
@@ -40,15 +42,16 @@ use libpsycho::ffi::fnptr::FnPtr;
 use wide::f32x4;
 
 use super::contract::{
-    ALPHA_BLEND, ALPHA_FLAGS, ALPHA_PROPERTY_VTABLE, ALPHA_TEST, AVOBJECT_WORLD_BOUND,
-    CELL_OBJECT_LIST, COMPRESS_POSITION, FORM_TYPE_STAT, FORM_TYPE_STATIC_COLLECTION,
-    GEOMETRY_ALPHA, GEOMETRY_DATA_COMPRESS, GEOMETRY_DATA_VERTEX_COUNT, GEOMETRY_DATA_VERTICES,
-    GEOMETRY_MODEL_DATA, GEOMETRY_SKIN, IsKindFn, NIBOUND_RADIUS, NODE_CHILD_BASE,
-    NODE_CHILD_COUNT, REFR_BASE_FORM, REFR_PARENT_CELL, REFR_RENDER_STATE, RENDER_STATE_NODE,
-    SHAPE_DATA_VTABLES, SHAPE_TRI_LIST, SHAPE_TRI_LIST_LENGTH, STRIPS_DATA_VTABLES,
-    STRIPS_STRIP_LENGTHS, STRIPS_STRIP_LISTS, STRIPS_US_STRIPS, TESFORM_REF_ID, TESFORM_TYPE_ID,
-    TLIST_DATA, TLIST_NEXT, TRI_BASED_TRIANGLES, VTABLE_IS_GEOMETRY, VTABLE_IS_NODE,
-    WORLD_ROTATION, WORLD_SCALE, WORLD_TRANSLATION,
+    ALPHA_BLEND, ALPHA_FLAGS, ALPHA_PROPERTY_VTABLE, ALPHA_TEST, AVOBJECT_APP_CULLED,
+    AVOBJECT_FLAGS, AVOBJECT_WORLD_BOUND, CELL_OBJECT_LIST, COMPRESS_POSITION, FORM_TYPE_STAT,
+    FORM_TYPE_STATIC_COLLECTION, GEOMETRY_ALPHA, GEOMETRY_DATA_COMPRESS,
+    GEOMETRY_DATA_VERTEX_COUNT, GEOMETRY_DATA_VERTICES, GEOMETRY_MODEL_DATA, GEOMETRY_SKIN,
+    IsKindFn, NIBOUND_RADIUS, NODE_CHILD_BASE, NODE_CHILD_COUNT, OBJECT_CONTROLLERS,
+    REFR_BASE_FORM, REFR_PARENT_CELL, REFR_RENDER_STATE, RENDER_STATE_NODE, SHAPE_DATA_VTABLES,
+    SHAPE_TRI_LIST, SHAPE_TRI_LIST_LENGTH, STRIPS_DATA_VTABLES, STRIPS_STRIP_LENGTHS,
+    STRIPS_STRIP_LISTS, STRIPS_US_STRIPS, TESFORM_REF_ID, TESFORM_TYPE_ID, TLIST_DATA, TLIST_NEXT,
+    TRI_BASED_TRIANGLES, VTABLE_IS_GEOMETRY, VTABLE_IS_NODE, WORLD_ROTATION, WORLD_SCALE,
+    WORLD_TRANSLATION,
 };
 use super::data::PlaneRecord;
 use super::raw::{read_f32_at, read_ptr, read_ptr_at, read_u8_at, read_u16_at, read_u32_at};
@@ -73,7 +76,11 @@ use coverage_work::LocalFaceWork;
 mod envelope;
 #[path = "runtime_generate_projected.rs"]
 mod projected;
+#[path = "runtime_generate_watch.rs"]
+mod watch;
 use projected::{ProjectedScratch, ProjectedWork, Sides};
+use watch::RootState;
+pub(super) use watch::SourceWatch;
 
 const MAX_REFS: usize = 2000;
 const MAX_VISITED_NODES: usize = 512;
@@ -111,17 +118,11 @@ const MIN_SUPPORT_SCALE: f32 = 0.05;
 /// World-space normal magnitude above which a face is treated as horizontal
 /// ground/roof and skipped. Vertical walls have a normal Z near zero.
 const MAX_HORIZONTAL_NORMAL: f32 = 0.8;
-/// Support coverage floor below which a face is treated as too irregular for
-/// the engine's two-sided window (`+0xEA = 1`). The rectangle is always inside
-/// the vertex hull, so the floor only rejects a strongly non-rectangular hull
-/// (a star or a sliver); a plain triangle at about 0.5 still passes.
+/// Record side confidence at or above which `+0xEA = 1` keeps the engine's
+/// two-sided window. Legacy faces record 0.0 and keep the camera-side test;
+/// camera-scoped records record 1.0 because their admission guard certifies
+/// the camera side.
 pub(super) const TWO_SIDED_COVERAGE: f32 = 0.35;
-/// World-space thickness of a face's mesh along its own normal below which the
-/// mesh is treated as a thin panel (a decal, a facade quad or a one-sided
-/// billboard) instead of a solid volume. Such a mesh may be rendered one-sided,
-/// so its back side can be invisible; the face keeps the conservative one-sided
-/// activation even when its support coverage is high.
-const MIN_FACE_THICKNESS: f32 = 16.0;
 const OUTWARD_OFFSET: f32 = 2.0;
 
 /// Fingerprint of the generation constants. Mixed into the cache signature so
@@ -139,7 +140,6 @@ pub(super) fn generation_signature() -> u64 {
         SUPPORT_TOLERANCE_MIN,
         MAX_HORIZONTAL_NORMAL,
         TWO_SIDED_COVERAGE,
-        MIN_FACE_THICKNESS,
         OUTWARD_OFFSET,
         MAX_OCCLUDER_DISTANCE,
         MAX_REFS as f32,
@@ -252,6 +252,8 @@ pub(super) struct ScanStats {
     node_null: usize,
     radius_reject: usize,
     nodes: usize,
+    /// App-culled or controller-driven objects whose branches were skipped.
+    hidden: usize,
     geoms: usize,
     skinned: usize,
     alpha: usize,
@@ -269,10 +271,6 @@ pub(super) struct ScanStats {
     /// Faces rejected because a window, open door or other missing surface lies
     /// inside the support rectangle (the triangle coverage test).
     opening_reject: usize,
-    /// Emitted faces kept one-sided by the thin-panel guard or the coverage
-    /// floor, so the scan line shows which gate limits the two-sided planes.
-    thin_faces: usize,
-    low_coverage_faces: usize,
     distance_reject: usize,
     distance_max: f32,
     budget_stop: usize,
@@ -377,6 +375,7 @@ pub(super) struct Generation {
     enumerated: bool,
     truncated: bool,
     sources: Vec<SourceMesh>,
+    roots: Vec<RootState>,
     proof: Option<Arc<SourceProof>>,
     proof_complete: bool,
     max_planes: usize,
@@ -431,6 +430,7 @@ impl Generation {
             enumerated: false,
             truncated: false,
             sources: Vec::new(),
+            roots: Vec::new(),
             proof: None,
             proof_complete: true,
             max_planes,
@@ -474,7 +474,7 @@ impl Generation {
     ///
     /// # Safety
     ///
-    /// The caller runs on the xNVSE event thread while the cell is loaded; the
+    /// The caller runs on the lifecycle main thread while the cell is loaded; the
     /// reference list, node transforms and mesh arrays are read-only here. The
     /// caller owns CellRefLock for this slice. The cell is supplied afresh for
     /// each call; the work item never dereferences a saved engine pointer.
@@ -730,8 +730,6 @@ impl Generation {
                 self.stats.support_reject += rejects.unsupported;
                 self.stats.small_reject += rejects.small;
                 self.stats.opening_reject += rejects.opening;
-                self.stats.thin_faces += rejects.thin;
-                self.stats.low_coverage_faces += rejects.low_coverage;
                 for (_, plane) in &mut self.candidates[start..] {
                     plane.source_form_id = mesh.source_form_id;
                     self.stats.faces += 1;
@@ -783,50 +781,9 @@ impl Generation {
     /// stays the same. Missing sources remain explicitly unavailable. Sorting
     /// is for equality only; every restart preserves native admission order.
     unsafe fn refresh_membership(&mut self, cell: *mut c_void) -> bool {
-        self.live.clear();
-        let mut truncated = false;
-        let mut examined = 0;
-        let mut not_stat = 0;
-        let mut missing = 0;
-        let mut parent_mismatch = 0;
         // SAFETY: the caller supplies this frame's loaded cell under CellRefLock.
-        // Every reference/base is resolved from the fresh list before reading.
-        unsafe {
-            let mut node = (cell as *mut u8).add(CELL_OBJECT_LIST) as *mut c_void;
-            loop {
-                let reference = read_ptr_at(node, TLIST_DATA);
-                if !reference.is_null() {
-                    if examined == MAX_REFS {
-                        truncated = true;
-                        break;
-                    }
-                    examined += 1;
-                    // Preserve capture_reference's ownership guard before
-                    // inspecting a base form in the eligibility prefilter.
-                    let parent = read_ptr_at(reference, REFR_PARENT_CELL);
-                    if !parent.is_null() && parent != cell {
-                        parent_mismatch += 1;
-                    } else {
-                        let base = read_ptr_at(reference, REFR_BASE_FORM);
-                        if base.is_null() {
-                            missing += 1;
-                        } else if admits_base_type(read_u8_at(base, TESFORM_TYPE_ID)) {
-                            self.live.push(ReferenceIdentity {
-                                form_id: read_u32_at(reference, TESFORM_REF_ID),
-                                address: reference as usize,
-                            });
-                        } else {
-                            not_stat += 1;
-                        }
-                    }
-                }
-                let next = read_ptr_at(node, TLIST_NEXT);
-                if next.is_null() {
-                    break;
-                }
-                node = next;
-            }
-        }
+        let counts = unsafe { admitted_references(cell, &mut self.live) };
+        let truncated = counts.truncated;
         self.native_order.clone_from(&self.live);
         self.live.sort_unstable();
         let changed =
@@ -840,6 +797,7 @@ impl Generation {
             self.projected_work = None;
             self.projected_attempted = false;
             self.sources.clear();
+            self.roots.clear();
             self.proof = None;
             self.proof_complete = true;
             self.merge = None;
@@ -857,10 +815,17 @@ impl Generation {
         self.membership.clone_from(&self.live);
         self.enumerated = true;
         self.truncated = truncated;
-        self.stats.not_stat = not_stat;
-        self.stats.base_null = missing;
-        self.stats.parent_mismatch = parent_mismatch;
+        self.stats.not_stat = counts.not_stat;
+        self.stats.base_null = counts.missing;
+        self.stats.parent_mismatch = counts.parent_mismatch;
         changed
+    }
+
+    /// Fixed root state of every admitted reference this walk captured, with
+    /// its membership. Only a finished walk describes the published sources.
+    pub(super) fn source_watch(&self) -> Option<SourceWatch> {
+        self.done
+            .then(|| SourceWatch::new(&self.membership, self.truncated, &self.roots))
     }
 
     /// One bounded slice of the walk.
@@ -913,6 +878,10 @@ impl Generation {
                 if !reference.is_null() {
                     if self.reference_walk.is_empty() {
                         self.stats.refs += 1;
+                        // A resumed reference keeps its first recorded state;
+                        // any change restarts the walk through membership.
+                        self.roots
+                            .push(RootState::read(reference, self.live[index]));
                     }
                     let captured = capture_reference(
                         reference,
@@ -943,6 +912,7 @@ impl Generation {
                             self.projected_work = None;
                             self.projected_attempted = false;
                             self.sources.clear();
+                            self.roots.clear();
                             self.proof = None;
                             self.proof_complete = true;
                             self.candidates.clear();
@@ -999,10 +969,10 @@ impl Generation {
         if super::runtime::debug_log_enabled() {
             log::debug!(
                 "[OCCLUSION_PLANES] scan refs={} parent_mismatch={} base_null={} not_stat={} \
-                 render_null={} node_null={} radius={} nodes={} geoms={} skinned={} alpha={} \
+                 render_null={} node_null={} radius={} nodes={} hidden={} geoms={} skinned={} alpha={} \
                  no_vertices={} unavailable={} no_triangles={} size={} horizontal={} support={} small={} opening={} distance={} \
                  dist_max={:.0} budget_stop={} faces={} mesh_area={:.0} rect_area={:.0} \
-                 cap_drop={:.0} thin={} low_cov={} merge_ms={:.1}",
+                 cap_drop={:.0} merge_ms={:.1}",
                 stats.refs,
                 stats.parent_mismatch,
                 stats.base_null,
@@ -1011,6 +981,7 @@ impl Generation {
                 stats.node_null,
                 stats.radius_reject,
                 stats.nodes,
+                stats.hidden,
                 stats.geoms,
                 stats.skinned,
                 stats.alpha,
@@ -1029,8 +1000,6 @@ impl Generation {
                 stats.mesh_area,
                 stats.rect_area,
                 stats.cap_drop_area,
-                stats.thin_faces,
-                stats.low_coverage_faces,
                 merge_ms,
             );
         }
@@ -1073,6 +1042,73 @@ pub(super) fn select_planes(
     let mut work = SelectionWork::new(candidates, observer, max_planes);
     while !work.advance(COMPLETION_CHUNK) {}
     work.finish()
+}
+
+/// Counts of list entries that the eligibility prefilter did not admit.
+struct MembershipCounts {
+    truncated: bool,
+    not_stat: usize,
+    missing: usize,
+    parent_mismatch: usize,
+}
+
+/// Enumerate the cell's bounded native prefix of admitted static-like
+/// references, in native order, into `out`. Shared by generation and the
+/// settled-source watch so both admit exactly the same references.
+///
+/// # Safety
+///
+/// `cell` is this frame's loaded cell and the caller holds CellRefLock. Every
+/// reference/base is resolved from the fresh list before it is read.
+unsafe fn admitted_references(
+    cell: *mut c_void,
+    out: &mut Vec<ReferenceIdentity>,
+) -> MembershipCounts {
+    out.clear();
+    let mut counts = MembershipCounts {
+        truncated: false,
+        not_stat: 0,
+        missing: 0,
+        parent_mismatch: 0,
+    };
+    let mut examined = 0;
+    unsafe {
+        let mut node = (cell as *mut u8).add(CELL_OBJECT_LIST) as *mut c_void;
+        loop {
+            let reference = read_ptr_at(node, TLIST_DATA);
+            if !reference.is_null() {
+                if examined == MAX_REFS {
+                    counts.truncated = true;
+                    break;
+                }
+                examined += 1;
+                // Preserve capture_reference's ownership guard before
+                // inspecting a base form in the eligibility prefilter.
+                let parent = read_ptr_at(reference, REFR_PARENT_CELL);
+                if !parent.is_null() && parent != cell {
+                    counts.parent_mismatch += 1;
+                } else {
+                    let base = read_ptr_at(reference, REFR_BASE_FORM);
+                    if base.is_null() {
+                        counts.missing += 1;
+                    } else if admits_base_type(read_u8_at(base, TESFORM_TYPE_ID)) {
+                        out.push(ReferenceIdentity {
+                            form_id: read_u32_at(reference, TESFORM_REF_ID),
+                            address: reference as usize,
+                        });
+                    } else {
+                        counts.not_stat += 1;
+                    }
+                }
+            }
+            let next = read_ptr_at(node, TLIST_NEXT);
+            if next.is_null() {
+                break;
+            }
+            node = next;
+        }
+    }
+    counts
 }
 
 /// A reference can yield between meshes. The saved prefix contains comparison
@@ -1191,10 +1227,7 @@ unsafe fn source_sides(object: *mut c_void, root: *mut c_void) -> Sides {
     let mut current = object;
     let mut reached = false;
     for _ in 0..MAX_VISITED_NODES {
-        if current.is_null()
-            || unsafe { read_u32_at(current, 0x30) } & 1 != 0
-            || !unsafe { read_ptr_at(current, 0x0C) }.is_null()
-        {
+        if current.is_null() || !unsafe { fixed_visible(current) } {
             return Sides::Unknown;
         }
         if current == root {
@@ -1221,6 +1254,18 @@ unsafe fn source_sides(object: *mut c_void, root: *mut c_void) -> Sides {
         return Sides::Unknown;
     }
     Sides::from_flags(unsafe { read_u16_at(stencil, 0x18) })
+}
+
+/// True when the engine draws this object and no controller can change it.
+/// `NiAVObject::Cull` `0x00A59E00` skips an app-culled object and its whole
+/// branch. A controller can move or hide it after capture. Neither proves a
+/// fixed drawn surface. The caller owns the live scene graph for this read.
+#[inline]
+unsafe fn fixed_visible(object: *mut c_void) -> bool {
+    unsafe {
+        read_u32_at(object, AVOBJECT_FLAGS) & AVOBJECT_APP_CULLED == 0
+            && read_ptr_at(object, OBJECT_CONTROLLERS).is_null()
+    }
 }
 
 /// True for the static-like base forms whose loaded 3D may be an occluder.
@@ -1268,6 +1313,14 @@ unsafe fn capture_object_meshes(
     let mut visited = 0usize;
     while let Some(object) = stack.pop() {
         let object = object as *mut c_void;
+        // Prune before replay bookkeeping. A visibility or controller change
+        // between slices then alters the walked sequence and restarts capture.
+        if !unsafe { fixed_visible(object) } {
+            if visited >= resume {
+                stats.hidden += 1;
+            }
+            continue;
+        }
         visited += 1;
         if visited > MAX_VISITED_NODES {
             stats.budget_stop += 1;
@@ -1718,11 +1771,6 @@ pub(super) struct FaceRejects {
     /// A window, open door or other missing surface lies inside the support
     /// rectangle (the triangle coverage test).
     pub(super) opening: usize,
-    /// Emitted face kept one-sided because its mesh is a thin panel.
-    pub(super) thin: usize,
-    /// Emitted face kept one-sided because its support coverage is below the
-    /// two-sided floor.
-    pub(super) low_coverage: usize,
     reused: usize,
 }
 
@@ -1843,24 +1891,23 @@ fn faces_in_range(
         } else {
             calculate()
         };
-        let (rect_center_u, rect_center_v, rect_half_u, rect_half_v, support_coverage) =
-            match footprint {
-                LocalFace::Unsupported => {
-                    rejects.unsupported += 1;
-                    continue;
-                }
-                LocalFace::Opening => {
-                    rejects.opening += 1;
-                    continue;
-                }
-                LocalFace::Rectangle {
-                    center_u,
-                    center_v,
-                    half_u,
-                    half_v,
-                    coverage,
-                } => (center_u, center_v, half_u, half_v, coverage),
-            };
+        let (rect_center_u, rect_center_v, rect_half_u, rect_half_v) = match footprint {
+            LocalFace::Unsupported => {
+                rejects.unsupported += 1;
+                continue;
+            }
+            LocalFace::Opening => {
+                rejects.opening += 1;
+                continue;
+            }
+            LocalFace::Rectangle {
+                center_u,
+                center_v,
+                half_u,
+                half_v,
+                ..
+            } => (center_u, center_v, half_u, half_v),
+        };
         let Some(tangent) = transform_unit_direction(world, &unit_axis(tangent_a, 1.0)) else {
             rejects.unsupported += 1;
             continue;
@@ -1882,22 +1929,12 @@ fn faces_in_range(
             rejects.small += 1;
             continue;
         }
-        // A face on a thin mesh is not a solid-volume face: the mesh may be
-        // a one-sided panel whose back is invisible, so the engine's
-        // two-sided window could false-cull from behind it. A face whose
-        // support hull is strongly non-rectangular is likewise kept
-        // one-sided. Both reasons are counted so a playtest can tell which
-        // gate is limiting the two-sided planes.
-        let thickness = extents[axis] * world_scale;
-        let side_confidence = if thickness < MIN_FACE_THICKNESS {
-            rejects.thin += 1;
-            0.0
-        } else {
-            if support_coverage < TWO_SIDED_COVERAGE {
-                rejects.low_coverage += 1;
-            }
-            support_coverage
-        };
+        // Support proves triangles behind the rectangle from its outward side
+        // only. Box thickness and hull shape do not prove that the source is
+        // drawn from behind: a thick open shell or a backface-culled mesh is
+        // invisible there, and `0x00C358A0` skips its camera-side test while
+        // `+0xEA` is set. A legacy face therefore always keeps the one-sided
+        // window. Only camera-scoped records certify the camera side.
         let mut local_face_center = center;
         local_face_center[axis] = face_coord;
         local_face_center[axis] = face_coord;
@@ -1930,7 +1967,7 @@ fn faces_in_range(
                 priority: 255,
                 // Filled in by the caller from the reference's base form.
                 source_form_id: 0,
-                coverage: side_confidence,
+                coverage: 0.0,
             },
         ));
     }

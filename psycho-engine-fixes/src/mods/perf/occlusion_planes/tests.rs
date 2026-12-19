@@ -246,49 +246,32 @@ fn vertical_box_faces_are_oriented_and_supported() {
 }
 
 #[test]
-fn thin_panel_faces_stay_one_sided() {
-    // A flat facade quad is only a few units thick. Its large faces fill their
-    // support rectangle, but the mesh can be a one-sided panel whose back is
-    // invisible, so they must report zero side confidence and keep the
-    // conservative one-sided activation.
-    let thin = Aabb {
-        min: [-2.0, -500.0, -500.0],
-        max: [2.0, 500.0, 500.0],
-    };
-    let mut faces = Vec::new();
-    oriented_faces(
-        &thin,
-        &identity_world([0.0; 3], 1.0),
-        &box_vertices(&thin),
-        &box_triangles(),
-        &mut faces,
-    );
-    assert!(!faces.is_empty(), "the two large faces are emitted");
-    for (_, plane) in &faces {
-        assert_eq!(plane.coverage, 0.0, "a thin panel face must stay one-sided");
+fn legacy_box_faces_stay_one_sided() {
+    // Face support proves triangles on the outward side only. Nothing proves
+    // that the source is drawn from behind (a thick open shell is not), and
+    // `0x00C358A0` with `+0xEA = 1` skips the camera-side test. Every legacy
+    // face, thin panel or full solid box, must keep the one-sided window.
+    for extents in [[2.0, 500.0, 500.0], [500.0, 500.0, 500.0]] {
+        let local = Aabb {
+            min: extents.map(|e| -e),
+            max: extents,
+        };
+        let mut faces = Vec::new();
+        oriented_faces(
+            &local,
+            &identity_world([0.0; 3], 1.0),
+            &box_vertices(&local),
+            &box_triangles(),
+            &mut faces,
+        );
+        assert!(!faces.is_empty(), "the large faces are emitted");
+        for (_, plane) in &faces {
+            assert!(
+                plane.camera.is_none() && !plane.two_sided(),
+                "a legacy face must keep the camera-side test"
+            );
+        }
     }
-
-    // A solid volume face keeps its support coverage so it can use the
-    // engine's two-sided window.
-    let solid = Aabb {
-        min: [-500.0, -500.0, -500.0],
-        max: [500.0, 500.0, 500.0],
-    };
-    let mut faces = Vec::new();
-    oriented_faces(
-        &solid,
-        &identity_world([0.0; 3], 1.0),
-        &box_vertices(&solid),
-        &box_triangles(),
-        &mut faces,
-    );
-    assert!(!faces.is_empty());
-    assert!(
-        faces
-            .iter()
-            .all(|(_, plane)| plane.coverage >= super::runtime_generate::TWO_SIDED_COVERAGE),
-        "a solid volume face keeps its two-sided eligibility"
-    );
 }
 
 #[test]
@@ -666,27 +649,6 @@ fn support_rect_keeps_the_centered_face_when_it_fits() {
     assert!((rect.center_v - 500.0).abs() < 0.01);
     assert!((rect.half_u - 500.0).abs() < 0.01);
     assert!((rect.half_v - 500.0).abs() < 0.01);
-    // A rectangle that fills its hull is trusted as a solid, two-sided window.
-    assert!(
-        rect.coverage >= super::runtime_generate::TWO_SIDED_COVERAGE,
-        "a full square face must reach two-sided coverage, got {}",
-        rect.coverage
-    );
-}
-
-#[test]
-fn triangular_face_passes_the_coverage_floor() {
-    // A triangular face cannot be filled by an axis-aligned rectangle, but its
-    // support coverage stays above the floor: the floor only rejects a strongly
-    // non-rectangular hull, not an ordinary triangle.
-    let vertices = vec![[0.0f32, 0.0, 0.0], [0.0, 1000.0, 0.0], [0.0, 0.0, 1000.0]];
-    let rect = support_rect_test(&vertices, 0, 0.0, 1000.0, 500.0, 500.0, 500.0, 500.0)
-        .expect("triangular support exists");
-    assert!(
-        rect.coverage >= super::runtime_generate::TWO_SIDED_COVERAGE,
-        "an ordinary triangle must pass the coverage floor, got {}",
-        rect.coverage
-    );
 }
 
 #[test]

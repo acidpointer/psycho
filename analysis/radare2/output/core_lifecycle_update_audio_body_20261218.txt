@@ -1,0 +1,71 @@
+Psycho radare2 evidence
+UTC: 2026-12-18T22:58:38+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 60 @ 0x0086F640 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 60 @ 0x0086F640
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x0086f640      55             push ebp
+            0x0086f641      8bec           mov ebp, esp
+            0x0086f643      51             push ecx
+            0x0086f644      894dfc         mov dword [ebp - 4], ecx
+            0x0086f647      6a01           push 1                      ; 1
+            0x0086f649      e82244beff     call 0x453a70
+            0x0086f64e      8bc8           mov ecx, eax
+            0x0086f650      e8eb802600     call 0xad7740
+            0x0086f655      6a00           push 0
+            0x0086f657      e87434fcff     call 0x832ad0
+            0x0086f65c      83c404         add esp, 4
+            0x0086f65f      e80c05fcff     call 0x82fb70
+            0x0086f664      e857e1fbff     call 0x82d7c0
+            0x0086f669      8be5           mov esp, ebp
+            0x0086f66b      5d             pop ebp
+            0x0086f66c      c3             ret
+            0x0086f66d      cc             int3
+            0x0086f66e      cc             int3
+            0x0086f66f      cc             int3
+            0x0086f670      55             push ebp
+            0x0086f671      8bec           mov ebp, esp
+            0x0086f673      51             push ecx
+            0x0086f674      894dfc         mov dword [ebp - 4], ecx
+            0x0086f677      c605f88226..   mov byte [0x12682f8], 0     ; [0x12682f8:1]=0
+            0x0086f67e      c60578f61d..   mov byte [0x11df678], 0     ; [0x11df678:1]=0
+            0x0086f685      c6052aea1d..   mov byte [0x11dea2a], 0     ; [0x11dea2a:1]=0
+            0x0086f68c      e84f42d3ff     call 0x5a38e0
+            0x0086f691      8b0d10ea1d01   mov ecx, dword [0x11dea10]  ; [0x11dea10:4]=0
+            0x0086f697      e8f45dbeff     call 0x455490
+            0x0086f69c      8be5           mov esp, ebp
+            0x0086f69e      5d             pop ebp
+            0x0086f69f      c3             ret
+            0x0086f6a0      55             push ebp
+            0x0086f6a1      8bec           mov ebp, esp
+            0x0086f6a3      83ec14         sub esp, 0x14
+            0x0086f6a6      894df0         mov dword [ebp - 0x10], ecx
+            0x0086f6a9      e8225ae9ff     call 0x7050d0
+            0x0086f6ae      0fb6c0         movzx eax, al
+            0x0086f6b1      85c0           test eax, eax
+        ┌─< 0x0086f6b3      7459           je 0x86f70e
+        │   0x0086f6b5      e89646e9ff     call 0x703d50
+        │   0x0086f6ba      0fb6c8         movzx ecx, al
+        │   0x0086f6bd      85c9           test ecx, ecx
+       ┌──< 0x0086f6bf      754d           jne 0x86f70e
+       ││   0x0086f6c1      e89a010000     call 0x86f860
+       ││   0x0086f6c6      0fb6d0         movzx edx, al
+       ││   0x0086f6c9      85d2           test edx, edx
+      ┌───< 0x0086f6cb      7541           jne 0x86f70e
+      │││   0x0086f6cd      e8fe2defff     call 0x7624d0
+      │││   0x0086f6d2      8945f8         mov dword [ebp - 8], eax
+      │││   0x0086f6d5      837df800       cmp dword [ebp - 8], 0
+     ┌────< 0x0086f6d9      7433           je 0x86f70e
+     ││││   0x0086f6db      8b45f8         mov eax, dword [ebp - 8]
+     ││││   0x0086f6de      8b10           mov edx, dword [eax]
+     ││││   0x0086f6e0      8b4df8         mov ecx, dword [ebp - 8]
+     ││││   0x0086f6e3      8b8200010000   mov eax, dword [edx + 0x100]
+     ││││   0x0086f6e9      ffd0           call eax
+     ││││   0x0086f6eb      0fb6c8         movzx ecx, al
+     ││││   0x0086f6ee      85c9           test ecx, ecx
+    ┌─────< 0x0086f6f0      741c           je 0x86f70e

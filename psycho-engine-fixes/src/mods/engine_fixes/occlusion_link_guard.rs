@@ -17,6 +17,7 @@
 //! Gameplay cost is unmeasured.
 //! See docs/crash_20261018_occlusion_link_plan.md for proof and qualification.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -263,6 +264,11 @@ fn report_rejection(source: *mut c_void, rejection: Rejection) {
             rejection.link,
         );
     }
+}
+
+/// Transaction admission for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::live(ADMITTED.load(Ordering::Acquire))
 }
 
 #[cfg(test)]

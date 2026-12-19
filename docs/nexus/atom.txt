@@ -1,0 +1,101 @@
+[center][size=6][b]ATOM[/b][/size]
+[i]Atom has looked upon your game. Atom has made changes.[/i][/center]
+
+[center]A gameplay overhaul for Fallout: New Vegas and Tale of Two Wastelands:
+real bullets, scarce loot, living encounters, better cameras and better controls.[/center]
+
+[center]No ESP. No load-order slot. Weapons, armor and creatures from other mods are handled automatically.
+[i]Atom needs no altar in your load order. Atom is already everywhere.[/i][/center]
+
+[line]
+
+[size=5][b]Ballistics[/b][/size]
+[i]A bullet is a small thing with a long journey. Atom has given it one.[/i]
+[list]
+[*][b]Physical rounds[/b]: bullets are real projectiles that fly through the world instead of hitting instantly. Damage, collision and effects stay vanilla.[/*]
+[*][b]Ricochet[/b]: rounds that strike at a shallow angle can bounce. Stone, metal, wood, glass, water and the other materials each keep their own share of energy, and you can tune every one.[/*]
+[/list]
+[i]A round that meets stone does not end. It divides, as all things must.[/i]
+
+[size=5][b]Loot[/b][/size]
+[i]The wasteland was never meant to be generous. Atom has reminded it.[/i]
+[list]
+[*]Containers and corpses hold less, so every Stimpak and every round counts.[/*]
+[*]Worn armor and weapons are found in worse condition.[/*]
+[*]Disarmed mines can break instead of going into your pocket.[/*]
+[*]Choose [b]Hard[/b], [b]Hardcore[/b] or [b]Custom[/b], and set every chance yourself.[/*]
+[*]The optional [b]Loot Director[/b] watches how much ammo you pick up and adjusts what later containers hold.[/*]
+[/list]
+
+[size=5][b]Encounters[/b][/size]
+[i]The Mojave no longer waits politely for you to arrive.[/i]
+[list]
+[*]Long quiet stretches can be broken by a new situation: fighting beyond a ruined block, a scout on a side road, a patrol on a route that used to be safe.[/*]
+[*]Investigate, sneak past or fight. Vanilla fights count toward the pacing, so the wasteland does not pile on.[/*]
+[*]Set the pace, threat level, timing and group size.[/*]
+[/list]
+
+[size=5][b]Cameras[/b][/size]
+[i]Atom has granted your Courier a neck.[/i]
+[list]
+[*][b]First person[/b]: head motion from real movement, landing impact, per-shot recoil and directional hit reactions. Recoil follows the weapon's weight, your Strength and crippled arms.[/*]
+[*][b]Third person[/b]: a smooth follow camera, orbit with auto-center, zoom, shoulder swap, aim zoom and 360-degree movement. Shots converge on the crosshair.[/*]
+[*][b]Field of view[/b]: separate settings for first person, third person, weapon, Pip-Boy, terminals, iron sights and dialogue zoom.[/*]
+[/list]
+
+[size=5][b]Input[/b][/size]
+[i]Atom hears every keypress. Even the quick ones.[/i]
+[list]
+[*]Direct mouse response with no smoothing or acceleration. Includes a Fallout 4-style profile.[/*]
+[*]Controller deadzones, response curve, anti-deadzone and trigger thresholds.[/*]
+[*]Separate mouse sensitivity for iron sights and scopes.[/*]
+[*]Keyboard, mouse and controller work at the same time.[/*]
+[/list]
+
+[line]
+
+[size=5][b]Defaults[/b][/size]
+[i]Atom does not force enlightenment.[/i]
+
+Only [b]Physical Ballistics[/b] is on by default. Everything else waits for you in the MCM menu under [b]Atom[/b]. Settings apply when you close the menu.
+
+[line]
+
+[size=5][b]Requirements[/b][/size]
+[list]
+[*]Fallout: New Vegas 1.4.0.525. TTW works too.[/*]
+[*][url=https://github.com/xNVSE/NVSE]xNVSE[/url].[/*]
+[*]MCM Extender, for the settings menu.[/*]
+[/list]
+
+[size=5][b]Installation[/b][/size]
+
+Install [b]atom-nvse-vX.Y.Z.zip[/b] with your mod manager and start the game through xNVSE.
+
+[code]Data/
+  MCM/Atom.json
+  NVSE/Plugins/atom.dll
+  config/Atom/LootRules/[/code]
+
+[line]
+
+[size=5][b]Compatibility[/b][/size]
+[list]
+[*][b]Content mods[/b] (weapons, ammo, armor, creatures, perks): work automatically.[/*]
+[*][b]kNVSE animation packs[/b]: supported.[/*]
+[*][b]TTW[/b]: supported. Its quest items are protected from loot changes.[/*]
+[*][b]Another 360-movement, third-person camera or physical-bullet mod[/b]: use one or the other for each feature. Two mods doing the same job will fight over it.[/*]
+[/list]
+
+[line]
+
+[size=5][b]Reporting a problem[/b][/size]
+
+Atom writes [b]atom-latest.log[/b] to the game folder. Attach the full log, plus [b]CrashLogger.log[/b] if the game crashed, and describe what you were doing.
+
+[line]
+
+[center][size=4][b]Source code[/b][/size]
+[url=https://github.com/acidpointer/psycho]github.com/acidpointer/psycho[/url]
+
+[i]Go in the glow.[/i][/center]

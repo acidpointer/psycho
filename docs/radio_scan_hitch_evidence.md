@@ -1074,8 +1074,7 @@ live unpatching is outside this plan.
 | `psycho-engine-fixes/src/mods/perf/radio.rs` | Remove asynchronous query and publication machinery; retain a minimal synchronous scan scope, native station fast path, verified engine-owned optimizations, and opt-in attribution. |
 | `psycho-engine-fixes/src/mods/perf/mod.rs` | Update lifecycle documentation and retain DeferredInit routing for optional radio optimization setup. |
 | `psycho-engine-fixes/src/startup.rs` | Keep the existing install phase; update capability/error messages to describe the installed synchronous behavior accurately. |
-| `psycho-engine-fixes/src/host_events.rs`, `events.rs` | Preserve exported ABI, numeric event IDs, and dispatch to other engine fixes. No event deletion is required. |
-| `psycho-engine-fixes-helper/src/events.rs` | Preserve shared forwarding, DeferredInit gating, and dashboard events. Radio no longer using frame events is not authority to remove them. |
+| `psycho-engine-fixes/src/events.rs`, `mods/lifecycle.rs` | Superseded on 2026-12-19: the core sources `EngineEvent::Ready` natively; see `core_engine_lifecycle.md`. |
 | `psycho-engine-fixes/src/config.rs` and shipped TOML | Preserve configuration layout and obsolete-field handling. Reuse existing diagnostic controls; no scheduler tuning settings or schema migration. Update comments only if diagnostic output changes. |
 | `libpsycho/src/os/windows/winapi.rs` | Stop importing the scoped priority API from radio; leave the shared API in place. No unrelated shared-library cleanup. |
 | Radio tests and this document | Replace the retired scheduler's assertions with the actual new acceptance evidence; document final ownership, hooks, costs, and limits. |
@@ -2698,12 +2697,10 @@ Source ownership:
   bridges, empty inactive-station predicate, generation state machine,
   endpoint preparation, native tasklet adapter, group lifetime, original
   fallbacks, optional exact policy fast path, and tests.
-- `psycho-engine-fixes/src/events.rs` owns the core event IDs for
-  `DeferredInit`, `OnFramePresent`, `PreLoadGame`, `ExitToMainMenu`, and
-  `NewGame`.
-- `psycho-engine-fixes-helper/src/events.rs` forwards those xNVSE messages
-  through the late-bound core ABI. The helper never loads or initializes the
-  core DLL.
+- `psycho-engine-fixes/src/events.rs` owns the core `EngineEvent` vocabulary,
+  and `mods/lifecycle.rs` sources it from native call sites. Radio uses
+  `Ready`. The helper no longer forwards events
+  ([`core_engine_lifecycle.md`](core_engine_lifecycle.md)).
 - `libpsycho/src/os/windows/winapi.rs` owns the non-send scoped current-thread
   priority guard. It records the exact prior Win32 priority and supports
   explicit checked restoration plus a final best-effort restoration in

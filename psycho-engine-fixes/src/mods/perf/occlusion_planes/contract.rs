@@ -92,6 +92,13 @@ pub(super) const TLIST_DATA: usize = 0x00;
 pub(super) const TLIST_NEXT: usize = 0x04;
 /// `RenderState::niNode`.
 pub(super) const RENDER_STATE_NODE: usize = 0x14;
+/// `NiObjectNET` controller list head. `GetController` `0x00A5C570` reads it
+/// at `0x00A5C571` and follows each controller's `+0x30` link.
+pub(super) const OBJECT_CONTROLLERS: usize = 0x0C;
+/// `NiAVObject` flags. `NiAVObject::Cull` `0x00A59E00` returns at once when
+/// bit 0 (app-culled) is set, so nothing in that branch is drawn.
+pub(super) const AVOBJECT_FLAGS: usize = 0x30;
+pub(super) const AVOBJECT_APP_CULLED: u32 = 0x01;
 /// `NiNode` child array base and count.
 pub(super) const NODE_CHILD_BASE: usize = 0xA0;
 pub(super) const NODE_CHILD_COUNT: usize = 0xA6;

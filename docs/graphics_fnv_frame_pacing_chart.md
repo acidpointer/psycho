@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-OMV's Diagnostics tab includes a live frame-time graph for rapid effect tuning
+OMV's Diagnostics page includes a live frame-time graph for rapid effect tuning
 and regression triage. It shows throughput, uneven delivery, and isolated
 hitches without requiring an external overlay.
 
@@ -189,7 +189,7 @@ every CPU, Wine/Proton version, or driver. Ordinary runtime comparison remains
 the final acceptance gate.
 
 Detailed PBR, world-pipeline, and effect counters remain gated by
-`menu_diagnostics_active` and run only while the Diagnostics tab is visible.
+`menu_diagnostics_active` and run only while the Diagnostics page is visible.
 Continuous frame intervals do not broaden those costs.
 
 ## Failure behavior

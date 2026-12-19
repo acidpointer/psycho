@@ -7,6 +7,7 @@
 //! install atomically, retaining native SEH cleanup and the incomplete AL result.
 
 use super::native::{Site, word};
+use crate::mods::feature_probe::Evidence;
 use libpsycho::{
     ffi::fnptr::FnPtr,
     os::windows::{
@@ -320,6 +321,14 @@ pub(super) fn append_report(out: &mut String) {
     } else {
         let _ = writeln!(out, "  locked pending snapshot unavailable");
     }
+}
+
+/// Live attachment budget and cooperative yields for the dashboard.
+pub(super) fn budget_evidence() -> Evidence {
+    Evidence::counted(
+        INSTALLED.load(Ordering::Acquire) && BUDGET.load(Ordering::Acquire),
+        YIELDS.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(test)]

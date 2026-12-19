@@ -69,7 +69,7 @@ use anyhow::{Context, ensure};
 use libpsycho::{ffi::fnptr::FnPtr, os::windows::winapi::virtual_query};
 use parking_lot::ReentrantMutex;
 
-use crate::events;
+use crate::events::EngineEvent;
 
 use super::{patching, statics, types::ModelPostprocessFn};
 
@@ -172,8 +172,8 @@ pub(super) fn install() -> anyhow::Result<()> {
 }
 
 /// Observe late direct-call ownership without risking a hook-chain cycle.
-pub(super) fn observe_event(kind: u32) {
-    if kind != events::DEFERRED_INIT || !INSTALLED.load(Ordering::Acquire) {
+pub(super) fn observe_event(event: EngineEvent) {
+    if event != EngineEvent::Ready || !INSTALLED.load(Ordering::Acquire) {
         return;
     }
 

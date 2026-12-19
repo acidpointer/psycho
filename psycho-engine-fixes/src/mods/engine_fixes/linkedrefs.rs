@@ -18,6 +18,7 @@
 //! NULL before calling `TESForm::GetTypeID`. Returning false at that gate keeps
 //! the bad target out of the activation/message path without deleting link data.
 
+use crate::mods::feature_probe::Evidence;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -368,4 +369,25 @@ fn read_vtable_for_log(ptr: *mut c_void) -> usize {
     } else {
         0
     }
+}
+
+/// Live removal-lookup call and skipped stale lists for the dashboard.
+pub(super) fn children_evidence() -> Evidence {
+    Evidence::counted(
+        crate::mods::feature_probe::calls(
+            statics::LINKED_REF_CHILDREN_REMOVE_GET_BY_TYPE_CALL_ADDR,
+            get_linked_ref_children_for_remove_checked as *const () as usize,
+        ),
+        STALE_LIST_SKIP_COUNT
+            .load(Ordering::Relaxed)
+            .saturating_add(CHILD_CHAIN_SKIP_COUNT.load(Ordering::Relaxed)),
+    )
+}
+
+/// Live target gate and skipped invalid targets for the dashboard.
+pub(super) fn target_evidence() -> Evidence {
+    Evidence::counted(
+        statics::LINKED_REF_TARGET_TYPE_GATE_HOOK.is_enabled(),
+        INVALID_TARGET_SKIP_COUNT.load(Ordering::Relaxed),
+    )
 }

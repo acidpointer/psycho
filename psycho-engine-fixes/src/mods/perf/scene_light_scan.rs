@@ -3,7 +3,7 @@
 //! Four shadow CALL bridges and four camera loop bridges are one pre-CRT
 //! transaction. Each enumeration initializes a stack-local cursor; no node
 //! survives its native pass and no extra retain, TLS, worker, or lock is added.
-//! DeferredInit publishes readiness without executable writes. Native filtering,
+//! Engine ready publishes readiness without executable writes. Native filtering,
 //! arithmetic, counters, limits, and nonnull-property iterators remain in place.
 //! Math admission accepts vanilla or three exact verified inlined bodies with
 //! their native tails; calls keep the installed arithmetic and ABI unchanged.
@@ -29,6 +29,11 @@ use libpsycho::os::windows::{
 };
 
 use super::lighting_contract::{NativeRange, branch, native_range, word};
+
+/// Whether the sequential light scan is admitted.
+pub(super) fn is_live() -> bool {
+    READY.load(Ordering::Acquire)
+}
 
 #[cfg(test)]
 #[path = "scene_light_scan_tests.rs"]
@@ -192,14 +197,14 @@ fn prepare_and_install() -> Result<()> {
     transaction.commit();
     PREPARED.store(true, Ordering::Release);
     log::info!(
-        "[SCENE_LIGHTS] Sequential light scan prepared; using the native path until DeferredInit"
+        "[SCENE_LIGHTS] Sequential light scan prepared; using the native path until engine ready"
     );
     Ok(())
 }
 
 /// Publish readiness without touching code; rejection remains native forever.
-pub(super) fn observe_event(kind: u32) {
-    if kind != crate::events::DEFERRED_INIT || !PREPARED.load(Ordering::Acquire) {
+pub(super) fn observe_event(event: crate::events::EngineEvent) {
+    if event != crate::events::EngineEvent::Ready || !PREPARED.load(Ordering::Acquire) {
         return;
     }
     // Safety: preparation validated all fixed process-lifetime executable ranges.
@@ -215,12 +220,12 @@ pub(super) fn observe_event(kind: u32) {
     }
 }
 
-/// Report current capability evidence once at the existing DeferredInit boundary.
+/// Report current capability evidence once at the lifecycle `Ready` boundary.
 /// This does not attribute code ownership or alter admission. Earlier transient
 /// rejection cannot be reconstructed from a later matching snapshot.
 fn report_rejection(previously_rejected: bool) {
     log::warn!(
-        "[SCENE_LIGHTS] Rejection snapshot: latched before DeferredInit={previously_rejected}"
+        "[SCENE_LIGHTS] Rejection snapshot: latched before engine ready={previously_rejected}"
     );
     let mut mismatches = 0;
     for range in [&SHADOW, &CAMERA].into_iter().chain(CALLEES) {
@@ -273,7 +278,7 @@ unsafe fn initialize(scene: usize, cursor: usize, consumer: &NativeRange) {
         0
     };
     // Zero mode is initialized even before readiness and carried through both
-    // camera transfers. A later DeferredInit never promotes an existing pass.
+    // camera transfers. A later engine ready never promotes an existing pass.
     unsafe { (cursor as *mut u32).write(head) };
 }
 

@@ -2,9 +2,9 @@
 
 ## Purpose and user-visible behavior
 
-OMV's `Diagnostics` tab is a read-only performance dashboard. Its normal
-content is the GPU/environment summary, frame-pacing and GPU-time charts, ten gradient
-metric cards, and a compact pacing-event summary. An Issues section appears
+OMV's `Diagnostics` page is a read-only performance dashboard. Its normal
+content is the GPU/environment summary, frame-pacing and GPU-time charts, ten
+metric tiles, and a compact pacing-event summary. An Issues section appears
 only for failures affecting enabled features; it directs users to the affected
 Customize panel and existing recovery controls.
 
@@ -14,7 +14,7 @@ local-light telemetry, fog calibration, and measurement-lock reports are not
 end-user content. The page contains no configuration controls.
 
 A minimal nonblocking QPC ring captures frame intervals continuously so
-opening the tab immediately shows recent pacing. Aggregate analysis runs only
+opening the page immediately shows recent pacing. Aggregate analysis runs only
 while Diagnostics is visible and ImGui is ready. Explicit PBR debug logging
 still requires `graphics.native_pbr.debug_log_draws = true` and a visible
 Diagnostics session; its configuration remains loadable and saveable, but the
@@ -24,7 +24,7 @@ checkbox and draw details are absent from the dashboard.
 
 `omv/src/runtime.rs` owns an atomic diagnostics state containing both the active
 bit and a session generation. The gate becomes active only when menu
-visibility, ImGui readiness, and the selected Diagnostics tab are all
+visibility, ImGui readiness, and the selected Diagnostics page are all
 established. Selecting Customize or Presets, closing the menu, or
 releasing D3D9 device resources deactivates it. Reactivation advances the
 generation for explicit PBR debug collection. The independent continuous
@@ -64,14 +64,32 @@ rendering policy.
 
 `ScreenShaderRuntime::draw_menu` drains and analyzes frame pacing only when
 Diagnostics was already active for the frame. The first frame after selecting
-the tab establishes the analysis gate; the following frame displays the
+the page establishes the analysis gate; the following frame displays the
 retained graph and live summary. Normal dashboard collection adds no file I/O,
 logging, or blocking work to a render callback. Explicit PBR debug logging
 retains its existing bounded logging behavior.
 
 ## Workbench layout and shader-preparation visibility
 
-The workbench has three top-level tabs with deliberately separate jobs:
+The workbench uses the shared Psycho deck theme, faces and widgets
+(`psycho-imgui/src/deck.rs`, `deck_widgets.cpp`; rules in
+[`psycho_dashboard.md`](psycho_dashboard.md)) with OMV's own accent ramp:
+leaf green (`MENU_ACCENT_RAMP` in `omv/src/screen/runtime/menu.rs`) where the
+Psycho Engine Fixes dashboard uses amber. Text uses the deck text colors;
+green carries selection and data (nav marker, check marks, sliders, chart
+line, progress); GOOD, WARN and ERROR carry state only, paired with a word or
+a status dot. `ensure_imgui` applies the theme once when it creates the ImGui
+context on the render thread, after `DeferredInit`; the font atlas reads the
+embedded faces for the context's lifetime.
+
+The window is a title-less, movable, resizable deck window. A banner shows
+"Oh My Vegas", ImGui's rolling FPS estimate with a frame-time status dot, and
+a close control. The close control runs the same close path as the menu key
+(`close_menu` in `runtime/mod.rs`): it releases DirectInput capture, cancels
+key capture, deactivates diagnostics and requests the Current Look flush.
+A sidebar selects one of three pages with deliberately separate jobs. The
+workbench opens on Presets, as the earlier tab bar did, and each page starts
+with its title and a one-line subtitle:
 
 - `Presets` is a searchable library for trying installed looks. Technical
   provenance is opt-in, while updating or creating a shareable preset lives
@@ -86,7 +104,7 @@ The workbench has three top-level tabs with deliberately separate jobs:
 
 No graph is created in Customize and there is no vertical overview region
 above the effect editor. Graph history can therefore grow only inside the
-Diagnostics tab and cannot alter the configuration workspace. This is the
+Diagnostics page and cannot alter the configuration workspace. This is the
 1920x1080 acceptance contract. The feature list uses a bounded adaptive width,
 while the editor receives the remaining window width.
 
@@ -98,19 +116,18 @@ active-state, source-type, render-stage, and embedded config-path lines were
 removed from effect editing; errors, preparation warnings, compatibility
 warnings, and explicit retry actions remain beside the affected control.
 Technical counters and calibration estimates are absent from the workbench.
-Every focused, hovered, selected, and dimmed tab state uses the same green
-palette as the workbench controls; no default blue ImGui tab color remains. The compact
-header always shows ImGui's rolling real-time FPS estimate, including while
-Customize is selected, without activating the optional diagnostics gate.
+Each Customize editor starts with the selected item's title and description;
+its sections use the deck's small tracked capital labels. The banner always
+shows ImGui's rolling real-time FPS estimate, including while Customize is
+selected, without activating the optional diagnostics gate.
 
-The normal header is a compact gradient identity strip containing only the OMV
-graphics title and live FPS. It never displays a preset name or persistence
-buttons. Current Look changes autosave in the background and never expand the
-header. A separate card appears only when `omv.toml` or an external shader
-sidecar changed outside the game, because automatic saving is then paused.
-That advanced card offers **Reload Files from Disk** and **Keep In-Game Look**
-as an explicit conflict decision. Both fixed cards disable ImGui scrollbars
-and mouse-wheel scrolling and use ImGui draw-list geometry only.
+The banner never displays a preset name or persistence buttons. Current Look
+changes autosave in the background and never expand it. A separate card
+appears only when `omv.toml` or an external shader sidecar changed outside the
+game, because automatic saving is then paused. It carries a warning status
+bar and offers **Reload Files from Disk** and **Keep In-Game Look** as an
+explicit conflict decision. The card disables ImGui scrollbars and mouse-wheel
+scrolling and uses ImGui draw-list geometry only.
 
 The historical `Color Grade and Film` editor is presented as eight separate
 Customize entries: Final Output, Color Grading, LUT, Debanding, Film
@@ -121,20 +138,21 @@ and one established final-color pass, so the navigation adds no texture
 copies, GPU passes, shader compilation, config fields, or preset-schema
 changes.
 
-The dashboard begins with two **System at a Glance** gradient cards. GPU shows
+The dashboard begins with two **System at a Glance** tiles. GPU shows
 the verified physical renderer and API, or an honest unavailable state.
 Environment shows Proton, Wine, or native Windows, with the runtime version and
 host system when available. PCI IDs, UUIDs, capability flags, Steam IDs, and
-raw identity-query errors are not displayed. System cards stack below 640
-pixels of available width and wrap their main values.
+raw identity-query errors are not displayed. System tiles stack below 640
+pixels of available width; a value wider than its tile is cut at the tile
+edge and repeated in the tile's hover help.
 
 **Frame Pacing** follows immediately, retaining the raw graph, adaptive scale,
-60/30 FPS budget lines, hover behavior, and threshold colors. Its ten metric
-cards cover Current, Average, 1% Low, Typical, Slow Frames, Worst Frame,
+60/30 FPS budget lines, hover behavior, and threshold colors (the deck
+status colors). Its ten metric tiles cover Current, Average, 1% Low, Typical, Slow Frames, Worst Frame,
 Jitter, Variation, and 60/30 FPS Target Delivery. Three-card groups reflow to
 two columns below 600 pixels and one below 400 pixels; two-card groups stack
-below 400 pixels. All cards disable their own scrollbars and wheel scrolling.
-Only the containing dashboard scrolls.
+below 400 pixels. Each tile is a single ImGui item with a status dot in the
+frame-time state color; only the containing dashboard scrolls.
 
 **GPU Time by Effect** sits directly below the frame-pacing graph. It shows up
 to 120 completed samples on a shared millisecond scale. The horizontal axis
@@ -145,7 +163,7 @@ shows each effect's latest value. Hovering a legend entry highlights its trace.
 Selecting an entry keeps that effect in focus, and selecting it again clears
 the focus. If a previously drawn effect submits no intervals on a new sample,
 its line falls to zero and its readout shows `No draw`.
-Sampling continues across workbench tabs so settings edits in Customize appear
+Sampling continues across workbench pages so settings edits in Customize appear
 when returning to Diagnostics. During loading or after device reset, the chart
 waits for fresh intervals.
 
@@ -266,7 +284,7 @@ consume the same unmodified interval sequence.
 The visible ImGui menu cannot be literally free because it submits UI geometry.
 The diagnostic performance contract is narrower and testable: continuous
 capture is fixed, nonblocking, allocation-free, and runtime-owner independent;
-explicit PBR debug collection is tab-gated; and every history, histogram,
+explicit PBR debug collection is page-gated; and every history, histogram,
 event, chart, card, and draw-list bound is static.
 
 GPU timings reuse the profiler's device-owned query ring every eighth open
@@ -298,7 +316,10 @@ technical panels and explanatory paragraphs are not acceptance gates.
 
 The GPU timeline tests exercise real ImGui pointer input for historical
 tooltips and overlapping traces, and render through the D3D9 backend to
-verify that a stopped effect's trace returns to zero.
+verify that a stopped effect's trace returns to zero. The workbench tests
+drive the shipped shell with real pointer input: under the shipped deck theme
+and faces the sidebar reaches every page, and the banner's close control
+closes the menu and releases its input ownership as the menu key does.
 
 UI text and layout cleanup uses the normal affected tests, supported release
 build, formatting, and diff review. Pixel or screenshot comparisons are not a

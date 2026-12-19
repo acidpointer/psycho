@@ -17,6 +17,7 @@
 //! the calling boundary. LowProcess also uses this preflight at its scoped
 //! generic-location clear call. See the fade-list and LowProcess contracts.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::c_void,
     sync::{
@@ -359,6 +360,15 @@ fn report(head: *mut Entry, repair: Repair, boundary: &'static str) {
             "[LIST_CLEANUP] First failed operation: {failure}; head={head:p} reason_count={count}"
         );
     }
+}
+
+/// Transaction admission and repaired lists for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    let repairs = REPAIRS
+        .iter()
+        .map(|count| u64::from(count.load(Ordering::Relaxed)))
+        .sum();
+    Evidence::counted(ADMITTED.load(Ordering::Acquire), repairs)
 }
 
 #[cfg(test)]

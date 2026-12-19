@@ -1,0 +1,189 @@
+# Occluder sidedness and source-visibility evidence, 2026-12-19
+# FalloutNV.exe SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+## NiAVObject::Cull 0x00A59E00 (app-cull flag +0x30 bit 0)
+            0x00a59e00      f6413001       test byte [ecx + 0x30], 1
+        ┌─< 0x00a59e04      7511           jne 0xa59e17
+        │   0x00a59e06      8b442404       mov eax, dword [esp + 4]
+        │   0x00a59e0a      8b10           mov edx, dword [eax]
+        │   0x00a59e0c      894c2404       mov dword [esp + 4], ecx
+        │   0x00a59e10      8bc8           mov ecx, eax
+        │   0x00a59e12      8b4244         mov eax, dword [edx + 0x44]
+        │   0x00a59e15      ffe0           jmp eax
+        └─> 0x00a59e17      c20400         ret 4
+
+## NiObjectNET::GetController 0x00A5C570 (controller list +0x0C)
+            0x00a5c570      56             push esi
+            0x00a5c571      8b710c         mov esi, dword [ecx + 0xc]
+            0x00a5c574      57             push edi
+            0x00a5c575      85f6           test esi, esi
+        ┌─< 0x00a5c577      7429           je 0xa5c5a2
+        │   0x00a5c579      8b7c240c       mov edi, dword [esp + 0xc]
+
+## BSOcclusionPlane camera-side test 0x00C358A0 (+0xEA short-circuit)
+            0x00c358a0      55             push ebp
+            0x00c358a1      8bec           mov ebp, esp
+            0x00c358a3      81ec7c010000   sub esp, 0x17c
+            0x00c358a9      898d84feffff   mov dword [ebp - 0x17c], ecx
+            0x00c358af      8b8584feffff   mov eax, dword [ebp - 0x17c]
+            0x00c358b5      0fb688ea00..   movzx ecx, byte [eax + 0xea]
+            0x00c358bc      85c9           test ecx, ecx
+        ┌─< 0x00c358be      7407           je 0xc358c7
+        │   0x00c358c0      b001           mov al, 1
+       ┌──< 0x00c358c2      e9aa000000     jmp 0xc35971
+
+## BSBatchRenderer::AddPassToGroup 0x00B99C90 stencil bucket (geometry +0xAC, flags +0x18 & 0xC00)
+            0x00b99c90      51             push ecx
+            0x00b99c91      57             push edi
+            0x00b99c92      8b7c240c       mov edi, dword [esp + 0xc]
+            0x00b99c96      894c2404       mov dword [esp + 4], ecx
+            0x00b99c9a      85ff           test edi, edi
+        ┌─< 0x00b99c9c      0f8473010000   je 0xb99e15
+        │   0x00b99ca2      8b07           mov eax, dword [edi]
+        │   0x00b99ca4      85c0           test eax, eax
+       ┌──< 0x00b99ca6      0f8469010000   je 0xb99e15
+       ││   0x00b99cac      53             push ebx
+       ││   0x00b99cad      32db           xor bl, bl
+       ││   0x00b99caf      83b8ac0000..   cmp dword [eax + 0xac], 0
+       ││   0x00b99cb6      55             push ebp
+       ││   0x00b99cb7      8ba8a8000000   mov ebp, dword [eax + 0xa8]
+      ┌───< 0x00b99cbd      7419           je 0xb99cd8
+      │││   0x00b99cbf      8b88ac000000   mov ecx, dword [eax + 0xac]
+      │││   0x00b99cc5      668b5118       mov dx, word [ecx + 0x18]
+      │││   0x00b99cc9      b9000c0000     mov ecx, 0xc00              ; 3072
+      │││   0x00b99cce      6623d1         and dx, cx
+      │││   0x00b99cd1      663bd1         cmp dx, cx
+     ┌────< 0x00b99cd4      7502           jne 0xb99cd8
+     ││││   0x00b99cd6      b301           mov bl, 1
+     └└───> 0x00b99cd8      8b889c000000   mov ecx, dword [eax + 0x9c]
+       ││   0x00b99cde      32d2           xor dl, dl
+       ││   0x00b99ce0      56             push esi
+       ││   0x00b99ce1      8b74241c       mov esi, dword [esp + 0x1c]
+
+## Group selection 0x00B99D43
+            0x00b99d43      f745240000..   test dword [ebp + 0x24], 0x400000
+        ┌─< 0x00b99d4a      7607           jbe 0xb99d53
+        │   0x00b99d4c      bd04000000     mov ebp, 4
+       ┌──< 0x00b99d51      eb1b           jmp 0xb99d6e
+       │└─> 0x00b99d53      84d2           test dl, dl
+       │┌─< 0x00b99d55      740e           je 0xb99d65
+       ││   0x00b99d57      33c0           xor eax, eax
+       ││   0x00b99d59      84db           test bl, bl
+       ││   0x00b99d5b      0f94c0         sete al
+       ││   0x00b99d5e      83c002         add eax, 2
+       ││   0x00b99d61      8be8           mov ebp, eax
+      ┌───< 0x00b99d63      eb09           jmp 0xb99d6e
+      ││└─> 0x00b99d65      33c9           xor ecx, ecx
+      ││    0x00b99d67      84db           test bl, bl
+
+## BSRenderState::SetCullMode 0x00B984D0 -> 0x00E879B0 (D3DRS_CULLMODE 0x16)
+            0x00b984d0      8b442404       mov eax, dword [esp + 4]
+            0x00b984d4      8b0d08951f01   mov ecx, dword [0x11f9508]  ; [0x11f9508:4]=0
+            0x00b984da      8b89b8080000   mov ecx, dword [ecx + 0x8b8]
+            0x00b984e0      6a00           push 0
+            0x00b984e2      50             push eax
+            0x00b984e3      e8c8f42e00     call 0xe879b0
+            0x00b984e8      c3             ret
+            0x00e879b0      8b542408       mov edx, dword [esp + 8]
+            0x00e879b4      8b01           mov eax, dword [ecx]
+            0x00e879b6      8b4068         mov eax, dword [eax + 0x68]
+            0x00e879b9      56             push esi
+            0x00e879ba      8b742408       mov esi, dword [esp + 8]
+            0x00e879be      52             push edx
+            0x00e879bf      8b91f4000000   mov edx, dword [ecx + 0xf4]
+            0x00e879c5      8d1472         lea edx, [edx + esi*2]
+            0x00e879c8      8b9491d400..   mov edx, dword [ecx + edx*4 + 0xd4]
+            0x00e879cf      6a00           push 0
+            0x00e879d1      52             push edx
+            0x00e879d2      6a16           push 0x16                   ; 22
+            0x00e879d4      ffd0           call eax
+            0x00e879d6      5e             pop esi
+
+## Every SetCullMode caller argument
+-- 0xb99f22
+            0x00b99f22      3beb           cmp ebp, ebx
+        ┌─< 0x00b99f24      7511           jne 0xb99f37
+        │   0x00b99f26      53             push ebx
+        │   0x00b99f27      6a01           push 1                      ; 1
+        │   0x00b99f29      e8a2e5ffff     call 0xb984d0
+        │   0x00b99f2e      53             push ebx
+-- 0xb99f37
+            0x00b99f37      83fd01         cmp ebp, 1                  ; 1
+        ┌─< 0x00b99f3a      7511           jne 0xb99f4d
+        │   0x00b99f3c      55             push ebp
+        │   0x00b99f3d      6a03           push 3                      ; 3
+        │   0x00b99f3f      e88ce5ffff     call 0xb984d0
+        │   0x00b99f44      53             push ebx
+-- 0xb99f4d
+            0x00b99f4d      83fd02         cmp ebp, 2                  ; 2
+        ┌─< 0x00b99f50      7528           jne 0xb99f7a
+        │   0x00b99f52      6a01           push 1                      ; 1
+        │   0x00b99f54      6a03           push 3                      ; 3
+        │   0x00b99f56      e875e5ffff     call 0xb984d0
+        │   0x00b99f5b      6a01           push 1                      ; 1
+-- 0xb99f84
+            0x00b99f84      d183fd04752d   rol dword [ebx + 0x2d7504fd], 1 ; [0x2d7504fd:4]=-1
+            0x00b99f8a      6a01           push 1                      ; 1
+            0x00b99f8c      6a01           push 1                      ; 1
+            0x00b99f8e      e83de5ffff     call 0xb984d0
+            0x00b99f93      6a01           push 1                      ; 1
+            0x00b99f95      6a01           push 1                      ; 1
+-- 0xb9a06c
+            0x00b9a06c      ff5e5f         call [esi + 0x5f]           ; 95
+            0x00b9a06f      53             push ebx
+            0x00b9a070      6a01           push 1                      ; 1
+            0x00b9a072      e859e4ffff     call 0xb984d0
+            0x00b9a077      53             push ebx
+            0x00b9a078      53             push ebx
+-- 0xb9a16c
+            0x00b9a16c      1000           adc byte [eax], al
+            0x00b9a16e      85c0           test eax, eax
+        ┌─< 0x00b9a170      751d           jne 0xb9a18f
+        │   0x00b9a172      50             push eax
+        │   0x00b9a173      6a01           push 1                      ; 1
+        │   0x00b9a175      e856e3ffff     call 0xb984d0
+-- 0xb9a190
+        ┌─< 0x00b9a190      7d00           jge 0xb9a192
+        └─> 0x00b9a192      01751e         add dword [ebp + 0x1e], esi
+            0x00b9a195      6a01           push 1                      ; 1
+            0x00b9a197      6a03           push 3                      ; 3
+            0x00b9a199      e832e3ffff     call 0xb984d0
+            0x00b9a19e      6a01           push 1                      ; 1
+-- 0xb9a1b4
+        ┌─< 0x00b9a1b4      7d00           jge 0xb9a1b6
+        └─> 0x00b9a1b6      02752f         add dh, byte [ebp + 0x2f]
+            0x00b9a1b9      6a01           push 1                      ; 1
+            0x00b9a1bb      6a03           push 3                      ; 3
+            0x00b9a1bd      e80ee3ffff     call 0xb984d0
+            0x00b9a1c2      6a01           push 1                      ; 1
+-- 0xb9a1e9
+        ┌─< 0x00b9a1e9      7d00           jge 0xb9a1eb
+        └─> 0x00b9a1eb      03752f         add esi, dword [ebp + 0x2f]
+            0x00b9a1ee      6a01           push 1                      ; 1
+            0x00b9a1f0      6a01           push 1                      ; 1
+            0x00b9a1f2      e8d9e2ffff     call 0xb984d0
+            0x00b9a1f7      6a01           push 1                      ; 1
+-- 0xb9a21e
+        ┌─< 0x00b9a21e      7d00           jge 0xb9a220
+        └─> 0x00b9a220      0475           add al, 0x75                ; 117
+            0x00b9a222      2f             das
+            0x00b9a223      6a01           push 1                      ; 1
+            0x00b9a225      6a01           push 1                      ; 1
+            0x00b9a227      e8a4e2ffff     call 0xb984d0
+-- 0xbe2138
+            0x00be2138      88442404       mov byte [esp + 4], al
+            0x00be213c      33c9           xor ecx, ecx
+            0x00be213e      84d2           test dl, dl
+            0x00be2140      0f95c1         setne cl
+            0x00be2143      6a00           push 0
+            0x00be2145      8d4c0901       lea ecx, [ecx + ecx + 1]
+
+## TESObjectREFR::Disable 0x00574400 calls vtable +0x1CC = Set3D 0x005702E0 with (0,0)
+            0x0057442c      6a00           push 0
+            0x0057442e      6a00           push 0
+            0x00574430      8b55d0         mov edx, dword [ebp - 0x30]
+            0x00574433      8b02           mov eax, dword [edx]
+            0x00574435      8b4dd0         mov ecx, dword [ebp - 0x30]
+            0x00574438      8b90cc010000   mov edx, dword [eax + 0x1cc]
+- offset -  2829 2A2B 2C2D 2E2F 3031 3233 3435 3637  89ABCDEF01234567
+0x0102f728  e002 5700                                ..W.

@@ -2,13 +2,12 @@
 //!
 //! Planes are created through the engine's own authored `XOCP` path, retained
 //! once, appended to the scene-graph occluder list, and removed and released
-//! when the cell or scene graph changes. A plane whose support rectangle nearly
-//! fills its vertex hull on a thick (solid-volume) mesh keeps the constructor's
-//! two-sided window (`+0xEA = 1`), matching the engine's authored
-//! `BSOcclusionPlane`; an irregular, thin-panel or partly open face stays
-//! one-sided so `0x00C358A0` activates it only while the camera is on its
-//! outward side. Engine work runs only during normal presentation on the
-//! DeferredInit main thread. A steady frame checks identity and countdowns;
+//! when the cell or scene graph changes. A face-derived plane clears the
+//! constructor's two-sided window (`+0xEA = 0`), so `0x00C358A0` activates it
+//! only while the camera is on its outward side; nothing proves that its source
+//! is drawn from behind. Only camera-scoped planes, whose admission guard
+//! certifies the camera side, keep `+0xEA = 1`. Engine work runs only during normal presentation on the
+//! lifecycle main thread. A steady frame checks identity and countdowns;
 //! collection is sliced and native list maintenance is periodic or transitional.
 //!
 //! The runtime collector derives a cell's planes from live cell geometry. A
@@ -30,6 +29,15 @@
 //! whole reference list has been walked. A steady frame with a generation in
 //! flight touches only that slice; the previous cell's planes are dropped once
 //! at the target change so a stale rectangle cannot cull the new cell.
+//!
+//! # Settling and source watch
+//!
+//! A cell settles when two completed passes for the same target produce the
+//! same source-derived records; camera-scoped records follow the viewpoint
+//! and are excluded from that comparison. Once settled, a periodic source
+//! watch re-reads the admitted references' membership and root state under
+//! CellRefLock. Any change withdraws the published set and forgets its
+//! identity, so the cell is regenerated from fresh sources as a new target.
 
 use core::ffi::c_void;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -61,6 +69,7 @@ use super::raw::{
     write_u8_at, write_u32_at,
 };
 use super::runtime_generate::{self, Generation, SourceProof};
+use crate::events::EngineEvent;
 
 /// `NiRefObject::DeleteThis` at one vtable slot.
 type DeleteThisFn = unsafe extern "thiscall" fn(*mut c_void);
@@ -75,6 +84,10 @@ const SETTLE_INTERVAL_FRAMES: usize = 20;
 /// The engine can clear the occluder list on cell unload without changing the
 /// cell identity, which would otherwise leave the cell with no planes.
 const PRESENCE_INTERVAL_FRAMES: usize = 30;
+/// Frames between settled-source checks. A changed source keeps its
+/// rectangles at most this long plus the native update that applied it; one
+/// check costs a list walk and a few loads per captured reference.
+const SOURCE_WATCH_INTERVAL_FRAMES: usize = 30;
 /// Frames between cache saves (about 30 seconds at 60 fps).
 const CACHE_SAVE_INTERVAL_FRAMES: usize = 1800;
 
@@ -195,7 +208,7 @@ pub(super) fn native_size(full: [f32; 2]) -> [f32; 2] {
 }
 
 /// Full cell identity storage, written/read only on admitted main presentation.
-/// Separate atomic words keep this static inert before DeferredInit. These are
+/// Separate atomic words keep this static inert before engine ready. These are
 /// not a cross-thread snapshot API; dashboard counters have their own owner.
 struct CellSlot {
     kind: AtomicU32,
@@ -299,6 +312,8 @@ static CURRENT_SCENE_GRAPH: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_CELL_PTR: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_CELL_KEY: CellSlot = CellSlot::new();
 static LAST_SIGNATURE: Mutex<Vec<PlaneIdentity>> = Mutex::new(Vec::new());
+/// Source-derived part of the last published set; see `settle_signature`.
+static LAST_SETTLE_SIGNATURE: Mutex<Vec<PlaneIdentity>> = Mutex::new(Vec::new());
 static SETTLE_RETRIES_LEFT: AtomicUsize = AtomicUsize::new(0);
 static SETTLE_COUNTDOWN: AtomicUsize = AtomicUsize::new(0);
 /// Set when a plane allocation failed, so the settle window keeps retrying
@@ -309,6 +324,10 @@ static RESCAN_PENDING: AtomicBool = AtomicBool::new(false);
 /// Desired Rust records survive native allocation failure, including an empty
 /// tracked set. No borrowed engine pointer is dereferenced from this state.
 static DESIRED: Mutex<Option<(GenerationTarget, Vec<PlaneRecord>)>> = Mutex::new(None);
+/// Sources behind the last completed pass for its own target only.
+static SOURCE_WATCH: Mutex<Option<(GenerationTarget, runtime_generate::SourceWatch)>> =
+    Mutex::new(None);
+static SOURCE_WATCH_COUNTDOWN: AtomicUsize = AtomicUsize::new(SOURCE_WATCH_INTERVAL_FRAMES);
 /// Candidate target awaiting confirmation. Rapid cell-boundary flapping would
 /// otherwise remove and rebuild the whole plane set every few frames.
 static PENDING_SCENE: AtomicUsize = AtomicUsize::new(0);
@@ -619,7 +638,7 @@ pub(super) fn debug_log_enabled() -> bool {
 }
 
 /// Record configuration at startup. No file, allocation or engine access
-/// occurs here; the feature activates only after `DeferredInit`.
+/// occurs here; the feature activates only at the lifecycle `Ready` event.
 pub(super) fn configure(
     enabled: bool,
     max_per_cell: u16,
@@ -633,33 +652,29 @@ pub(super) fn configure(
     DEBUG_LOG.store(debug_log, Ordering::Release);
     let _ = CACHE_PATH.set(cache_path.to_string());
     if enabled {
-        log::info!("[OCCLUSION_PLANES] Prepared; activation at DeferredInit");
+        log::info!("[OCCLUSION_PLANES] Prepared; activation at engine ready");
     } else {
         log::info!("[OCCLUSION_PLANES] Disabled by configuration");
     }
 }
 
-/// Route one core event id to the occlusion-plane lifecycle.
-pub(super) fn observe_event(kind: u32, frame_phase: i32) {
-    if kind == crate::events::DEFERRED_INIT {
+/// Route one native lifecycle event to the occlusion-plane lifecycle.
+pub(super) fn observe_event(event: EngineEvent) {
+    if event == EngineEvent::Ready {
         activate();
         return;
     }
     if !READY.load(Ordering::Acquire) {
         return;
     }
-    match kind {
-        crate::events::ON_FRAME_PRESENT if frame_phase == 0 => frame_tick(),
-        crate::events::ON_FRAME_PRESENT => {
-            invalidate_world();
-        }
-        crate::events::PRE_LOAD_GAME
-        | crate::events::NEW_GAME
-        | crate::events::EXIT_TO_MAIN_MENU => {
+    match event {
+        EngineEvent::WorldFrame => frame_tick(),
+        EngineEvent::StandaloneMenuFrame => invalidate_world(),
+        EngineEvent::WorldUnload => {
             invalidate_world();
             save_cache();
         }
-        _ => {}
+        EngineEvent::Ready => {}
     }
 }
 
@@ -698,8 +713,8 @@ fn activate() {
     runtime_generate::load_analysis_cache(cache_path);
     let _ = CACHE.set(Mutex::new(PlaneCache::empty()));
     DASH_CACHED_CELLS.store(0, Ordering::Relaxed);
-    // xNVSE DeferredInit and normal presentation are main-thread callbacks.
-    // A mismatched host invocation cannot enter any native list/mesh operation.
+    // `Ready` and `WorldFrame` both come from the main-thread post-swap site.
+    // A mismatched invocation cannot enter any native list/mesh operation.
     MAIN_THREAD.store(get_current_thread_id(), Ordering::Release);
     READY.store(true, Ordering::Release);
     log::info!(
@@ -849,6 +864,21 @@ fn frame_tick_inner(frame_started: Instant) {
             return;
         }
         if !pending && same_target {
+            // The settle window regenerates on its own cadence; afterwards
+            // only this watch notices a source that changed in place.
+            if settle_left == 0
+                && source_watch_due()
+                && sources_changed(fns, cell, generation_target)
+            {
+                if debug_log_enabled() {
+                    log::debug!(
+                        "[OCCLUSION_PLANES] sources changed key={}; regenerating",
+                        cell_key_log(&key)
+                    );
+                }
+                withdraw_published(fns, scene_graph);
+                return;
+            }
             if settle_left == 0 && !RESCAN_PENDING.load(Ordering::Acquire) {
                 refresh_neighbors(fns, scene_graph, cell, read_observer(owner), frame_started);
                 tick_cache_save();
@@ -898,6 +928,50 @@ fn frame_tick_inner(frame_started: Instant) {
             frame_started,
         ));
     }
+}
+
+/// Decrement the source-watch countdown; `true` when a check is due.
+fn source_watch_due() -> bool {
+    let remaining = SOURCE_WATCH_COUNTDOWN.load(Ordering::Acquire);
+    if remaining > 0 {
+        SOURCE_WATCH_COUNTDOWN.store(remaining - 1, Ordering::Release);
+        return false;
+    }
+    SOURCE_WATCH_COUNTDOWN.store(SOURCE_WATCH_INTERVAL_FRAMES, Ordering::Release);
+    true
+}
+
+/// True when the watch for this exact target sees a changed source. No watch,
+/// or one for another target, reports no change.
+///
+/// # Safety
+///
+/// `cell` is this frame's loaded player cell named by `target`.
+unsafe fn sources_changed(fns: &EngineFns, cell: *mut c_void, target: GenerationTarget) -> bool {
+    let mut watch = SOURCE_WATCH.lock();
+    let Some((owner, sources)) = watch.as_mut() else {
+        return false;
+    };
+    if *owner != target {
+        return false;
+    }
+    let _cell_lock = unsafe { CellRefLock::acquire(cell, fns) };
+    !unsafe { sources.unchanged(cell) }
+}
+
+/// Remove every published plane and forget the published identity. The next
+/// pass for any target, including the same one, is then a fresh target: it
+/// captures live sources before anything is published again. Repair data,
+/// the watch and the signatures describe the withdrawn set and go with it.
+unsafe fn withdraw_published(fns: &EngineFns, scene_graph: *mut c_void) {
+    let _ = unsafe { inject(fns, scene_graph, &[]) };
+    *DESIRED.lock() = None;
+    *SOURCE_WATCH.lock() = None;
+    CURRENT_SCENE_GRAPH.store(0, Ordering::Release);
+    CURRENT_CELL_PTR.store(0, Ordering::Release);
+    CURRENT_CELL_KEY.set(None);
+    LAST_SIGNATURE.lock().clear();
+    LAST_SETTLE_SIGNATURE.lock().clear();
 }
 
 /// Forget any target waiting for confirmation.
@@ -1059,6 +1133,22 @@ fn tick_cache_save() {
 /// alone cannot establish equality, particularly on the supported 32-bit target.
 pub(super) fn plane_signature(planes: &[PlaneRecord]) -> Vec<PlaneIdentity> {
     let mut keys: Vec<_> = planes.iter().map(plane_key).collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// Settle identity: only records derived from source input alone. A
+/// camera-scoped record is certified for the viewpoint of its pass and follows
+/// the camera by construction, so it can neither prove nor refute that the
+/// cell's sources settled; the admission refresh re-derives it on movement.
+/// Selection ranks every source-derived record above camera-scoped records,
+/// so the source-derived subset does not depend on the viewpoint.
+pub(super) fn settle_signature(planes: &[PlaneRecord]) -> Vec<PlaneIdentity> {
+    let mut keys: Vec<_> = planes
+        .iter()
+        .filter(|plane| plane.camera.is_none())
+        .map(plane_key)
+        .collect();
     keys.sort_unstable();
     keys
 }
@@ -1724,6 +1814,8 @@ fn reset_world(fns: &EngineFns) {
     CURRENT_CELL_PTR.store(0, Ordering::Release);
     CURRENT_CELL_KEY.set(None);
     LAST_SIGNATURE.lock().clear();
+    LAST_SETTLE_SIGNATURE.lock().clear();
+    *SOURCE_WATCH.lock() = None;
     SETTLE_RETRIES_LEFT.store(0, Ordering::Release);
     SETTLE_COUNTDOWN.store(0, Ordering::Release);
     INCOMPLETE.store(false, Ordering::Release);
@@ -1777,13 +1869,15 @@ unsafe fn reconcile(
         // A target change must not leave the previous cell's rectangles in the
         // engine list while the new set is being assembled: a stale rectangle
         // could cull visible geometry of the new cell. Drop them once, while
-        // the resumable walk runs over several frames.
+        // the resumable walk runs over several frames. The previous identity
+        // goes with them: a return before this walk completes is a new
+        // target again, not a settled cell with an empty list.
         if force
             && (CURRENT_CELL_KEY.get() != Some(key_signature)
                 || CURRENT_CELL_PTR.load(Ordering::Acquire) != cell as usize
                 || CURRENT_SCENE_GRAPH.load(Ordering::Acquire) != scene_graph as usize)
         {
-            let _ = unsafe { inject(fns, scene_graph, &[]) };
+            unsafe { withdraw_published(fns, scene_graph) };
         }
         // Advance the resumable walk by one frame's work budget. A new target
         // (or a forced pass) restarts it; a settle retry continues the same
@@ -1857,7 +1951,12 @@ unsafe fn reconcile(
         from_cache = finished.work.used_analysis();
         source_pending = finished.work.source_pending();
         let projected_reference = finished.work.projected_reference();
+        let watch = finished.work.source_watch();
         let (generated_planes, generated_raw, ready, generation_ms) = finished.work.finish();
+        // Every completed pass for this target replaces the watch, so it
+        // always describes the sources of the set published below.
+        *SOURCE_WATCH.lock() = watch.map(|watch| (target, watch));
+        SOURCE_WATCH_COUNTDOWN.store(SOURCE_WATCH_INTERVAL_FRAMES, Ordering::Release);
         generate_ms = generation_ms;
         DASH_REBUILDS.fetch_add(1, Ordering::Relaxed);
         DASH_LAST_GEN_MS.store(generation_ms.round() as u64, Ordering::Relaxed);
@@ -1886,17 +1985,25 @@ unsafe fn reconcile(
         );
     }
     let signature = plane_signature(&planes);
-    // The set is stable when the same target produced the same signature again.
-    // Only a stable set is cached, so an incomplete first pass is never reused
-    // on a later visit and a settle retry with an unchanged set keeps the
-    // existing planes instead of rebuilding.
+    let settle = settle_signature(&planes);
+    // The sources are stable when the same target produced the same
+    // source-derived records again. Only a stable set is cached, so an
+    // incomplete first pass is never reused on a later visit and a settle
+    // retry with unchanged sources keeps the existing planes.
     let same_target = CURRENT_SCENE_GRAPH.load(Ordering::Acquire) == scene_graph as usize
         && CURRENT_CELL_KEY.get() == Some(key_signature);
-    let stable = same_target && *LAST_SIGNATURE.lock() == signature;
-    if stable {
+    let stable = same_target && *LAST_SETTLE_SIGNATURE.lock() == settle;
+    if stable && !initial {
+        // Camera-scoped records were certified for this pass's viewpoint.
+        // Publish them when they changed; the source-derived records are
+        // reused unchanged by the identity diff.
+        if *LAST_SIGNATURE.lock() != signature {
+            let _ = unsafe { apply_union(fns, scene_graph, observer) };
+            *LAST_SIGNATURE.lock() = signature;
+        }
         // Equality with the previous completed pass is already two observed
         // sets. Missing eligible data or truncated scans remain retryable.
-        if !initial && render_ready {
+        if render_ready {
             mark_cache_complete(&key);
             RESCAN_PENDING.store(false, Ordering::Release);
             if debug_log_enabled() {
@@ -1910,16 +2017,14 @@ unsafe fn reconcile(
                 settle: false,
             };
         }
-        if !initial {
-            RESCAN_PENDING.store(true, Ordering::Release);
-            if !source_pending {
-                return ReconcileOutcome::Limited;
-            }
-            return ReconcileOutcome::Finished {
-                initial,
-                settle: true,
-            };
+        RESCAN_PENDING.store(true, Ordering::Release);
+        if !source_pending {
+            return ReconcileOutcome::Limited;
         }
+        return ReconcileOutcome::Finished {
+            initial,
+            settle: true,
+        };
     }
     let report = unsafe { apply_union(fns, scene_graph, observer) };
     if initial && report.selected < max && super::camera_guard::epoch().is_some() {
@@ -1936,6 +2041,7 @@ unsafe fn reconcile(
     CURRENT_CELL_PTR.store(cell as usize, Ordering::Release);
     CURRENT_CELL_KEY.set(Some(key_signature));
     *LAST_SIGNATURE.lock() = signature;
+    *LAST_SETTLE_SIGNATURE.lock() = settle;
     if debug_log_enabled() {
         let (observer_x, observer_y, observer_z) = observer
             .map(|position| (position[0], position[1], position[2]))
@@ -2038,12 +2144,10 @@ unsafe fn create_plane(fns: &EngineFns, record: &PlaneRecord) -> Option<*mut c_v
         (fns.set_position)(plane, record.position.as_ptr());
         (fns.set_rotation)(plane, record.rotation.as_ptr());
         // The engine's authored `BSOcclusionPlane` constructor leaves `+0xEA`
-        // set, which makes `0x00C358A0` a two-sided window: a solid face
-        // occludes the camera-through-rectangle pyramid from both sides. Only a
-        // face whose support rectangle nearly fills its vertex hull is trusted
-        // as solid enough for that; an irregular or partly open face stays
-        // one-sided, so `0x00C358A0` runs the engine's camera-side test and the
-        // plane is active only from its outward side.
+        // set, which makes `0x00C358A0` return active without its camera-side
+        // test. Face-derived records clear it: their support proves only the
+        // outward side, so the plane is active only from there. Camera-scoped
+        // records keep it because the admission guard certifies the camera.
         let two_sided = record.two_sided();
         write_u8_at(plane, PLANE_SIDE_FLAG, u8::from(two_sided));
     }

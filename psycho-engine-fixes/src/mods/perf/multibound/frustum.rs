@@ -116,3 +116,8 @@ pub(crate) fn install() -> Result<()> {
     log::info!("[MULTIBOUND] Removed redundant bounds setup at both sites");
     Ok(())
 }
+
+/// Whether both bounds setup patches are in game code.
+pub(crate) fn is_live() -> bool {
+    INTERSECTION_SETUP.is_applied() && CONTAINMENT_SETUP.is_applied()
+}

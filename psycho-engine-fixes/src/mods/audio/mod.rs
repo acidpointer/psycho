@@ -179,5 +179,15 @@ fn install_voice(address: impl Fn(usize) -> usize) -> Result<()> {
     Ok(())
 }
 
+/// Whether the WAV transfer call is in game code.
+pub(crate) fn wav_is_live() -> bool {
+    crate::mods::feature_probe::code_matches(STEP, &step_code(STEP))
+}
+
+/// Whether the direct voice snapshot is in game code.
+pub(crate) fn voice_is_live() -> bool {
+    crate::mods::feature_probe::code_matches(SNAPSHOT, &direct_snapshot())
+}
+
 #[cfg(test)]
 mod tests;

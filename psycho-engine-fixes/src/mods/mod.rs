@@ -1,6 +1,9 @@
 pub(crate) mod audio;
 pub(crate) mod diagnostics;
 pub mod engine_fixes;
+pub(crate) mod feature_evidence;
+pub(crate) mod feature_probe;
 pub mod heap_replacer;
+pub(crate) mod lifecycle;
 pub mod perf;
 pub mod zlib;

@@ -8,6 +8,7 @@
 //! ambiguous handoff membership keeps coverage. Demand hooks allocate nothing,
 //! take no locks, and do no IO or scene mutation.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::c_void,
     ptr,
@@ -828,4 +829,34 @@ pub(super) fn append_trace_report(out: &mut String) {
     service::append_report(out);
     task_observation::append_report(out);
     metrics::append_report(out);
+}
+
+/// Either distant-world streaming fix is live.
+pub(super) fn streaming_evidence() -> Evidence {
+    Evidence::live(
+        STREAMING_INSTALLED.load(Ordering::Acquire) || HANDOFF_INSTALLED.load(Ordering::Acquire),
+    )
+}
+
+/// Live distant-object prefetch.
+pub(super) fn prefetch_evidence() -> Evidence {
+    Evidence::live(STREAMING_INSTALLED.load(Ordering::Acquire))
+}
+
+/// Live handoff repair and stale retirements it prevented.
+pub(super) fn handoff_evidence() -> Evidence {
+    Evidence::counted(
+        HANDOFF_INSTALLED.load(Ordering::Acquire),
+        state::dashboard_counters().stale_retirements_prevented,
+    )
+}
+
+/// Live LOD task priority.
+pub(super) fn priority_evidence() -> Evidence {
+    Evidence::live(scheduler::priority_installed())
+}
+
+/// Live attachment budget.
+pub(super) fn budget_evidence() -> Evidence {
+    service::budget_evidence()
 }

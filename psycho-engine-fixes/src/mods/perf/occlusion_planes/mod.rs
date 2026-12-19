@@ -20,7 +20,7 @@
 //! # Lifecycle
 //!
 //! Configuration and two inert publisher bridges are prepared at the pre-CRT
-//! barrier. DeferredInit verifies native contracts, publishes synchronization
+//! barrier. Engine ready verifies native contracts, publishes synchronization
 //! and loads the cache. Only normal main-thread presentation drives cell/graph identity
 //! check; a new cell must be stable before it replaces the current planes. On a
 //! transition the runtime rebuilds and then retries a bounded settle window, so
@@ -57,7 +57,7 @@ mod tests;
 use crate::config::PerformanceConfig;
 
 /// Record configuration and serialize native publication at the pre-CRT
-/// barrier. Cache and world access wait for DeferredInit and normal gameplay.
+/// barrier. Cache and world access wait for engine ready and normal gameplay.
 pub(crate) fn install(performance: &PerformanceConfig) {
     let mut enabled = performance.occlusion_planes;
     if enabled && let Err(error) = native_list::install() {
@@ -76,9 +76,9 @@ pub(crate) fn install(performance: &PerformanceConfig) {
     );
 }
 
-/// Route one core event id to the occlusion-plane lifecycle.
-pub(crate) fn observe_event(kind: u32, frame_phase: i32) {
-    runtime::observe_event(kind, frame_phase);
+/// Route one native lifecycle event to the occlusion-plane runtime.
+pub(crate) fn observe_event(event: crate::events::EngineEvent) {
+    runtime::observe_event(event);
 }
 
 /// Read the occlusion-plane runtime counters for the dashboard.

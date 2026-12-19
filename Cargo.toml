@@ -60,3 +60,9 @@ windows = { version = "=0.60", features = [
 
 [profile.release]
 panic = "abort"
+# Ship DLLs without their COFF symbol table. The loader never maps it,
+# CrashLogger names frames from exports, and a multi-megabyte appended blob
+# is a payload-like trait for antivirus heuristics. Stripping moves no code,
+# so for address-to-symbol triage rebuild the same commit with
+# CARGO_PROFILE_RELEASE_STRIP=none.
+strip = "symbols"

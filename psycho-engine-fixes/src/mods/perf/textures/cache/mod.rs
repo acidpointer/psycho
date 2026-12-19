@@ -65,6 +65,14 @@ mod entry;
 mod fpu;
 mod key;
 mod store;
+/// Whether the creation call reaches the cache.
+pub(crate) fn is_live() -> bool {
+    crate::mods::feature_probe::calls(
+        CALL_SITE,
+        create_texture_from_file_in_memory as *const () as usize,
+    )
+}
+
 #[cfg(test)]
 mod tests;
 

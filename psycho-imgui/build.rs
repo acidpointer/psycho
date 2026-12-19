@@ -10,6 +10,7 @@ fn main() {
     let backends_dir = imgui_dir.join("backends");
 
     println!("cargo:rerun-if-changed=src/bridge.cpp");
+    println!("cargo:rerun-if-changed=src/deck_widgets.cpp");
     println!("cargo:rerun-if-changed=vendor/imgui/imgui.cpp");
     println!("cargo:rerun-if-changed=vendor/imgui/imgui_draw.cpp");
     println!("cargo:rerun-if-changed=vendor/imgui/imgui_tables.cpp");

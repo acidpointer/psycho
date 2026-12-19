@@ -16,37 +16,47 @@ use libpsycho::{
 };
 
 const CORE_DLL: &str = "psycho_engine_fixes.dll";
-const NOTIFY_EVENT_EXPORT: &str = "PsychoEngineFixes_NotifyEvent";
 const QUERY_DASHBOARD_EXPORT: &str = "PsychoEngineFixes_QueryDashboard";
 const REQUEST_DASHBOARD_REFRESH_EXPORT: &str = "PsychoEngineFixes_RequestDashboardRefresh";
+const LOG_MESSAGE_EXPORT: &str = "PsychoEngineFixes_LogMessage";
+const FEATURE_KEY_EXPORT: &str = "PsychoEngineFixes_FeatureKey";
 
-// These ids mirror `psycho-engine-fixes/src/events.rs`.
-pub(crate) const EVENT_DEFERRED_INIT: u32 = 1;
-pub(crate) const EVENT_ON_FRAME_PRESENT: u32 = 6;
-pub(crate) const EVENT_PRE_LOAD_GAME: u32 = 7;
-pub(crate) const EVENT_EXIT_TO_MAIN_MENU: u32 = 8;
-pub(crate) const EVENT_NEW_GAME: u32 = 9;
-
-pub(crate) const DASHBOARD_ABI_VERSION: u32 = 6;
+pub(crate) const DASHBOARD_ABI_VERSION: u32 = 7;
 pub(crate) const DASHBOARD_FLAG_CORE_READY: u32 = 1 << 0;
 pub(crate) const DASHBOARD_FLAG_PRE_CRT_BOUNDARY: u32 = 1 << 1;
 pub(crate) const DASHBOARD_FLAG_VAS_VALID: u32 = 1 << 2;
 pub(crate) const DASHBOARD_FLAG_BLOCK_SAMPLE_VALID: u32 = 1 << 3;
 pub(crate) const DASHBOARD_FLAG_PROCESS_SAMPLE_VALID: u32 = 1 << 4;
+pub(crate) const DASHBOARD_FLAG_GHEAP_TIERS: u32 = 1 << 5;
+pub(crate) const DASHBOARD_FLAG_SCRAP_HEAP: u32 = 1 << 6;
+pub(crate) const DASHBOARD_FLAG_VAS_MAP_VALID: u32 = 1 << 7;
+pub(crate) const DASHBOARD_FLAG_FEATURES_VALID: u32 = 1 << 8;
+pub(crate) const DASHBOARD_VAS_MAP_CELLS: usize = 128;
+/// Address bytes per map cell; 128 cells tile the 4 GiB space.
+pub(crate) const DASHBOARD_VAS_MAP_CELL_BYTES: u64 = 1 << 25;
+pub(crate) const DASHBOARD_FEATURE_CAPACITY: usize = 96;
+const FEATURE_WORDS: usize = DASHBOARD_FEATURE_CAPACITY.div_ceil(64);
 pub(crate) const DASHBOARD_REFRESH_VAS: u32 = 1;
 
-type NotifyEventFn =
-    unsafe extern "system" fn(kind: u32, data: *const u8, data_len: usize, bool_value: i32) -> i32;
 type QueryDashboardFn = unsafe extern "system" fn(output: *mut DashboardSnapshot) -> i32;
 type RequestDashboardRefreshFn = unsafe extern "system" fn(kind: u32) -> i32;
+type LogMessageFn = unsafe extern "system" fn(
+    level: u32,
+    target: *const u8,
+    target_len: u32,
+    text: *const u8,
+    text_len: u32,
+) -> i32;
+type FeatureKeyFn = unsafe extern "system" fn(index: u32, len: *mut u32) -> *const u8;
 
-static NOTIFY_EVENT: AtomicUsize = AtomicUsize::new(0);
 static QUERY_DASHBOARD: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_DASHBOARD_REFRESH: AtomicUsize = AtomicUsize::new(0);
+static LOG_MESSAGE: AtomicUsize = AtomicUsize::new(0);
+static FEATURE_KEY: AtomicUsize = AtomicUsize::new(0);
 
-/// Exact mirror of the core's version-6 plain-data dashboard ABI.
+/// Exact mirror of the core's version-7 plain-data dashboard ABI.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct DashboardSnapshot {
     pub struct_size: u32,
     pub abi_version: u32,
@@ -143,9 +153,36 @@ pub(crate) struct DashboardSnapshot {
     pub occlusion_last_created: u64,
     pub occlusion_last_removed: u64,
     pub occlusion_last_from_cache: u64,
+    pub requested_allocator_mode: u32,
+    pub feature_count: u32,
+    pub vas_largest_hole_base: u64,
+    pub vas_second_hole_bytes: u64,
+    pub vas_commit_private_bytes: u64,
+    pub vas_commit_mapped_bytes: u64,
+    pub vas_commit_image_bytes: u64,
+    pub vas_regions: u64,
+    pub vas_map_sample_time_ms: u64,
+    pub vas_map_largest_base: u64,
+    pub vas_map_largest_bytes: u64,
+    pub vas_map_free: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub vas_map_reserved: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub vas_map_private: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub vas_map_other: [u8; DASHBOARD_VAS_MAP_CELLS],
+    pub feature_configured: [u64; FEATURE_WORDS],
+    pub feature_live: [u64; FEATURE_WORDS],
+    pub feature_counted: [u64; FEATURE_WORDS],
+    pub feature_events: [u64; DASHBOARD_FEATURE_CAPACITY],
 }
 
-const _: () = assert!(size_of::<DashboardSnapshot>() == 704);
+const _: () = assert!(size_of::<DashboardSnapshot>() == 2112);
+
+impl Default for DashboardSnapshot {
+    fn default() -> Self {
+        // SAFETY: every field is an integer or an integer array, for which the
+        // all-zero bit pattern is a valid value.
+        unsafe { core::mem::zeroed() }
+    }
+}
 
 impl DashboardSnapshot {
     fn request() -> Self {
@@ -153,18 +190,64 @@ impl DashboardSnapshot {
             struct_size: size_of::<Self>() as u32,
             abi_version: DASHBOARD_ABI_VERSION,
             allocator_mode: u32::MAX,
+            requested_allocator_mode: u32::MAX,
             ..Self::default()
         }
     }
+
+    /// Whether `flag` is set.
+    pub(crate) fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
 }
 
-/// Forward an xNVSE lifecycle event to the core DLL if it is available.
-pub(crate) fn notify_event(kind: u32, data: *const u8, data_len: usize, bool_value: i32) -> bool {
-    let Some(function) = resolve_notify_event() else {
-        return false;
-    };
+/// What the core observed for one feature in a snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FeatureSample {
+    pub configured: bool,
+    pub live: bool,
+    /// Cumulative activity, when the feature's module counts it.
+    pub events: Option<u64>,
+}
 
-    unsafe { function(kind, data, data_len, bool_value) != 0 }
+impl DashboardSnapshot {
+    /// Feature `index` of this snapshot, or `None` past `feature_count`.
+    pub(crate) fn feature(&self, index: usize) -> Option<FeatureSample> {
+        if !self.has(DASHBOARD_FLAG_FEATURES_VALID)
+            || index >= (self.feature_count as usize).min(DASHBOARD_FEATURE_CAPACITY)
+        {
+            return None;
+        }
+        let bit = |mask: &[u64; FEATURE_WORDS]| mask[index / 64] >> (index % 64) & 1 != 0;
+        Some(FeatureSample {
+            configured: bit(&self.feature_configured),
+            live: bit(&self.feature_live),
+            events: bit(&self.feature_counted).then_some(self.feature_events[index]),
+        })
+    }
+}
+
+/// Config keys of the core's dashboard features, in feature-id order.
+///
+/// Empty when the core is absent or predates the export. Keys point into the
+/// core's static data, which stays loaded for the process lifetime; they are
+/// copied here so no borrowed pointer outlives this call.
+pub(crate) fn feature_keys() -> Vec<String> {
+    let Some(function) = resolve_feature_key() else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    for index in 0..DASHBOARD_FEATURE_CAPACITY as u32 {
+        let mut len = 0u32;
+        let ptr = unsafe { function(index, &mut len) };
+        if ptr.is_null() || len as usize > 128 {
+            break;
+        }
+        // SAFETY: the core returns a pointer to `len` bytes of static UTF-8.
+        let bytes = unsafe { core::slice::from_raw_parts(ptr, len as usize) };
+        keys.push(String::from_utf8_lossy(bytes).into_owned());
+    }
+    keys
 }
 
 /// Query a structured snapshot without loading or initializing the core DLL.
@@ -190,11 +273,32 @@ pub(crate) fn request_dashboard_refresh(kind: u32) -> bool {
     unsafe { function(kind) != 0 }
 }
 
-fn resolve_notify_event() -> Option<NotifyEventFn> {
-    let ptr = resolve_cached(&NOTIFY_EVENT, NOTIFY_EVENT_EXPORT)?;
+/// Write one record into the core log. Returns false when the core is absent,
+/// predates this export, or filtered the record out.
+pub(crate) fn log_message(level: log::Level, target: &str, text: &str) -> bool {
+    let Some(function) = resolve_log_message() else {
+        return false;
+    };
+    // `log::Level` is numbered 1 (error) through 5 (trace), matching the
+    // core export's contract.
+    let level = level as u32;
+    let target_len = u32::try_from(target.len()).unwrap_or(u32::MAX);
+    let text_len = u32::try_from(text.len()).unwrap_or(u32::MAX);
+    unsafe { function(level, target.as_ptr(), target_len, text.as_ptr(), text_len) != 0 }
+}
 
-    // The export name and ABI are shared with the core DLL's definition file.
-    unsafe { FnPtr::<NotifyEventFn>::from_raw(ptr as *mut c_void) }
+fn resolve_feature_key() -> Option<FeatureKeyFn> {
+    let ptr = resolve_cached(&FEATURE_KEY, FEATURE_KEY_EXPORT)?;
+
+    unsafe { FnPtr::<FeatureKeyFn>::from_raw(ptr as *mut c_void) }
+        .ok()
+        .map(|function| function.as_fn())
+}
+
+fn resolve_log_message() -> Option<LogMessageFn> {
+    let ptr = resolve_cached(&LOG_MESSAGE, LOG_MESSAGE_EXPORT)?;
+
+    unsafe { FnPtr::<LogMessageFn>::from_raw(ptr as *mut c_void) }
         .ok()
         .map(|function| function.as_fn())
 }

@@ -158,7 +158,7 @@ impl SurfacePool {
 
 static POOL: OnceLock<Mutex<SurfacePool>> = OnceLock::new();
 
-/// First touched during admitted capture, after DeferredInit. Returned input
+/// First touched during admitted capture, after engine ready. Returned input
 /// is Rust-owned; the pool lock is released before coverage analysis runs.
 pub(super) fn capture(
     local: Aabb,
@@ -413,11 +413,11 @@ fn decode<R: Read>(reader: R) -> io::Result<SurfacePool> {
     Ok(pool)
 }
 
-/// Load at DeferredInit, before native capture can create the pool. Invalid or
+/// Load at engine ready, before native capture can create the pool. Invalid or
 /// older files are cache misses; no world-space placement is trusted from disk.
 pub(super) fn load(path: &str) {
     // Reader and writer share one owned absolute destination. Resolve only at
-    // DeferredInit, never during pre-CRT configuration or individual frames.
+    // engine ready, never during pre-CRT configuration or individual frames.
     let destination = if path.is_empty() {
         None
     } else {

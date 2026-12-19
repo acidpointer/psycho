@@ -12,6 +12,7 @@
 //! A NULL owner is valid. The ExtraOwnership default constructor writes
 //! owner=NULL, and known callers already treat NULL as "no owner".
 
+use crate::mods::feature_probe::Evidence;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -220,4 +221,15 @@ fn log_invalid_owner(
                 4
             ),
     );
+}
+
+/// Live lookup guard and scrubbed owners for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        statics::BASE_EXTRA_LIST_GET_BY_TYPE_HOOK.is_enabled(),
+        LOAD_SCRUB_COUNT
+            .load(Ordering::Relaxed)
+            .saturating_add(ACCESS_SCRUB_COUNT.load(Ordering::Relaxed))
+            .saturating_add(ACCESS_UNREADABLE_COUNT.load(Ordering::Relaxed)),
+    )
 }

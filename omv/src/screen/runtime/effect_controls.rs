@@ -9,11 +9,9 @@ pub(super) fn draw_global_config(
 ) -> bool {
     let mut changed = false;
 
-    let heading = cstring("GENERAL");
-    ui.separator_text(&heading);
-    ui.text_colored(
-        MENU_MUTED_TEXT,
-        &cstring("Workbench access, effect ownership, and asset refresh behavior."),
+    ui.page_title(
+        c"General",
+        c"Workbench access, effect ownership, and asset refresh behavior.",
     );
 
     changed |= draw_config_checkbox(
@@ -26,7 +24,7 @@ pub(super) fn draw_global_config(
     // Session-only performance profiler: not part of the saved config, never
     // armed by default, and the checkbox is the only activation path. The
     // disabled instrumentation is one relaxed load per entry point.
-    ui.separator_text(&cstring("PROFILING"));
+    menu_section(ui, "PROFILING");
     let mut profiler_active = crate::graphics_diagnostics::profiler_active();
     if ui.checkbox(
         &cstring("Performance profiler##global.profiler"),
@@ -43,7 +41,7 @@ pub(super) fn draw_global_config(
 
     changed |= draw_depth_provider_config(ui, &mut config.depth_provider, depth_status);
 
-    ui.separator_text(&cstring("ADVANCED"));
+    menu_section(ui, "ADVANCED");
     let mut scan_interval = config.shader_scan_interval_ms.clamp(50, 5_000) as i32;
     if draw_int_slider(
         ui,
@@ -89,7 +87,7 @@ fn draw_menu_keybind_control(ui: &mut psycho_imgui::Ui<'_>, key: &mut u32) -> bo
     ui.same_line();
 
     let key_text = cstring(virtual_key_label(*key));
-    ui.text_colored(MENU_GOOD_TEXT, &key_text);
+    ui.text_colored(MENU_TEXT, &key_text);
     ui.same_line();
 
     if MENU_KEY_CAPTURE_ACTIVE.load(Ordering::Acquire) {
@@ -130,7 +128,7 @@ fn draw_depth_provider_config(
         DepthProviderConfig::FalloutNewVegas => "OMV",
         DepthProviderConfig::DepthResolve => "Depth Resolve",
     };
-    ui.separator_text(&cstring("DEPTH SOURCE"));
+    menu_section(ui, "DEPTH SOURCE");
     ui.text_colored(
         MENU_MUTED_TEXT,
         &cstring(format!("Current: {provider_name}")),
@@ -171,10 +169,10 @@ pub(super) fn draw_native_pbr_config(
     config: &mut crate::config::NativePbrConfig,
     status: pbr::NativePbrRuntimeStatus,
 ) -> bool {
-    let heading = cstring("PBR MATERIALS");
-    ui.separator_text(&heading);
-    let subtitle = cstring("Native material response for terrain, architecture, and objects.");
-    ui.text_colored(MENU_MUTED_TEXT, &subtitle);
+    ui.page_title(
+        c"PBR Materials",
+        c"Native material response for terrain, architecture, and objects.",
+    );
 
     let preparation_active = matches!(
         status.preparation.phase,
@@ -204,8 +202,7 @@ pub(super) fn draw_native_pbr_config(
     changed |= draw_config_checkbox(ui, "Enable PBR", "native_pbr.enabled", &mut config.enabled);
 
     if config.enabled {
-        let section = cstring("OBJECT MATERIAL");
-        ui.separator_text(&section);
+        menu_section(ui, "OBJECT MATERIAL");
         changed |= draw_float_slider(
             ui,
             "Roughness",
@@ -238,8 +235,7 @@ pub(super) fn draw_native_pbr_config(
             0.0,
             2.0,
         );
-        let section = cstring("TERRAIN MATERIAL");
-        ui.separator_text(&section);
+        menu_section(ui, "TERRAIN MATERIAL");
         changed |= draw_float_slider(
             ui,
             "Metal response",
@@ -280,8 +276,7 @@ pub(super) fn draw_native_pbr_config(
             0.0,
             2.0,
         );
-        let section = cstring("DISTANT TERRAIN DETAIL");
-        ui.separator_text(&section);
+        menu_section(ui, "DISTANT TERRAIN DETAIL");
         let scope = cstring(
             "Affects TerrainFade and LandLOD only; close terrain keeps native layer detail.",
         );
@@ -354,10 +349,10 @@ pub(super) fn draw_native_sky_config(
     config: &mut crate::config::NativeSkyConfig,
     status: sky::NativeSkyStatus,
 ) -> bool {
-    let heading = cstring("NATIVE SKY");
-    ui.separator_text(&heading);
-    let subtitle = cstring("Atmosphere, celestial light, clouds, stars, and Mojave sunsets.");
-    ui.text_colored(MENU_MUTED_TEXT, &subtitle);
+    ui.page_title(
+        c"Native Sky",
+        c"Atmosphere, celestial light, clouds, stars, and Mojave sunsets.",
+    );
     if status.failed
         || !status.installed
         || (status.enabled && status.created.max(status.compiled) != status.total)
@@ -373,8 +368,7 @@ pub(super) fn draw_native_sky_config(
         return changed;
     }
 
-    let section = cstring("ATMOSPHERE AND SUN");
-    ui.separator_text(&section);
+    menu_section(ui, "ATMOSPHERE AND SUN");
     changed |= draw_float_slider(
         ui,
         "Atmosphere",
@@ -415,8 +409,7 @@ pub(super) fn draw_native_sky_config(
         0.0,
         4.0,
     );
-    let section = cstring("CLOUD LAYER");
-    ui.separator_text(&section);
+    menu_section(ui, "CLOUD LAYER");
     changed |= draw_float_slider(
         ui,
         "Cloud opacity",
@@ -439,8 +432,7 @@ pub(super) fn draw_native_sky_config(
         "native_sky.cloud_normals",
         &mut config.cloud_normals,
     );
-    let section = cstring("STARS AND SUNSET");
-    ui.separator_text(&section);
+    menu_section(ui, "STARS AND SUNSET");
     changed |= draw_float_slider(
         ui,
         "Star strength",
@@ -511,8 +503,7 @@ pub(super) fn draw_feature_list(
     sources: &[ScreenShaderSource],
     selected_item: &mut MenuSelection,
 ) {
-    let heading = cstring("SETTINGS");
-    ui.separator_text(&heading);
+    menu_section(ui, "SETTINGS");
     if ui.selectable(
         &cstring("General##general_select"),
         *selected_item == MenuSelection::General,
@@ -520,8 +511,7 @@ pub(super) fn draw_feature_list(
         *selected_item = MenuSelection::General;
     }
 
-    let heading = cstring("ENGINE FEATURES");
-    ui.separator_text(&heading);
+    menu_section(ui, "ENGINE FEATURES");
     let shadows_label = cstring(configured_feature_label(
         "Shadows",
         "native_shadows_select",
@@ -550,8 +540,7 @@ pub(super) fn draw_feature_list(
         *selected_item = MenuSelection::NativeSky;
     }
 
-    let heading = cstring("BUILT-IN EFFECTS");
-    ui.separator_text(&heading);
+    menu_section(ui, "BUILT-IN EFFECTS");
     let mut embedded_count = 0usize;
     for (index, source) in sources.iter().enumerate() {
         if !source.is_embedded_effect() {
@@ -582,8 +571,7 @@ pub(super) fn draw_feature_list(
         ui.text_colored(MENU_MUTED_TEXT, &empty);
     }
 
-    let heading = cstring("MOD SHADERS");
-    ui.separator_text(&heading);
+    menu_section(ui, "MOD SHADERS");
     let mut external_count = 0usize;
     for (index, source) in sources.iter().enumerate() {
         if !source.is_external_file() {
@@ -605,10 +593,9 @@ pub(super) fn draw_native_shadows_config(
     ui: &mut psycho_imgui::Ui<'_>,
     config: &mut crate::config::NativeShadowsConfig,
 ) -> bool {
-    ui.separator_text(&cstring("SHADOWS"));
-    ui.text_colored(
-        MENU_MUTED_TEXT,
-        &cstring("Dynamic point-light shadows with independent exterior and interior control."),
+    ui.page_title(
+        c"Shadows",
+        c"Dynamic point-light shadows with independent exterior and interior control.",
     );
     ui.text_colored(
         MENU_MUTED_TEXT,
@@ -630,7 +617,7 @@ pub(super) fn draw_native_shadows_config(
         return changed;
     }
 
-    ui.separator_text(&cstring("DYNAMIC SHADOWS"));
+    menu_section(ui, "DYNAMIC SHADOWS");
     changed |= draw_config_checkbox(
         ui,
         "Exterior dynamic shadows",
@@ -670,8 +657,7 @@ pub(super) fn draw_native_shadows_config(
         );
     }
     if config.exterior_enabled || config.interior_enabled {
-        let section = cstring("LOCAL LIGHTS");
-        ui.separator_text(&section);
+        menu_section(ui, "LOCAL LIGHTS");
         ui.text_colored(
             MENU_MUTED_TEXT,
             &cstring("Shared point-shadow quality for interior lights, exterior practicals, and the Pip-Boy."),
@@ -735,8 +721,7 @@ pub(super) fn draw_native_shadows_config(
         );
     }
 
-    let section = cstring("SUN SHADOWS - EXPERIMENTAL");
-    ui.separator_text(&section);
+    menu_section(ui, "SUN SHADOWS - EXPERIMENTAL");
     ui.text_colored(
         MENU_MUTED_TEXT,
         &cstring("Optional four-cascade EVSM4 sun shadows; disabled by default."),
@@ -804,7 +789,7 @@ pub(super) fn draw_native_shadows_config(
             );
         }
     }
-    ui.separator_text(&cstring("DIAGNOSTICS"));
+    menu_section(ui, "DIAGNOSTICS");
     changed |= draw_config_checkbox(
         ui,
         "Lightweight shadow log",
@@ -869,14 +854,11 @@ pub(super) fn draw_shader_details(
         || shader_display_name(source),
         |panel| panel.title().to_owned(),
     ));
-    ui.separator_text(&name);
-
-    if let Some(description) = finishing_panel
+    let description = finishing_panel
         .map(FinishingPanel::description)
         .or_else(|| embedded_effect_description(source.embedded_effect_kind()))
-    {
-        ui.text_colored(MENU_MUTED_TEXT, &cstring(description));
-    }
+        .unwrap_or("");
+    ui.page_title(&name, &cstring(description));
 
     if finishing_panel == Some(FinishingPanel::ToneMapping) {
         if !source.enabled {
@@ -958,8 +940,7 @@ pub(super) fn draw_shader_details(
 
     ui.spacing();
     if source.is_external_file() {
-        let pass_heading = cstring("PASS SCHEDULE");
-        ui.separator_text(&pass_heading);
+        menu_section(ui, "PASS SCHEDULE");
         let mut pass_count = source.pass_count as i32;
         if draw_int_slider(
             ui,
@@ -979,9 +960,7 @@ pub(super) fn draw_shader_details(
     }
 
     if source.embedded_effect_kind() == Some(EmbeddedEffectKind::DepthOfField) {
-        ui.spacing();
-        let preset_heading = cstring("VISUAL PROFILES");
-        ui.separator_text(&preset_heading);
+        menu_section(ui, "VISUAL PROFILES");
         let hybrid = cstring("OMV Hybrid##dof_preset_hybrid");
         if ui.button(&hybrid) {
             changed |=
@@ -1004,18 +983,14 @@ pub(super) fn draw_shader_details(
     }
 
     if source.embedded_effect_kind() == Some(EmbeddedEffectKind::VolumetricFog) {
-        ui.spacing();
-        let calibration_heading = cstring("FOG CALIBRATION");
-        ui.separator_text(&calibration_heading);
+        menu_section(ui, "FOG CALIBRATION");
         let reset = cstring("Reset calibrated fog defaults##volumetric_fog.reset");
         if ui.button(&reset) {
             changed |= shaders::reset_volumetric_fog_defaults(source);
         }
     }
 
-    ui.spacing();
-    let option_heading = cstring("TUNING CONTROLS");
-    ui.separator_text(&option_heading);
+    menu_section(ui, "TUNING CONTROLS");
     if source.options.is_empty() {
         let text = cstring("No dynamic options");
         ui.text_colored(MENU_MUTED_TEXT, &text);
@@ -1030,9 +1005,7 @@ pub(super) fn draw_shader_details(
         if source.embedded_effect_kind() == Some(EmbeddedEffectKind::VolumetricLighting)
             && option.key == "local_lights_enabled"
         {
-            ui.spacing();
-            let heading = cstring("LOCAL LIGHTS");
-            ui.separator_text(&heading);
+            menu_section(ui, "LOCAL LIGHTS");
             ui.text_colored(
                 MENU_MUTED_TEXT,
                 &cstring("Adds nearby scene lights to volumetric scattering."),
@@ -1043,9 +1016,7 @@ pub(super) fn draw_shader_details(
                 continue;
             }
             if let Some(section) = depth_of_field_option_section(option.key.as_str()) {
-                ui.spacing();
-                let heading = cstring(section.to_ascii_uppercase());
-                ui.separator_text(&heading);
+                menu_section(ui, section);
             }
         }
 

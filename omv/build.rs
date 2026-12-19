@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "../build_support/version_resource.rs"]
+mod version_resource;
+
 fn git_value(repository: &PathBuf, arguments: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -89,6 +92,20 @@ fn main() {
     println!("cargo:rustc-env=OMV_GIT_TAG={git_tag}");
     println!("cargo:rustc-env=OMV_GIT_BRANCH={git_branch}");
     println!("cargo:rustc-env=OMV_GIT_DIRTY={git_dirty}");
+
+    version_resource::embed(
+        &version_resource::Product {
+            product_name: "Oh My Vegas",
+            file_description: "Oh My Vegas graphics plugin for xNVSE",
+            internal_name: "omv",
+            original_filename: "omv.dll",
+        },
+        &version_resource::GitVersion {
+            tag: git_tag.clone(),
+            commit: git_commit.clone(),
+            dirty: git_dirty == "true",
+        },
+    );
 
     let git_directory = repository.join(".git");
     println!(

@@ -200,7 +200,9 @@ Crate ownership and startup order are in
 
 - `syringe` is generic, `no_std`, and independent of `libpsycho`.
 - `psycho-engine-fixes` owns engine behavior and shared state.
-- `psycho-engine-fixes-helper` never loads or initializes the core.
+- `psycho-engine-fixes-helper` never loads or initializes the core, and no
+  core behavior depends on it. Core lifecycle events come only from the core's
+  native hooks (`docs/core_engine_lifecycle.md`).
 - `omv` and `atom` own their graphics and gameplay systems.
 
 Core startup belongs in Syringe's pre-CRT barrier, not `DllMain` or TLS; the

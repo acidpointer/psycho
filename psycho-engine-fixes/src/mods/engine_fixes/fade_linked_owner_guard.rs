@@ -13,6 +13,7 @@
 //! the native neutral alpha, 1.0. Valid calls allocate, lock, log, and count
 //! nothing; the first rejection emits one warning. Actual API cost is unmeasured.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -148,6 +149,11 @@ unsafe extern "thiscall" fn alpha(node: *mut c_void) -> f32 {
     // the provider's result and side effects unchanged.
     let original: AlphaFn = unsafe { std::mem::transmute(PROVIDER.load(Ordering::Acquire)) };
     unsafe { original(node) }
+}
+
+/// Transaction admission for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::live(ADMITTED.load(Ordering::Acquire))
 }
 
 #[cfg(test)]

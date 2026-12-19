@@ -233,6 +233,23 @@ mod which already owns any callsite is rejected before mixed stock/replacement
 state can be published. The archive allocation immediate, cap instructions,
 global cap value, save deflate paths, and unrelated zlib callers are unchanged.
 
+Preflight covers only mods that patch before core startup. A plugin that
+rewrites a callsite later is not reverted. lStewieAl's Tweaks does this with
+`[Inlines] bMisc = 1` in `nvse_stewie_tweaks.ini`. Its NVSE load redirects the
+TES `inflateInit_` (`0x004742AC`) and `inflate` (`0x0047434F`) calls to its own
+libdeflate one-shot code. Evidence is in
+`.research/Stewie Tweaks 10.05 Source/code/Features/inlines.cpp` and
+`Internal/memory.cpp`. The four TES `inflateEnd` calls and every BSA call stay
+with Psycho.
+
+The resulting mixed TES path is safe. Stewie's init nulls `state` and leaves
+`reserved` unset. Psycho's TES `inflateEnd` therefore returns `Z_STREAM_ERROR`
+without touching the stream, which is what stock `inflateEnd` returns for a
+null state. The dashboard probe requires both TES and BSA `inflate` to reach
+Psycho, so it reports the feature as not running. The user-facing advice is to
+set `bMisc = 0` (README and Nexus page). That switch also disables Stewie's
+other misc inlines.
+
 ## Performance and memory review
 
 The hot paths contain no locks, file IO, statistics atomics, or routine logs.

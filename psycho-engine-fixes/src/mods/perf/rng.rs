@@ -51,3 +51,8 @@ pub fn install_rng_hook() -> anyhow::Result<()> {
     RNG_HOOK.enable()?;
     Ok(())
 }
+
+/// Whether the engine RNG runs through the replacement.
+pub(super) fn is_live() -> bool {
+    RNG_HOOK.is_enabled()
+}

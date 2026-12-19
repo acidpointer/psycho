@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use libc::c_void;
 
 use crate::config::{DiagnosticsConfig, EngineFixesConfig, IoConfig, LodConfig};
+use crate::events::EngineEvent;
 
 mod actor_container_guard;
 mod cell_render_retirement;
@@ -17,6 +18,7 @@ mod controller_sequence;
 mod display;
 mod encounter_zone;
 mod entrydata;
+mod evidence;
 mod extraownership;
 mod fade_linked_owner_guard;
 mod havok;
@@ -48,6 +50,8 @@ mod statics;
 mod tile_value_integrity;
 mod types;
 mod window_input;
+
+pub(crate) use evidence::PROBES;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DashboardCounters {
@@ -396,12 +400,12 @@ pub fn repair_install_paths(config: &EngineFixesConfig) {
     install_paths::repair(config);
 }
 
-/// Forward a host lifecycle event to fixes that audit late hook ownership.
-pub fn observe_event(kind: u32) {
-    resolution_fixes::observe_event(kind);
-    window_input::observe_event(kind);
-    lowprocess::observe_event(kind);
-    model_postprocess::observe_event(kind);
+/// Forward a native lifecycle event to fixes that audit late hook ownership.
+pub(crate) fn observe_event(event: EngineEvent) {
+    resolution_fixes::observe_event(event);
+    window_input::observe_event(event);
+    lowprocess::observe_event(event);
+    model_postprocess::observe_event(event);
 }
 
 pub(crate) fn append_diagnostic_report(out: &mut String) {

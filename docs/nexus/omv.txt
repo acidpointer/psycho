@@ -1,0 +1,111 @@
+[center][size=6][b]Oh My Vegas![/b][/size]
+[i]The Mojave, properly lit[/i][/center]
+
+[center]A modern graphics overhaul for Fallout: New Vegas and Tale of Two Wastelands.
+One plugin, tuned live from an in-game menu.[/center]
+
+[line]
+
+[size=5][b]Features[/b][/size]
+
+[b]Materials and lighting[/b]
+[list]
+[*][b]PBR materials[/b]: physically based lighting for objects and terrain.[/*]
+[*][b]New sky[/b]: a rebuilt sky shader that works together with PBR.[/*]
+[*][b]Dynamic shadows[/b]: point lights cast real shadows. Sun shadows are available as an experimental option.[/*]
+[*][b]Ambient occlusion[/b]: soft contact shadows where objects meet.[/*]
+[/list]
+
+[b]Atmosphere[/b]
+[list]
+[*][b]Volumetric fog and light[/b]: height fog and sun shafts outdoors, and volumetric glow around lamps and fires everywhere.[/*]
+[*][b]Sunshafts[/b]: classic sun rays, tuned separately.[/*]
+[*][b]Bloom and color grading[/b]: 42 built-in looks, plus film grain, vignette and day/night response.[/*]
+[/list]
+
+[b]Camera[/b]
+[list]
+[*][b]Depth of field[/b]: focus where you look. Dialogue, iron sights and VATS keep the game's own depth of field.[/*]
+[*][b]Motion blur[/b]: camera blur. In first person it never smears your hands or weapon.[/*]
+[/list]
+
+[b]Anti-aliasing[/b]
+[list]
+[*][b]Temporal AA[/b] for the world.[/*]
+[*][b]FXAA, NFAA, AXAA, DLAA and SMAA[/b] as alternatives. Use one at a time.[/*]
+[/list]
+
+[b]For tinkerers[/b]
+[list]
+[*]Load your own HLSL screen shaders. OMV picks up new and changed files while the game runs.[/*]
+[/list]
+
+[line]
+
+[size=5][b]Requirements[/b][/size]
+[list]
+[*]Fallout: New Vegas 1.4.0.525. TTW works too.[/*]
+[*][url=https://github.com/xNVSE/NVSE]xNVSE[/url].[/*]
+[*]A GPU with Direct3D 9 Shader Model 3.0.[/*]
+[*][b]d3dcompiler_47.dll[/b]. Windows 10 and 11 already include it. Versions 46, 43, 42 and 41 also work.[/*]
+[/list]
+
+[size=5][b]Installation[/b][/size]
+
+Install [b]omv-nvse-vX.Y.Z.zip[/b] with your mod manager and start the game through xNVSE.
+
+[code]Data/NVSE/Plugins/
+  omv.dll
+  omv/
+    omv.default.toml
+    shaders/
+    luts/[/code]
+
+[b]First start:[/b] OMV compiles its PBR shaders in the background and shows a small progress overlay. PBR switches on when that is done. Later starts reuse the compiled shaders.
+
+[line]
+
+[size=5][b]Usage[/b][/size]
+
+Press [b]Insert[/b] to open the menu.
+[list]
+[*][b]Configuration[/b]: switch effects on and off, tune them and pick presets. Changes apply immediately and are saved automatically.[/*]
+[*][b]Diagnostics[/b]: live graphs and the status of every effect.[/*]
+[/list]
+
+Your settings are stored in [b]Data/NVSE/Plugins/omv/omv.toml[/b].
+
+Every effect costs some GPU time. If your frame rate drops, turn off the effects you can live without.
+
+[line]
+
+[size=5][b]Compatibility[/b][/size]
+[list]
+[*][b]New Vegas Reloaded[/b]: not compatible. Use one or the other.[/*]
+[*][b]Other renderer or post-processing overhauls[/b]: not supported. OMV expects to own its graphics hooks.[/*]
+[*][b]Fallout Shader Loader, Vanilla Plus Terrain and LOD Flicker Fix[/b]: not required. OMV works with or without them.[/*]
+[/list]
+
+[line]
+
+[size=5][b]Reporting a problem[/b][/size]
+
+OMV writes [b]omv-latest.log[/b] to the game folder. It lists which effects started and why any did not. To find the effect behind a visual problem, turn effects off one at a time.
+
+When you report a problem, attach the full log, a screenshot and your [b]omv.toml[/b].
+
+[line]
+
+[size=5][b]Credits[/b][/size]
+[list]
+[*][b]New Vegas Reloaded[/b] by Alenet and contributors: the original PBR, sky and shadow shaders, reworked for OMV.[/*]
+[*][b]SMAA[/b] by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez.[/*]
+[*]All adapted code and its licenses are listed in THIRD_PARTY_NOTICES.md in the source repository.[/*]
+[/list]
+
+OMV is not an official New Vegas Reloaded build. Please do not ask the NVR team for OMV support.
+
+[line]
+
+[center][size=4][b]Source code[/b][/size]
+[url=https://github.com/acidpointer/psycho]github.com/acidpointer/psycho[/url][/center]

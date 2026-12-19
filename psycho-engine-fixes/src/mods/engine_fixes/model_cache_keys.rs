@@ -15,6 +15,7 @@
 //! Valid calls allocate, lock, log, and count nothing; the first rejected key
 //! emits one recoverable warning through the core logger.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     ffi::c_void,
     sync::{
@@ -122,6 +123,11 @@ unsafe extern "thiscall" fn ordering(
     // unadmitted rollback survivors. All arguments pass through unchanged.
     let original: OrderingFn = unsafe { std::mem::transmute(PROVIDER.load(Ordering::Acquire)) };
     unsafe { original(map, stored_key, query) }
+}
+
+/// Transaction admission for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::live(ADMITTED.load(Ordering::Acquire))
 }
 
 #[cfg(test)]

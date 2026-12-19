@@ -106,6 +106,11 @@ pub(super) fn diagnostic_snapshot() -> DiagnosticSnapshot {
     }
 }
 
+/// Live parallel loading.
+pub(super) fn parallel_evidence() -> crate::mods::feature_probe::Evidence {
+    crate::mods::feature_probe::Evidence::live(scheduler::parallel_installed())
+}
+
 #[cfg(test)]
 mod tests {
     use super::parallel_prerequisites_ready;

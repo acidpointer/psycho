@@ -113,6 +113,11 @@ A single affected crate is acceptable while iterating:
 cargo build --release --target i686-pc-windows-gnu -p <crate>
 ```
 
+Release DLLs are stripped of their COFF symbol table, and each embeds a
+VERSIONINFO resource from `build_support/version_resource.rs`. Stripping
+moves no code, so to map logged addresses to functions, rebuild the same
+commit with `CARGO_PROFILE_RELEASE_STRIP=none`.
+
 ## Installation, packaging, and release are user-only
 
 Agents must not run `build_fnv.sh`, `build.sh`, `release.sh`,

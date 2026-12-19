@@ -14,3 +14,7 @@ mod vertex_setup;
 pub(crate) use frustum::install as install_multibound_frustum_tests;
 pub(crate) use loop_bookkeeping::install as install_multibound_loop_bookkeeping;
 pub(crate) use vertex_setup::install as install_multibound_vertex_setup;
+
+pub(super) use frustum::is_live as frustum_is_live;
+pub(super) use loop_bookkeeping::is_live as loop_bookkeeping_is_live;
+pub(super) use vertex_setup::is_live as vertex_setup_is_live;

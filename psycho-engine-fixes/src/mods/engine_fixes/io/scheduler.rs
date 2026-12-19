@@ -3,7 +3,8 @@
 //! Native submission always wakes the primary. An accepted submission can
 //! also wake the supplemental worker once per active primary task. Native
 //! resume is independent of that advisory wake and both workers use the
-//! original queue, task ownership, and exhaustion path.
+//! original queue, task ownership, and exhaustion path. Both extra-data
+//! callers serialize region publication independently of temporary forms.
 
 use std::{
     ffi::c_void,
@@ -18,7 +19,7 @@ use anyhow::{Context, ensure};
 use libpsycho::{
     ffi::fnptr::FnPtr,
     os::windows::{
-        hook::transaction::ModificationTransaction,
+        hook::{callsite::Rel32CallHookContainer, transaction::ModificationTransaction},
         patch::OwnedCodePatch,
         winapi::{
             BorrowedHandle, CurrentThreadPriorityGuard, ThreadPriority, get_current_thread_id,
@@ -67,6 +68,14 @@ const NATIVE_WAKE_BYTES: [u8; 37] = [
     0xFF, 0x8B, 0xE5, 0x5D, 0xC3,
 ];
 const VANILLA_QUANTUM_BRANCH: [u8; 5] = [0xE9, 0x41, 0xFE, 0xFF, 0xFF];
+
+const LOAD_EXTRA_DATA: usize = 0x0041_44A0;
+const CELL_EXTRA_CALL: usize = 0x0054_2A33;
+const REFERENCE_EXTRA_CALL: usize = 0x0055_B6FE;
+const TESFILE_CURRENT_CHUNK: usize = 0x258;
+const XCLR: u32 = u32::from_le_bytes(*b"XCLR");
+
+type LoadExtraData = unsafe extern "thiscall" fn(*mut c_void, *mut c_void, *mut c_void);
 
 const MAP_FAMILY_A: usize = 0;
 const MAP_FAMILY_B: usize = 1;
@@ -128,6 +137,9 @@ static PRIMARY_ASSIST: AtomicU8 = AtomicU8::new(PRIMARY_IDLE);
 static SUPPLEMENTAL_WORKER: AtomicUsize = AtomicUsize::new(0);
 static SUPPLEMENTAL_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static PRIORITY_GUARD_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
+static CELL_EXTRA: Rel32CallHookContainer<LoadExtraData> = Rel32CallHookContainer::new();
+static REFERENCE_EXTRA: Rel32CallHookContainer<LoadExtraData> = Rel32CallHookContainer::new();
+static REGION_LOAD: ReentrantMutex<()> = ReentrantMutex::new(());
 static CELL_FORM_LOCK: ReentrantMutex<()> = ReentrantMutex::new(());
 static AUTO_WATER_LOCK: Mutex<()> = Mutex::new(());
 
@@ -247,6 +259,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     transaction.apply_patch(&WAKE_PATCH)?;
     transaction.apply_patch(&QUANTUM_PATCH)?;
     head_parts::install(&mut transaction).context("guard head-part cleanup lock acquisition")?;
+    install_region_loads(&mut transaction).context("guard region list loads")?;
     transaction.apply_patch(&IO_WORKER_PATCH)?;
     ensure_parallel_owners_unconstructed()?;
     transaction.commit();
@@ -255,9 +268,98 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     CACHE_FALLBACK_INSTALLED.store(true, Ordering::Release);
     CELL_LOADER_SERIALIZATION_INSTALLED.store(true, Ordering::Release);
     log::info!(
-        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, cell-owner, AutoWater, BSTree TLS and BSFile cache fallback guarded"
+        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, region lists, cell-owner, AutoWater, BSTree TLS and BSFile cache fallback guarded"
     );
     Ok(())
+}
+
+/// Require both callers in the quiescent transaction before adding a worker.
+fn install_region_loads(transaction: &mut ModificationTransaction) -> anyhow::Result<()> {
+    // SAFETY: Fixed text in the supported executable. Check both argument
+    // sequences, the parser's GetTESChunk call, cached ID and callee cleanup.
+    unsafe {
+        verify_bytes(
+            0x0054_2A25,
+            &[
+                0x8B, 0x45, 0xB8, 0x50, 0x8B, 0x4D, 0x08, 0x51, 0x8B, 0x4D, 0xB8, 0x83, 0xC1, 0x28,
+            ],
+        )?;
+        verify_bytes(
+            0x0055_B6EC,
+            &[
+                0x8B, 0x45, 0x88, 0x50, 0x8B, 0x4D, 0x08, 0x51, 0x8B, 0x4D, 0x88, 0xE8, 0xC4, 0x8C,
+                0x07, 0x00, 0x8B, 0xC8,
+            ],
+        )?;
+        verify_bytes(
+            0x0041_44C8,
+            &[
+                0x89, 0x8D, 0xA8, 0xFC, 0xFF, 0xFF, 0x8B, 0x4D, 0x08, 0xE8, 0xDA, 0xE1, 0x05, 0x00,
+            ],
+        )?;
+        verify_bytes(0x0047_26BA, &[0x83, 0xB8, 0x58, 0x02, 0, 0, 0, 0x75, 0x13])?;
+        verify_bytes(
+            0x0047_26D6,
+            &[0x8B, 0x55, 0xFC, 0x8B, 0x82, 0x58, 0x02, 0, 0],
+        )?;
+        // XCLR dispatch to the region branch, upstream of SetRegionList.
+        verify_bytes(
+            0x0041_495F,
+            &[
+                0x81, 0xBD, 0xA4, 0xFC, 0xFF, 0xFF, 0x58, 0x43, 0x4C, 0x52, 0x0F, 0x84, 0xEF, 0x06,
+                0x00, 0x00,
+            ],
+        )?;
+        verify_bytes(0x0041_6869, &[0x8B, 0xE5, 0x5D, 0xC2, 0x08, 0])?;
+        for (hook, name, site) in [
+            (&CELL_EXTRA, "io_cell_extra_data", CELL_EXTRA_CALL),
+            (
+                &REFERENCE_EXTRA,
+                "io_reference_extra_data",
+                REFERENCE_EXTRA_CALL,
+            ),
+        ] {
+            hook.init(name, site as *mut c_void, load_extra_data)?;
+            ensure!(
+                hook.predecessor_address()? == LOAD_EXTRA_DATA,
+                "unexpected extra-data provider at 0x{site:08X}"
+            );
+        }
+    }
+    transaction.enable_callsite(&CELL_EXTRA)?;
+    transaction.enable_callsite(&REFERENCE_EXTRA)?;
+    Ok(())
+}
+
+unsafe extern "thiscall" fn load_extra_data(
+    list: *mut c_void,
+    file: *mut c_void,
+    owner: *mut c_void,
+) {
+    // SAFETY: Both loaders pass their live TESFile cursor as the first stack
+    // argument. Read its current tag without consuming a header or retaining
+    // a borrow across the native call. Both verified calls have the same target.
+    unsafe {
+        let chunk = file
+            .byte_add(TESFILE_CURRENT_CHUNK)
+            .cast::<u32>()
+            .read_unaligned();
+        let load = FnPtr::<LoadExtraData>::from_address_unchecked(LOAD_EXTRA_DATA).as_fn();
+        with_extra_data_load(chunk, || load(list, file, owner));
+    }
+}
+
+fn with_extra_data_load<T>(chunk: u32, load: impl FnOnce() -> T) -> T {
+    // Zero asks GetTESChunk to fetch a header. Keep that decision inside
+    // the engine and cover the possibility that it resolves to XCLR.
+    if chunk != XCLR && chunk != 0 {
+        return load();
+    }
+    // Different cells can mutate the same region index. Keep same-thread
+    // nesting legal and release before returning to the outer record loop.
+    let _priority = supplemental_priority_guard();
+    let _guard = REGION_LOAD.lock();
+    load()
 }
 
 unsafe extern "thiscall" fn hook_cell_form_insert(cell: *mut c_void, form: *mut c_void) -> u8 {
@@ -756,10 +858,39 @@ fn observed_worker_count() -> u32 {
     if (1..=8).contains(&count) { count } else { 0 }
 }
 
+/// Whether the parallel IO scheduler hooks were committed.
+pub(super) fn parallel_installed() -> bool {
+    PARALLEL_INSTALLED.load(Ordering::Acquire)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn region_publication_serializes_across_workers_and_leaves_ownership_parallel() {
+        for chunk in [XCLR, 0] {
+            let (ownership, loaded) = mpsc::channel();
+            let (publication, entered) = mpsc::channel();
+            let worker = with_extra_data_load(XCLR, || {
+                let worker = thread::spawn(move || {
+                    with_extra_data_load(u32::from_le_bytes(*b"XOWN"), || {
+                        ownership.send(()).unwrap()
+                    });
+                    with_extra_data_load(chunk, || publication.send(()).unwrap());
+                });
+                loaded.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert_eq!(
+                    entered.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout),
+                );
+                worker
+            });
+            entered.recv_timeout(Duration::from_secs(2)).unwrap();
+            worker.join().unwrap();
+        }
+    }
 
     #[test]
     fn auto_water_build_transactions_cannot_overlap() {

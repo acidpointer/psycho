@@ -274,6 +274,14 @@ audio_voice_updates = true
 # Finish post-load cleanup before the first playable frame.
 post_load_reconciliation_prepass = true
 
+# Multithreaded rendering. Before each frame is drawn, the game works out
+# which objects are visible. Split that work across two threads so a second
+# CPU core can help and the main game thread does less. The engine has this
+# mode built in, but the PC release ships with it off. Keep it on; turn it off
+# only to test whether a visual problem comes from it. When off, the game's
+# own bMTRendering INI setting applies.
+mt_rendering = true
+
 # Visibility and lighting speedups. They remove repeated CPU work; the final
 # image and visibility decisions are unchanged.
 #

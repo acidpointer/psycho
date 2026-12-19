@@ -35,10 +35,9 @@ pub struct PlaneRecord {
     /// `TESForm::refID` of the first source base form, for diagnostics and
     /// identity. Merged provenance is validated from the full captured cell.
     pub source_form_id: u32,
-    /// Side confidence of the source face (`0.0..=1.0`). High values mean the
-    /// rectangle fills a solid, well-shaped, thick face and can use two-sided
-    /// activation; a low value (an irregular or thin-panel face) keeps the
-    /// conservative one-sided behavior.
+    /// Side confidence (`0.0..=1.0`). Face-derived records use 0.0 and keep the
+    /// engine's camera-side test. Camera-scoped records use 1.0 because their
+    /// admission guard certifies the camera side.
     pub coverage: f32,
 }
 

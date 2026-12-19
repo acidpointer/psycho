@@ -1,12 +1,13 @@
-//! Force the engine's multithreaded scene culling (`bMTRendering`) on.
+//! Enable the engine's multithreaded scene culling (`bMTRendering`).
 //!
 //! Purpose: `bMTRendering:Display` defaults to 0 (`0x00F40FC0`). With it set,
 //! `MTRenderingSystem` starts "Rendering Task Thread 2" (`0x00BA3720`), and
 //! water, shadow, main-scene, first-person and interface culling run as staged
 //! tasks on that worker (`0x00BA3390`, `0x00BA3190`) while the main thread
 //! continues. DrawScene `0x00873200` then also applies the ShadowSceneNode
-//! occlusion frustum to the static scene. Few setups enable the INI key, so the
-//! core enables it for every installation.
+//! occlusion frustum to the static scene. Few setups enable the INI key, so
+//! `[performance].mt_rendering` defaults on and the core enables it for every
+//! installation unless the setting is explicitly disabled.
 //!
 //! The flag, renderer count and stage ledger form one transaction. A second
 //! transaction independently batches the two post-wait scene-list clears.
@@ -43,7 +44,8 @@
 //!
 //! Failure in the first transaction rolls back all its sites and
 //! leaves the INI value in force; the flag is never forced without the second
-//! batch renderer and the ledger.
+//! batch renderer and the ledger. Disabling `[performance].mt_rendering` skips
+//! installation entirely and likewise leaves the INI value in force.
 //!
 //! Performance: the worker culls part of each frame in parallel with the main
 //! thread. The ledger adds a few atomic operations to each of about 50 stage
@@ -124,4 +126,9 @@ pub(crate) fn install() -> Result<()> {
     }
     log::info!("[MT_RENDERING] Multithreaded scene culling enabled");
     Ok(())
+}
+
+/// Whether the worker flag and second batch renderer patches are in game code.
+pub(super) fn is_live() -> bool {
+    FORCE_FLAG.is_applied() && WORLD_ACCUMULATOR_BATCHES.is_applied()
 }

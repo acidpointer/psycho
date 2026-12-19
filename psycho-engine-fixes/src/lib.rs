@@ -1,7 +1,9 @@
 //! Core `psycho_engine_fixes.dll` engine patches.
 //!
 //! This DLL is loaded early by `syringe` and owns all engine patches.
-//! The xNVSE helper is only a late command/event adapter.
+//! Engine lifecycle events come from the core's own native hooks
+//! (`mods::lifecycle`). The optional xNVSE helper only hosts the dashboard and
+//! command UI; no core behavior depends on it.
 
 // use libmimalloc::MiMalloc;
 
@@ -13,6 +15,5 @@ mod config;
 mod entry;
 mod events;
 mod hardware_report;
-mod host_events;
 mod mods;
 mod startup;

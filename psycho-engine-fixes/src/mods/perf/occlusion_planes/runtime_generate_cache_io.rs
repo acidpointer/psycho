@@ -1,5 +1,5 @@
 //! Atomic local-cache publication outside the presentation thread. A single
-//! post-DeferredInit worker accepts one owned encoded checkpoint at a time.
+//! post-ready worker accepts one owned encoded checkpoint at a time.
 //! It never receives mesh owners, engine pointers, callbacks or world state.
 //! Syringe retains loaded modules for process lifetime; the worker is detached
 //! and exits with the process (or when its sender is dropped in offline tests).
@@ -76,9 +76,9 @@ pub(super) struct CacheWriter {
 }
 
 impl CacheWriter {
-    /// Start only at DeferredInit, before gameplay can request a checkpoint.
+    /// Start only at engine ready, before gameplay can request a checkpoint.
     pub(super) fn new(path: &std::path::Path) -> io::Result<Self> {
-        // Freeze relative configuration at DeferredInit. A queued write must
+        // Freeze relative configuration at engine ready. A queued write must
         // not follow later process working-directory changes from UI/providers.
         let path = std::path::absolute(path)?;
         let (sender, receiver) = mpsc::sync_channel::<Checkpoint>(1);

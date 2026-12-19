@@ -268,3 +268,8 @@ unsafe extern "fastcall" fn insert_absent(
         "jmp eax",
     );
 }
+
+/// Whether the single-search admission window is in game code.
+pub(super) fn is_live() -> bool {
+    PATCH.get().is_some_and(|patch| patch.is_applied())
+}

@@ -13,6 +13,7 @@
 //! lifetime. Valid batches acquire no new owner, allocate nothing, and perform
 //! no per-slot scan or log. Readability is admission, not an object-lifetime proof.
 
+use crate::mods::feature_probe::Evidence;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::statics;
@@ -465,6 +466,49 @@ fn log_add_entity_batch_nulls(reason: &'static str, count: usize, objects: usize
             objects,
         );
     }
+}
+
+/// Live add-batch guard and null flushes for the dashboard.
+pub(super) fn add_batch_evidence() -> Evidence {
+    Evidence::counted(
+        statics::HAVOK_ADD_ENTITY_BATCH_HOOK.is_enabled(),
+        ADD_ENTITY_BATCH_NULL_FLUSHES.load(Ordering::Relaxed),
+    )
+}
+
+/// Live pending-add guard and null flushes for the dashboard.
+pub(super) fn pending_add_evidence() -> Evidence {
+    Evidence::counted(
+        statics::HAVOK_PENDING_ADD_FLUSH_HOOK.is_enabled(),
+        PENDING_ADD_NULL_FLUSHES.load(Ordering::Relaxed),
+    )
+}
+
+/// Live narrowphase guard and dropped pairs for the dashboard.
+pub(super) fn narrowphase_evidence() -> Evidence {
+    Evidence::counted(
+        statics::HAVOK_NARROWPHASE_ADD_AGENTS_HOOK.is_enabled(),
+        NARROWPHASE_SKIPS.load(Ordering::Relaxed),
+    )
+}
+
+/// Live post-add guard and skipped callbacks for the dashboard.
+pub(super) fn post_add_evidence() -> Evidence {
+    Evidence::counted(
+        statics::HAVOK_ENTITY_POST_ADD_HOOK.is_enabled(),
+        NULL_SKIPS.load(Ordering::Relaxed),
+    )
+}
+
+/// Both unlock-argument patches present in game code.
+pub(super) fn remove_agent_evidence() -> Evidence {
+    use crate::mods::feature_probe::code_matches;
+    Evidence::live(
+        code_matches(
+            REMOVE_AGENT_UNLOCK_ARG_LOAD_ADDR,
+            &REMOVE_AGENT_UNLOCK_ARG_PATCH,
+        ) && code_matches(TOI_UNLOCK_ARG_LOAD_ADDR, &TOI_UNLOCK_ARG_PATCH),
+    )
 }
 
 #[cfg(test)]

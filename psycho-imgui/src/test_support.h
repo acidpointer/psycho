@@ -34,9 +34,29 @@ void psycho_imgui_test_create() {
 }
 void psycho_imgui_test_destroy() {
 	ImGui::DestroyContext();
+	reset_deck_state();
 	psycho_test_active = false;
 	psycho_test_items.clear();
 	psycho_test_rendered_text.clear();
+}
+bool psycho_imgui_load_deck_fonts(const void*, int32_t, const void*, int32_t);
+void psycho_imgui_apply_deck_style(const float* accent);
+// Load the deck faces and theme, then rebuild the headless atlas, which has
+// no renderer to rebuild it on demand.
+bool psycho_imgui_test_use_deck_theme(
+	const void* body,
+	int32_t body_len,
+	const void* strong,
+	int32_t strong_len,
+	const float* accent) {
+	if (!psycho_imgui_load_deck_fonts(body, body_len, strong, strong_len)) {
+		return false;
+	}
+	psycho_imgui_apply_deck_style(accent);
+	unsigned char* pixels;
+	int width, height;
+	ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+	return pixels != nullptr && width > 0 && height > 0;
 }
 void psycho_imgui_test_begin(float width, float height) {
 	psycho_test_items.clear();

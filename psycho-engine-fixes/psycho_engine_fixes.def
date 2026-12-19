@@ -3,7 +3,8 @@ LIBRARY psycho_engine_fixes.dll
 EXPORTS
     Syringe_ModInit @1
     PsychoEngineFixes_RunCommand @2
-    PsychoEngineFixes_NotifyEvent @3
     Syringe_ModActivate @4
     PsychoEngineFixes_QueryDashboard @5
     PsychoEngineFixes_RequestDashboardRefresh @6
+    PsychoEngineFixes_LogMessage @7
+    PsychoEngineFixes_FeatureKey @8

@@ -733,7 +733,7 @@ unsafe extern "fastcall" fn checked_create_window_ex_a(
             // request remains a sufficient identity for cursor attachment, but
             // geometry must stay untouched because the later owner now decides
             // policy. A changed request is recovered from the proven HWND
-            // global at DeferredInit instead of being guessed here.
+            // global at engine ready instead of being guessed here.
             let hwnd = unsafe { call_create_window_predecessor(request) };
             super::window_input::attach_top_level_window_from_later_owner(hwnd);
             return hwnd;

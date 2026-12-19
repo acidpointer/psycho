@@ -26,6 +26,7 @@
 //! destructor-cold, performs bounded O(record count) work, and has no routine
 //! allocation, file IO, or logging.
 
+use crate::mods::feature_probe::Evidence;
 use std::{
     mem::{align_of, size_of},
     ptr,
@@ -431,4 +432,14 @@ fn log_detachment(
 
 fn should_log_detail(total: u64) -> bool {
     total <= DETAILED_LOG_LIMIT || diagnostics::should_log_power_of_two(total)
+}
+
+/// Admission and repaired IDTag arrays for the dashboard.
+pub(super) fn evidence() -> Evidence {
+    Evidence::counted(
+        INSTALLED.load(Ordering::Acquire),
+        SANITIZED_ARRAYS
+            .load(Ordering::Relaxed)
+            .saturating_add(DETACHED_ARRAYS.load(Ordering::Relaxed)),
+    )
 }

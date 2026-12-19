@@ -69,3 +69,8 @@ unsafe extern "thiscall" fn hook_top_level_load(
     diagnostics::finish_load();
     succeeded
 }
+
+/// Whether the top-level load prepass hook is active.
+pub(super) fn is_live() -> bool {
+    TOP_LEVEL_LOAD_HOOK.is_enabled()
+}

@@ -16,6 +16,11 @@
 //! cadence, allocation failure telemetry is power-of-two gated, and dashboard
 //! refresh uses a single-flight flag. Consumers needing frame-safe telemetry
 //! should use [`cached`] rather than [`sample`].
+//!
+//! The dashboard refresh also folds the same walk into an [`OccupancyMap`]:
+//! 128 equal cells over the 4 GiB space with the share of each cell that is
+//! free, reserved, private-committed or other-committed. Only that refresh
+//! builds the map; every other caller walks exactly as before.
 
 use libc::c_void;
 
@@ -42,6 +47,66 @@ const VA_LIMIT: usize = 0xffff_0000;
 
 static LAST_SAMPLE: RwLock<Option<CachedSummary>> = RwLock::new(None);
 static DASHBOARD_REFRESHING: AtomicBool = AtomicBool::new(false);
+static LAST_MAP: RwLock<Option<OccupancyMap>> = RwLock::new(None);
+
+/// Cells in the dashboard occupancy map.
+pub const MAP_CELLS: usize = 128;
+/// Address bytes per map cell; the cells tile the full 4 GiB space.
+pub const MAP_CELL_BYTES: usize = 1 << 25;
+const _: () = assert!((MAP_CELLS as u64) * (MAP_CELL_BYTES as u64) == 1 << 32);
+
+/// Share of each address-space cell per state, scaled to 0..=255.
+///
+/// Shares of one cell sum to at most 255. The remainder is address space no
+/// walk visits: the first and last 64 KiB, and unknown Win32 states.
+#[derive(Clone, Copy, Debug)]
+pub struct OccupancyMap {
+    pub free: [u8; MAP_CELLS],
+    pub reserved: [u8; MAP_CELLS],
+    pub private: [u8; MAP_CELLS],
+    pub other: [u8; MAP_CELLS],
+    /// Largest free range of the same walk, so the map can mark it exactly.
+    pub largest_base: usize,
+    pub largest_free: usize,
+    /// `GetTickCount` when the walk completed.
+    pub sampled_at_ms: u32,
+}
+
+/// Byte totals per cell and state while a walk is in progress.
+struct MapBuilder([[u32; 4]; MAP_CELLS]);
+
+impl MapBuilder {
+    const FREE: usize = 0;
+    const RESERVED: usize = 1;
+    const PRIVATE: usize = 2;
+    const OTHER: usize = 3;
+
+    fn add(&mut self, base: usize, size: usize, state: usize) {
+        let end = base.saturating_add(size);
+        let mut at = base;
+        while at < end {
+            let cell = at / MAP_CELL_BYTES;
+            let cell_end = (cell + 1).saturating_mul(MAP_CELL_BYTES).min(end);
+            // `cell_end - at` never exceeds one cell (32 MiB), so it fits.
+            self.0[cell][state] += (cell_end - at) as u32;
+            at = cell_end;
+        }
+    }
+
+    fn finish(&self, summary: &Summary) -> OccupancyMap {
+        let share = |bytes: u32| ((u64::from(bytes) * 255) / MAP_CELL_BYTES as u64) as u8;
+        let column = |state: usize| std::array::from_fn(|cell| share(self.0[cell][state]));
+        OccupancyMap {
+            free: column(Self::FREE),
+            reserved: column(Self::RESERVED),
+            private: column(Self::PRIVATE),
+            other: column(Self::OTHER),
+            largest_base: summary.largest_base,
+            largest_free: summary.largest_free,
+            sampled_at_ms: get_tick_count(),
+        }
+    }
+}
 
 /// Complete classification of one successful 32-bit process VAS walk.
 #[derive(Clone, Copy, Debug, Default)]
@@ -162,6 +227,13 @@ fn query_region(addr: usize) -> Option<MemoryBasicInformation> {
 /// Returns `None` if a `VirtualQuery` call fails or reports no forward
 /// progress. A failed walk does not overwrite the last complete cached sample.
 pub fn sample() -> Option<Summary> {
+    walk(|_, _, _| {})
+}
+
+/// [`sample`], reporting each classified region to `visit` as
+/// `(base, size, MapBuilder state)`.
+#[inline]
+fn walk(mut visit: impl FnMut(usize, usize, usize)) -> Option<Summary> {
     let mut summary = Summary::default();
     let mut addr = VA_START;
 
@@ -175,6 +247,7 @@ pub fn sample() -> Option<Summary> {
         let size = info.region_size;
         match info.memory_state() {
             MemoryState::Free => {
+                visit(base, size, MapBuilder::FREE);
                 summary.total_free = summary.total_free.saturating_add(size);
                 summary.holes = summary.holes.saturating_add(1);
                 if size > summary.largest_free {
@@ -188,10 +261,16 @@ pub fn sample() -> Option<Summary> {
                 }
             }
             MemoryState::Reserve => {
+                visit(base, size, MapBuilder::RESERVED);
                 summary.total_reserve = summary.total_reserve.saturating_add(size);
             }
             MemoryState::Commit => {
                 summary.total_commit = summary.total_commit.saturating_add(size);
+                let state = match info.memory_type() {
+                    MemoryType::Private => MapBuilder::PRIVATE,
+                    _ => MapBuilder::OTHER,
+                };
+                visit(base, size, state);
                 match info.memory_type() {
                     MemoryType::Private => {
                         summary.commit_private = summary.commit_private.saturating_add(size);
@@ -247,9 +326,18 @@ pub fn refresh_for_dashboard() -> Option<Summary> {
         return cached().map(|(summary, _)| summary);
     }
 
-    let refreshed = sample();
+    let mut map = MapBuilder([[0; 4]; MAP_CELLS]);
+    let refreshed = walk(|base, size, state| map.add(base, size, state));
+    if let Some(summary) = &refreshed {
+        *LAST_MAP.write() = Some(map.finish(summary));
+    }
     DASHBOARD_REFRESHING.store(false, Ordering::Release);
     refreshed.or_else(|| cached().map(|(summary, _)| summary))
+}
+
+/// Return the latest dashboard occupancy map without waiting.
+pub fn cached_map() -> Option<OccupancyMap> {
+    *LAST_MAP.try_read()?
 }
 
 /// Free VAS threshold below which CRITICAL logging fires.
@@ -334,6 +422,51 @@ mod tests {
     #[test]
     fn unavailable_vas_sample_does_not_create_a_false_oom() {
         assert_eq!(check_reservation_sample(None, 12 * MB), Ok(()));
+    }
+
+    #[test]
+    fn dashboard_map_shows_a_real_reservation_and_bounded_shares() {
+        use libpsycho::os::windows::winapi::{virtual_release, virtual_reserve};
+
+        // 96 MiB always spans at least two whole 32 MiB cells, which this test
+        // owns exclusively while the reservation lives.
+        let size = 96 * MB;
+        let base = unsafe { virtual_reserve(None, size) };
+        assert!(!base.is_null(), "reserve test range");
+        let summary = refresh_for_dashboard().expect("VirtualQuery walk");
+        let map = cached_map().expect("dashboard map");
+        unsafe { virtual_release(base) }.expect("release test range");
+
+        let start = (base as usize).div_ceil(MAP_CELL_BYTES);
+        let end = (base as usize + size) / MAP_CELL_BYTES;
+        assert!(end - start >= 2);
+        for cell in start..end {
+            assert_eq!(map.reserved[cell], 255, "cell {cell} is wholly reserved");
+            assert_eq!(map.free[cell] + map.private[cell] + map.other[cell], 0);
+        }
+        for cell in 0..MAP_CELLS {
+            let shares = [
+                map.free[cell],
+                map.reserved[cell],
+                map.private[cell],
+                map.other[cell],
+            ];
+            assert!(
+                shares.iter().map(|&s| u32::from(s)).sum::<u32>() <= 255,
+                "cell {cell}"
+            );
+        }
+        // Each cell rounds down by under 1/255 of 32 MiB.
+        let cell = MAP_CELL_BYTES as u64;
+        let free = map
+            .free
+            .iter()
+            .map(|&s| u64::from(s) * cell / 255)
+            .sum::<u64>();
+        let total = summary.total_free as u64;
+        assert!(free <= total);
+        assert!(total - free <= MAP_CELLS as u64 * (cell / 255 + 1));
+        assert_eq!(map.largest_free, summary.largest_free);
     }
 
     #[test]
