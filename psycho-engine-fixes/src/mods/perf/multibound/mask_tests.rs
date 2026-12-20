@@ -68,6 +68,7 @@ fn compound_mask_benchmark() {
     let expected = snapshots(&image);
     let original = outcomes(&image);
     let original_runs = run_outcomes(&image);
+    let original_random = random_outcomes(&image);
     exercise(&image, "vanilla");
     occluders(&image, "vanilla", false);
     assert_eq!(heap, [base, base, base + 0x10000, 0]);
@@ -132,6 +133,11 @@ fn compound_mask_benchmark() {
         assert_eq!(runs.len(), original_runs.len());
         for (i, pair) in runs.iter().zip(&original_runs).enumerate() {
             assert_eq!(pair.0, pair.1, "shared plane case {i}");
+        }
+        let random = random_outcomes(&image);
+        assert_eq!(random.len(), original_random.len());
+        for (i, pair) in random.iter().zip(&original_random).enumerate() {
+            assert_eq!(pair.0, pair.1, "random operand case {i}");
         }
         exercise(&image, "Psycho full");
         occluders(&image, "Psycho full", true);
@@ -435,9 +441,95 @@ fn run_outcomes(image: &NativeImage) -> Vec<(u8, [usize; 3], [u8; 32])> {
     result
 }
 
+// Deterministic operands across magnitudes, signs, zeros, denormals,
+// infinities and NaN, under every precision and rounding mode. Occluder
+// chains share a front plane in some cases so the bound window's reuse runs
+// too. Every result, all three masks and the x87/SSE state must match the
+// native classifier. Only zero-divide is unmasked: the path never divides.
+fn random_outcomes(image: &NativeImage) -> Vec<(u8, [usize; 3], [u8; 32])> {
+    let test: Predicate = unsafe { std::mem::transmute(image.address(0xc491a0)) };
+    let special = [
+        0f32,
+        -0.,
+        1.,
+        -1.,
+        0.5,
+        f32::MIN_POSITIVE,
+        f32::from_bits(1),
+        -f32::from_bits(0x0040_0000),
+        1e-20,
+        1e20,
+        -3e38,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    let mut seed = 0x9e37_79b9u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let value = move |next: &mut dyn FnMut() -> u32| {
+        let r = next();
+        match r % 8 {
+            0 => special[(r >> 8) as usize % special.len()],
+            1 => f32::from_bits(next()),
+            _ => ((r >> 8) as i32 as f32) / 65536.,
+        }
+    };
+    let mut sphere = [0f32; 4];
+    let mut object = [0usize; 44];
+    object[8] = sphere.as_ptr() as usize;
+    let mut result = Vec::new();
+    let mut compound = [0usize; 44];
+    let mut records = [[0usize; 25]; 3];
+    compound[2] = records.as_mut_ptr() as usize;
+    compound[4] = records.len();
+    compound[9] = records.len();
+    let program = [
+        [8, 2, 6],
+        [0, 0, 0],
+        [8, 4, 6],
+        [1, 0, 0],
+        [8, 7, 6],
+        [2, 0, 0],
+        [3, 0, 0],
+        [2, 0, 0],
+    ];
+    compound[6] = program.as_ptr() as usize;
+    compound[10] = program.len();
+    for case in 0..6000 {
+        let control = [0x027f, 0x007f, 0x037f, 0x067f, 0x0a7f, 0x0e7b][case % 6];
+        for v in &mut sphere {
+            *v = value(&mut next);
+        }
+        let shared = next() % 2 == 0;
+        let front: [usize; 4] = std::array::from_fn(|_| value(&mut next).to_bits() as usize);
+        for record in &mut records {
+            for word in &mut record[..24] {
+                *word = value(&mut next).to_bits() as usize;
+            }
+            if shared {
+                record[..4].copy_from_slice(&front);
+            }
+            record[24] = match next() % 4 {
+                0 => usize::MAX,
+                1 => 1,
+                _ => (next() % 64) as usize,
+            };
+        }
+        let (visible, fp) = classify(test, &mut compound, &object, control);
+        result.push((visible, records.each_ref().map(|r| r[24]), fp));
+    }
+    result
+}
+
 // Execute the actual unlinked occluder builder, program compiler and culler.
 // The warm buffers avoid measuring construction, resizing or plane generation.
-fn occluders(image: &NativeImage, label: &str, reuse: bool) {
+fn occluders(image: &NativeImage, label: &str, inlined: bool) {
     type Init = unsafe extern "thiscall" fn(*mut usize) -> *mut usize;
     type Set = unsafe extern "thiscall" fn(*mut usize, *const f32);
     type Compile = unsafe extern "thiscall" fn(*mut usize);
@@ -452,14 +544,14 @@ fn occluders(image: &NativeImage, label: &str, reuse: bool) {
     let end: Compile = unsafe { std::mem::transmute(image.address(0xc47ae0)) };
     let compile: Compile = unsafe { std::mem::transmute(image.address(0xc49850)) };
     SIDE.store(image.address(0x4b6100) as usize, Relaxed);
-    let observer = unsafe {
+    let observer = (!inlined).then(|| unsafe {
         Rel32CallHook::new(
             "count native occluder plane tests",
             image.address(0xc4a7ef),
             observe_side as Side,
         )
         .unwrap()
-    };
+    });
     let visit: Visit = unsafe { std::mem::transmute(image.address(0xc4ee90)) };
     let mut root = [0usize; 44];
     root[0] = image.address(0x109b5ac) as usize;
@@ -519,17 +611,19 @@ fn occluders(image: &NativeImage, label: &str, reuse: bool) {
         let before = records.clone();
         // Every bound is in front. Count the native classifications
         // outside the timer for both repeated and unique front planes.
-        observer.enable().unwrap();
-        unsafe { visit(culler.as_mut_ptr(), root.as_ptr()) };
-        observer.disable().unwrap();
-        let calls = PLANES.swap(0, Relaxed);
-        let runs = 1 + records[..count]
-            .windows(2)
-            .filter(|p| p[0][..4] != p[1][..4])
-            .count();
-        println!("{label} {count} occluders {runs} front plane runs, {calls} calls");
-        assert_eq!(calls, (CHILDREN + 1) * if reuse { runs } else { count });
-        assert_eq!(CONTAINED.swap(0, Relaxed), 0);
+        // The shipped sphere window inlines the classifier, so only the
+        // native windows still expose its call to the observer.
+        if let Some(observer) = &observer {
+            observer.enable().unwrap();
+            unsafe { visit(culler.as_mut_ptr(), root.as_ptr()) };
+            observer.disable().unwrap();
+            let calls = PLANES.swap(0, Relaxed);
+            println!("{label} {count} occluders, {calls} calls");
+            assert_eq!(calls, (CHILDREN + 1) * count);
+            assert_eq!(CONTAINED.swap(0, Relaxed), 0);
+        } else {
+            unsafe { visit(culler.as_mut_ptr(), root.as_ptr()) };
+        }
         assert_eq!(before, records);
         let mut times = [0.; 7];
         for t in &mut times {

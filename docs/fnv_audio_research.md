@@ -54,6 +54,8 @@ have different signatures. Neither symptom has been reproduced here.
    `+0x24/28/2C` to open, prepare and copy, `+0x30/38` to play and stop,
    and `+0x44` to stream update. The manager owns active sounds and moving
    references. Playback state is published separately to handle users.
+   The finished-sound retirement path and its lock are documented in
+   [the sound-list crash containment](crash_20261219_sound_list_unlocked_reader.md).
    Dialogue, music and radio can take stream-specific paths. See the
    [radio transition contract](radio_music_transition_contract.md) and
    [radio scan evidence](radio_scan_hitch_evidence.md) for separate work.

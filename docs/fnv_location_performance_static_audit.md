@@ -8839,6 +8839,63 @@ the prior build with the option enabled, then turn and move past walls
 and doorways. Visibility, including gaps between coplanar surfaces, must
 match. Keep allocator and all graphics and occlusion settings fixed.
 
+### Inlined occluder classifier, 2026-12-20
+
+With distinct front planes every node-occluder pair still runs the native
+classifier chain 0x004B6100 -> 0x004B6160 -> 0x004B6190: three nested
+calls, frames and argument spills around one dot product, a subtraction and
+two ordered compares. The sphere window [0x00C4A799, 0x00C4A82D) now
+contains that chain inline
+([native chain, previous and new window](../analysis/radare2/output/perf/fnv_compound_classifier_inline_20261220.txt)).
+
+```text
+Before   bit loop -> push plane -> call 4B6100 -> call 4B6160 -> call 4B6190
+After    bit loop -> same x87 sequence in the window -> same result edges
+```
+
+The x87 instructions, their order and operands are the native ones: the
+three products and two additions, the float store and reload after the dot
+product, FSUB of plane +0x0C, the float store and reload, the third float
+store of the distance, FCHS of the radius, and both FCOMPP / FNSTSW / TEST
+AH,0x41 decisions (result 2 for distance <= -radius, 1 for distance >=
+radius, 0 otherwise or unordered). The native stack temporaries become the
+dead frame slot [EBP-8]. Each store therefore rounds at the native point
+under the current precision and rounding control, and the same operations
+raise the same sticky status flags. The bit loop is rewritten more compactly
+to fit: it still reloads the mask for each test and clears a bit with a
+non-atomic memory BTR, as the native load, AND and store did. AL, the AH=0x3F
+and XMM0 handoff to the paired bound window, and the mask writes are
+unchanged. The window uses 147 of its 148 bytes; the suffix and frame stay
+native.
+
+The six-site transaction already verifies the full classifier body at the
+pre-CRT barrier. No NVTF or lStewieAl's Tweaks (10.00, 10.05) source writes
+inside the classifier, the bound predicate or the sphere owner. Plugins
+without source in `.research/` are unverified.
+
+**Equivalence.** `compound_mask_benchmark` records the native predicate
+before patching and compares after: 9,900 bound cases, 800 shared-plane
+cases and 6,000 deterministic random cases. The random cases mix zeros of
+both signs, denormals, `f32::MIN_POSITIVE`, very large and infinite values,
+NaN and raw bit patterns, with 24-, 53- and 64-bit precision, all four
+rounding modes and an unmasked zero-divide. Each compares the terminal
+decision, all three record masks and the first 32 bytes of FXSAVE.
+
+**Release benchmark.** Same traversal as above (10,001 bounds, all in front),
+median milliseconds, previous and new windows timed in one process:
+
+| Occluders | Front plane runs | Previous Psycho | Inlined classifier |
+|---:|---:|---:|---:|
+| 4 | 1 | 0.753 | 0.708 |
+| 32 | 2 | 2.162 | 2.131 |
+| 128 | 8 | 8.007 | 7.785 |
+| 128 | 128 | 23.414 | 17.849 |
+
+Vanilla takes 30.8 ms for both 128-occluder rows. The pair count is still
+O(NM); this lowers the cost per classified pair from about 18.3 to 13.9 ns
+in this workload. Runtime acceptance uses the checks of the two sections
+above.
+
 ## Evidence ledger
 
 | Evidence | Retained content used here | Additional direct binary checks |

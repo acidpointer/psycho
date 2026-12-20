@@ -1,0 +1,133 @@
+# BSSpinLock enter/leave, FalloutNV.exe 1.4.0.525 (SHA-256 42fee7d6...b49c), objdump -M intel
+# IAT: 0xFDF1D0 GetCurrentThreadId, 0xFDF1BC InterlockedCompareExchange, 0xFDF104 Sleep
+# Call sites: 213 x call 0x40fbf0, 129 x call 0x40fba0 (direct rel32)
+  40fba0:	push   ebp
+  40fba1:	mov    ebp,esp
+  40fba3:	push   ecx
+  40fba4:	mov    DWORD PTR [ebp-0x4],ecx
+  40fba7:	call   0x40fbe0
+  40fbac:	mov    eax,DWORD PTR [ebp-0x4]
+  40fbaf:	mov    ecx,DWORD PTR [eax+0x4]
+  40fbb2:	sub    ecx,0x1
+  40fbb5:	mov    edx,DWORD PTR [ebp-0x4]
+  40fbb8:	mov    DWORD PTR [edx+0x4],ecx
+  40fbbb:	mov    eax,DWORD PTR [ebp-0x4]
+  40fbbe:	cmp    DWORD PTR [eax+0x4],0x0
+  40fbc2:	jne    0x40fbcd
+  40fbc4:	mov    ecx,DWORD PTR [ebp-0x4]
+  40fbc7:	mov    DWORD PTR [ecx],0x0
+  40fbcd:	mov    esp,ebp
+  40fbcf:	pop    ebp
+  40fbd0:	ret
+
+  40fbe0:	push   ebp
+  40fbe1:	mov    ebp,esp
+  40fbe3:	pop    ebp
+  40fbe4:	ret
+
+  40fbf0:	push   ebx
+  40fbf1:	mov    ebx,esp
+  40fbf3:	push   ecx
+  40fbf4:	and    esp,0xffffffe0
+  40fbf7:	add    esp,0x4
+  40fbfa:	push   ebp
+  40fbfb:	mov    ebp,esp
+  40fbfd:	sub    esp,0x60
+  40fc00:	mov    DWORD PTR [ebp-0x4],ecx
+  40fc03:	call   0x40fc90
+  40fc08:	mov    DWORD PTR [ebp-0x40],eax
+  40fc0b:	mov    eax,DWORD PTR [ebp-0x4]
+  40fc0e:	mov    ecx,DWORD PTR [eax]
+  40fc10:	cmp    ecx,DWORD PTR [ebp-0x40]
+  40fc13:	jne    0x40fc26
+  40fc15:	mov    edx,DWORD PTR [ebp-0x4]
+  40fc18:	mov    eax,DWORD PTR [edx+0x4]
+  40fc1b:	add    eax,0x1
+  40fc1e:	mov    ecx,DWORD PTR [ebp-0x4]
+  40fc21:	mov    DWORD PTR [ecx+0x4],eax
+  40fc24:	jmp    0x40fc7c
+  40fc26:	mov    DWORD PTR [ebp-0x44],0x0
+  40fc2d:	mov    edx,DWORD PTR [ebp-0x40]
+  40fc30:	push   edx
+  40fc31:	push   0x0
+  40fc33:	mov    eax,DWORD PTR [ebp-0x4]
+  40fc36:	push   eax
+  40fc37:	call   0x43b460
+  40fc3c:	add    esp,0xc
+  40fc3f:	test   eax,eax
+  40fc41:	je     0x40fc6d
+  40fc43:	mov    ecx,DWORD PTR [ebp-0x44]
+  40fc46:	add    ecx,0x1
+  40fc49:	mov    DWORD PTR [ebp-0x44],ecx
+  40fc4c:	cmp    DWORD PTR [ebp-0x44],0x2710
+  40fc53:	jbe    0x40fc61
+  40fc55:	push   0x1
+  40fc57:	call   0x40fca0
+  40fc5c:	add    esp,0x4
+  40fc5f:	jmp    0x40fc6b
+  40fc61:	push   0x0
+  40fc63:	call   0x40fca0
+  40fc68:	add    esp,0x4
+  40fc6b:	jmp    0x40fc2d
+  40fc6d:	call   0x40fbe0
+  40fc72:	mov    edx,DWORD PTR [ebp-0x4]
+  40fc75:	mov    DWORD PTR [edx+0x4],0x1
+  40fc7c:	mov    esp,ebp
+  40fc7e:	pop    ebp
+  40fc7f:	mov    esp,ebx
+  40fc81:	pop    ebx
+  40fc82:	ret    0x4
+
+  40fc90:	push   ebp
+  40fc91:	mov    ebp,esp
+  40fc93:	call   DWORD PTR ds:0xfdf1d0
+  40fc99:	pop    ebp
+  40fc9a:	ret
+
+  40fca0:	push   ebp
+  40fca1:	mov    ebp,esp
+  40fca3:	mov    eax,DWORD PTR [ebp+0x8]
+  40fca6:	push   eax
+  40fca7:	call   DWORD PTR ds:0xfdf104
+  40fcad:	pop    ebp
+  40fcae:	ret
+
+  43b460:	push   ebp
+  43b461:	mov    ebp,esp
+  43b463:	mov    eax,DWORD PTR [ebp+0xc]
+  43b466:	push   eax
+  43b467:	mov    ecx,DWORD PTR [ebp+0x10]
+  43b46a:	push   ecx
+  43b46b:	mov    edx,DWORD PTR [ebp+0x8]
+  43b46e:	push   edx
+  43b46f:	call   DWORD PTR ds:0xfdf1bc
+  43b475:	pop    ebp
+  43b476:	ret
+
+  43a010:	push   ebp
+  43a011:	mov    ebp,esp
+  43a013:	sub    esp,0x8
+  43a016:	mov    DWORD PTR [ebp-0x8],ecx
+  43a019:	push   0x0
+  43a01b:	mov    ecx,0x11c5f80
+  43a020:	call   0x40fbf0
+  43a025:	cmp    DWORD PTR ds:0x11c5f58,0x0
+  43a02c:	jne    0x43a033
+  43a02e:	call   0x43a080
+  43a033:	mov    eax,ds:0x11c5f58
+  43a038:	mov    DWORD PTR [ebp-0x4],eax
+  43a03b:	mov    ecx,DWORD PTR ds:0x11c5f58
+  43a041:	mov    edx,DWORD PTR [ecx]
+  43a043:	mov    DWORD PTR ds:0x11c5f58,edx
+  43a049:	mov    eax,DWORD PTR [ebp-0x4]
+  43a04c:	mov    DWORD PTR [eax+0x8],0x0
+  43a053:	mov    ecx,DWORD PTR [ebp-0x4]
+  43a056:	mov    DWORD PTR [ecx],0x0
+  43a05c:	mov    edx,DWORD PTR [ebp-0x4]
+  43a05f:	mov    DWORD PTR [edx+0x4],0x0
+  43a066:	mov    ecx,0x11c5f80
+  43a06b:	call   0x40fba0
+  43a070:	mov    eax,DWORD PTR [ebp-0x4]
+  43a073:	mov    esp,ebp
+  43a075:	pop    ebp
+  43a076:	ret

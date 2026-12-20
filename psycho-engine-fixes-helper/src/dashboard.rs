@@ -1939,6 +1939,11 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
     );
     feature_checkbox(
         ui,
+        "engine_fixes.sound_list_retirement_guard",
+        &mut config.sound_list_retirement_guard,
+    );
+    feature_checkbox(
+        ui,
         "engine_fixes.linked_ref_children_stale_list_guard",
         &mut config.linked_ref_children_stale_list_guard,
     );

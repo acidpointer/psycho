@@ -1,0 +1,74 @@
+# Owner of the 0x004D7861 SetWindowPos child resize, 2026-12-20
+# Decompilation: .research/fnv_decomp/src/staging/blk_004c0000_od_decl_variant.cpp, NiTreeCtrl_WindowProcedure, case 5.
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:12+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 27 @ 0x004D7824 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 27 @ 0x004D7824
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004d7824      6a05           push 5                      ; 5
+            0x004d7826      8b4508         mov eax, dword [ebp + 8]
+            0x004d7829      50             push eax
+            0x004d782a      ff15a8f2fd00   call dword [sym.imp.USER32.dll_GetWindow] ; 0xfdf2a8 ; HWND GetWindow(HWND hWnd, UINT uCmd)
+            0x004d7830      8945c0         mov dword [ebp - 0x40], eax
+            0x004d7833      837dc000       cmp dword [ebp - 0x40], 0
+        ┌─< 0x004d7837      743a           je 0x4d7873
+        │   0x004d7839      6a02           push 2                      ; 2
+        │   0x004d783b      8b4d14         mov ecx, dword [ebp + 0x14]
+        │   0x004d783e      c1e910         shr ecx, 0x10
+        │   0x004d7841      81e1ffff0000   and ecx, 0xffff
+        │   0x004d7847      0fb7d1         movzx edx, cx
+        │   0x004d784a      52             push edx
+        │   0x004d784b      8b4514         mov eax, dword [ebp + 0x14]
+        │   0x004d784e      25ffff0000     and eax, 0xffff
+        │   0x004d7853      0fb7c8         movzx ecx, ax
+        │   0x004d7856      51             push ecx
+        │   0x004d7857      6a00           push 0
+        │   0x004d7859      6a00           push 0
+        │   0x004d785b      6a00           push 0
+        │   0x004d785d      8b55c0         mov edx, dword [ebp - 0x40]
+        │   0x004d7860      52             push edx
+        │   0x004d7861      ff15a4f2fd00   call dword [sym.imp.USER32.dll_SetWindowPos] ; 0xfdf2a4 ; BOOL SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy, UINT uFlags)
+        │   0x004d7867      6a01           push 1                      ; 1
+        │   0x004d7869      8b45c0         mov eax, dword [ebp - 0x40]
+        │   0x004d786c      50             push eax
+        │   0x004d786d      ff1588f2fd00   call dword [sym.imp.USER32.dll_ShowWindow] ; 0xfdf288 ; BOOL ShowWindow(HWND hWnd, int nCmdShow)
+
+## Main-window render child creation (WS_CHILD|WS_VISIBLE at render size)
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:13+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 18 @ 0x004DA86B -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 18 @ 0x004DA86B
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004da86b      6a00           push 0
+            0x004da86d      8b0dc46f1c01   mov ecx, dword [0x11c6fc4]  ; [0x11c6fc4:4]=0
+            0x004da873      51             push ecx
+            0x004da874      6a00           push 0
+            0x004da876      8b15c06f1c01   mov edx, dword [0x11c6fc0]  ; [0x11c6fc0:4]=0
+            0x004da87c      52             push edx
+            0x004da87d      e87e190000     call 0x4dc200
+            0x004da882      50             push eax
+            0x004da883      e868190000     call 0x4dc1f0
+            0x004da888      50             push eax
+            0x004da889      6a00           push 0
+            0x004da88b      6a00           push 0
+            0x004da88d      6800000050     push 0x50000000
+            0x004da892      6a00           push 0
+            0x004da894      a1e82f1a01     mov eax, dword [0x11a2fe8]  ; [0x11a2fe8:4]=0x1082860 "Fallout: New Vegas"
+            0x004da899      50             push eax
+            0x004da89a      6a00           push 0
+            0x004da89c      ff15b8f2fd00   call dword [sym.imp.USER32.dll_CreateWindowExA] ; 0xfdf2b8 ; HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
+
+## Imported cursor/window APIs (objdump -p): GetClientRect only; no GetCursorPos, ScreenToClient, ClientToScreen or SetCursorPos.
+GetClientRect call site: 0x004D6431 (NiTreeCtrl area). CreateWindowExA call sites: 0x004D6413, 0x004D6470, 0x004DA89C, 0x0086AF42.

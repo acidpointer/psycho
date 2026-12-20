@@ -15,15 +15,16 @@
 //! and transaction failures still abort publication.
 
 mod geometry_inputs;
+pub(super) use geometry_inputs::configure_alpha_sampler;
 #[cfg(test)]
 pub(super) use geometry_inputs::mapped_cull_mode;
 #[cfg(test)]
 use geometry_inputs::point_multibound_sphere_within;
 use geometry_inputs::{
-    bind_geometry_buffer, configure_alpha_sampler, diffuse_texture, faded_by_parent,
-    geometry_buffer_layout_is_supported, geometry_world_matrix, multibound_within, object_bound,
-    object_bound_within, read, rtti_is_kind_of, set_geometry_cull_mode, upload_speedtree_constants,
-    upload_terrain_constants, virtual_cast, virtual_function, write,
+    bind_geometry_buffer, diffuse_texture, faded_by_parent, geometry_buffer_layout_is_supported,
+    geometry_world_matrix, multibound_within, object_bound, object_bound_within, read,
+    rtti_is_kind_of, set_geometry_cull_mode, upload_speedtree_constants, upload_terrain_constants,
+    virtual_cast, virtual_function, write,
 };
 
 mod submission;
@@ -51,6 +52,7 @@ use super::{
     },
     engine::{GeometryKind, NativeBound, NativeLayout, ShadowGenerationAbi, read_world_bound},
     math::{CascadeProjection, PointFaceScissor, Sphere, camera_relative_world_matrix},
+    shaders::{PointSpecializations, ShadowBytecode},
 };
 
 const MAX_NODE_VISITS: usize = 32_768;
@@ -173,6 +175,52 @@ pub(super) struct GenerationPrograms {
     pub(super) cube_pixel: PixelShader9,
     /// Direct radial-depth specialization where available on this device.
     pub(super) cube_direct_pixel: Option<PixelShader9>,
+    /// All-or-none pairs with compatible vertex and pixel interpolators.
+    pub(super) point_specializations: Option<PointSpecializations<VertexShader9, PixelShader9>>,
+}
+
+impl GenerationPrograms {
+    /// Create one device generation. A failed optional family drops all
+    /// partial objects and leaves the general programs available.
+    pub(super) fn create(
+        device: &Device9Ref<'_>,
+        bytecode: &ShadowBytecode,
+    ) -> Direct3DResult<Self> {
+        let point_specializations = bytecode.point_specializations.as_ref().and_then(|p| {
+            let create = || -> Direct3DResult<_> {
+                Ok(PointSpecializations {
+                    rigid_uv: device.create_vertex_shader(&p.rigid_uv)?,
+                    opaque_direct: device.create_pixel_shader(&p.opaque_direct)?,
+                    opaque_merge: device.create_pixel_shader(&p.opaque_merge)?,
+                })
+            };
+            create().inspect_err(|error| {
+                log::warn!("[SHADOWS] Point specialization unavailable, retaining general programs: {error}");
+            }).ok()
+        });
+        let cube_direct_pixel = bytecode.cube_direct_pixel.as_deref().and_then(|code| {
+            device.create_pixel_shader(code).inspect_err(|error| {
+                log::warn!("[SHADOWS] Direct cube shader unavailable on this device; using shared cube shader: {error}");
+            }).ok()
+        });
+        Ok(Self {
+            directional_vertex: [
+                device.create_vertex_shader(&bytecode.directional_vertex[0])?,
+                device.create_vertex_shader(&bytecode.directional_vertex[1])?,
+                device.create_vertex_shader(&bytecode.directional_vertex[2])?,
+            ],
+            directional_pixel: device.create_pixel_shader(&bytecode.directional_pixel)?,
+            actor_depth_pixel: device.create_pixel_shader(&bytecode.actor_depth_pixel)?,
+            cube_vertex: [
+                device.create_vertex_shader(&bytecode.cube_vertex[0])?,
+                device.create_vertex_shader(&bytecode.cube_vertex[1])?,
+                device.create_vertex_shader(&bytecode.cube_vertex[2])?,
+            ],
+            cube_pixel: device.create_pixel_shader(&bytecode.cube_pixel)?,
+            point_specializations,
+            cube_direct_pixel,
+        })
+    }
 }
 
 /// Geometry ownership selected for one shadow-map submission.
@@ -982,9 +1030,25 @@ pub(super) fn begin_point_face(
     world_to_shadow: [[f32; 4]; 4],
     light_position_radius: [f32; 4],
     subset: CasterSubset,
+    cutout: bool,
 ) -> Direct3DResult<()> {
-    device.set_vertex_shader(&programs.cube_vertex[0])?;
-    let pixel = if subset.merges_static_depth() {
+    // Static admission excludes skins. Actor batches can mix equipment with
+    // skinned partitions, whose declaration selects its own vertex program.
+    let special = programs.point_specializations.as_ref();
+    let vertex = match (special, subset) {
+        (Some(p), CasterSubset::Static) => &p.rigid_uv,
+        _ => &programs.cube_vertex[0],
+    };
+    device.set_vertex_shader(vertex)?;
+    let pixel = if let Some(p) = special
+        && !cutout
+    {
+        if subset.merges_static_depth() {
+            &p.opaque_merge
+        } else {
+            &p.opaque_direct
+        }
+    } else if subset.merges_static_depth() {
         &programs.cube_pixel
     } else {
         programs
@@ -1181,6 +1245,8 @@ pub(super) struct PointCasterBatch {
     records: Vec<PointCasterRecord>,
     blocks: Vec<[u32; 6]>,
     coverage: u8,
+    // Union over all records, including any unindexed suffix.
+    cutouts: u8,
 }
 
 impl PointCasterBatch {
@@ -1193,6 +1259,7 @@ impl PointCasterBatch {
             records: Vec::new(),
             blocks,
             coverage: 0,
+            cutouts: 0,
         }
     }
 
@@ -1201,6 +1268,7 @@ impl PointCasterBatch {
         self.records.clear();
         self.blocks.clear();
         self.coverage = 0;
+        self.cutouts = 0;
     }
 
     /// Faces with at least one prepared submission in this collection.
@@ -1212,6 +1280,9 @@ impl PointCasterBatch {
         let index = self.records.len();
         let mut faces = record.face_mask;
         self.coverage |= faces;
+        if record.classification.alpha {
+            self.cutouts |= faces;
+        }
         if index < MAX_NODE_VISITS && index / 32 < self.blocks.capacity() {
             if index.is_multiple_of(32) {
                 self.blocks.push([0; 6]);
@@ -1332,9 +1403,13 @@ unsafe fn submit_caster_geometry(
     if !classification.skinned {
         context.device.set_vertex_shader_constant_f(0, &world)?;
     }
-    context
-        .device
-        .set_vertex_shader_constant_f(8, &[geometry_data])?;
+    // The rigid vertex program compiles out c8 entirely. All other
+    // programs retain the original per-caster register contract.
+    if context.subset != CasterSubset::Static || context.programs.point_specializations.is_none() {
+        context
+            .device
+            .set_vertex_shader_constant_f(8, &[geometry_data])?;
+    }
     context
         .device
         .set_pixel_shader_constant_f(0, &[geometry_data])?;
@@ -1387,11 +1462,14 @@ unsafe fn draw_geometry(
 /// Return the cube faces one object's bound can touch, intersected with the
 /// inherited admissible mask.
 ///
-/// Mirrors `object_bound_within` exactly as a disjunction over the six faces: a
-/// missing bound is admitted (the per-face predicate returns true for cubes), a
-/// sub-minimum radius is rejected, and otherwise the light-volume test gates the
-/// per-face test.
-fn object_face_mask(context: DrawContext<'_>, bound: Option<Sphere>, inherited: u8) -> u8 {
+/// Preserve admission for missing bounds and the light-volume gate.
+/// Only leaves can refine a conservative mask without changing traversal.
+fn object_face_mask(
+    context: DrawContext<'_>,
+    bound: Option<Sphere>,
+    inherited: u8,
+    leaf: bool,
+) -> u8 {
     let Some(bound) = bound else {
         return inherited;
     };
@@ -1404,8 +1482,39 @@ fn object_face_mask(context: DrawContext<'_>, bound: Option<Sphere>, inherited: 
     if !sphere_intersects_point_light(bound.center, bound.radius, center, radius) {
         return 0;
     }
-    let center_from_light = std::array::from_fn(|axis| bound.center[axis] - center[axis]);
-    cube_face_mask(center_from_light, bound.radius) & inherited
+    if leaf {
+        point_leaf_faces(bound, center, inherited)
+    } else {
+        // Ancestor masks own traversal budget, even for invisible siblings.
+        let offset = std::array::from_fn(|axis| bound.center[axis] - center[axis]);
+        cube_face_mask(offset, bound.radius) & inherited
+    }
+}
+
+/// Trim diagonal misses from geometry crossing several cube face planes.
+/// A visible point satisfies |a| + |b| <= 2 * forward. Each of the four
+/// signed sums has normal length sqrt(6). Their sphere support therefore
+/// rejects corner misses that pass both independent side-plane tests.
+pub(super) fn point_leaf_faces(bound: Sphere, light: [f32; 3], inherited: u8) -> u8 {
+    let offset = std::array::from_fn(|i| bound.center[i] - light[i]);
+    let faces = cube_face_mask(offset, bound.radius);
+    let requested = faces & inherited;
+    if requested == 0 || faces.is_power_of_two() {
+        return requested;
+    }
+    let [x, y, z] = offset;
+    let [a, b, c] = offset.map(f32::abs);
+    // Include the pre-cancellation terms of the camera-relative clip
+    // products, the cube projection scale and the summed plane evaluation.
+    let magnitude = light[0].abs() + light[1].abs() + light[2].abs() + a + b + c + bound.radius;
+    let extent = 6.0_f32.sqrt() * bound.radius + magnitude * (32. * f32::EPSILON);
+    if !extent.is_finite() {
+        return requested;
+    }
+    let pair = |forward: f32, sides: f32| {
+        u8::from(sides - 2. * forward <= extent) | (u8::from(sides + 2. * forward <= extent) << 1)
+    };
+    requested & (pair(x, b + c) | (pair(y, a + c) << 2) | (pair(-z, a + b) << 4))
 }
 
 /// Face mask of the multibound owned by `object`, or every cube face when it
@@ -1517,7 +1626,7 @@ pub(super) unsafe fn collect_point_casters(
 /// # Safety
 ///
 /// Every record must come from `collect_point_casters` in this transaction, and
-/// the face's target/depth/view-proj must already be bound.
+/// the face's target, depth, viewport and any backing sampler must be bound.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn submit_point_casters(
     device: &Device9Ref<'_>,
@@ -1531,7 +1640,18 @@ pub(super) unsafe fn submit_point_casters(
     subset: CasterSubset,
     scratch: &mut TraversalScratch,
     records: &PointCasterBatch,
+    world_to_shadow: [[f32; 4]; 4],
 ) -> Direct3DResult<()> {
+    configure_generation_state(device)?;
+    let [x, y, z] = light_position;
+    begin_point_face(
+        device,
+        programs,
+        world_to_shadow,
+        [x, y, z, radius],
+        subset,
+        records.cutouts & (1 << face) != 0,
+    )?;
     let context = DrawContext {
         device,
         programs,

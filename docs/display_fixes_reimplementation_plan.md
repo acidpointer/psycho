@@ -20,8 +20,9 @@ audited top-level creation result but owns its separate WndProc lifecycle in
   transition correction, and `display_borderless_windowed` is ignored;
 - `bFull Screen=0` selects the child-window renderer path. Its top-level parent
   is created at the final loaded size and position. With the shipped
-  `display_borderless_windowed=true`, the parent uses `WS_POPUP | WS_VISIBLE`;
-  setting the option to false preserves the engine's framed style;
+  `display_borderless_windowed=true`, the parent is a `WS_POPUP | WS_VISIBLE`
+  window covering its monitor at native resolution (see below); setting the
+  option to false preserves the engine's framed style at the configured size;
 - when both loaded `iLocation X` and `iLocation Y` values are zero, Psycho
   centers the final outer rectangle on the monitor nearest `(0,0)`;
 - a later renderer placement preserves the live parent origin, so an
@@ -31,6 +32,74 @@ audited top-level creation result but owns its separate WndProc lifecycle in
 - an undecorated live window whose outer rectangle exactly covers its monitor
   is treated as borderless fullscreen for transition correction only;
 - child resizes and unrecognized callers pass through unchanged.
+
+### Borderless native resolution
+
+With `bFull Screen=0` and `display_borderless_windowed=true`, the bootstrap
+popup covers the monitor nearest the configured `iLocation X/Y` (or `(0,0)`
+when unset), and the game renders at that monitor's resolution. This follows
+the usual borderless-fullscreen practice: window, render child and back buffer
+are all the monitor size, so nothing is scaled. It replaced a window at the
+configured `iSize`, which left the desktop visible around it (user report,
+2026-12-20). `display_resolution.rs` owns the override.
+
+Rejected alternatives:
+
+- Stretching a smaller back buffer. The game never resizes its render child:
+  its only `WM_SIZE` child resize (`0x004D7824`, call `0x004D7861`) belongs to
+  `NiTreeCtrl_WindowProcedure`, a debug tree-control window. Psycho would have
+  to size the child itself, making the client larger than the back buffer.
+  Psycho's ImGui bridge sizes its UI from the render window's client
+  rectangle and maps the mouse with `ScreenToClient`
+  (`psycho-imgui/src/bridge.cpp`); third-party overlays built the same way
+  would draw and click in the wrong place.
+- Leaving the configured size, which does not fill the screen.
+
+Contract:
+
+- `iSize W`/`iSize H` (`0x011C73DC`/`0x011C718C`) are read only by the
+  renderer: `Renderer_Init` `0x004DA670` and the resolution-recreate path at
+  `0x004DC39F`/`0x004DC456`. The bootstrap precedes `Renderer_Init`, which
+  `TESMain_InitRenderer` (`0x0086B028`) calls with the bootstrap HWND.
+- `NiDX9Renderer::Create` (`0x004DAA4C`) receives the render child as device
+  and focus window and the render width and height. The executable imports no
+  `GetWindowRect`, `MoveWindow`, `GetCursorPos` or `ScreenToClient`; its only
+  `GetClientRect` call is in the tree-control code. Mouse input is
+  DirectInput and does not depend on window geometry.
+- A setting's value is the dword at `+4` (`0x0043D4DF..0x0043D4E2`). Psycho
+  writes it and confirms the result through the native accessor `0x004503F0`.
+- The game writes every prefs setting back to `FalloutPrefs.ini` through
+  `SettingCollection::WriteSettingsToFile` `0x005E01B0`. Its callers are
+  `WinMain` shutdown (`0x0086B94A`), `StartMenu::SaveSettings` (`0x007D6DA0`)
+  and `Script::SaveIniFiles` (`0x005B6C80`). At `EngineEvent::Ready` Psycho
+  fingerprints the whole function and detours it. For the prefs collection
+  (`0x011F35A0`) only, the detour restores the configured size during the
+  write and reapplies the override after it. A value the game changed after
+  the override is written as it stands. If the detour cannot be installed,
+  the configured values are restored at once; the session still renders at
+  the monitor size the renderer already read.
+- The windowed parent placement and device reset need no change: the live
+  popup covers the monitor, so `AdjustWindowRect` of the render size is the
+  monitor size and the device-reset policy preserves it.
+
+Failure keeps the configured-size window: no monitor, a style whose outer
+rectangle differs from its client, or a rejected setting write. Cost: two
+dword writes at startup and three compares per INI save.
+
+FalloutNV.exe declares no DPI awareness and Psycho sets none. On a scaled
+Windows desktop, the monitor size is in scaled units and Windows upscales the
+image. Declaring DPI awareness changes coordinates for every plugin and is a
+separate startup-contract change.
+
+Runtime acceptance is pending: with `bFull Screen=0`, an `iSize` smaller than
+the desktop, and borderless on, the game must fill the monitor without desktop
+gaps. The log must show `[DISPLAY] Borderless renders at the monitor
+resolution` and `[DISPLAY] Prefs saves keep the configured render size`.
+After changing an option in the Start Menu and quitting, `FalloutPrefs.ini`
+must still hold the original `iSize`.
+
+Evidence: `analysis/radare2/output/display_native_resolution_20261220.txt` and
+`analysis/radare2/output/display_child_resize_owner_20261220.txt`.
 
 The core DLL owns this policy. The helper exposes the restart-only setting in
 the dashboard but never applies a window style itself. An earlier external
@@ -60,7 +129,7 @@ Source and configuration ownership:
 | Visible bootstrap creation | `0x0086AF42` | `0x0086AF48` | Fullscreen: popup at loaded render size. Windowed: final outer size and configured or centered origin, with optional popup style |
 | Windowed parent placement | `0x004DA951` | `0x004DA957` | Preserve the live top-level origin while applying the renderer's final size |
 | Device reset | `0x004DC4CE` | `0x004DC4D4` | Preserve size/flags and align the client origin to its monitor |
-| WM_SIZE child resize | `0x004D7861` | `0x004D7867` | Exact pass-through |
+| Tree-control WM_SIZE child resize | `0x004D7861` | `0x004D7867` | Exact pass-through |
 | Focus regain | `0x0086B4BF` | `0x0086B4C5` | Restore if iconic, normalize malformed geometry, and chain |
 | Focus loss | `0x0086B628` | `0x0086B62E` | Validate the malformed contract, then suppress the activating move |
 | Renderer lifecycle | `0x00872715` | `0x0087271B` | Normalize malformed geometry and chain |

@@ -2142,7 +2142,7 @@ frame.
 | A. Multibound classification | `0x0045B070` -> `0x00B5BBE0` -> `0x00C47150` | `BSMultiBoundNode` children only: cell slot 7 (authored multibounds), slot 2 (four land-quadrant AABB multibounds per loaded cell, created by `TESObjectCELL::Load3D` `0x00545CF0`), scene-root child 6 and region actor roots | The whole shape lies inside one occluder pyramid. The first rejection stops the loop. Neighbor links are ignored. |
 | B. High actor culler | `0x008D6D40` | the fade-node sphere of each high actor | The same single-plane test, against every admitted occluder with no early exit. |
 | C. Portal-graph traversal | `0x00B5F170` **(r2)** | builds the ShadowSceneNode compound frustum at `+0x138` | When the graph room root is null (camera in no room), every admitted occluder is appended through `0x00C47D20` **(r2)**. Joined pairs apply. |
-| D. Main scene accumulation | `0x00873200` when `bMTRendering:Display` is set (`0x011F94B4`) **(r2)** | every non-culled leaf under each loaded cell's slot nodes: actors, land, statics, dynamics and multibounds | The culler's `+0xC0` is set to ShadowSceneNode `+0x138` **(r2)**. `BSCullingProcess::Process` `0x00C4EE90` calls `0x00C491A0` for every visited node **(r2)**. The test uses bound spheres and recurses; the active-plane mask is saved and restored per node. |
+| D. Main scene accumulation | `0x00873200` when `bMTRendering:Display` is set (`0x011F94B4`) **(r2)** | every non-culled leaf under each loaded cell's slot nodes: actors, land, statics, dynamics and multibounds. Since 2026-12-20 Psycho routes land and `LandLOD` out of this path ([MT terrain culling](fnv_mt_rendering.md#terrain-culling)). | The culler's `+0xC0` is set to ShadowSceneNode `+0x138` **(r2)**. `BSCullingProcess::Process` `0x00C4EE90` calls `0x00C491A0` for every visited node **(r2)**. The test uses bound spheres and recurses; the active-plane mask is saved and restored per node. |
 
 Closed scope facts:
 
@@ -2671,12 +2671,24 @@ certifies mode 2 with reversed winding. It failed on the old mapping and
 passes now. The hidden-branch prune reads live engine objects and has no
 offline behavioral test. Its evidence is the binary contract above.
 
+**Draw-mode side mapping, closed 2026-12-20.** The `NiDX9RenderState`
+constructor fills the cull table at `+0xD4` from registers seeded with
+`ebx = 1` (`0x00E881F0`), `edi = 2` and `ebp = 3` (`0x00E88260`), then clears
+handedness `+0xF4` (`0x00E883DB..0x00E8840B`). `0x00E879BF` indexes the
+table with `handedness + 2 * mode` and passes the result as
+`D3DRS_CULLMODE`. With handedness 0, modes 0 and 1 cull clockwise screen
+triangles (2), mode 2 culls counterclockwise triangles (3), and mode 3 culls
+nothing (1). Handedness 1 swaps the first three. The handedness accessors are
+virtual slots with no direct caller. The positive side used by `Sides::Front`
+is tied to that cull mode through real assets: `rockwasteland07` and
+`nvdlc02_cliff_mural` have no `NiStencilProperty` (source NIF hashes match
+the fixture README). Their triangles are outward-positive by 97% and 92% of
+area, and the game draws them from outside with mode 1. Mode 1 therefore
+keeps the positive side, as `Sides::from_flags` assumes. No code changed.
+Raw evidence: `analysis/radare2/output/occlusion_cull_table_20261220.txt`.
+
 **Unknowns.**
 
-- The draw-mode 0/1 mapping to the positive world-winding side is unchanged
-  and not re-proven here. A D3D cull-table search did not locate the
-  `NiDX9RenderState` table at `+0xD4`, indexed by
-  `handedness + 2 * mode` (`0x00E879BF`).
 - The support depth tolerance (5% of the box extent) still allows an oblique
   ray near the rectangle's edge to pass in front of the support triangles.
   `PLANE_SHRINK` remains the mitigation.
@@ -2686,6 +2698,12 @@ reproduction is not required. During normal play with the default
 configuration, no terrain, land LOD or statics should disappear behind
 cliffs, overhangs or building facades. Exterior FPS should stay close to the
 previous build at the same spots.
+
+**Follow-up, 2026-12-20.** A user confirmed that the holes disappear with MT
+off. Psycho now culls terrain in the MT branch with the single-threaded
+predicate, so path D no longer reaches land quadrants or `LandLOD`; see
+[MT terrain culling](fnv_mt_rendering.md#terrain-culling). The three fixes
+above remain in force for statics.
 
 ## 20. Settling, settled-source watch and abandoned targets, 2026-12-19
 

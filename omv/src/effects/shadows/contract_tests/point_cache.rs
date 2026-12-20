@@ -850,3 +850,130 @@ fn point_cube_deferral_retains_physical_epochs_and_rebuilds_before_reveal() {
     assert_eq!(revealed.static_faces[0], 0x3f);
     assert!(revealed.map_is_valid(0));
 }
+
+#[test]
+fn point_work_empty_actor_bounds_avoid_static_transfers() {
+    // The root covers four faces. Collection leaves two occupied faces,
+    // as in point_work_leaf_corner_mask_keeps_seams_and_rejects_misses.
+    let light = [PointMapSignature {
+        identity: 1,
+        position: [0.; 3],
+        radius: 512.,
+        caster_signature: 42,
+    }];
+    let faces = [[12; 6]];
+    let broad = 0b11_0101;
+    let occupied = 0b00_0101_u8;
+    let initial = PointMapCache::default().plan_with_static_faces_and_delta(
+        PointStaticFaceCache::default(),
+        light,
+        faces,
+        [0],
+        [0],
+        1,
+    );
+    let mut entered = initial.next.plan_with_static_faces_and_delta(
+        initial.next_static_faces,
+        light,
+        faces,
+        [broad],
+        [broad],
+        1,
+    );
+    entered.refine_actor_coverage(0, occupied);
+    let copies = |plan: &super::super::contract::PointMapPlan<1>| {
+        (0..6)
+            .flat_map(|face| plan.face_operations(0, face))
+            .flatten()
+            .filter(|op| {
+                matches!(
+                    op,
+                    PointFaceOperation::SaveStaticBacking | PointFaceOperation::PublishStatic
+                )
+            })
+            .count()
+    };
+    assert_eq!(copies(&entered), occupied.count_ones() as usize);
+    let idle = entered.next.plan_with_static_faces_and_delta(
+        entered.next_static_faces,
+        light,
+        faces,
+        [broad],
+        [0],
+        1,
+    );
+    assert!(!idle.requires_draw());
+    // Now a real caster reaches one of those faces. The sampled scenery
+    // must still be saved before any merge, even after an idle publication.
+    let changed = idle.next.plan_with_static_faces_and_delta(
+        idle.next_static_faces,
+        light,
+        faces,
+        [broad],
+        [16],
+        1,
+    );
+    assert!(
+        changed
+            .face_operations(0, 4)
+            .contains(&Some(PointFaceOperation::SaveStaticBacking))
+    );
+    let departed = changed.next.plan_with_static_faces_and_delta(
+        changed.next_static_faces,
+        light,
+        faces,
+        [0],
+        [broad],
+        1,
+    );
+    assert_eq!(copies(&departed), 3);
+}
+
+#[test]
+fn point_work_stopped_light_rebuilds_only_overwritten_scenery() {
+    let mut light = [PointMapSignature {
+        identity: 1,
+        position: [0.; 3],
+        radius: 512.,
+        caster_signature: 42,
+    }];
+    let faces = [[12; 6]];
+    let broad = 0b11_0101;
+    let occupied = 0b00_0101;
+    let initial = PointMapCache::default().plan_with_static_faces_and_delta(
+        PointStaticFaceCache::default(),
+        light,
+        faces,
+        [broad],
+        [broad],
+        1,
+    );
+    light[0].position[0] = 16.;
+    let mut moved = initial.next.plan_with_static_faces_and_delta(
+        initial.next_static_faces,
+        light,
+        faces,
+        [broad],
+        [broad],
+        1,
+    );
+    moved.refine_actor_coverage(0, occupied);
+    assert_eq!(moved.direct_faces, [63]);
+    let stopped = moved.next.plan_with_static_faces_and_delta(
+        moved.next_static_faces,
+        light,
+        faces,
+        [broad],
+        [0],
+        1,
+    );
+    assert_eq!(stopped.static_caster_faces(0), occupied);
+    assert_eq!(stopped.animated_caster_faces(0), broad);
+    assert!(
+        stopped
+            .face_operations(0, 4)
+            .contains(&Some(PointFaceOperation::SaveStaticBacking))
+    );
+    // A backing refresh after a direct actor must never scope to a delta.
+    assert_eq!(stopped.scoped_static_faces, [0]);
+}

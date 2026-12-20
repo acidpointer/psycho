@@ -48,6 +48,8 @@ pub(crate) struct EditableConfig {
     pub encounter_zone_invalid_form_guard: bool,
     /// Restart-only cell render-list retirement cleanup preference.
     pub cell_render_reference_retirement_fix: bool,
+    /// Restart-only sound-list retirement preference.
+    pub sound_list_retirement_guard: bool,
     pub linked_ref_children_stale_list_guard: bool,
     pub linked_ref_target_base_form_guard: bool,
     pub ragdoll_null_bone_guard: bool,
@@ -161,6 +163,7 @@ impl Default for EditableConfig {
             extraownership_invalid_owner_guard: true,
             encounter_zone_invalid_form_guard: true,
             cell_render_reference_retirement_fix: true,
+            sound_list_retirement_guard: true,
             linked_ref_children_stale_list_guard: true,
             linked_ref_target_base_form_guard: true,
             ragdoll_null_bone_guard: true,
@@ -322,6 +325,12 @@ impl EditableConfig {
                 "engine_fixes",
                 "cell_render_reference_retirement_fix",
                 defaults.cell_render_reference_retirement_fix,
+            ),
+            sound_list_retirement_guard: bool_or(
+                doc,
+                "engine_fixes",
+                "sound_list_retirement_guard",
+                defaults.sound_list_retirement_guard,
             ),
             linked_ref_children_stale_list_guard: bool_or(
                 doc,
@@ -918,6 +927,7 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
     engine!(extraownership_invalid_owner_guard);
     engine!(encounter_zone_invalid_form_guard);
     engine!(cell_render_reference_retirement_fix);
+    engine!(sound_list_retirement_guard);
     engine!(linked_ref_children_stale_list_guard);
     engine!(linked_ref_target_base_form_guard);
     engine!(ragdoll_null_bone_guard);

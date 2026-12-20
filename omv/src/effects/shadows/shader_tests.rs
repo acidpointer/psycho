@@ -570,3 +570,39 @@ fn clear_and_composite_register_abi_matches_the_native_upload_contract() {
     let composite = std::str::from_utf8(COMPOSITE_PIXEL_SOURCE).expect("composite UTF-8");
     assert!(!composite.contains("DeferredTexel"));
 }
+
+#[test]
+fn point_face_specializations_bound_generation_work() {
+    let compile = crate::shaders::compile_hlsl_source_target;
+    use super::shaders::{OPAQUE_DIRECT_PIXEL, OPAQUE_MERGE_PIXEL, RIGID_UV_VERTEX};
+    let programs = [
+        ("rigid_uv", RIGID_UV_VERTEX, "vs_3_0", 15, 0),
+        ("opaque", OPAQUE_DIRECT_PIXEL, "ps_3_0", 12, 0),
+        ("opaque_merge", OPAQUE_MERGE_PIXEL, "ps_3_0", 15, 1),
+    ];
+    let mut counts = Vec::new();
+    let mut within_budget = true;
+    for (name, source, target, limit, samples) in programs {
+        let code = compile(name, source, target).unwrap();
+        assert_eq!(
+            code[0],
+            if target.starts_with("vs") {
+                0xfffe_0300
+            } else {
+                0xffff_0300
+            }
+        );
+        let instructions = instruction_count(&code);
+        let fetches = texture_instruction_count(&code);
+        counts.push((name, instructions, fetches));
+        // No skin loop, address register, branch, discard or derivatives.
+        let forbidden = compiled_opcodes(&code)
+            .iter()
+            .any(|op| matches!(op, 27..=29 | 38..=46 | 65 | 91..=93 | 96));
+        within_budget &= instructions <= limit && fetches == samples && !forbidden;
+    }
+    assert!(
+        within_budget,
+        "cube programs (instructions, fetch sites) {counts:?}"
+    );
+}

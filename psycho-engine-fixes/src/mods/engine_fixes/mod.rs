@@ -16,6 +16,7 @@ mod cell_render_retirement;
 mod container_ownership;
 mod controller_sequence;
 mod display;
+mod display_resolution;
 mod encounter_zone;
 mod entrydata;
 mod evidence;
@@ -45,6 +46,7 @@ mod ragdoll;
 mod resolution_fixes;
 mod save_integrity;
 mod scene_reference_owner_guard;
+mod sound_list_retirement;
 mod source_texture_cache_guard;
 mod statics;
 mod tile_value_integrity;
@@ -284,6 +286,7 @@ pub fn install(
     let model_postprocess_ready = install_model_postprocess_fix(config);
     install_queued_task_guard(config, diagnostics)?;
     install_source_texture_cache_guard(config);
+    install_sound_list_retirement(config);
     let io_safety = io::install(
         io_config,
         lod_config.enabled && lod_config.prefetch_enabled,
@@ -406,6 +409,8 @@ pub(crate) fn observe_event(event: EngineEvent) {
     window_input::observe_event(event);
     lowprocess::observe_event(event);
     model_postprocess::observe_event(event);
+    sound_list_retirement::observe_event(event);
+    display_resolution::observe_event(event);
 }
 
 pub(crate) fn append_diagnostic_report(out: &mut String) {
@@ -853,6 +858,20 @@ pub(crate) fn append_diagnostic_report(out: &mut String) {
         format!(
             "{} forced / {} ownership losses",
             cell_render.forced_cleanups, cell_render.patch_ownership_losses,
+        ),
+    );
+    let sound_list = sound_list_retirement::diagnostic_snapshot();
+    push_report_value(
+        out,
+        "Sound list guard",
+        format!(
+            "{} / {} items, {} sounds deferred, {} released, {} immediate, peak {}",
+            on_off(sound_list.live),
+            sound_list.deferred_items,
+            sound_list.deferred_sounds,
+            sound_list.released,
+            sound_list.immediate_releases,
+            sound_list.peak_pending,
         ),
     );
 
@@ -1322,6 +1341,14 @@ fn install_source_texture_cache_guard(config: &EngineFixesConfig) {
     if let Err(err) = source_texture_cache_guard::install() {
         log::warn!("[SOURCE_TEXTURE_CACHE] Publication guard unavailable: {err:#}");
     }
+}
+
+/// Record the choice now; the slots are chained at `Ready`, after `DeferredInit`.
+fn install_sound_list_retirement(config: &EngineFixesConfig) {
+    if !config.sound_list_retirement_guard {
+        log::info!("[SOUND_LIST] Guard disabled by config");
+    }
+    sound_list_retirement::prepare(config.sound_list_retirement_guard);
 }
 
 fn install_tile_value_integrity(config: &EngineFixesConfig) -> anyhow::Result<()> {

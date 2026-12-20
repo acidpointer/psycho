@@ -42,6 +42,25 @@ pub(super) const CUBE_DIRECT_PIXEL_SOURCE: &[u8] = concat!(
     include_str!("../../../shaders/embedded/shadow_cube.hlsl"),
 )
 .as_bytes();
+/// Preserve the general vertex output layout even on opaque faces. Removing
+/// UVs changed interpolated radial depths in the D3D9 raster comparison.
+pub(super) const RIGID_UV_VERTEX: &[u8] = concat!(
+    "#define OMV_POINT_RIGID 1\n",
+    include_str!("../../../shaders/embedded/shadow_cube.vs.hlsl"),
+)
+.as_bytes();
+/// Opaque direct generation needs neither diffuse nor backing depth.
+pub(super) const OPAQUE_DIRECT_PIXEL: &[u8] = concat!(
+    "#define OMV_POINT_OPAQUE 1\n#define OMV_POINT_DIRECT_ONLY 1\n",
+    include_str!("../../../shaders/embedded/shadow_cube.hlsl"),
+)
+.as_bytes();
+/// Opaque actor merges always read the matching static cube.
+pub(super) const OPAQUE_MERGE_PIXEL: &[u8] = concat!(
+    "#define OMV_POINT_OPAQUE 1\n#define OMV_POINT_MERGE_ONLY 1\n",
+    include_str!("../../../shaders/embedded/shadow_cube.hlsl"),
+)
+.as_bytes();
 /// Supersampled static-caster depth to FP16 EVSM4 moment conversion.
 pub(super) const DIRECTIONAL_MOMENTS_PIXEL_SOURCE: &[u8] =
     include_bytes!("../../../shaders/embedded/shadow_directional_moments.hlsl");
@@ -175,6 +194,26 @@ static PREPARATION_READY: AtomicBool = AtomicBool::new(false);
 static PREPARATION_FAILED: AtomicBool = AtomicBool::new(false);
 static BYTECODE: LazyLock<Mutex<Option<Arc<ShadowBytecode>>>> = LazyLock::new(|| Mutex::new(None));
 
+/// Optional point programs share one publication and device lifetime.
+pub(super) struct PointSpecializations<V, P> {
+    /// Rigid geometry with the original UV interpolator.
+    pub rigid_uv: V,
+    /// Direct depth for opaque geometry, including skinned actors.
+    pub opaque_direct: P,
+    /// Backing merge for opaque actors.
+    pub opaque_merge: P,
+}
+
+impl PointSpecializations<Vec<u32>, Vec<u32>> {
+    fn compile() -> Result<Self> {
+        Ok(Self {
+            rigid_uv: compile("cube_rigid_uv.vs", RIGID_UV_VERTEX, "vs_3_0")?,
+            opaque_direct: compile("cube_opaque.ps", OPAQUE_DIRECT_PIXEL, "ps_3_0")?,
+            opaque_merge: compile("cube_opaque_merge.ps", OPAQUE_MERGE_PIXEL, "ps_3_0")?,
+        })
+    }
+}
+
 /// Complete immutable bytecode family required by shadow production/consume.
 pub(super) struct ShadowBytecode {
     /// Directional caster vertex program.
@@ -189,6 +228,8 @@ pub(super) struct ShadowBytecode {
     pub(super) cube_pixel: Vec<u32>,
     /// Optional direct caster program for passes that only use hardware depth.
     pub(super) cube_direct_pixel: Option<Vec<u32>>,
+    /// Optional rigid and opaque point-face programs.
+    pub(super) point_specializations: Option<PointSpecializations<Vec<u32>, Vec<u32>>>,
     /// Supersampled caster depth to EVSM4 moment conversion program.
     pub(super) directional_moments_pixel: Vec<u32>,
     /// Affine depth/coverage conversion for compatible shared actor maps.
@@ -212,7 +253,8 @@ pub(super) struct ShadowBytecode {
 }
 
 impl ShadowBytecode {
-    fn compile() -> Result<Self> {
+    /// Compile the catalog on the deferred preparation worker.
+    pub(super) fn compile() -> Result<Self> {
         Ok(Self {
             directional_vertex: [
                 compile(
@@ -268,6 +310,9 @@ impl ShadowBytecode {
                 log::warn!("[SHADOWS] Direct cube shader compilation failed; using shared cube shader: {error:#}");
             })
             .ok(),
+            point_specializations: PointSpecializations::compile().inspect_err(|error| {
+                log::warn!("[SHADOWS] Point specialization failed, retaining general programs: {error:#}");
+            }).ok(),
             actor_reproject_pixel: compile(
                 "shadow_actor_reproject.hlsl",
                 ACTOR_REPROJECT_SOURCE,
@@ -337,6 +382,11 @@ impl ShadowBytecode {
             .chain(&self.directional_vertex)
             .chain(&self.cube_vertex)
             .chain(&self.cube_direct_pixel)
+            .chain(
+                self.point_specializations
+                    .iter()
+                    .flat_map(|p| [&p.rigid_uv, &p.opaque_direct, &p.opaque_merge]),
+            )
             .fold((0, 0), |(programs, words), shader| {
                 (programs + 1, words + shader.len())
             })

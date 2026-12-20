@@ -1,3 +1,5 @@
+mod cube_generation;
+
 use super::{
     CUBE_FACES, LocalLightConsumerTargets, PointResources, PublishedPointLight,
     ShadowProductionStage, bind_fullscreen_state, cascade_split_change_mask,

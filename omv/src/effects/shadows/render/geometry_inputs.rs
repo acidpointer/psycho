@@ -302,7 +302,10 @@ unsafe fn texture_base(texture: *mut u8) -> Option<*mut u8> {
     (!base.is_null()).then_some(base)
 }
 
-pub(super) fn configure_alpha_sampler(device: &Device9Ref<'_>) -> Direct3DResult<()> {
+/// Bind the point-sampled wrap contract for native cutout textures.
+pub(in crate::effects::shadows) fn configure_alpha_sampler(
+    device: &Device9Ref<'_>,
+) -> Direct3DResult<()> {
     device.set_sampler_state(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP.0 as u32)?;
     device.set_sampler_state(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP.0 as u32)?;
     device.set_sampler_state(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT.0 as u32)?;

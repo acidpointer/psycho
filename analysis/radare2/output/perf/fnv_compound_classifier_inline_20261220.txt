@@ -1,0 +1,289 @@
+# Occluder sphere window 0x00C4A799..0x00C4A82D with the inlined classifier
+# FalloutNV.exe 1.4.0.525 (SHA-256 42fee7d6...b49c). Native classifier chain:
+  4b6100:	push   ebp
+  4b6101:	mov    ebp,esp
+  4b6103:	sub    esp,0x8
+  4b6106:	mov    DWORD PTR [ebp-0x8],ecx
+  4b6109:	mov    eax,DWORD PTR [ebp-0x8]
+  4b610c:	push   eax
+  4b610d:	mov    ecx,DWORD PTR [ebp+0x8]
+  4b6110:	call   0x4b6160
+  4b6115:	fstp   DWORD PTR [ebp-0x4]
+  4b6118:	mov    ecx,DWORD PTR [ebp-0x8]
+  4b611b:	fld    DWORD PTR [ecx+0xc]
+  4b611e:	fchs
+  4b6120:	fld    DWORD PTR [ebp-0x4]
+  4b6123:	fcompp
+  4b6125:	fnstsw ax
+  4b6127:	test   ah,0x41
+  4b612a:	jp     0x4b6135
+  4b612c:	mov    eax,0x2
+  4b6131:	jmp    0x4b6152
+  4b6133:	jmp    0x4b6152
+  4b6135:	fld    DWORD PTR [ebp-0x4]
+  4b6138:	mov    edx,DWORD PTR [ebp-0x8]
+  4b613b:	fld    DWORD PTR [edx+0xc]
+  4b613e:	fcompp
+  4b6140:	fnstsw ax
+  4b6142:	test   ah,0x41
+  4b6145:	jp     0x4b6150
+  4b6147:	mov    eax,0x1
+  4b614c:	jmp    0x4b6152
+  4b614e:	jmp    0x4b6152
+  4b6150:	xor    eax,eax
+  4b6152:	mov    esp,ebp
+  4b6154:	pop    ebp
+  4b6155:	ret    0x4
+
+  4b6160:	push   ebp
+  4b6161:	mov    ebp,esp
+  4b6163:	sub    esp,0x8
+  4b6166:	mov    DWORD PTR [ebp-0x4],ecx
+  4b6169:	mov    eax,DWORD PTR [ebp+0x8]
+  4b616c:	push   eax
+  4b616d:	mov    ecx,DWORD PTR [ebp-0x4]
+  4b6170:	call   0x4b6190
+  4b6175:	mov    ecx,DWORD PTR [ebp-0x4]
+  4b6178:	fsub   DWORD PTR [ecx+0xc]
+  4b617b:	fstp   DWORD PTR [ebp-0x8]
+  4b617e:	fld    DWORD PTR [ebp-0x8]
+  4b6181:	mov    esp,ebp
+  4b6183:	pop    ebp
+  4b6184:	ret    0x4
+
+  4b6190:	push   ebp
+  4b6191:	mov    ebp,esp
+  4b6193:	sub    esp,0x8
+  4b6196:	mov    DWORD PTR [ebp-0x4],ecx
+  4b6199:	mov    eax,DWORD PTR [ebp-0x4]
+  4b619c:	fld    DWORD PTR [eax]
+  4b619e:	mov    ecx,DWORD PTR [ebp+0x8]
+  4b61a1:	fmul   DWORD PTR [ecx]
+  4b61a3:	mov    edx,DWORD PTR [ebp-0x4]
+  4b61a6:	fld    DWORD PTR [edx+0x4]
+  4b61a9:	mov    eax,DWORD PTR [ebp+0x8]
+  4b61ac:	fmul   DWORD PTR [eax+0x4]
+  4b61af:	faddp  st(1),st
+  4b61b1:	mov    ecx,DWORD PTR [ebp-0x4]
+  4b61b4:	fld    DWORD PTR [ecx+0x8]
+  4b61b7:	mov    edx,DWORD PTR [ebp+0x8]
+  4b61ba:	fmul   DWORD PTR [edx+0x8]
+  4b61bd:	faddp  st(1),st
+  4b61bf:	fstp   DWORD PTR [ebp-0x8]
+  4b61c2:	fld    DWORD PTR [ebp-0x8]
+  4b61c5:	mov    esp,ebp
+  4b61c7:	pop    ebp
+  4b61c8:	ret    0x4
+
+# Previous replacement (call at 0x00C4A7EF)
+  c4a799:	8b 45 0c             	mov    eax,DWORD PTR [ebp+0xc]
+  c4a79c:	83 78 60 00          	cmp    DWORD PTR [eax+0x60],0x0
+  c4a7a0:	74 14                	je     0xc4a7b6
+  c4a7a2:	31 c9                	xor    ecx,ecx
+  c4a7a4:	89 4d fc             	mov    DWORD PTR [ebp-0x4],ecx
+  c4a7a7:	f7 40 60 01 00 00 00 	test   DWORD PTR [eax+0x60],0x1
+  c4a7ae:	75 3b                	jne    0xc4a7eb
+  c4a7b0:	41                   	inc    ecx
+  c4a7b1:	83 f9 06             	cmp    ecx,0x6
+  c4a7b4:	7c 04                	jl     0xc4a7ba
+  c4a7b6:	31 c0                	xor    eax,eax
+  c4a7b8:	eb 73                	jmp    0xc4a82d
+  c4a7ba:	8b 50 60             	mov    edx,DWORD PTR [eax+0x60]
+  c4a7bd:	0f a3 ca             	bt     edx,ecx
+  c4a7c0:	73 ee                	jae    0xc4a7b0
+  c4a7c2:	89 4d fc             	mov    DWORD PTR [ebp-0x4],ecx
+  c4a7c5:	c1 e1 04             	shl    ecx,0x4
+  c4a7c8:	01 c8                	add    eax,ecx
+  c4a7ca:	eb 1f                	jmp    0xc4a7eb
+  c4a7cc:	8b 4d fc             	mov    ecx,DWORD PTR [ebp-0x4]
+  c4a7cf:	8b 45 0c             	mov    eax,DWORD PTR [ebp+0xc]
+  c4a7d2:	8b 50 60             	mov    edx,DWORD PTR [eax+0x60]
+  c4a7d5:	0f b3 ca             	btr    edx,ecx
+  c4a7d8:	89 50 60             	mov    DWORD PTR [eax+0x60],edx
+  c4a7db:	eb d3                	jmp    0xc4a7b0
+  c4a7dd:	90                   	nop
+  c4a7de:	90                   	nop
+  c4a7df:	90                   	nop
+  c4a7e0:	90                   	nop
+  c4a7e1:	90                   	nop
+  c4a7e2:	90                   	nop
+  c4a7e3:	90                   	nop
+  c4a7e4:	90                   	nop
+  c4a7e5:	90                   	nop
+  c4a7e6:	90                   	nop
+  c4a7e7:	90                   	nop
+  c4a7e8:	90                   	nop
+  c4a7e9:	90                   	nop
+  c4a7ea:	90                   	nop
+  c4a7eb:	50                   	push   eax
+  c4a7ec:	8b 4d 08             	mov    ecx,DWORD PTR [ebp+0x8]
+  c4a7ef:	e8 0c b9 86 ff       	call   0x4b6100
+  c4a7f4:	83 f8 01             	cmp    eax,0x1
+  c4a7f7:	74 d3                	je     0xc4a7cc
+  c4a7f9:	83 7d fc 00          	cmp    DWORD PTR [ebp-0x4],0x0
+  c4a7fd:	75 0e                	jne    0xc4a80d
+  c4a7ff:	8b 55 0c             	mov    edx,DWORD PTR [ebp+0xc]
+  c4a802:	f3 0f 6f 02          	movdqu xmm0,XMMWORD PTR [edx]
+  c4a806:	b8 01 3f 00 00       	mov    eax,0x3f01
+  c4a80b:	eb 20                	jmp    0xc4a82d
+  c4a80d:	b8 01 00 00 00       	mov    eax,0x1
+  c4a812:	eb 19                	jmp    0xc4a82d
+  c4a814:	90                   	nop
+  c4a815:	90                   	nop
+  c4a816:	90                   	nop
+  c4a817:	90                   	nop
+  c4a818:	90                   	nop
+  c4a819:	90                   	nop
+  c4a81a:	90                   	nop
+  c4a81b:	90                   	nop
+  c4a81c:	90                   	nop
+  c4a81d:	90                   	nop
+  c4a81e:	90                   	nop
+  c4a81f:	90                   	nop
+  c4a820:	90                   	nop
+  c4a821:	90                   	nop
+  c4a822:	90                   	nop
+  c4a823:	90                   	nop
+  c4a824:	90                   	nop
+  c4a825:	90                   	nop
+  c4a826:	90                   	nop
+  c4a827:	90                   	nop
+  c4a828:	90                   	nop
+  c4a829:	90                   	nop
+  c4a82a:	90                   	nop
+  c4a82b:	90                   	nop
+  c4a82c:	90                   	nop
+
+# Source of the new replacement (GNU as, Intel syntax)
+.intel_syntax noprefix
+.text
+start:                              # 0xC4A799, frame owned by 0xC4A790
+  mov eax, DWORD PTR [ebp+0xc]      # frustum record: 6 planes, mask at +0x60
+  xor ecx, ecx
+  mov DWORD PTR [ebp-4], ecx
+  cmp DWORD PTR [eax+0x60], ecx
+  je ret_false
+loop_:
+  mov edx, DWORD PTR [eax+0x60]
+  bt edx, ecx
+  jc classify
+next:
+  inc ecx
+  cmp ecx, 6
+  jl loop_
+ret_false:
+  xor eax, eax
+  jmp suffix
+classify:
+  mov DWORD PTR [ebp-4], ecx
+  shl ecx, 4
+  add ecx, eax                      # ecx = plane, edx = sphere
+  mov edx, DWORD PTR [ebp+8]
+  # 0x004B6190: dot(plane, center), rounded to float through memory
+  fld DWORD PTR [ecx]
+  fmul DWORD PTR [edx]
+  fld DWORD PTR [ecx+4]
+  fmul DWORD PTR [edx+4]
+  faddp st(1), st
+  fld DWORD PTR [ecx+8]
+  fmul DWORD PTR [edx+8]
+  faddp st(1), st
+  fstp DWORD PTR [ebp-8]
+  fld DWORD PTR [ebp-8]
+  # 0x004B6160: minus plane d, rounded to float
+  fsub DWORD PTR [ecx+0xc]
+  fstp DWORD PTR [ebp-8]
+  fld DWORD PTR [ebp-8]
+  # 0x004B6100: store the distance, then the two ordered compares
+  fstp DWORD PTR [ebp-8]
+  fld DWORD PTR [edx+0xc]
+  fchs
+  fld DWORD PTR [ebp-8]
+  fcompp
+  fnstsw ax
+  test ah, 0x41
+  jnp not_one                       # result 2
+  fld DWORD PTR [ebp-8]
+  fld DWORD PTR [edx+0xc]
+  fcompp
+  fnstsw ax
+  test ah, 0x41
+  jnp clear                         # result 1; parity -> result 0
+not_one:
+  cmp DWORD PTR [ebp-4], 0
+  jne ret_true
+  mov edx, DWORD PTR [ebp+0xc]
+  movdqu xmm0, XMMWORD PTR [edx]
+  mov eax, 0x3f01
+  jmp suffix
+clear:
+  mov ecx, DWORD PTR [ebp-4]
+  mov eax, DWORD PTR [ebp+0xc]
+  btr DWORD PTR [eax+0x60], ecx
+  jmp next
+ret_true:
+  xor eax, eax
+  inc eax
+.fill 148 - (. - start), 1, 0x90
+suffix:
+
+# New replacement bytes
+  c4a799:	8b 45 0c             	mov    eax,DWORD PTR [ebp+0xc]
+  c4a79c:	31 c9                	xor    ecx,ecx
+  c4a79e:	89 4d fc             	mov    DWORD PTR [ebp-0x4],ecx
+  c4a7a1:	39 48 60             	cmp    DWORD PTR [eax+0x60],ecx
+  c4a7a4:	74 0e                	je     0xc4a7b4
+  c4a7a6:	8b 50 60             	mov    edx,DWORD PTR [eax+0x60]
+  c4a7a9:	0f a3 ca             	bt     edx,ecx
+  c4a7ac:	72 0a                	jb     0xc4a7b8
+  c4a7ae:	41                   	inc    ecx
+  c4a7af:	83 f9 06             	cmp    ecx,0x6
+  c4a7b2:	7c f2                	jl     0xc4a7a6
+  c4a7b4:	31 c0                	xor    eax,eax
+  c4a7b6:	eb 75                	jmp    0xc4a82d
+  c4a7b8:	89 4d fc             	mov    DWORD PTR [ebp-0x4],ecx
+  c4a7bb:	c1 e1 04             	shl    ecx,0x4
+  c4a7be:	01 c1                	add    ecx,eax
+  c4a7c0:	8b 55 08             	mov    edx,DWORD PTR [ebp+0x8]
+  c4a7c3:	d9 01                	fld    DWORD PTR [ecx]
+  c4a7c5:	d8 0a                	fmul   DWORD PTR [edx]
+  c4a7c7:	d9 41 04             	fld    DWORD PTR [ecx+0x4]
+  c4a7ca:	d8 4a 04             	fmul   DWORD PTR [edx+0x4]
+  c4a7cd:	de c1                	faddp  st(1),st
+  c4a7cf:	d9 41 08             	fld    DWORD PTR [ecx+0x8]
+  c4a7d2:	d8 4a 08             	fmul   DWORD PTR [edx+0x8]
+  c4a7d5:	de c1                	faddp  st(1),st
+  c4a7d7:	d9 5d f8             	fstp   DWORD PTR [ebp-0x8]
+  c4a7da:	d9 45 f8             	fld    DWORD PTR [ebp-0x8]
+  c4a7dd:	d8 61 0c             	fsub   DWORD PTR [ecx+0xc]
+  c4a7e0:	d9 5d f8             	fstp   DWORD PTR [ebp-0x8]
+  c4a7e3:	d9 45 f8             	fld    DWORD PTR [ebp-0x8]
+  c4a7e6:	d9 5d f8             	fstp   DWORD PTR [ebp-0x8]
+  c4a7e9:	d9 42 0c             	fld    DWORD PTR [edx+0xc]
+  c4a7ec:	d9 e0                	fchs
+  c4a7ee:	d9 45 f8             	fld    DWORD PTR [ebp-0x8]
+  c4a7f1:	de d9                	fcompp
+  c4a7f3:	df e0                	fnstsw ax
+  c4a7f5:	f6 c4 41             	test   ah,0x41
+  c4a7f8:	7b 0f                	jnp    0xc4a809
+  c4a7fa:	d9 45 f8             	fld    DWORD PTR [ebp-0x8]
+  c4a7fd:	d9 42 0c             	fld    DWORD PTR [edx+0xc]
+  c4a800:	de d9                	fcompp
+  c4a802:	df e0                	fnstsw ax
+  c4a804:	f6 c4 41             	test   ah,0x41
+  c4a807:	7b 14                	jnp    0xc4a81d
+  c4a809:	83 7d fc 00          	cmp    DWORD PTR [ebp-0x4],0x0
+  c4a80d:	75 1a                	jne    0xc4a829
+  c4a80f:	8b 55 0c             	mov    edx,DWORD PTR [ebp+0xc]
+  c4a812:	f3 0f 6f 02          	movdqu xmm0,XMMWORD PTR [edx]
+  c4a816:	b8 01 3f 00 00       	mov    eax,0x3f01
+  c4a81b:	eb 10                	jmp    0xc4a82d
+  c4a81d:	8b 4d fc             	mov    ecx,DWORD PTR [ebp-0x4]
+  c4a820:	8b 45 0c             	mov    eax,DWORD PTR [ebp+0xc]
+  c4a823:	0f b3 48 60          	btr    DWORD PTR [eax+0x60],ecx
+  c4a827:	eb 85                	jmp    0xc4a7ae
+  c4a829:	31 c0                	xor    eax,eax
+  c4a82b:	40                   	inc    eax
+  c4a82c:	90                   	nop
+
+# Plugin write scan: no NVTF or lStewieAl's Tweaks (10.00, 10.05) source address inside 0x004B6100..0x004B61CA, 0x00C491A0..0x00C4938F or 0x00C4A790..0x00C4A833

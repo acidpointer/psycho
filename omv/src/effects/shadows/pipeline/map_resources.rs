@@ -341,7 +341,7 @@ impl DirectionalResources {
 }
 
 /// Conservative raster footprint of current or previously published actors.
-/// Unknown bounds and eye-plane crossings require a complete face restore.
+/// Unknown bounds require a complete face restore.
 #[derive(Clone, Copy)]
 pub(super) enum PointActorRegion {
     Empty,
@@ -377,10 +377,107 @@ impl PointActorRegion {
     }
 }
 
-/// Project copied enclosing spheres through the exact generation matrix.
-/// A sphere's AABB encloses every descendant; perspective extrema of that
-/// box occur at its corners only while all corners have positive w. Two
-/// texels cover rounding, D3D9 raster-center offset and cube sample selection.
+/// Bound the silhouette itself, avoiding the empty corners of a projected
+/// box. Only point_cube_views supplies this matrix. Its clip X, Y and W
+/// gradients are mutually perpendicular, including the reversed Z faces.
+fn project_point_sphere(
+    bound: [f32; 4],
+    matrix: [[f32; 4]; 4],
+    origin: [f32; 3],
+    resolution: u32,
+) -> PointActorRegion {
+    let center: [f64; 3] = std::array::from_fn(|i| f64::from(bound[i] - origin[i]));
+    let radius = f64::from(bound[3]);
+    if !radius.is_finite() || radius < 0.0 || !center.into_iter().all(f64::is_finite) {
+        return PointActorRegion::Full;
+    }
+    // Keep the translation separate from the center for the error bound.
+    // Before cancellation each product is bounded over the entire sphere.
+    let project = |axis: usize| {
+        let translation = f64::from(matrix[3][axis]);
+        let mut value = translation;
+        let mut norm2 = 0.0;
+        let mut magnitude = translation.abs();
+        for i in 0..3 {
+            let coefficient = f64::from(matrix[i][axis]);
+            value += coefficient * center[i];
+            norm2 += coefficient * coefficient;
+            magnitude += coefficient.abs() * (center[i].abs() + radius);
+        }
+        (value, norm2 * radius * radius, magnitude)
+    };
+    let (w, rw2, w_bound) = project(3);
+    let nearest = w - rw2.sqrt();
+    let denominator = w * w - rw2;
+    if !nearest.is_finite() || !denominator.is_finite() {
+        return PointActorRegion::Full;
+    }
+    let size = f64::from(resolution);
+    let interval = |axis, sign: f64| {
+        let (x, rx2, x_bound) = project(axis);
+        // For a visible ray |t| <= 1, the plane error is at most the
+        // sum of both dot-product errors. Keep the two raster guard texels.
+        let error = (x_bound + w_bound) * (16.0 * f64::from(f32::EPSILON));
+        if !error.is_finite() {
+            return None;
+        }
+        if nearest <= error || denominator <= 0.0 {
+            // Across W=0 a finite pair of tangents need not exist. A
+            // positive minimum of X-tW over the sphere still proves every
+            // visible ray lies beyond t. Bisect only the proven side and
+            // keep the other edge open. No assumption about the near clip.
+            let distance = x.abs() - error;
+            if distance <= rx2.sqrt() {
+                return Some((0, resolution));
+            }
+            let (mut lo, mut hi) = (0., 1.);
+            for _ in 0..u32::BITS - resolution.leading_zeros() {
+                let t = (lo + hi) * 0.5;
+                let d = distance - t * w;
+                if d > 0. && d * d > rx2 + t * t * rw2 {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            let trim = ((1. + lo) * size * 0.5 - 2.).floor().max(0.) as u32;
+            return Some(if sign * x > 0. {
+                (trim, resolution)
+            } else {
+                (0, resolution - trim)
+            });
+        }
+        // The tangent plane X - t W = 0 satisfies
+        // (x - t w)^2 = rx^2 + t^2 rw^2. Solve in double precision.
+        let delta = (x * x * rw2 + rx2 * denominator).sqrt();
+        if !delta.is_finite() {
+            return None;
+        }
+        let mid = sign * x * w;
+        let pixel = |num: f64| (num / denominator + 1.0) * (0.5 * size);
+        let guard = 2.0 + error / nearest * (0.5 * size);
+        let lo = (pixel(mid - delta) - guard).floor().clamp(0., size);
+        let hi = (pixel(mid + delta) + guard).ceil().clamp(0., size);
+        Some((lo as u32, hi as u32))
+    };
+    let (Some((left, right)), Some((top, bottom))) = (interval(0, 1.), interval(1, -1.)) else {
+        return PointActorRegion::Full;
+    };
+    if left >= right || top >= bottom {
+        PointActorRegion::Empty
+    } else if left == 0 && top == 0 && right == resolution && bottom == resolution {
+        PointActorRegion::Full
+    } else {
+        PointActorRegion::Rect(ClipmapRect {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+}
+
+/// Union the projected enclosing spheres of all actors on the face.
 pub(super) fn point_actor_region(
     roots: &[DirectionalRoot],
     masks: &[[u8; POINT_LIGHT_CAPACITY]],
@@ -403,46 +500,9 @@ pub(super) fn point_actor_region(
         let Some(bound) = root.world_sphere() else {
             return PointActorRegion::Full;
         };
-        let mut minimum = [f32::INFINITY; 2];
-        let mut maximum = [f32::NEG_INFINITY; 2];
-        for corner in 0..8 {
-            let position: [f32; 4] = [
-                bound[0] - origin[0] + if corner & 1 == 0 { -bound[3] } else { bound[3] },
-                bound[1] - origin[1] + if corner & 2 == 0 { -bound[3] } else { bound[3] },
-                bound[2] - origin[2] + if corner & 4 == 0 { -bound[3] } else { bound[3] },
-                1.0,
-            ];
-            let projected: [f32; 4] = std::array::from_fn(|column| {
-                (0..4).map(|row| position[row] * matrix[row][column]).sum()
-            });
-            if !projected.into_iter().all(f32::is_finite) || projected[3] <= 0.0 {
-                return PointActorRegion::Full;
-            }
-            let uv = [
-                projected[0] / projected[3] * 0.5 + 0.5,
-                0.5 - projected[1] / projected[3] * 0.5,
-            ];
-            for axis in 0..2 {
-                minimum[axis] = minimum[axis].min(uv[axis]);
-                maximum[axis] = maximum[axis].max(uv[axis]);
-            }
-        }
-        let rect = ClipmapRect {
-            left: (minimum[0] * resolution as f32 - 2.0)
-                .floor()
-                .clamp(0.0, resolution as f32) as u32,
-            top: (minimum[1] * resolution as f32 - 2.0)
-                .floor()
-                .clamp(0.0, resolution as f32) as u32,
-            right: (maximum[0] * resolution as f32 + 2.0)
-                .ceil()
-                .clamp(0.0, resolution as f32) as u32,
-            bottom: (maximum[1] * resolution as f32 + 2.0)
-                .ceil()
-                .clamp(0.0, resolution as f32) as u32,
-        };
-        if rect.left < rect.right && rect.top < rect.bottom {
-            region = region.union(PointActorRegion::Rect(rect));
+        region = region.union(project_point_sphere(bound, matrix, origin, resolution));
+        if matches!(region, PointActorRegion::Full) {
+            break;
         }
     }
     region
@@ -450,8 +510,8 @@ pub(super) fn point_actor_region(
 
 /// Project changed static root spheres through the exact generation matrix.
 ///
-/// Conservative superset of `point_actor_region` for arbitrary world spheres:
-/// spheres outside the face pyramid are skipped, and a non-finite projection or
+/// Uses the same projection as `point_actor_region` for arbitrary world spheres.
+/// Spheres outside the face pyramid are skipped, and a non-finite projection or
 /// a sphere without a usable bound returns `Full`. The caller therefore falls
 /// back to a full-face rebuild whenever the scissor could cut a shadow the
 /// full render would have produced.
@@ -484,46 +544,9 @@ pub(super) fn point_bounds_region(
         if !sphere_intersects_cube_face(center_from_light, bound[3], face) {
             continue;
         }
-        let mut minimum = [f32::INFINITY; 2];
-        let mut maximum = [f32::NEG_INFINITY; 2];
-        for corner in 0..8 {
-            let position: [f32; 4] = [
-                bound[0] - origin[0] + if corner & 1 == 0 { -bound[3] } else { bound[3] },
-                bound[1] - origin[1] + if corner & 2 == 0 { -bound[3] } else { bound[3] },
-                bound[2] - origin[2] + if corner & 4 == 0 { -bound[3] } else { bound[3] },
-                1.0,
-            ];
-            let projected: [f32; 4] = std::array::from_fn(|column| {
-                (0..4).map(|row| position[row] * matrix[row][column]).sum()
-            });
-            if !projected.into_iter().all(f32::is_finite) || projected[3] <= 0.0 {
-                return PointActorRegion::Full;
-            }
-            let uv = [
-                projected[0] / projected[3] * 0.5 + 0.5,
-                0.5 - projected[1] / projected[3] * 0.5,
-            ];
-            for axis in 0..2 {
-                minimum[axis] = minimum[axis].min(uv[axis]);
-                maximum[axis] = maximum[axis].max(uv[axis]);
-            }
-        }
-        let rect = ClipmapRect {
-            left: (minimum[0] * resolution as f32 - 2.0)
-                .floor()
-                .clamp(0.0, resolution as f32) as u32,
-            top: (minimum[1] * resolution as f32 - 2.0)
-                .floor()
-                .clamp(0.0, resolution as f32) as u32,
-            right: (maximum[0] * resolution as f32 + 2.0)
-                .ceil()
-                .clamp(0.0, resolution as f32) as u32,
-            bottom: (maximum[1] * resolution as f32 + 2.0)
-                .ceil()
-                .clamp(0.0, resolution as f32) as u32,
-        };
-        if rect.left < rect.right && rect.top < rect.bottom {
-            region = region.union(PointActorRegion::Rect(rect));
+        region = region.union(project_point_sphere(*bound, matrix, origin, resolution));
+        if matches!(region, PointActorRegion::Full) {
+            break;
         }
     }
     region

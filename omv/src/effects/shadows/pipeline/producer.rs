@@ -32,20 +32,29 @@ impl ShadowResources {
             points: PointMapPlan::empty(),
             static_root_signature: None,
         };
+        let has_points = points.len() != 0;
+        // Either unknown consumer keeps the whole selection demanded.
+        let views = demand_cameras
+            .filter(|_| has_points)
+            .and_then(|[first, second]| {
+                Some([
+                    PointDemand::new(shadow_camera(first)?)?,
+                    PointDemand::new(shadow_camera(second)?)?,
+                ])
+            });
         let demanded = std::array::from_fn(|source| {
-            points.get(source).is_none_or(|point| {
-                demand_cameras.is_none_or(|cameras| {
-                    cameras
-                        .into_iter()
-                        .any(|camera| point_volume_is_observable(camera, point))
-                })
-            })
+            let (Some(point), Some(views)) = (points.get(source), views.as_ref()) else {
+                return true;
+            };
+            let radius = point.cube_radius.max(point.receiver_radius);
+            views
+                .iter()
+                .any(|view| view.reaches(point.position, radius))
         });
         let source_identities =
             std::array::from_fn(|index| points.get(index).map_or(0, |point| point.identity));
         let previous_sources =
             previous_point_sources(&self.point_source_identities_last, source_identities);
-        let has_points = points.len() != 0;
         prepared.roots_complete = !(directional || has_points)
             || unsafe { native::collect_directional_roots(scene, &mut prepared.roots) };
         prepared.directional_signatures = (directional && prepared.roots_complete)
@@ -1071,7 +1080,7 @@ impl ShadowResources {
         if !point_caster_inventory_is_complete(points.len(), roots_complete) {
             return Err(direct3d_failure());
         }
-        let plan = prepared.points;
+        let mut plan = prepared.points;
         let point_draw_result = unsafe {
             self.draw_point_maps(
                 device,
@@ -1087,7 +1096,7 @@ impl ShadowResources {
                     actor_face_masks: prepared.actor_face_masks.as_slice(),
                     actor_bounds_complete: prepared.actor_bounds_complete,
                 },
-                plan,
+                &mut plan,
             )
         };
         point_draw_result?;

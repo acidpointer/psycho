@@ -12,8 +12,10 @@ float4 LightPositionRadius : register(c63);
 struct VertexInput {
     float4 position : POSITION;
     float4 uv0 : TEXCOORD0;
+#ifndef OMV_POINT_RIGID
     float4 blendWeight : BLENDWEIGHT;
     float4 blendIndices : BLENDINDICES;
+#endif
 };
 
 struct VertexOutput {
@@ -22,6 +24,7 @@ struct VertexOutput {
     float2 uv : TEXCOORD1;
 };
 
+#ifndef OMV_POINT_RIGID
 float3 SkinPosition(VertexInput input) {
 #if OMV_BLEND_INDEX_ENCODING == 0
     float4 indices = input.blendIndices.zyxw * 765.01001f;
@@ -42,12 +45,17 @@ float3 SkinPosition(VertexInput input) {
     }
     return result;
 }
+#endif
 
 VertexOutput Main(VertexInput input) {
     VertexOutput output;
+#ifdef OMV_POINT_RIGID
+    float4 world = mul(input.position, ShadowWorld);
+#else
     float4 world = GeometryData.x == 1.0f
         ? float4(SkinPosition(input), 1.0f)
         : mul(input.position, ShadowWorld);
+#endif
     output.position = mul(world, ShadowViewProjection);
     output.lightVector = LightPositionRadius.xyz - world.xyz;
     output.uv = input.uv0.xy;

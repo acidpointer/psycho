@@ -6,8 +6,9 @@ Keep the selected lights, native positions and radii, resolution, same-frame
 motion, alpha coverage, four-tap receiver filter and discovery fade. The aim
 is to submit fewer casters and touch fewer texels for the same image. The
 earlier [interior work](#interior-improvements-already-implemented) is in the
-renderer. The producer changes below have static evidence only. Build, gameplay,
-image quality and timing remain unverified.
+renderer. Offline work measurements and D3D9 comparisons are recorded below.
+The owner approved the local shadow playtest. No new laptop timings were
+supplied, so the measurements below describe offline workloads only.
 
 ### What grows with light density
 
@@ -29,7 +30,7 @@ how many maps were redrawn.
 - **Stationary sources.** A single pose change can dirty a face shared by
   several actors. Movable scenery can independently invalidate static depth.
   Even zero-draw republication follows [CPU planning][producer].
-- **Memory.** [Two R32F cubes per provisioned slot plus one shared depth surface](../omv/src/effects/shadows/pipeline/map_resources.rs#L734)
+- **Memory.** [Two R32F cubes per provisioned slot plus one shared depth surface](../omv/src/effects/shadows/pipeline/map_resources.rs#L760)
   cost 145 MiB for 12 High slots, 193 MiB for 16, before receiver targets or
   driver overhead. Provisioned capacity grows with demand. Static-only
   publication avoids copies but still reserves the backing cube.
@@ -88,20 +89,20 @@ After
   each dirty face -> visit indexed matches in traversal order -> submit
 ```
 
-- [Static change detection](../omv/src/effects/shadows/pipeline/producer.rs#L162)
+- [Static change detection](../omv/src/effects/shadows/pipeline/producer.rs#L169)
   compares aligned identities in traversal order. Unchanged ordering needs
   zero root sorts. A reorder sorts the two snapshots for the merge and copies
   current traversal order back from the borrowed inventory. No third inventory
   is allocated. The form profile adds one 32-bit word per entry in each
   snapshot. The retained actor list already arrives sorted.
-- The [signature scan](../omv/src/effects/shadows/native/mod.rs#L390)
+- The [signature scan](../omv/src/effects/shadows/native/mod.rs#L441)
   retains up to 32,768 admitted root indices across lights in one 64 KiB
   buffer. Each complete list eliminates one repeated spatial query when
   generating static depth. Ranges follow source indices through physical
   slot reconciliation and reset at rebuild. An unscanned source, exhausted
   buffer or failed optional reservation takes the original query path.
   The exhaustive fallback remains available when the tree is incomplete.
-- [Root masks](../omv/src/effects/shadows/native/mod.rs#L1393) use world
+- [Root masks](../omv/src/effects/shadows/native/mod.rs#L1444) use world
   coordinates. Even a zero-mask admitted static root stays in the list.
   [Collection][collection] uses the renderer's camera-relative masks and
   trims unused faces and disjoint scissor bounds before material and matrix
@@ -110,7 +111,7 @@ After
   the larger absolute side is the limiting side plane for both signs.
   [One mask calculation](../omv/src/effects/shadows/contract/mod.rs#L1365)
   shares validation and radius expansion across six faces.
-- [Face indexing](../omv/src/effects/shadows/render/mod.rs#L1179)
+- [Face indexing](../omv/src/effects/shadows/render/mod.rs#L1244)
   adds six 32-bit words per 32 records. For N indexed records, six faces
   inspect six times ceil(N/32) mask words plus the actual matching records.
   Iterating groups and set bits in ascending order preserves submission
@@ -127,6 +128,154 @@ After
   unmatched observations, uncertain projection and overflow retain full
   repair. The existing successful publication boundary still owns validity.
 
+### Moving lights and regional repairs (2026-12-20)
+
+The Workbench reading above 8 ms covers the map span. It does not identify
+the mix of direct faces, static repairs, actor merges or directional passes.
+Keep the same light count, update cadence, map resolution, coverage, receiver
+filter, depth equation and native submission order for comparisons.
+
+**CPU planning before the timer.** The [spatial index](../omv/src/effects/shadows/native/mod.rs#L207)
+retains its sort and bounding tree when the ordered construction inputs
+match exactly. Each position records exclusion (land or dynamic actor),
+missing bounds or the four raw sphere components. This also preserves the
+partition between bounded leaves and the unbounded tail. Swapping two
+identical bounds does not change the index permutation. All queries still
+read the current root identities, form eligibility and world state. Every
+refresh clears the per-light candidate lists, including on a tree hit.
+No engine pointer, admission result or projection is cached by this change.
+
+A mismatch rebuilds the tree before publishing the new snapshot. The optional
+snapshot reserves up to 640 KiB for 32,768 entries on i686. Failed reservation
+retains full rebuilds. A full miss pays for the comparison up to the first
+difference and one linear snapshot write. The index lives with the device
+resources. Exact scalar equality also makes reuse independent of the cell
+and device pixel caches.
+
+The [optimized planning benchmark](../omv/src/effects/shadows/native/tests.rs)
+uses a full permuted inventory, fixed spheres and 16 moving light queries.
+In ten batches of 16 frames after warmup, median time for the index and
+signatures fell from 3.227 ms (3.190-3.288) to 0.083 ms (0.082-0.095).
+This isolates a stable inventory at capacity. It gives no estimate of hit
+rate in a streaming scene and cannot account for time inside the GPU span.
+
+**GPU work inside the timer.** The [caster batch](../omv/src/effects/shadows/render/mod.rs#L1244)
+collects one six-bit cutout mask alongside coverage, including the unindexed
+tail. Each static or animated batch binds one vertex and one pixel program
+per face as before. Static admission rejects skins, so its rigid variant
+omits bone inputs and the per-caster vertex c8 upload. Keep the UV output
+even on solid surfaces. A position-only variant changed interpolated depth
+by one float step in a tangent-edge comparison. Actor batches retain the
+native skin encodings and rigid equipment path. Any cutout on that face
+keeps the whole batch on the general alpha path with the 0.2 threshold.
+Opaque direct draws use no sampler. Opaque merges read just the backing cube.
+The three optional shaders compile together on the deferred worker and are
+created together for the device. Failure retains the prior general path.
+No additional map, draw, render target, per-material switch or worker is
+required. The [native draw contract](../analysis/radare2/output/graphics_fnv_actor_partition_upload_contract_20261010.txt)
+still requires live submission and dirty flag restoration.
+
+The [SM3 budgets](../omv/src/effects/shadows/shader_tests.rs) count compiled
+instructions including declarations. The measured rigid vertex program
+fell from 51 to 15, opaque direct pixels from 20 to 12 and opaque merges
+from 25 to 15. Static counts include conditional work. In the
+[D3D9 benchmark](../omv/src/effects/shadows/pipeline/tests/cube_generation.rs)
+each cube has six 512-square opaque faces with four overlapping triangles
+each. Timings in ms per cube show median and range over ten alternating
+samples of eight cubes after warmup.
+
+| Backend | General | Specialized |
+|---|---:|---:|
+| DXVK 2.6.2, Radeon RX 6800 series | 0.0881 (0.0867-0.0887) | 0.0819 (0.0805-0.0823) |
+| WineD3D | 2.586 (2.548-2.666) | 2.575 (2.564-2.648) |
+
+DXVK measured about 7% less time for this workload. The WineD3D ranges
+overlap. Neither run measures native caster submission, the laptop GPU
+or a complete map pass in the game.
+
+**Regional work.** The [repair projection][regions] uses the silhouette of
+the enclosing sphere instead of its enclosing box. For each screen axis
+the cube matrix has perpendicular clip X (or Y) and W gradients. With
+center coordinates x and w and projected radii rx and rw, tangent slopes t
+satisfy `(x - t*w)^2 = rx^2 + t^2*rw^2`. Both extrema include an outward
+dot-product error allowance and the existing two raster guard texels.
+Indeterminate projections use the full face. The union of the affected
+regions still includes departing silhouettes.
+A centered radius-64 bound at distance 128 on a 512 face now needs 300 by
+300 texels instead of 512 by 512. Affected operations include the static
+scissor, static leaf rejection, actor depth clear, merge and later restore.
+Moving lights continue to redraw all occupied faces at the current origin.
+
+The D3D9 comparison reads back R32F depth for all six orientations at each
+quality tier. It requires exact agreement with full-face general shaders
+for opaque layers, cutouts, actor merges and centered and offset repairs.
+The checks below cover native meshes and final composition for future comparisons.
+
+### Rejecting empty work before submission
+
+```text
+Before
+  light -> build view planes -> root face mask -> schedule backups
+  geometry -> test side planes -> submit
+
+After
+  captured views -> prepare side and corner planes once
+  light -> test volume -> root face mask -> collect geometry
+  geometry -> test sides, corners and scissor -> refine backups -> submit
+```
+
+The [two captured views](../omv/src/effects/shadows/pipeline/producer.rs#L37)
+each prepare their [inward planes](../omv/src/effects/shadows/math.rs#L147)
+once per transaction. A point inside both adjacent half-spaces also satisfies
+their sum. Four extra planes reject light volumes outside the corners even
+when the sphere crosses both individual sides. A light is deferred only if
+both views exclude its complete volume. Unknown views retain full demand.
+The existing deferred-slot invalidation and six-face reveal rules still apply.
+
+The [geometry test](../omv/src/effects/shadows/render/mod.rs#L1498) applies
+the same argument to cube faces. For forward distance F and transverse axes
+A and B, every visible point satisfies `abs(A) + abs(B) <= 2F`. The four
+signed planes have normal length sqrt(6). Support includes a float error
+allowance for camera-relative translation. Single-face bounds bypass the
+extra test. Restricting this to leaves preserves ancestor traversal budgets,
+including the order of surviving native calls.
+
+[Scoped draws](../omv/src/effects/shadows/math.rs#L274) bound the translation
+term separately because it multiplies 1. A negative maximum over the sphere
+for a homogeneous side plane excludes the entire draw even when W changes
+sign. For [repair regions](../omv/src/effects/shadows/pipeline/map_resources.rs#L383)
+that straddle W=0, a positive minimum of X-tW proves that all visible points
+have X/W greater than t. Bisect the proven side to within a texel, retaining
+the two guard texels. The opposite side stays open. A sphere enclosing the
+eye still retains the complete face.
+
+[Actor coverage](../omv/src/effects/shadows/contract/point_maps.rs#L211)
+is refined after collection and before the first write for each light.
+When a scheduled face receives no actor records, a complete static refresh
+can write directly to the sampled cube. Existing sampled-only scenery stays
+there through idle frames. The first actual actor write still saves the
+whole face. A scoped update against an existing backup still restores old
+actor pixels. Direct moving-light generation also keeps newly proven
+actor-free scenery and rechecks the actor on the first stationary update.
+Incomplete inventories retain the conservative plan. All metadata remains
+staged until the producer transaction succeeds.
+
+The [cube tests](../omv/src/effects/shadows/pipeline/tests/cube_generation.rs)
+use a radius of 72 at transverse offsets of 96 and zero forward distance.
+The mask drops from four faces to two. Radius 79 crosses the shared corner
+and stays admitted. A radius-64 sphere at depth 32 and transverse offset 80
+needs at most 174 rows on a 512 face, down from 512. GPU readback includes
+the corner and eye-plane cases on all axes and tiers.
+
+The [cache regression](../omv/src/effects/shadows/contract_tests/point_cache.rs)
+also reduces first-arrival saves and static redraws after motion stops from
+four to two in that case. The DXVK 2.6.2 Radeon RX 6800 series benchmark
+isolates those R32F transfers on one initialized 512 cube. Median GPU time
+for four backups was 0.0152 ms (0.0151-0.2731) and for two was 0.0070 ms
+(0.0069-0.0071), ten alternating samples of eight repetitions after warmup.
+This removes 2 MiB of destination writes per such arrival. The benchmark
+excludes caster traversal, geometry draws and the rest of the frame.
+
 ### Remaining work and evidence needed
 
 **1. Share traversal between overlapping lights.** Count repeated root walks. If that
@@ -134,14 +283,14 @@ cost is material, share the hierarchy walk across dirty lights inside the
 native journal. A root affecting five moving lights could require one
 hierarchy read instead of five. Carry a six-bit mask, minimum radius,
 multibound result and visit budget per light. Preserve each light's own
-traversal order and [classification policy](../omv/src/effects/shadows/render/mod.rs#L648).
+traversal order and [classification policy](../omv/src/effects/shadows/render/mod.rs#L696).
 Keep native submission live. If per-light ordering or bounded scratch
 cannot be preserved, use independent walks. Compare peak scratch space
 and CPU time with the simpler candidate lists before adopting this step.
 
 **2. Repair changed actor footprints on stationary lights.** The
-[pose comparison](../omv/src/effects/shadows/pipeline/producer.rs#L1171)
-reduces changes to six bits. The [region calculation](../omv/src/effects/shadows/pipeline/map_resources.rs#L384)
+[pose comparison](../omv/src/effects/shadows/pipeline/producer.rs#L1180)
+reduces changes to six bits. The [region calculation](../omv/src/effects/shadows/pipeline/map_resources.rs#L481)
 then encloses *all* actors on each affected face. On an exact projection
 with valid backing, retain the old bound of each changed or departing actor
 and project both old and new bounds. Include any changed static area.
@@ -162,10 +311,8 @@ interrupted writes.
 **3. Make occupied moving faces cheaper.** In an illuminated room with
 the source in view, all six directions may matter. [Submission][submission]
 still binds transforms, geometry data, buffers and native draws for each
-surviving caster on each face. First benchmark a rigid opaque vertex/pixel
-pair using the exact existing transforms and radial depth, with no skin,
-UV, diffuse or clip path. Retain the cutout shader and its 0.2 threshold.
-Measure shader switches and compiled work before accepting the split.
+surviving caster on each face. Measure the actual batch mix and native draw
+cost before attempting a further split.
 
 If small opaque draws dominate, prototype batching consecutive compatible
 rigid triangle lists into shared indexed geometry with a transform per
@@ -179,7 +326,7 @@ and GPU time including preparation, uploads and state changes against the
 same captured draws. [D3D9 batching guidance](https://learn.microsoft.com/en-us/windows/win32/direct3d9/performance-optimizations)
 supports testing this approach.
 
-**4. Cull directions at the edge of the view.** [Demand today](../omv/src/effects/shadows/pipeline/mod.rs#L1257)
+**4. Cull directions at the edge of the view.** [Demand today](../omv/src/effects/shadows/pipeline/producer.rs#L37)
 rejects whole spheres. For a partly visible sphere, test each finite cube
 face pyramid against both captured frusta. Only exclude a face if neither
 view can sample it, including numerical guards, seam ties and the
@@ -187,7 +334,7 @@ view can sample it, including numerical guards, seam ties and the
 Cull receiver directions, never just offscreen casters. This offers little
 when the light center is inside the frustum. Record potential savings first.
 
-This requires changing the [six-valid-face publication rule](../omv/src/effects/shadows/contract/point_maps.rs#L308).
+This requires changing the [six-valid-face publication rule](../omv/src/effects/shadows/contract/point_maps.rs#L341).
 Track required and physically valid faces separately, prove all consumers
 use the covered cameras, and repair before any newly exposed direction can
 be read. Unknown views require full coverage. Current [local fog](../omv/src/effects/lighting/atmosphere/passes.rs#L794)
@@ -196,11 +343,8 @@ The [clustered shadow approach](https://www.cse.chalmers.se/~uffe/ClusteredWithS
 uses visible geometry. OMV's [current opaque depth](../omv/src/effects/shadows/pipeline/receivers.rs#L30)
 arrives after generation. Previous-frame visibility cannot authorize a skip.
 
-**5. Follow the measured bottleneck.** When only projections move, the
-[spatial rebuild](../omv/src/effects/shadows/native/mod.rs#L255) can still
-repeat its sort. Consider retaining scalar index topology only after
-checking exact ordered membership, bounds, index mapping and cache domain.
-An order-independent signature cannot validate root indices.
+**5. Follow the measured bottleneck.** Check how often streaming and moving
+scenery invalidate the spatial index before expanding its memory budget.
 
 If memory pressure is material,
 evaluate a bounded pool of backing cubes assigned only to lights that need
@@ -281,8 +425,8 @@ using the generation matrix and a conservative raster margin. Test the bound
 against those planes and skip only a draw proven disjoint. This avoids
 projecting eight corners for every caster.
 Retain every unchanged caster that overlaps the cleared region. A missing or
-uncertain bound, eye-plane crossing or full-face update uses the existing
-submission path. [Face refresh][faces], [Caster collection][collection],
+uncertain bound retains its existing submission. A full-face update bypasses
+the scissor test. [Face refresh][faces], [Caster collection][collection],
 [Submission][submission], [Rectangle projection][regions],
 [Existing frustum math][frustum], [D3D9 scissor rules][scissor].
 
@@ -312,7 +456,7 @@ The existing zero-D3D republish route can then handle the whole transaction
 when no other map needs work. Continuous light motion still incurs current
 projection work. [Republish gate][republish].
 
-**Ownership constraint.** Use the existing complete actor face masks to
+**Ownership constraint.** Use complete actor masks and collected geometry to
 identify actor-free faces. Commit validity through the existing successful
 D3D transaction boundary. Preserve full repair on unknown actor coverage,
 projection changes, deferred or incomplete inputs, failed writes, and cell
@@ -341,21 +485,10 @@ copy payload.
 
 ## 4. Specialize the shader for direct depth generation
 
-Static rasterization and direct actor draws select the single-sampler cube
-shader once per submission pass. The shader preserves the radial-depth
-equation and 0.2 cutout threshold. The retained actor merge and the fallback
-use the shared shader. The specialization compiles on the existing deferred
-worker and is created with the device's shadow resources. Compilation or
-creation failure keeps the shared shader available for every submission.
-In the static `ps_3_0` compiler comparison, the direct program uses 26
-instructions including declarations, down from 41 in the shared program.
-The shared program's instruction stream matches the original. The direct
-program has only the diffuse sample site and still uses the cutout kill.
+The [face specializations](#moving-lights-and-regional-repairs-2026-12-20)
+retain the single-sampler direct program for batches with cutouts. The
+shared shader remains available for mixed merges and fallback.
 [Cube pixel shader][cube-shader], [Shader inputs][caster-constants], [Face setup][faces].
-
-An opaque-only variant could remove `clip` and the diffuse fetch at the cost
-of material-dependent shader selection. Its benefit depends on driver
-behavior and the mix of opaque and cutout draws.
 
 The six-face mask now shares scalar setup across the six [face predicates][face-bounds].
 Consider SIMD only if that calculation remains a measured bottleneck.
@@ -373,16 +506,16 @@ Consider SIMD only if that calculation remains a measured bottleneck.
 [diagnostics]: graphics_fnv_shadows_diagnostics.md
 [faces]: ../omv/src/effects/shadows/pipeline/point_faces.rs
 [collection]: ../omv/src/effects/shadows/render/submission.rs#L123
-[submission]: ../omv/src/effects/shadows/render/mod.rs#L1522
+[submission]: ../omv/src/effects/shadows/render/mod.rs#L1631
 [regions]: ../omv/src/effects/shadows/pipeline/map_resources.rs
 [frustum]: ../omv/src/effects/shadows/math.rs
 [validity]: ../omv/src/effects/shadows/contract/point_maps.rs#L58
-[point-plan]: ../omv/src/effects/shadows/contract/point_maps.rs#L567
-[operations]: ../omv/src/effects/shadows/contract/point_maps.rs#L323
-[scoping]: ../omv/src/effects/shadows/contract/point_maps.rs#L618
+[point-plan]: ../omv/src/effects/shadows/contract/point_maps.rs#L595
+[operations]: ../omv/src/effects/shadows/contract/point_maps.rs#L351
+[scoping]: ../omv/src/effects/shadows/contract/point_maps.rs#L641
 [republish]: ../omv/src/effects/shadows/pipeline/mod.rs#L800
 [producer]: ../omv/src/effects/shadows/pipeline/producer.rs#L11
 [cube-shader]: ../omv/shaders/embedded/shadow_cube.hlsl
-[caster-constants]: ../omv/src/effects/shadows/render/mod.rs#L1297
+[caster-constants]: ../omv/src/effects/shadows/render/mod.rs#L1368
 [face-bounds]: ../omv/src/effects/shadows/contract/mod.rs#L1332
 [scissor]: https://learn.microsoft.com/en-us/windows/win32/direct3d9/scissor-test

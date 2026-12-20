@@ -136,6 +136,72 @@ impl ShadowCamera {
     }
 }
 
+/// Inward planes of one captured shadow consumer. Prepare once per view,
+/// outside the light loop. The four extra planes cut off false positives
+/// where an influence sphere crosses adjacent sides but misses their edge.
+pub(super) struct PointDemand {
+    origin: [f64; 3],
+    planes: [[f64; 3]; 9],
+}
+
+impl PointDemand {
+    /// Unknown projections must retain full demand. No far plane is used.
+    pub(super) fn new(view: ShadowCamera) -> Option<Self> {
+        if !view.valid() {
+            return None;
+        }
+        let right = view.right.map(f64::from);
+        let up = view.up.map(f64::from);
+        let forward = view.forward.map(f64::from);
+        let left = std::array::from_fn(|i| right[i] - f64::from(view.frustum_left) * forward[i]);
+        let right = std::array::from_fn(|i| f64::from(view.frustum_right) * forward[i] - right[i]);
+        let bottom = std::array::from_fn(|i| up[i] - f64::from(view.frustum_bottom) * forward[i]);
+        let top = std::array::from_fn(|i| f64::from(view.frustum_top) * forward[i] - up[i]);
+        // Every visible point satisfies any positive sum of two inward
+        // inequalities. Normalize after addition for sphere support.
+        let sum = |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|i| a[i] + b[i]);
+        let mut planes = [
+            forward,
+            left,
+            right,
+            bottom,
+            top,
+            sum(left, bottom),
+            sum(left, top),
+            sum(right, bottom),
+            sum(right, top),
+        ];
+        for plane in &mut planes {
+            let length = plane.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !length.is_finite() || length <= 0. {
+                return None;
+            }
+            *plane = plane.map(|v| v / length);
+        }
+        Some(Self {
+            origin: view.translation.map(f64::from),
+            planes,
+        })
+    }
+
+    /// Test the complete volume of both consumers in camera-relative space.
+    pub(super) fn reaches(&self, position: [f32; 3], radius: f32) -> bool {
+        let relative: [f64; 3] = std::array::from_fn(|i| f64::from(position[i]) - self.origin[i]);
+        let radius = f64::from(radius);
+        if !relative.into_iter().all(f64::is_finite) || !radius.is_finite() || radius <= 0. {
+            return true;
+        }
+        // Retain the outward float reconstruction allowance of each view.
+        let error = (relative.into_iter().map(f64::abs).sum::<f64>() + radius)
+            * f64::from(f32::EPSILON)
+            * 32.;
+        self.planes.iter().all(|plane| {
+            let distance = (0..3).map(|i| relative[i] * plane[i]).sum::<f64>();
+            distance >= -(radius + error)
+        })
+    }
+}
+
 /// Camera-relative bounding sphere used by cascade and cube culling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sphere {
@@ -148,8 +214,8 @@ pub(super) struct Sphere {
 /// Conservative camera-relative planes for a cube face's scissored refresh.
 pub(super) struct PointFaceScissor {
     planes: [([f32; 4], f32); 4],
-    eye: ([f32; 4], f32),
     roundoff_scale: f32,
+    translation_error: f32,
 }
 
 impl PointFaceScissor {
@@ -183,37 +249,35 @@ impl PointFaceScissor {
         let y_lower = sub4(y, w.map(|value| value * bottom));
         let y_upper = sub4(w.map(|value| value * top), y);
         let with_length = |plane: [f32; 4]| (plane, length3([plane[0], plane[1], plane[2]]));
-        // Bound the magnitude of the clip products before cancellation. The
-        // extra precision guard covers the four-term shader dot products and
-        // the CPU's plane construction and sphere-support evaluation.
-        let roundoff_scale =
-            x.into_iter().chain(y).chain(w).map(f32::abs).sum::<f32>() * (16.0 * f32::EPSILON);
-        roundoff_scale.is_finite().then_some(Self {
-            planes: [x_lower, x_upper, y_lower, y_upper].map(with_length),
-            eye: with_length(w),
-            roundoff_scale,
-        })
+        // The homogeneous translation multiplies 1, never the caster
+        // coordinate. Bound it separately, before cancellation with XYZ.
+        let epsilon = 16.0 * f32::EPSILON;
+        let roundoff_scale = [x, y, w]
+            .iter()
+            .flat_map(|column| &column[..3])
+            .map(|v| v.abs())
+            .sum::<f32>()
+            * epsilon;
+        let translation_error = (x[3].abs() + y[3].abs() + w[3].abs()) * epsilon;
+        (roundoff_scale + translation_error)
+            .is_finite()
+            .then_some(Self {
+                planes: [x_lower, x_upper, y_lower, y_upper].map(with_length),
+                roundoff_scale,
+                translation_error,
+            })
     }
 
-    /// Reject only spheres wholly in front of the eye and outside one side.
+    /// A visible point must satisfy each homogeneous side inequality.
+    /// A negative maximum over the entire sphere proves exclusion even if
+    /// part of the sphere is behind the eye. No division by W is involved.
     pub(super) fn excludes(&self, sphere: Sphere) -> bool {
         let magnitude = sphere.center.map(f32::abs).into_iter().fold(1.0, f32::max);
-        let guard = self.roundoff_scale * (magnitude + sphere.radius);
-        let support = |(plane, length): ([f32; 4], f32)| {
-            (
-                dot3([plane[0], plane[1], plane[2]], sphere.center) + plane[3],
-                length * sphere.radius,
-            )
-        };
-        let (eye_distance, eye_extent) = support(self.eye);
-        let nearest_w = eye_distance - eye_extent;
-        nearest_w.is_finite()
-            && nearest_w > guard
-            && self.planes.iter().copied().any(|plane| {
-                let (distance, extent) = support(plane);
-                let furthest_distance = distance + extent;
-                furthest_distance.is_finite() && furthest_distance < -guard
-            })
+        let guard = self.roundoff_scale * (magnitude + sphere.radius) + self.translation_error;
+        self.planes.iter().any(|&([a, b, c, d], length)| {
+            let support = dot3([a, b, c], sphere.center) + d + length * sphere.radius;
+            support.is_finite() && support < -guard
+        })
     }
 }
 

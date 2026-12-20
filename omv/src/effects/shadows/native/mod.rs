@@ -204,11 +204,32 @@ impl DirectionalRoot {
     }
 }
 
+/// Exact ordered inputs to tree construction. Identity, material and pose
+/// are read from the live slice by each query, never from this snapshot.
+#[derive(PartialEq, Eq)]
+enum SpatialInput {
+    Excluded,
+    Missing,
+    Bound([u32; 4]),
+}
+
+impl SpatialInput {
+    fn from_root(root: &DirectionalRoot) -> Self {
+        if root.is_land || root.is_dynamic_actor() {
+            Self::Excluded
+        } else if let Some(bound) = root.world_bound {
+            Self::Bound(bound.map(f32::to_bits))
+        } else {
+            Self::Missing
+        }
+    }
+}
+
 /// Post-Deferred spatial ownership for immutable local-light casters.
 ///
 /// Nodes and leaves contain only indices into the current transaction's root
-/// slice. The index is rebuilt before use, so no engine pointer or borrowed
-/// lifetime crosses a common-shadow boundary. Invalid or missing bounds live
+/// slice. Reuse requires identical ordered spatial inputs. No engine pointer
+/// crosses a common-shadow boundary. Invalid or missing bounds live
 /// in a conservative tail visited by every light. Building and querying reuse
 /// fixed-capacity vectors and never allocate in the render transaction.
 #[derive(Default)]
@@ -217,6 +238,9 @@ pub(super) struct PointStaticSpatialIndex {
     indices: Vec<u16>,
     unbounded_start: usize,
     root_count: usize,
+    inputs: Vec<SpatialInput>,
+    #[cfg(test)]
+    sort_items: usize,
     // Ordered root indices shared by the signature scan and the caster walk.
     // A missing range means the source must use the full spatial query.
     candidates: Vec<u16>,
@@ -235,6 +259,8 @@ impl PointStaticSpatialIndex {
     /// Allocate the complete bounded index outside the per-frame path.
     pub(super) fn with_capacity() -> Self {
         // Failure of the optional replay buffer keeps the spatial walk.
+        let mut inputs = Vec::new();
+        let _ = inputs.try_reserve_exact(DIRECTIONAL_ROOT_CACHE_CAPACITY);
         let mut candidates = Vec::new();
         let _ = candidates.try_reserve_exact(DIRECTIONAL_ROOT_CACHE_CAPACITY);
         Self {
@@ -242,21 +268,36 @@ impl PointStaticSpatialIndex {
             indices: Vec::with_capacity(DIRECTIONAL_ROOT_CACHE_CAPACITY),
             unbounded_start: 0,
             root_count: 0,
+            inputs,
+            #[cfg(test)]
+            sort_items: 0,
             candidates,
             ranges: std::array::from_fn(|_| None),
         }
     }
 
-    /// Rebuild from the exact root slice borrowed by this shadow transaction.
+    /// Refresh from the root slice borrowed by this shadow transaction.
     ///
     /// `false` leaves an empty index and tells the caller to retain the
     /// exhaustive correctness path. It can occur only when the bounded native
     /// inventory exceeds its proven cache or internal node capacity.
     pub(super) fn rebuild(&mut self, roots: &[DirectionalRoot]) -> bool {
-        self.nodes.clear();
-        self.indices.clear();
+        // The tree is a function of ordered bounds and membership alone.
+        // Per-light results also depend on the projection and live root data.
         self.candidates.clear();
         self.ranges.fill(None);
+        if self.root_count == roots.len()
+            && self.inputs.len() == roots.len()
+            && roots
+                .iter()
+                .zip(&self.inputs)
+                .all(|(root, saved)| SpatialInput::from_root(root) == *saved)
+        {
+            return true;
+        }
+        self.inputs.clear();
+        self.nodes.clear();
+        self.indices.clear();
         self.unbounded_start = 0;
         self.root_count = 0;
         if roots.len() > self.indices.capacity() {
@@ -290,6 +331,10 @@ impl PointStaticSpatialIndex {
                     largest
                 }
             });
+            #[cfg(test)]
+            {
+                self.sort_items += bounded_len;
+            }
             self.indices[..bounded_len].sort_unstable_by(|left, right| {
                 // Both indices were admitted above only after proving a valid
                 // bound, and `roots` is immutable for the complete rebuild.
@@ -318,6 +363,12 @@ impl PointStaticSpatialIndex {
             {
                 self.indices.push(index as u16);
             }
+        }
+        // Publish only after the complete tree and unbounded tail exist.
+        // Failed optional reservation keeps the original full rebuild path.
+        if self.inputs.capacity() >= roots.len() {
+            self.inputs
+                .extend(roots.iter().map(SpatialInput::from_root));
         }
         self.root_count = roots.len();
         true

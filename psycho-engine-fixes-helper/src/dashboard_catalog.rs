@@ -109,7 +109,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         "engine_fixes.display_borderless_windowed",
         "Borderless windowed",
         Display,
-        "Removes the window frame when bFull Screen=0. bFull Screen=1 stays native fullscreen.",
+        "With bFull Screen=0, covers the monitor and renders at its resolution. bFull Screen=1 stays native fullscreen.",
     ),
     feature(
         "engine_fixes.resolution_fixes",
@@ -194,6 +194,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Cell cleanup fix",
         World,
         "Removes a dead reference from its cell render list before it is used. Live references are untouched.",
+    ),
+    feature(
+        "engine_fixes.sound_list_retirement_guard",
+        "Sound list guard",
+        Audio,
+        "Keeps a finished sound's memory until the next frame, so a script still reading the playing-sound list cannot crash.",
     ),
     feature(
         "engine_fixes.linked_ref_children_stale_list_guard",

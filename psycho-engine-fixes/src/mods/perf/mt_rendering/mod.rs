@@ -5,12 +5,15 @@
 //! water, shadow, main-scene, first-person and interface culling run as staged
 //! tasks on that worker (`0x00BA3390`, `0x00BA3190`) while the main thread
 //! continues. DrawScene `0x00873200` then also applies the ShadowSceneNode
-//! occlusion frustum to the static scene. Few setups enable the INI key, so
-//! `[performance].mt_rendering` defaults on and the core enables it for every
-//! installation unless the setting is explicitly disabled.
+//! occlusion frustum to the static scene; terrain is routed to the list that
+//! keeps the single-threaded predicate (`terrain_route.rs`). Few setups
+//! enable the INI key, so `[performance].mt_rendering` defaults on and the
+//! core enables it for every installation unless the setting is explicitly
+//! disabled.
 //!
-//! The flag, renderer count and stage ledger form one transaction. A second
-//! transaction independently batches the two post-wait scene-list clears.
+//! The flag, renderer count, stage ledger and terrain routing form one
+//! transaction. A second transaction independently batches the two post-wait
+//! scene-list clears.
 //! Two optional patches specialize renderer pass lookups and recycle spare
 //! nodes under their original lock. They never alter the submitted draws.
 //! - `Renderer_Init` `0x004DA670` is the only writer of the runtime flag
@@ -44,8 +47,9 @@
 //!
 //! Failure in the first transaction rolls back all its sites and
 //! leaves the INI value in force; the flag is never forced without the second
-//! batch renderer and the ledger. Disabling `[performance].mt_rendering` skips
-//! installation entirely and likewise leaves the INI value in force.
+//! batch renderer, the ledger and terrain routing. Disabling
+//! `[performance].mt_rendering` skips installation entirely and likewise
+//! leaves the INI value in force.
 //!
 //! Performance: the worker culls part of each frame in parallel with the main
 //! thread. The ledger adds a few atomic operations to each of about 50 stage
@@ -56,8 +60,10 @@
 
 mod pass_map;
 mod pass_pool;
+mod scene_appends;
 mod scene_lists;
 mod stage_ledger;
+mod terrain_route;
 
 use anyhow::{Context, Result, ensure};
 use libpsycho::os::windows::{
@@ -105,6 +111,9 @@ pub(crate) fn install() -> Result<()> {
     // and its bracket protocol needs the ledger, so both are published before
     // the flag that enables the worker.
     stage_ledger::install(&mut transaction).context("render-task stage ledger")?;
+    // Terrain keeps the single-threaded culling predicate, so MT never culls
+    // land with the occlusion frustum.
+    terrain_route::install(&mut transaction).context("MT terrain routing")?;
     transaction
         .apply_patch(&WORLD_ACCUMULATOR_BATCHES)
         .context(WORLD_ACCUMULATOR_BATCHES.name())?;
@@ -114,6 +123,11 @@ pub(crate) fn install() -> Result<()> {
     transaction.commit();
     if let Err(error) = scene_lists::install() {
         log::warn!("[MT_RENDERING] Keeping native scene-list cleanup ({error:#})");
+    }
+    // After the terrain windows: two of the hooked calls are inside them.
+    match scene_appends::install() {
+        Ok(count) => log::info!("[MT_RENDERING] Batched node pool for {count} scene-list appends"),
+        Err(error) => log::warn!("[MT_RENDERING] Keeping native scene-list appends ({error:#})"),
     }
     match pass_map::install() {
         Ok(count) => log::info!("[MT_RENDERING] Specialized {count} pass lookups"),
@@ -128,7 +142,8 @@ pub(crate) fn install() -> Result<()> {
     Ok(())
 }
 
-/// Whether the worker flag and second batch renderer patches are in game code.
+/// Whether the worker flag, second batch renderer and terrain routing patches
+/// are in game code.
 pub(super) fn is_live() -> bool {
-    FORCE_FLAG.is_applied() && WORLD_ACCUMULATOR_BATCHES.is_applied()
+    FORCE_FLAG.is_applied() && WORLD_ACCUMULATOR_BATCHES.is_applied() && terrain_route::is_live()
 }

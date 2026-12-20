@@ -11,7 +11,7 @@ impl ShadowResources {
         camera: CameraFrame,
         points: &PointLightSet,
         casters: PointCasterIndex<'_>,
-        plan: PointMapPlan<POINT_LIGHT_CAPACITY>,
+        plan: &mut PointMapPlan<POINT_LIGHT_CAPACITY>,
     ) -> Direct3DResult<()> {
         if !plan.requires_draw() {
             return Ok(());
@@ -135,6 +135,9 @@ impl ShadowResources {
             } else {
                 0
             };
+            if casters.actor_bounds_complete {
+                plan.refine_actor_coverage(index, actor_coverage);
+            }
             for face in 0..6 {
                 if !plan.face_needs_draw(index, face) {
                     continue;
@@ -193,26 +196,27 @@ impl ShadowResources {
                             }
                             if has_static {
                                 unsafe {
-                                    self.submit_point_static_face(
+                                    self.submit_point_face(
                                         device,
                                         scene,
                                         camera,
                                         point,
                                         views[face].world_to_shadow,
                                         face,
+                                        CasterSubset::Static,
                                     )?
                                 };
                             }
                             if has_actors {
                                 unsafe {
-                                    self.submit_point_dynamic_face(
+                                    self.submit_point_face(
                                         device,
                                         scene,
                                         camera,
                                         point,
                                         views[face].world_to_shadow,
                                         face,
-                                        false,
+                                        CasterSubset::DynamicDirect,
                                     )?
                                 };
                             }
@@ -243,13 +247,14 @@ impl ShadowResources {
                                 continue;
                             }
                             unsafe {
-                                self.submit_point_static_face(
+                                self.submit_point_face(
                                     device,
                                     scene,
                                     camera,
                                     point,
                                     views[face].world_to_shadow,
                                     face,
+                                    CasterSubset::Static,
                                 )?
                             };
                         }
@@ -324,14 +329,14 @@ impl ShadowResources {
                             point_resources.bind_static_cube(device, 1, index)?;
                             set_point_clamp_sampler(device, 1)?;
                             unsafe {
-                                self.submit_point_dynamic_face(
+                                self.submit_point_face(
                                     device,
                                     scene,
                                     camera,
                                     point,
                                     views[face].world_to_shadow,
                                     face,
-                                    true,
+                                    CasterSubset::DynamicMerge,
                                 )?
                             };
                         }
@@ -481,60 +486,14 @@ impl ShadowResources {
         Ok(())
     }
 
-    /// Submit the collected immutable records for one point-cube face.
-    ///
-    /// # Safety
-    ///
-    /// The face target/depth/viewport must already be bound; records must come
-    /// from a collection in this transaction.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn submit_point_static_face(
-        &mut self,
-        device: &Device9Ref<'_>,
-        scene: NativeScene,
-        camera: CameraFrame,
-        point: &native::PointLight,
-        world_to_shadow: [[f32; 4]; 4],
-        face: usize,
-    ) -> Direct3DResult<()> {
-        render::configure_generation_state(device)?;
-        render::begin_point_face(
-            device,
-            &self.programs,
-            world_to_shadow,
-            [
-                point.relative_position[0],
-                point.relative_position[1],
-                point.relative_position[2],
-                point.cube_radius,
-            ],
-            CasterSubset::Static,
-        )?;
-        unsafe {
-            render::submit_point_casters(
-                device,
-                &self.programs,
-                scene.renderer,
-                camera.world_transform.translation,
-                scene.first_person_root,
-                point.relative_position,
-                point.cube_radius,
-                face,
-                CasterSubset::Static,
-                &mut self.scratch,
-                &self.static_caster_records,
-            )
-        }
-    }
-
-    /// Submit the collected animated records for one point-cube face.
+    /// Submit one ordered batch for one point-cube face.
     ///
     /// # Safety
     ///
     /// The face target/depth/viewport and any retained-cube sampler must already
     /// be bound; records must come from a collection in this transaction.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn submit_point_dynamic_face(
+    unsafe fn submit_point_face(
         &mut self,
         device: &Device9Ref<'_>,
         scene: NativeScene,
@@ -542,26 +501,13 @@ impl ShadowResources {
         point: &native::PointLight,
         world_to_shadow: [[f32; 4]; 4],
         face: usize,
-        merge_static: bool,
+        subset: CasterSubset,
     ) -> Direct3DResult<()> {
-        let subset = if merge_static {
-            CasterSubset::DynamicMerge
+        let records = if subset == CasterSubset::Static {
+            &self.static_caster_records
         } else {
-            CasterSubset::DynamicDirect
+            &self.dynamic_caster_records
         };
-        render::configure_generation_state(device)?;
-        render::begin_point_face(
-            device,
-            &self.programs,
-            world_to_shadow,
-            [
-                point.relative_position[0],
-                point.relative_position[1],
-                point.relative_position[2],
-                point.cube_radius,
-            ],
-            subset,
-        )?;
         unsafe {
             render::submit_point_casters(
                 device,
@@ -574,7 +520,8 @@ impl ShadowResources {
                 face,
                 subset,
                 &mut self.scratch,
-                &self.dynamic_caster_records,
+                records,
+                world_to_shadow,
             )
         }
     }

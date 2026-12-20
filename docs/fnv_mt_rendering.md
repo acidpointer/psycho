@@ -97,7 +97,9 @@ All shadow branches in the native prefix `0x00871290` issue exactly stages
 DrawScene's partition for stage `0x15` is recorded in
 `docs/fnv_runtime_occlusion_plane_implementation_plan.md` section 17. The
 worker list and the main list are disjoint. Both cull with the ShadowSceneNode
-compound frustum, so occlusion planes reject statics in MT mode. Both
+compound frustum, so occlusion planes reject statics in MT mode. Psycho moves
+terrain to the common list, which keeps the single-threaded predicate (see
+"Terrain culling"). Both
 accumulate into one `BSShaderAccumulator`. The accumulator separates them by
 the batch-renderer index in TLS `+0x2BC`: the worker uses the task value, and
 DrawScene sets 0 (`0x0087405B`). Accumulator admission holds the
@@ -179,6 +181,55 @@ installation changed any of them. The offline native fixture exercises pop,
 append, cleanup, reuse and fallback. The owner accepted the cleanup change
 after playtesting. The in-game frame-time gain remains unquantified.
 
+### DrawScene list appends
+
+Every DrawScene append goes through `AddTail` `0x004ED8C0`. That includes the
+exterior cell loop's per-leaf appends (one per reference in every loaded
+cell), the LODRoot children and the interior roots. `AddTail` pops a node
+through `0x0049FA80` -> `0x0043A010`, which takes and releases the pool lock
+`0x011C5F80`, and links it with `0x00559A70`. All of this runs before the
+stage-21 signal, so the worker waits for it.
+
+```text
+Native   per leaf: lock -> pop (grow if empty) -> unlock -> link
+Psycho   per 32 leaves: lock -> detach up to 32 (grow if empty) -> unlock
+         per leaf: take from the thread's stash -> link
+```
+
+`scene_appends.rs` hooks the 24 direct `AddTail` calls in DrawScene,
+including the two inside the terrain-routing windows (`0x00873719`,
+`0x008734BD`). Each site's original call target must be `0x004ED8C0`, and a
+diverted site is skipped. The hook links nodes exactly as `AddTail` does:
+the item comes from the caller's pointer, `next` is null, `prev` is the old
+tail, then the old tail's `next` (or the head) is set, the tail is set and
+the count increments. A thread's stash holds nodes that were detached from
+the free head under the native lock, using the native grow under that lock
+when the pool is empty. It is owned through a thread-id slot (four slots).
+Stashed nodes are private to that thread. At most 32 per slot stay off the
+free list between frames, and other users grow the pool as before. A thread
+without a slot uses the original call. Before each refill the `AddTail`,
+node-allocation, pop and link bodies are compared with the supported
+image. Any change sends appends through the original chain. The lock
+functions are always the engine's own, so another plugin's lock tweaks
+still apply. No NVTF or lStewieAl's Tweaks source writes at these sites.
+
+`terrain_route::is_live` ignores the two window call operands, which the
+append hook owns. The append transaction is independent of the MT
+transaction, and a failure keeps native appends.
+
+Offline evidence (`scene_appends_tests.rs`, `terrain_route_tests.rs`):
+
+- Lists built by native `AddTail` and by the hook for 0, 1, 31, 32, 33 and
+  200 items have identical items, order, links, tail and count. Every node
+  comes from the native pool, and after native release no node is lost.
+  The native lock is entered once per refill of up to 32 nodes.
+- A hook inside `AddTail` routes every append through the original chain.
+- The shipped terrain windows route every case identically with the hook
+  installed on their calls.
+- Median append cost under Wine on the development machine: native
+  20.2 ns, Psycho 4.8 ns. This is a microbenchmark of the shipped code, not
+  a frame-time claim.
+
 ### Batch renderer pass queues
 
 After the MT transaction succeeds, Psycho Engine Fixes attempts two
@@ -239,6 +290,39 @@ covers the entire linear walk, including when the caller owns it already.
 No lock, allocator or thread ID function is patched.
 
 See [offline comparison and runtime checks](fnv_location_performance_static_audit.md#batch-queue-measurements).
+
+### Engine spin lock: rejected in-place replacement
+
+Every list-node pop (`0x0043A010`) and return (`0x0045CEE0`) takes the pool
+lock `0x011C5F80` through `BSSpinLock` enter `0x0040FBF0` and leave
+`0x0040FBA0` (213 and 129 direct call sites; no other entry, no absolute
+reference). A free-lock enter calls `GetCurrentThreadId` and
+`InterlockedCompareExchange` through two wrappers
+([disassembly](../analysis/radare2/output/engine_spin_lock_20261220.txt)).
+An exact inline replacement of both bodies halved the offline cost of a
+native pool pop and release (38 to 20 ns) and kept every lock transition.
+
+It froze the game on the first loading slide and must not be retried in this
+form. NVSE plugins load after Psycho's pre-CRT installation and patch
+instructions inside these native bodies:
+
+- NVTF `bAddPauseToSpinLocks = 1` (`ThreadingTweaks.cpp`, `AddPauseToSpinLocks`)
+  writes `call IntrinsicSleepHook` at `0x0040FC57` and `0x0040FC63`, the two
+  native `Sleep` wrapper call sites. In the replacement, `0x0040FC57` was the
+  `pop ebx; ret 4` ending the contended path. The first contended acquisition
+  then called NVTF's hook with the saved EBX as the millisecond count and slept
+  indefinitely while holding the lock. Every other thread yielded on the lock.
+- lStewieAl's Tweaks rewrites the leave body at `0x0040FBA0` when its first
+  dword is native, and lists `0x0040FBA7` and `0x0040FC6D` among the call
+  sites that NVAC rewrites.
+
+A body rewrite therefore depends on which plugins are loaded, which Psycho
+does not detect. Redirecting the 342 call sites instead would bypass NVTF's
+own spin-lock tuning without its consent. Psycho keeps the native lock bodies
+and only removes lock round trips inside its own owned windows (`pass_pool`,
+`scene_lists`). The same rule applies to any other widely patched engine
+primitive: do not replace instructions that another plugin may patch at their
+native addresses.
 
 ## Native signalling defects
 
@@ -312,6 +396,7 @@ a time, as the shared semaphores already require.
 | Psycho occlusion planes | Injection and maintenance run from the core `WorldFrame` event in `Main::PostSwapProcess` (`docs/core_engine_lifecycle.md`), after `Main::Swap` returns and outside the frame bracket. | None needed. The single-threaded parity bridge (section 17, C1) is removed, because its path is unreachable once MT is forced. |
 | World accumulator | PC builds it with one batch renderer, and stage `0x15` registers into renderer 1. | Built with two renderers whenever MT is forced; see "World accumulator batch renderers". |
 | Native signalling | Missing, duplicate and out-of-bracket stage signals (see "Native signalling defects"). | Stage ledger. |
+| Terrain in DrawScene | MT culls land quadrants and `LandLOD` against the occlusion frustum, partly on the worker; MT off does neither. Holes reported only with MT on. | Terrain routed to the common list (see "Terrain culling"). |
 | Allocator | Engine threads already allocate concurrently. Scrap-heap identities are per thread, and gheap serializes each pool. | None needed. |
 
 ### Reachability check
@@ -347,55 +432,94 @@ why accumulator admission and the multibound frustum predicates, which are
 known culling-path hooks, are absent from the closure. Those modules were
 reviewed individually; the audit table records the result.
 
-### Terrain culling and the Point Lookout hole report
+### Terrain culling
 
-A user reported holes in terrain with MT rendering enabled, most visible in
-Point Lookout. Static evidence confirms a real MT-only visibility difference
-but does not prove that it caused those holes:
+**Report.** Users reported terrain holes with MT rendering: missing ground
+with rocks and other statics still drawn, most visible in Point Lookout. A
+user later confirmed the holes disappear with `[performance].mt_rendering =
+false`. No save, position or log accompanied either report.
 
-- Near terrain is the four `BSMultiBoundNode` quadrants under cell slot 2
-  (`TESObjectCELL::GetLandNode` -> `GetCellChildAt(2)` -> `GetChildAt(quad)`).
-  Exterior DrawScene adds every non-culled quadrant to the parity-selected
-  task or main list. Far terrain is the `LandLOD` child of `LODRoot` (SSN
-  child 2); `InitSceneGraph` gives `LODRoot` exactly three children
-  (`LandLOD`, `DistantRefLOD`, `WaterLOD`), and DrawScene adds all three to
-  the task list. None of these paths is dropped in the multithreaded branch.
-- The only visibility change that applies to terrain under MT is path D:
-  `BSCullingProcess::Process` receives the ShadowSceneNode compound frustum
-  (`SSN + 0x138`), which contains the authored and runtime-injected occlusion
-  planes, for both the task and main lists. In the single-threaded branch the
-  culler's `+0xC0` stays null and traversal uses the plain view frustum;
-  terrain still passes path A multibound classification, but not per-leaf
-  compound/occluder tests. The runtime `occlusion_planes` feature defaults on.
-- Path D is where Psycho's generated planes can reject terrain. Static
-  research found three defects that let a plane reject geometry behind a
-  surface the engine does not draw from the camera. Face planes stayed
-  active from behind sources with no drawn back face. App-culled or
-  controller-driven branches became sources. Draw mode 2 was mapped to the
-  wrong side. All three are fixed, as
-  [occlusion plan section 19](fnv_runtime_occlusion_plane_implementation_plan.md#19-drawn-surface-and-camera-side-proof-for-occluders-2026-12-19)
-  records. They explain why holes would appear only with MT on and planes
-  enabled. Without a reproduction they remain unconfirmed as the cause.
-- No defect was found in the MT token ledger, list partitioning, scene-list
-  cleanup, accumulator batch count, or pass queues that would omit terrain.
-- The reporter attributed the holes to a memory pool exceeding a heap size
-  limit. No log or setting name accompanied this claim, and it remains
-  unconfirmed. Psycho has no such setting. The only engine pool that Psycho's
-  MT code touches is the shared 12-byte list-node pool at `0x011C5F58`. It
-  has no capacity limit. When the pool is empty, `0x0043A080` allocates another
-  `[0x01188F7C]` (0x800) nodes through `0x00401000` ->
-  `MemoryManager::Allocate` `0x00AA3E40`. Nodes are never dropped, and
-  scene-list cleanup and spare-list recycling only return them. A failed
-  allocation would fault at the next node write rather than omit geometry.
-  See [the disassembly](../analysis/radare2/output/mt_pass_pool_growth_20261219.txt).
-  To pursue this claim, request the exact setting and the mod that owns it.
-  Also request the allocator mode, and logs from a session that shows holes.
+**What MT changes for terrain.** Near terrain is the four `BSMultiBoundNode`
+quadrants under cell slot 2 (`TESObjectCELL::GetLandNode` `0x0045C9A0` ->
+`GetCellChildAt(2)` `0x00456FC0`). Far terrain is `LandLOD`, child 0 of
+`LODRoot` (SSN child 2): `InitSceneGraph` attaches `LandLOD`, `DistantRefLOD`
+and `WaterLOD` in that order (`0x0086DC72`, `0x0086DD50`, `0x0086DE2B`).
 
-If holes are reported again on a build with these fixes, collect the save,
-position, facing and `psycho-engine-fixes-latest.log` with
-`occlusion_planes_debug_log = true`. Then compare `occlusion_planes = false`
-and `mt_rendering = false` at the same view. Either toggle isolates a path.
-Neither is a fix.
+- With MT off, DrawScene culls the world root with the caller's culler, whose
+  `+0xC0` stays null. Terrain is tested against the draw-time camera frustum
+  and the multibound state set in `Main_OnIdle` (path A).
+- With MT on, the exterior cell loop appends every slot leaf, land quadrants
+  included, to the worker list (odd cell index) or the main list (even), and
+  `LandLOD` to the worker list. Both lists are culled against SSN `+0x138`
+  (`0x00874670` returns it unconditionally; task copy `0x00874026`, main
+  culler `0x008740BA`). That compound frustum's root is the view frustum
+  captured in `Main_OnIdle` (`0x00C47980` from `0x00B5F170`, reached from
+  `0x0045B070`), and its records are every admitted authored and runtime
+  occlusion plane. Every terrain node and leaf is tested against them
+  (`0x00C491A0`). Odd-cell terrain is also culled on the worker, concurrently
+  with the main thread.
+
+The single-threaded predicate never applies occluders to terrain leaves and
+never culls LOD terrain against occluders. Static research did not single out
+one input that produces the holes: a non-conservative plane, the `Main_OnIdle`
+view-frustum root, or a worker-side interaction would each show only in the
+MT path. All three are confined to the lists that the fix moves terrain out
+of.
+
+Checked and excluded:
+
+- The multibound loop patches (`multibound/loop_bookkeeping.rs`) run on
+  every MT node. The shared-plane shortcut skips only a test of the identical
+  first plane, active in the next record, against the same sphere, so it
+  reproduces the native result. The native comparison harness passes. Mask
+  snapshots are claimed with a compare-and-swap, so concurrent threads never
+  share a slot.
+- The shape program `0x00C493A0` has no caller in the executable.
+- `BSMultiBoundNode::OnVisible` `0x00C46F60` tests the multibound shape
+  against the culler's camera frustum (`+0x2C`) in both modes.
+- Every direct read of batch renderer 0 (`+0x174`) in the accumulator either
+  loops over the renderer count or adds renderer 1 when the count is 2. OMV
+  does not read the renderer array.
+- The camera is updated before `Main_OnIdle` builds the frustum
+  (`SetCameraFOV`, then `0x00B5AC90` and `0x0045B070`).
+
+**Fix.** `mt_rendering/terrain_route.rs` routes terrain into DrawScene's common
+list (`[ebp-0x38]`). The main thread accumulates that list after clearing the
+culler's `+0xC0` (`0x008740D6..0x008740F7`):
+
+```text
+Native  cell leaf -> i odd ? task : main          LandLOD -> task
+Psycho  cell leaf -> j == 2 ? common : (i odd ? task : main)
+                                                   LandLOD -> common
+```
+
+The cell window `0x008736F3..0x0087372A` keeps the native append and
+continuation. The LOD site changes only the list displacement at
+`0x008734BA`. Context signatures cover the LOD fetch (`0x00873494`), the whole
+exterior loop up to the window (`0x00873546`), the continuation
+(`0x0087372A`) and the common-list accumulation (`0x008740D6`). The routing
+belongs to the MT transaction, so the flag is never forced without it.
+
+Terrain is then culled on the main thread with the camera frustum, the
+multibound state and no compound frustum, as with MT off. Statics, actors,
+distant objects and water keep the parallel partition and occlusion-plane
+culling. Interiors use a separate partition and are unchanged.
+
+**Cost.** One compare per cell leaf. No call, lock or allocation. The worker
+no longer culls odd-cell land quadrants and the LOD terrain tree. The main
+thread culls them while the worker culls its statics.
+
+**Test.** `terrain_leaves_take_the_single_threaded_list` maps the supported
+executable, runs both actual windows from a synthetic DrawScene frame with the
+native pointer list and node pool, and reads which list received the leaf. On
+the unchanged bytes, land goes to the worker or main list by cell parity, and
+`LandLOD` goes to the worker. With the patches, slot 2 and `LandLOD` go to the
+common list and every other slot keeps the native parity.
+
+Evidence: [disassembly](../analysis/radare2/output/mt_terrain_route_20261220.txt).
+The earlier pool-growth evidence for the reporter's memory-pool claim is in
+[the pass-pool disassembly](../analysis/radare2/output/mt_pass_pool_growth_20261219.txt).
+The 12-byte node pool at `0x011C5F58` has no capacity limit and only grows.
 
 ## Unknowns and acceptance
 
@@ -423,6 +547,9 @@ Runtime acceptance is pending the owner's playtest:
 - Load a save directly into a cell (exterior, and an interior with rooms) and
   play. Expected: no crash on "Rendering Task Thread 2", and no missing or
   duplicated objects in the parallel half of the scene.
+- Point Lookout and other rocky exteriors with MT on: walk, turn quickly and
+  stand next to large rocks and cliffs. Expected: no terrain holes, near or
+  distant, and FPS no lower than the previous build.
 - Exteriors, interiors, water, VATS, menus with a world background, the
   Pip-Boy, save screenshots and loading screens: no hang, no missing objects
   and no flicker.
@@ -431,6 +558,9 @@ Runtime acceptance is pending the owner's playtest:
   the Pip-Boy and HUD render completely.
 - Set `bUsePipboyMode=0` under `[Pipboy]` and open the Pip-Boy. Expected: no
   freeze.
+- DrawScene list appends: the log shows `[MT_RENDERING] Batched node pool for
+  24 scene-list appends`. Play exteriors and interiors, load saves and fast
+  travel. Expected: no missing or duplicated objects, no hang or crash.
 - OMV native shadows enabled and disabled per location, and Atom third person.
 - FPS at fixed exterior spots, compared with `[performance].mt_rendering =
   false` or a build that lacks this patch.

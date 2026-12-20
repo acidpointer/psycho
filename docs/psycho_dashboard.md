@@ -779,6 +779,13 @@ changes only next-launch core activation. The dashboard shows false-predicate
 cleanups and post-install provider ownership loss. The helper does not inspect
 a cell or reference; it only mirrors the core's fixed-width snapshot.
 
+The **Sound list guard** checkbox (Audio) owns
+`[engine_fixes].sound_list_retirement_guard`. It defaults on and changes only
+next-launch core activation. Its feature row is live while both vtable slots
+hold the core's detours and counts deferred items and sounds. The core
+diagnostic report adds release, immediate-release and peak counts. See
+[`crash_20261219_sound_list_unlocked_reader.md`](crash_20261219_sound_list_unlocked_reader.md).
+
 The **Patrol owner guard** checkbox owns
 `[engine_fixes].patrol_owner_form_id_guard`. It defaults on and changes only
 next-launch core activation. The helper never resolves a FormID, inspects patrol

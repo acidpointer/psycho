@@ -205,6 +205,34 @@ impl<const N: usize> PointMapPlan<N> {
         self.dynamic_draw_faces[slot] & self.render_faces[slot]
     }
 
+    /// Refine the pending publication after collecting all requested actor
+    /// leaves. A broad root can touch faces that receive no actor geometry.
+    /// Keep the logical pose footprint for future movement and departures.
+    pub(in crate::effects::shadows) fn refine_actor_coverage(&mut self, slot: usize, coverage: u8) {
+        let empty = self.animated_caster_faces(slot) & !coverage;
+        if empty == 0 {
+            return;
+        }
+        if self.cube_moves(slot) {
+            if self.published[slot].caster_signature != u64::MAX {
+                // Direct generation writes all scenery at the new origin.
+                // Recheck these actors once if the light stops, just as a
+                // first arrival, without resubmitting the same scenery.
+                self.next_static_faces.valid_faces[slot] |= empty;
+                self.next_static_faces.sampled_only[slot] |= empty;
+                self.next.dynamic_faces[slot] &= !empty;
+            }
+            return;
+        }
+        // A sampled-only face has no old silhouette. A complete static
+        // refresh overwrites any old silhouette. A partial backing refresh
+        // must still restore old pixels outside its changed rectangle.
+        let complete = self.static_faces[slot] & !self.scoped_static_faces[slot];
+        let keep_sampled = empty & (self.save_static_faces[slot] | complete);
+        self.next_static_faces.sampled_only[slot] |= keep_sampled;
+        self.save_static_faces[slot] &= !keep_sampled;
+    }
+
     /// Whether generation must visit this face.
     pub(in crate::effects::shadows) fn face_needs_draw(&self, slot: usize, face: usize) -> bool {
         self.render_faces[slot] & (1 << face) != 0
@@ -624,14 +652,18 @@ impl PointMapCache {
                 };
                 // An actor departure can leave a silhouette outside the static
                 // dirty region. Restore that face through its existing backup.
-                let sampled_only =
-                    (was_sampled_only | static_faces[slot]) & !(old_actors | dynamic_faces[source]);
-                next_static_faces.publish(slot, faces[source], ALL_CUBE_FACES, sampled_only);
-                save_static_faces[slot] = was_sampled_only & dynamic_faces[source];
+                let static_only_refresh =
+                    static_faces[slot] & !(old_actors | dynamic_faces[source]);
                 // Pose deltas arrive in selection order. Compare coverage in
                 // physical slot order too, so a reorder cannot retain an
                 // abandoned silhouette or omit a first actor write.
                 render_faces[slot] |= (old_actors ^ dynamic_faces[source]) & ALL_CUBE_FACES;
+                // A retained pose may cover a sampled-only face without
+                // having written it. Never claim an unexecuted backup.
+                let save = was_sampled_only & dynamic_faces[source] & render_faces[slot];
+                save_static_faces[slot] = save;
+                let sampled_only = (was_sampled_only & !save) | static_only_refresh;
+                next_static_faces.publish(slot, faces[source], ALL_CUBE_FACES, sampled_only);
             }
             next.dynamic_faces[slot] = dynamic_faces[source] & ALL_CUBE_FACES;
             dynamic_draw_faces[slot] = next.dynamic_faces[slot];

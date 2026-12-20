@@ -15,8 +15,8 @@
 //!
 //! Psycho owns only narrow, callsite-specific correction boundaries:
 //! - exclusive bootstrap creation: use popup style and the loaded render size;
-//! - windowed bootstrap creation: use final size/origin and, when configured,
-//!   an undecorated popup style;
+//! - windowed bootstrap creation: use final size/origin; borderless covers the
+//!   monitor and renders at its resolution ([`super::display_resolution`]);
 //! - windowed renderer placement: preserve the live parent origin while sizing;
 //! - child resize: pass through unchanged;
 //! - device reset: preserve size and align the client to its monitor;
@@ -258,7 +258,8 @@ const DEVICE_RESET_BYTES: &[u8] = &[
     0xFF, 0x15, 0xA4, 0xF2, 0xFD, 0x00, // call [SetWindowPos IAT]
 ];
 
-// 0x004D7839..0x004D7867: WM_SIZE child resize, always exact pass-through.
+// 0x004D7839..0x004D7867: WM_SIZE child resize in NiTreeCtrl_WindowProcedure
+// (a debug tree-control window, not the game window); exact pass-through.
 const CHILD_RESIZE_BYTES: &[u8] = &[
     0x6A, 0x02, // SWP_NOZORDER
     0x8B, 0x4D, 0x14, 0xC1, 0xE9, 0x10, 0x81, 0xE1, 0xFF, 0xFF, 0x00, 0x00, 0x0F, 0xB7, 0xD1, 0x52,
@@ -452,7 +453,7 @@ pub(crate) struct DiagnosticSnapshot {
     pub device_reset_observations: u32,
     /// Device-reset requests aligned to a monitor client origin.
     pub device_reset_corrections: u32,
-    /// Number of audited renderer-child resizes chained unchanged.
+    /// Number of audited tree-control child resizes chained unchanged.
     pub child_resize_passthroughs: u32,
     /// Fullscreen focus-loss placement requests safely suppressed.
     pub loss_suppressions: u32,
@@ -1004,6 +1005,10 @@ fn windowed_bootstrap_request(
     let geometry = windowed_bootstrap_geometry()?;
     let style = windowed_bootstrap_style(request.style, borderless);
 
+    if borderless && let Some(corrected) = borderless_monitor_request(request, style, geometry) {
+        return Some(corrected);
+    }
+
     // The renderer creates an exact client-sized child. Compute the top-level
     // outer extent now with the same style the later renderer path will query,
     // preventing a second visible resize when the child is published.
@@ -1037,6 +1042,61 @@ fn windowed_bootstrap_request(
     };
 
     Some(request.as_windowed_bootstrap(style, x, y, width, height))
+}
+
+/// Cover the selected monitor and render at its resolution.
+///
+/// The monitor is the one nearest the configured location, or nearest `(0,0)`
+/// when the location is unset. The renderer later reads the render size for
+/// its back buffer, child window and parent placement, so all three match the
+/// window and nothing is scaled. Returns `None`, keeping the configured-size
+/// window, when the monitor or the size override is unavailable.
+fn borderless_monitor_request(
+    request: CreateWindowRequest,
+    style: u32,
+    geometry: BootstrapGeometry,
+) -> Option<CreateWindowRequest> {
+    let Some(monitor) = nearest_monitor_rect_from_point(geometry.x, geometry.y) else {
+        MONITOR_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
+    MONITOR_POINT_SELECTIONS.fetch_add(1, Ordering::Relaxed);
+    let (x, y, width, height) =
+        borderless_monitor_geometry(monitor, style, request.extended_style)?;
+    super::display_resolution::apply_monitor_size(width, height, |setting| {
+        read_int_setting(setting).unwrap_or(i32::MIN)
+    })
+    .then(|| request.as_windowed_bootstrap(style, x, y, width, height))
+}
+
+/// Outer rectangle of an undecorated window whose client is the monitor.
+fn borderless_monitor_geometry(
+    monitor: Rect,
+    style: u32,
+    extended_style: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    let width = monitor.right.checked_sub(monitor.left)?;
+    let height = monitor.bottom.checked_sub(monitor.top)?;
+    if width <= 0 || width > MAX_WINDOW_EXTENT || height <= 0 || height > MAX_WINDOW_EXTENT {
+        return None;
+    }
+    // A popup has no frame, so its outer rectangle equals the client. Refuse
+    // any style for which that does not hold instead of rendering off-screen.
+    let mut outer = Rect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    if !adjust_window_rect_ex(&mut outer, style, false, extended_style)
+        || outer.left != 0
+        || outer.top != 0
+        || outer.right != width
+        || outer.bottom != height
+    {
+        return None;
+    }
+    Some((monitor.left, monitor.top, width, height))
 }
 
 fn centered_window_origin(monitor: Rect, width: i32, height: i32) -> Option<(i32, i32)> {
@@ -1922,9 +1982,10 @@ fn is_executable(address: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        BOOTSTRAP_CREATE_RETURN, BootstrapMode, CreateWindowRequest, Rect, WS_POPUP, WS_VISIBLE,
-        centered_window_origin, is_later_owner_bootstrap_request, select_bootstrap_mode,
-        stable_windowed_parent_request, windowed_bootstrap_style,
+        BOOTSTRAP_CREATE_RETURN, BootstrapMode, CreateWindowRequest, Rect, WS_CAPTION, WS_POPUP,
+        WS_VISIBLE, borderless_monitor_geometry, centered_window_origin,
+        is_later_owner_bootstrap_request, select_bootstrap_mode, stable_windowed_parent_request,
+        windowed_bootstrap_style,
     };
     use std::ffi::c_void;
 
@@ -1974,6 +2035,26 @@ mod tests {
         assert_eq!(windowed_bootstrap_style(original.style, false), WS_VISIBLE);
         assert_eq!((corrected.x, corrected.y), (560, 240));
         assert_eq!((corrected.width, corrected.height), (800, 600));
+    }
+
+    #[test]
+    fn borderless_window_covers_a_secondary_monitor_exactly() {
+        let monitor = Rect {
+            left: -2560,
+            top: -360,
+            right: 0,
+            bottom: 1080,
+        };
+        let style = windowed_bootstrap_style(WS_VISIBLE, true);
+        assert_eq!(
+            borderless_monitor_geometry(monitor, style, 0),
+            Some((-2560, -360, 2560, 1440))
+        );
+        // A framed style would put the client off the monitor; refuse it.
+        assert_eq!(
+            borderless_monitor_geometry(monitor, WS_VISIBLE | WS_CAPTION, 0),
+            None
+        );
     }
 
     #[test]

@@ -1,0 +1,109 @@
+# NiDX9RenderState cull-mode table and fixture winding, 2026-12-20
+# Constructor register seeds (ebx=1, edi=2, ebp=3), table stores, consumer and handedness accessors.
+
+## pd 0x00E881F0 1
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:09+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 1 @ 0x00E881F0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 1 @ 0x00E881F0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00e881f0      bb01000000     mov ebx, 1
+
+## pd 0x00E88260 2
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:09+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 2 @ 0x00E88260 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 2 @ 0x00E88260
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00e88260      bf02000000     mov edi, 2
+            0x00e88265      bd03000000     mov ebp, 3
+
+## pd 0x00E883DB 11
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:10+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 11 @ 0x00E883DB -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 11 @ 0x00E883DB
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00e883db      89bed4000000   mov dword [esi + 0xd4], edi
+            0x00e883e1      89bedc000000   mov dword [esi + 0xdc], edi
+            0x00e883e7      89aee4000000   mov dword [esi + 0xe4], ebp
+            0x00e883ed      899eec000000   mov dword [esi + 0xec], ebx
+            0x00e883f3      89aed8000000   mov dword [esi + 0xd8], ebp
+            0x00e883f9      89aee0000000   mov dword [esi + 0xe0], ebp
+            0x00e883ff      89bee8000000   mov dword [esi + 0xe8], edi
+            0x00e88405      899ef0000000   mov dword [esi + 0xf0], ebx
+            0x00e8840b      c786f40000..   mov dword [esi + 0xf4], 0
+            0x00e88415      8b1598491f01   mov edx, dword [0x11f4998]  ; [0x11f4998:4]=0
+            0x00e8841b      89968c000000   mov dword [esi + 0x8c], edx
+
+## pd 0x00E879B0 12
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:11+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 12 @ 0x00E879B0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 12 @ 0x00E879B0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00e879b0      8b542408       mov edx, dword [esp + 8]
+            0x00e879b4      8b01           mov eax, dword [ecx]
+            0x00e879b6      8b4068         mov eax, dword [eax + 0x68]
+            0x00e879b9      56             push esi
+            0x00e879ba      8b742408       mov esi, dword [esp + 8]
+            0x00e879be      52             push edx
+            0x00e879bf      8b91f4000000   mov edx, dword [ecx + 0xf4]
+            0x00e879c5      8d1472         lea edx, [edx + esi*2]
+            0x00e879c8      8b9491d400..   mov edx, dword [ecx + edx*4 + 0xd4]
+            0x00e879cf      6a00           push 0
+            0x00e879d1      52             push edx
+            0x00e879d2      6a16           push 0x16                   ; 22
+
+## pd 0x00E88750 8
+Psycho radare2 evidence
+UTC: 2026-12-20T02:30:12+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 8 @ 0x00E88750 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 8 @ 0x00E88750
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x00e88750      83b9f40000..   cmp dword [ecx + 0xf4], 0
+            0x00e88757      0f95c0         setne al
+            0x00e8875a      c3             ret
+            0x00e8875b      cc             int3
+            0x00e8875c      cc             int3
+            0x00e8875d      cc             int3
+            0x00e8875e      cc             int3
+            0x00e8875f      cc             int3
+
+## .rdata vtable references to the handedness accessors (raw scan)
+0x00E88750 at 0x010EF658 and 0x010F08D8; 0x00E88760 at 0x010EF65C and 0x010F08DC; no direct call sites.
+
+## Fixture winding (Python, area-weighted sign of (b-a)x(c-a) . (centroid - AABB center))
+rockwasteland07.bin (NIF SHA-256 1253aeb0..., no NiStencilProperty): outward-positive 496, inward 68, weighted 0.970
+nvdlc02_cliff_mural.bin (NIF SHA-256 52d0f59f..., no NiStencilProperty): outward-positive 652, inward 120, weighted 0.921
+Source NIF hashes rechecked against fixtures/README.txt; property types: BSShaderPPLightingProperty, NiMaterialProperty (+NiAlphaProperty for the cliff).

@@ -115,8 +115,8 @@ use super::{
         retained_cascade_refresh, sphere_intersects_cube_face, sphere_intersects_point_light,
     },
     math::{
-        CascadeProjection, ShadowCamera, cascade_projection, directional_generation_sun,
-        point_cube_views,
+        CascadeProjection, PointDemand, ShadowCamera, cascade_projection,
+        directional_generation_sun, point_cube_views,
     },
     native::{
         self, DIRECTIONAL_ROOT_CACHE_CAPACITY, DirectionalRoot, NativeScene,
@@ -1250,53 +1250,6 @@ fn actor_map_binding(
         .then_some((crop, depth))
 }
 
-/// Conservative demand for both surface and volumetric consumers.
-/// Only captured consumer cameras reach this function. Unknown or overflowing
-/// camera/projection arithmetic retains complete work. Cube radius encloses
-/// the native receiver radius and the medium's complete light volume.
-fn point_volume_is_observable(camera: CameraFrame, point: &native::PointLight) -> bool {
-    let Some(view) = shadow_camera(camera) else {
-        return true;
-    };
-    let relative: [f64; 3] = std::array::from_fn(|axis| {
-        f64::from(point.position[axis]) - f64::from(camera.world_transform.translation[axis])
-    });
-    let radius = f64::from(point.cube_radius.max(point.receiver_radius));
-    if !relative.into_iter().all(f64::is_finite) || !radius.is_finite() || radius <= 0.0 {
-        return true;
-    }
-    let right = view.right.map(f64::from);
-    let up = view.up.map(f64::from);
-    let forward = view.forward.map(f64::from);
-    let planes: [[f64; 3]; 5] = [
-        forward,
-        std::array::from_fn(|axis| right[axis] - f64::from(camera.frustum_left) * forward[axis]),
-        std::array::from_fn(|axis| f64::from(camera.frustum_right) * forward[axis] - right[axis]),
-        std::array::from_fn(|axis| up[axis] - f64::from(camera.frustum_bottom) * forward[axis]),
-        std::array::from_fn(|axis| f64::from(camera.frustum_top) * forward[axis] - up[axis]),
-    ];
-    // Evaluate world-space sphere/plane separation without a perspective
-    // division. A 32-epsilon outward allowance covers the float products,
-    // sums and normalization in either captured consumer reconstruction.
-    let error =
-        (relative.into_iter().map(f64::abs).sum::<f64>() + radius) * f64::from(f32::EPSILON) * 32.0;
-    for plane in planes {
-        let length = plane
-            .into_iter()
-            .map(|value| value * value)
-            .sum::<f64>()
-            .sqrt();
-        let distance = (0..3).map(|axis| relative[axis] * plane[axis]).sum::<f64>();
-        if !length.is_finite() || length <= 0.0 || !distance.is_finite() {
-            return true;
-        }
-        if distance < -(radius + error) * length {
-            return false;
-        }
-    }
-    true
-}
-
 /// Project selected point-light spheres into the current receiver target.
 ///
 /// Selection remains view-invariant for stable cube ownership. This separate
@@ -1798,26 +1751,7 @@ impl ShadowResources {
         Ok(Self {
             device_identity: device.as_raw() as usize,
             render_target_count,
-            programs: GenerationPrograms {
-                directional_vertex: [
-                    device.create_vertex_shader(&bytecode.directional_vertex[0])?,
-                    device.create_vertex_shader(&bytecode.directional_vertex[1])?,
-                    device.create_vertex_shader(&bytecode.directional_vertex[2])?,
-                ],
-                directional_pixel: device.create_pixel_shader(&bytecode.directional_pixel)?,
-                actor_depth_pixel: device.create_pixel_shader(&bytecode.actor_depth_pixel)?,
-                cube_vertex: [
-                    device.create_vertex_shader(&bytecode.cube_vertex[0])?,
-                    device.create_vertex_shader(&bytecode.cube_vertex[1])?,
-                    device.create_vertex_shader(&bytecode.cube_vertex[2])?,
-                ],
-                cube_pixel: device.create_pixel_shader(&bytecode.cube_pixel)?,
-                cube_direct_pixel: bytecode.cube_direct_pixel.as_deref().and_then(|code| {
-                    device.create_pixel_shader(code).inspect_err(|error| {
-                        log::warn!("[SHADOWS] Direct cube shader unavailable on this device; using shared cube shader: {error}");
-                    }).ok()
-                }),
-            },
+            programs: GenerationPrograms::create(device, bytecode)?,
             directional_moments_pixel: device.create_pixel_shader(&bytecode.directional_moments_pixel)?,
             actor_reproject_pixel: device
                 .create_pixel_shader(&bytecode.actor_reproject_pixel)

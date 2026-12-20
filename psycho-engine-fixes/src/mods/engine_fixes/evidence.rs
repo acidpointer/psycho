@@ -14,7 +14,7 @@ use super::{
     inventory_save_guard, io, linkedrefs, list_cleanup_guard, lod, lowprocess, memset,
     model_cache_keys, model_postprocess, navmesh, occlusion_link_guard, patrol_ref_in_use,
     queued_tasks, ragdoll, resolution_fixes, save_integrity, scene_reference_owner_guard,
-    source_texture_cache_guard, tile_value_integrity, window_input,
+    sound_list_retirement, source_texture_cache_guard, tile_value_integrity, window_input,
 };
 
 macro_rules! fix {
@@ -50,6 +50,7 @@ pub(crate) static PROBES: &[Probe] = &[
     fix!(encounter_zone_invalid_form_guard, encounter_zone_evidence),
     fix!(patrol_owner_form_id_guard, patrol_ref_in_use::evidence),
     fix!(cell_render_reference_retirement_fix, cell_render_evidence),
+    fix!(sound_list_retirement_guard, sound_list_evidence),
     fix!(
         linked_ref_children_stale_list_guard,
         linkedrefs::children_evidence
@@ -189,6 +190,14 @@ fn encounter_zone_evidence() -> Evidence {
 fn cell_render_evidence() -> Evidence {
     let cell = cell_render_retirement::dashboard_snapshot();
     Evidence::counted(cell.installed, cell.forced_cleanups)
+}
+
+fn sound_list_evidence() -> Evidence {
+    let guard = sound_list_retirement::diagnostic_snapshot();
+    Evidence::counted(
+        guard.live,
+        guard.deferred_items.saturating_add(guard.deferred_sounds),
+    )
 }
 
 fn memset_evidence() -> Evidence {

@@ -1,0 +1,292 @@
+# Borderless native resolution: render-size readers, setting layout and prefs persistence, 2026-12-20
+
+## Code references to iSize W (0x011C73DC) and iSize H (0x011C718C) immediates (raw scan of executable sections)
+== 011C73DC
+0x4da731 1c01b9
+0x4db084 1a01b9
+0x4dc3a0 0150b9
+0x4dc456 0000b9
+0xf3fc7e 0201b9
+0xfc91a4 8becb9
+== 011C718C
+0x4da740 1801b9
+0x4dafe4 ffffb9
+0x4db095 1f01b9
+0x4dc3b1 0151b9
+0x4dc463 45f0b9
+0xf3fcae 0201b9
+0xfc91b4 8becb9
+(0x00F3FCxx: setting static initializers; 0x00FC91xx: setting static destructors; all others are renderer readers.)
+
+## Setting value accessor and value offset
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:13+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 8 @ 0x004503F0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 8 @ 0x004503F0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004503f0      55             push ebp
+            0x004503f1      8bec           mov ebp, esp
+            0x004503f3      51             push ecx
+            0x004503f4      894dfc         mov dword [ebp - 4], ecx
+            0x004503f7      8b4dfc         mov ecx, dword [ebp - 4]
+            0x004503fa      e8d1d0feff     call 0x43d4d0
+            0x004503ff      8b00           mov eax, dword [eax]
+            0x00450401      8be5           mov esp, ebp
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:14+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 10 @ 0x0043D4D0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 10 @ 0x0043D4D0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x0043d4d0      55             push ebp
+            0x0043d4d1      8bec           mov ebp, esp
+            0x0043d4d3      83ec0c         sub esp, 0xc
+            0x0043d4d6      894df8         mov dword [ebp - 8], ecx
+            0x0043d4d9      837df800       cmp dword [ebp - 8], 0
+        ┌─< 0x0043d4dd      740b           je 0x43d4ea
+        │   0x0043d4df      8b45f8         mov eax, dword [ebp - 8]
+        │   0x0043d4e2      83c004         add eax, 4
+        │   0x0043d4e5      8945f4         mov dword [ebp - 0xc], eax
+       ┌──< 0x0043d4e8      eb11           jmp 0x43d4fb
+
+## Renderer_Init reads the render size
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:14+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 8 @ 0x004DA730 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 8 @ 0x004DA730
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004da730      b9dc731c01     mov ecx, 0x11c73dc
+            0x004da735      e8b65cf7ff     call 0x4503f0
+            0x004da73a      a37c941801     mov dword [0x118947c], eax  ; [0x118947c:4]=0x280
+            0x004da73f      b98c711c01     mov ecx, 0x11c718c
+            0x004da744      e8a75cf7ff     call 0x4503f0
+            0x004da749      a380941801     mov dword [0x1189480], eax  ; [0x1189480:4]=480
+            0x004da74e      b91c771c01     mov ecx, 0x11c771c
+            0x004da753      e898a3f7ff     call 0x454af0
+
+## Renderer_Init caller (TESMain_InitRenderer)
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:17+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c aar -c axt 0x004DA670 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: aar | axt 0x004DA670
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+(nofunc) 0x86d52d [CALL:--x] call 0x4da670
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:21+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c aar -c axt 0x0086D500 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: aar | axt 0x0086D500
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+(nofunc) 0x86b028 [CALL:--x] call 0x86d500
+Decomp: src/fallout/misc/main.cpp WinMain line 5930 CreateWindowExA bootstrap precedes line 5942 TESMain_InitRenderer.
+
+## Device window and back-buffer size passed to NiDX9Renderer::Create
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:21+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 10 @ 0x004DAA2D -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 10 @ 0x004DAA2D
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004daa2d      50             push eax
+            0x004daa2e      e8ad170000     call 0x4dc1e0
+            0x004daa33      50             push eax
+            0x004daa34      e8a7170000     call 0x4dc1e0
+            0x004daa39      50             push eax
+            0x004daa3a      e8e1170000     call 0x4dc220
+            0x004daa3f      50             push eax
+            0x004daa40      e8bb170000     call 0x4dc200
+            0x004daa45      50             push eax
+            0x004daa46      e8a5170000     call 0x4dc1f0
+
+## SettingCollection::WriteSettingsToFile
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:22+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 30 @ 0x005E01B0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 30 @ 0x005E01B0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x005e01b0      55             push ebp
+            0x005e01b1      8bec           mov ebp, esp
+            0x005e01b3      83ec08         sub esp, 8
+            0x005e01b6      894df8         mov dword [ebp - 8], ecx
+            0x005e01b9      6a01           push 1                      ; 1
+            0x005e01bb      8b4508         mov eax, dword [ebp + 8]
+            0x005e01be      50             push eax
+            0x005e01bf      8b4df8         mov ecx, dword [ebp - 8]
+            0x005e01c2      e869060000     call 0x5e0830
+            0x005e01c7      8845ff         mov byte [ebp - 1], al
+            0x005e01ca      0fb64dff       movzx ecx, byte [ebp - 1]
+            0x005e01ce      85c9           test ecx, ecx
+        ┌─< 0x005e01d0      741d           je 0x5e01ef
+        │   0x005e01d2      8b55f8         mov edx, dword [ebp - 8]
+        │   0x005e01d5      8b02           mov eax, dword [edx]
+        │   0x005e01d7      8b4df8         mov ecx, dword [ebp - 8]
+        │   0x005e01da      8b5020         mov edx, dword [eax + 0x20]
+        │   0x005e01dd      ffd2           call edx
+        │   0x005e01df      8845ff         mov byte [ebp - 1], al
+        │   0x005e01e2      8b45f8         mov eax, dword [ebp - 8]
+        │   0x005e01e5      8b10           mov edx, dword [eax]
+        │   0x005e01e7      8b4df8         mov ecx, dword [ebp - 8]
+        │   0x005e01ea      8b421c         mov eax, dword [edx + 0x1c]
+        │   0x005e01ed      ffd0           call eax
+        └─> 0x005e01ef      8a45ff         mov al, byte [ebp - 1]
+            0x005e01f2      8be5           mov esp, ebp
+            0x005e01f4      5d             pop ebp
+            0x005e01f5      c20400         ret 4
+            0x005e01f8      cc             int3
+            0x005e01f9      cc             int3
+
+## Its callers (WinMain shutdown 0x0086B94A, StartMenu::SaveSettings 0x007D6DA0, Script::SaveIniFiles 0x005B6C80)
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:25+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c aar -c axt 0x005E01B0 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: aar | axt 0x005E01B0
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+(nofunc) 0x5b6c67 [CALL:--x] call 0x5e01b0
+(nofunc) 0x5b6c80 [CALL:--x] call 0x5e01b0
+(nofunc) 0x7d6d87 [CALL:--x] call 0x5e01b0
+(nofunc) 0x7d6da0 [CALL:--x] call 0x5e01b0
+(nofunc) 0x86b94a [CALL:--x] call 0x5e01b0
+
+## INIPrefSettingCollection getter and vtable (+0x20 write-all = 0x0044F950, which calls +0x10 per setting)
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:26+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 4 @ 0x004DE490 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 4 @ 0x004DE490
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004de490      55             push ebp
+            0x004de491      8bec           mov ebp, esp
+            0x004de493      e808000000     call 0x4de4a0
+            0x004de498      a1a0351f01     mov eax, dword [0x11f35a0]  ; [0x11f35a0:4]=0
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:27+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 8 @ 0x004DE530 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 8 @ 0x004DE530
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x004de530      55             push ebp
+            0x004de531      8bec           mov ebp, esp
+            0x004de533      51             push ecx
+            0x004de534      894dfc         mov dword [ebp - 4], ecx
+            0x004de537      8b4dfc         mov ecx, dword [ebp - 4]
+            0x004de53a      e8c110f7ff     call 0x44f600
+            0x004de53f      8b45fc         mov eax, dword [ebp - 4]
+            0x004de542      c70044270201   mov dword [eax], 0x1022744  ; [0x1022744:4]=0x4de550
+Psycho radare2 evidence
+UTC: 2026-12-20T02:44:27+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 30 @ 0x0044F950 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 30 @ 0x0044F950
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x0044f950      55             push ebp
+            0x0044f951      8bec           mov ebp, esp
+            0x0044f953      83ec0c         sub esp, 0xc
+            0x0044f956      53             push ebx
+            0x0044f957      894df4         mov dword [ebp - 0xc], ecx
+            0x0044f95a      8b4df4         mov ecx, dword [ebp - 0xc]
+            0x0044f95d      e8ce53fbff     call 0x404d30
+            0x0044f962      8845ff         mov byte [ebp - 1], al
+            0x0044f965      0fb645ff       movzx eax, byte [ebp - 1]
+            0x0044f969      85c0           test eax, eax
+        ┌─< 0x0044f96b      7446           je 0x44f9b3
+        │   0x0044f96d      8b4df4         mov ecx, dword [ebp - 0xc]
+        │   0x0044f970      e82b010000     call 0x44faa0
+        │   0x0044f975      8945f8         mov dword [ebp - 8], eax
+        │   0x0044f978      837df800       cmp dword [ebp - 8], 0
+       ┌──< 0x0044f97c      7435           je 0x44f9b3
+       ││   0x0044f97e      0fb65dff       movzx ebx, byte [ebp - 1]
+       ││   0x0044f982      8b4df8         mov ecx, dword [ebp - 8]
+       ││   0x0044f985      e8361c2300     call 0x6815c0
+       ││   0x0044f98a      8b08           mov ecx, dword [eax]
+       ││   0x0044f98c      51             push ecx
+       ││   0x0044f98d      8b55f4         mov edx, dword [ebp - 0xc]
+       ││   0x0044f990      8b02           mov eax, dword [edx]
+       ││   0x0044f992      8b4df4         mov ecx, dword [ebp - 0xc]
+       ││   0x0044f995      8b5010         mov edx, dword [eax + 0x10]
+       ││   0x0044f998      ffd2           call edx
+       ││   0x0044f99a      0fb6c0         movzx eax, al
+       ││   0x0044f99d      23d8           and ebx, eax
+       ││   0x0044f99f      885dff         mov byte [ebp - 1], bl
+       ││   0x0044f9a2      8b4df8         mov ecx, dword [ebp - 8]
+
+## Other WritePrivateProfileStringA users
+0x00A22ED7 in 0x00A22E10: Controls section only. 0x005BA8B4 in 0x005BA7C0: Custom.ini for an explicit script request.
+
+## Game window class: WNDCLASSA at [ebp-0x194]; lpszMenuName (+0x20 = [ebp-0x174]) is 0, so the placement's AdjustWindowRect bMenu is 0
+Psycho radare2 evidence
+UTC: 2026-12-20T02:46:48+00:00
+Binary: /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+SHA-256: 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2: radare2 6.2.2 +37485 abi:142 @ linux-x86_64
+Command: /usr/bin/r2 -q -e scr.color=0 -e scr.html=false -e bin.relocs.apply=true -e anal.timeout=300 -c pd 6 @ 0x0086AEC8 -c q /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+r2 commands: pd 6 @ 0x0086AEC8
+Note: decompiler output is a hypothesis. Disassembly, bytes, caller
+coverage, and runtime signature checks are the authority.
+This file is not patch authority.
+WARN: Invalid certificate table
+            0x0086aec8      899590feffff   mov dword [ebp - 0x170], edx
+            0x0086aece      c7858cfeff..   mov dword [ebp - 0x174], 0
+            0x0086aed8      8d856cfeffff   lea eax, [ebp - 0x194]
+            0x0086aede      50             push eax
+            0x0086aedf      ff15b4f2fd00   call dword [sym.imp.USER32.dll_RegisterClassA] ; 0xfdf2b4 ; ATOM RegisterClassA(const WNDCLASSA *lpWndClass)
+            0x0086aee5      c745e40000..   mov dword [ebp - 0x1c], 0

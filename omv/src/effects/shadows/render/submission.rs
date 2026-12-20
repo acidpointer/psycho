@@ -158,7 +158,7 @@ impl TraversalScratch {
                     continue;
                 }
                 let bound = unsafe { object_bound(geometry, context.camera_translation) };
-                let mut mask = object_face_mask(context, bound, inherited & requested_faces);
+                let mut mask = object_face_mask(context, bound, inherited & requested_faces, true);
                 if mask == 0 {
                     continue;
                 }
@@ -195,7 +195,7 @@ impl TraversalScratch {
                 continue;
             }
             let bound = unsafe { object_bound(node, context.camera_translation) };
-            let node_mask = object_face_mask(context, bound, inherited)
+            let node_mask = object_face_mask(context, bound, inherited, false)
                 & multibound_face_mask(
                     node,
                     context.camera_translation,

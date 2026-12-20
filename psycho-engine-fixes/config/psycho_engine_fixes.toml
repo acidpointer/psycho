@@ -64,8 +64,9 @@ fallout3_install_path = ''
 # renderer reset, and focus changes. Leave on unless another window mod conflicts.
 display_alt_tab = true
 
-# When FalloutPrefs.ini has bFull Screen=0, use a borderless window at the
-# configured size. bFull Screen=1 always stays native fullscreen.
+# When FalloutPrefs.ini has bFull Screen=0, use a borderless window that covers
+# the monitor and renders at its resolution. FalloutPrefs.ini keeps your iSize.
+# bFull Screen=1 always stays native fullscreen.
 display_borderless_windowed = true
 
 # Improve Pip-Boy, terminal, and character creation screen resolution, and
@@ -124,6 +125,10 @@ patrol_owner_form_id_guard = true
 # Remove a dead reference from its cell render list before it is used. Live
 # references are untouched.
 cell_render_reference_retirement_fix = true
+
+# Keep a finished sound's list entry and memory until the next frame, so a
+# script still reading the playing-sound list cannot crash.
+sound_list_retirement_guard = true
 
 # Ignore a stale linked-reference child list during a save transition.
 linked_ref_children_stale_list_guard = true
