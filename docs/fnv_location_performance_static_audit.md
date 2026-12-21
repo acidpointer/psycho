@@ -42,6 +42,9 @@ release benchmarks for [two native argument copies](#lighting-matrix-benchmark)
 and [property-light sorting](#ordered-light-lists-and-short-list-dispatch).
 The [district study](#view-dependent-district-cost-2026-12-15) connects
 actual static placements to draw submission and separates NPC costs.
+The [static root study](#static-roots-and-repeated-visibility-2026-12-21)
+counts the actual hierarchy inside those models and traces the work on
+both sides of the main scene culling split.
 
 These are verified mechanisms, not measured attribution of the reported FPS
 loss. The audit does not establish one universal bottleneck, the relative cost
@@ -8895,6 +8898,295 @@ Vanilla takes 30.8 ms for both 128-occluder rows. The pair count is still
 O(NM); this lowers the cost per classified pair from about 18.3 to 13.9 ns
 in this workload. Runtime acceptance uses the checks of the two sections
 above.
+
+## Static roots and repeated visibility, 2026-12-21
+
+**Investigate the width of the static scene first.** The MT world path
+enumerates individual roots before parallel culling. A root can then pay
+for a compound visibility program, repeat it for a child with the same
+sphere, and produce several serial pass submissions. Camera rejection
+still leaves the scan in place. Before [deferring the operand masks](#deferring-operand-masks),
+it also left both mask copies in place. Shallow models are enough to incur
+all three costs.
+
+This is a static priority for the reported direction-sensitive slowdown.
+It does not identify the longest frame phase or the most called function
+in a running game. In particular, the original slowdown predates the
+current MT and plane features. Costs specific to those features cannot
+explain the original report on their own.
+
+### How deep are the actual models?
+
+The [reader, per-cell results and disassembly](../analysis/radare2/output/perf/fnv_static_roots_20261221.txt)
+use the [supported image](#executable-identity-and-evidence-interpretation)
+and fnv_decomp revision 091be58e. The reader follows NIF footer roots
+and child links for each mapped STAT placement from the
+[district study](#static-placements-and-submission-pressure). BSFadeNode
+loads through NiNode at 0x00B4DEE0. The child count and link sequence
+are visible in 0x00A5E880 and 0x00A5E9D0. Depth counts edges from the
+model root, excluding engine-created ancestors.
+
+| Fairfax groups | Mapped placements | Root with one geometry as its only child | Geometry at depth 1 | At depth 2 | Deeper |
+|---|---:|---:|---:|---:|---:|
+| Seven exteriors | 1,047 / 1,095 | 684 | 1,635 | 155 | 0 |
+| Maintenance | 293 / 293 | 143 | 689 | 65 | 0 |
+| Metro | 222 / 222 | 120 | 540 | 30 | 0 |
+
+All 1,562 mapped placements have a BSFadeNode root. The walk accounts
+for all 3,114 NiTriStrips/NiTriShape occurrences in the files. It stops
+at ten particle systems in Maintenance. None of the 3,370 inspected
+child slots are null on disk. Eight unresolved mesh paths exclude 48
+placements. These are authored occurrences across separate cells. Live
+attachments, replacements, holes, flags, bound equality, visibility and
+the number of simultaneous visits are unknown. A general rewrite of
+recursive descent has little depth to remove in this sample.
+
+### Work per invocation
+
+1. **Cell animation has a separate population.** 0x00453550 calls
+   0x00551890 directly or through the exterior grid at 0x004BA9A0.
+   The grid alternates the large-only selection on its edges. The
+   dynamic branch obtains slot 4 through 0x005497A0 and invokes virtual
+   +0xA8 at 0x00551949 when eligible. That is the selective slot on
+   [NiNode](#scene-updates-and-visibility-traversal). There are additional
+   managed lists. This branch does not establish a full update of every
+   ordinary slot-3 static. The decompiled helper name alone is misleading.
+2. **DrawScene builds the lists serially.** In AttachReference3D the
+   fallback at 0x00549282 selects slot 3 after the multibound opportunity.
+   In the [MT exterior loop](../analysis/radare2/output/mt_terrain_route_20261220.txt),
+   0x008736B3 reads the child extent, 0x008736CD fetches the child and
+   0x008736E7 checks flag 1 on non-null entries. These accesses use
+   +0xA6, +0xA0 and +0x30. For a stable slot 3 with S entries and L
+   non-null pointers, this loop makes S+1 extent calls, S indexed reads
+   and L flag checks. Including their direct helpers gives
+   `2(S+1) + 3S + 2L` calls before counting appends. The array lookup
+   is constant time. The nested loops visit the sections, slots and
+   entries they own, without a scan of all other cells per object.
+   There is no sphere test in this inner loop. The interior unbound
+   branch at 0x0087384E has its own exclusions and splits by child
+   index. Room and shared geometry need separate analysis.
+3. **The worker starts this task after enumeration.** Stage 0x15 is
+   queued at 0x00874037 and signalled at 0x00874047. Exterior section
+   parity keeps the ordinary statics of one section together. The main
+   thread handles its list and the common list before waiting at
+   0x00874105. The two sides overlap. Adding their elapsed times would
+   overstate the cost. [Psycho's append batching](../psycho-engine-fixes/src/mods/perf/mt_rendering/scene_appends.rs)
+   preserves the entries. Land keeps its [separate route](fnv_mt_rendering.md#terrain-culling).
+   At 0x00B6C05D the first entry uses culler slot +0x48 with the
+   camera. Later entries use +0x44 at 0x00B6C08A. Removing or
+   reordering the first entry needs an independent setup proof.
+4. **Compound visibility can multiply the visits.** After mode and flag
+   gates, 0x00C4EE90 saves masks at 0x00C4F000, tests at 0x00C4F015,
+   calls +0xD4 on acceptance, then restores at 0x00C4F042. In the original
+   path even rejection at 0x00C4924D comes after the full save. For a stable
+   prefix of M initialized words and V such brackets there are 2VM
+   logical word copies. Separately, the evaluator follows the actual
+   branch path per bound. A path through P unlinked occluders for each
+   of V bounds gives VP operand visits. Early exits reduce that count.
+   The [mask storage](#compound-mask-cost-per-visibility-traversal) and
+   [classifier changes](#inlined-occluder-classifier-2026-12-20) preserve
+   both loops. An empty compound bypasses this multiplier. The base
+   [Fairfax exterior groups](#actual-fairfax-records-constrain-the-explanation)
+   contain no XOCP records. The injection limit cannot substitute for P.
+5. **Survivors still cost work.** The [ordinary drain](#which-loop-grows-with-the-view)
+   at 0x00B9A120 processes pass records individually after the split.
+   More visible geometry, lighting passes or covered pixels can slow a
+   view even with identical root counts. With unchanged attachment and
+   app flags the same serial scan alone cannot explain a change on turn.
+
+### A repeated decision worth isolating
+
+The [BSFadeNode table and callback](../analysis/radare2/output/crash_20261020_fade_static_followup.txt)
+resolve +0xBC to 0x00A5E2D0 and +0xD4 to 0x00B4E490. With bit 13 clear
+and bit 19 set, the bound update seeds the parent from the first qualifying
+child at 0x00A5E33C through 0x00A5E35B. With no further child it exits
+before the merge. The center is copied and the radius traverses x87.
+The fade handler can call 0x00A5DBE0 at 0x00B4E9DF. Its child loop
+calls 0x00A59E00, which checks the app flag and dispatches +0x44 again.
+See the [recursive bracket](../analysis/radare2/output/perf/fnv_compound_masks_20261215.txt).
+
+There are 947 single-geometry roots in the table. In the files all 947
+have root bits 0x3801 and child bits 0x1801 clear. This identifies a
+population to study. It cannot guarantee that a bound update ran, a
+fade admitted the child, or either object took a compound test. A
+one-child node is insufficient authority to reuse a result.
+
+For a stable, accepted program of unlinked tag-8 tests, an identical
+sphere offers a specific proof target. The base test clears fully inside
+planes. Each successful non-containment test stops on a plane it leaves
+active, clearing only preceding fully inside planes. Repeating the same
+classification with the inherited masks can therefore reach the same
+exit without clearing more bits. This requires unchanged operands,
+independent records, the same floating-point behavior and no intervening
+mask mutation. The [native evaluator](../analysis/radare2/output/perf/fnv_compound_evaluator_20261216.txt)
+and [current windows](../psycho-engine-fixes/src/mods/perf/multibound/loop_bookkeeping.rs)
+are the authority. Even an unchanged mask on predicate return does not
+authorize dropping the restore around the child's callback.
+
+### Structural plan and decision rules
+
+The primary objective is fewer roots entering the expensive path while
+preserving every native contribution. Treat the following as research
+boundaries in Psycho Engine Fixes, not approved hook sites.
+
+```text
+Current   scan each slot -> append roots -> cull roots and children -> drain passes
+Proposed  query static bounds -> emit candidates in native order -> native survivors
+          dynamic or uncertain entries --------------------------> native path
+```
+
+1. **Prove a spatial index can stay current.** Start with the ordinary
+   exterior slot-3 path in DrawScene. Trace immediate and queued attach
+   (0x005493C9 and 0x005493D8), detach, slot reuse, transform and bound
+   writes, flag changes, cell retirement and worker completion. Require
+   an owner that can invalidate before mutation. Never retain unowned
+   scene pointers across frames. If freshness needs a full tree walk per
+   frame, abandon this design. Do not move scene objects or change the
+   engine hierarchy.
+2. **Reject groups before list construction only where equivalent.**
+   Investigate a per-cell bounding volume hierarchy over eligible root
+   spheres. Use the current camera and prove a conservative rejection
+   against the actual base predicate, including rounding, disabled
+   planes, skip flags and special cull modes. A group crossing the
+   boundary must descend. Preserve list identity, first-entry setup,
+   original order, parity, fade side effects, compound state and worker
+   lifetime. A later callback must not be able to invalidate an earlier
+   rejection. Keep unsupported roots native. Extend separately to
+   unbound interiors, room lists and the non-MT path only after their
+   own proofs. Reject any design that just moves the same S-entry scan
+   into sorting, validation or output reconstruction.
+3. **Handle views with little group rejection.** For expensive compound
+   paths, prove exact parent-child reuse within one recursion only, and
+   whether base rejection can precede copying operand masks. Preserve
+   the x87 state, allocation and callback contracts, including the
+   reloaded restore receiver. Abandon reuse if checking M records costs
+   another full walk. Neither change reduces visible draws. For fully
+   visible districts pursue [compatible static submission](#cross-object-batching-actual-input-contract)
+   in parallel as a design question. Require equivalent transforms,
+   material and light inputs, alpha tests, pass order, callbacks and
+   reset handling. Matching mesh names cannot authorize merging.
+4. **Compare work at the owning boundary.** Count maintenance, index
+   nodes queried, candidates emitted, mask words copied, operands
+   visited, registrations and device draws separately. Include fully
+   visible, empty-compound, invalidated and fallback cases. An index can
+   still visit all roots and add overhead. A proposal must show exactly
+   which terms disappear and where it loses. Require identical ordered
+   visible outputs, state and images for any future behavior change.
+   Static analysis cannot establish frame time, GPU cost or runtime
+   acceptance.
+
+### Deferring operand masks
+
+Psycho Engine Fixes uses the existing default-on
+`performance.multibound_loop_bookkeeping` transaction. This updates
+three of its six windows. The [caller bytes, mutation paths and replacement assembly](../analysis/radare2/output/perf/fnv_lazy_masks_20261221.txt)
+and [native predicate](../analysis/radare2/output/perf/fnv_compound_evaluator_20261216.txt)
+apply to the supported PE32 1.4.0.525 image. All addresses here use its
+preferred base. This supersedes the eager save and dispatch descriptions
+above for this caller.
+
+```text
+Before   allocate -> save base and operands -> test -> restore all -> free
+After    allocate -> save base -> reject bound -> restore base -> free
+                               -> enter program -> save operands -> evaluate
+                                  -> optional child dispatch -> restore all -> free
+```
+
+The native thiscall bracket at 0x00C4EE90 stores the non-null object in
+[EBP-4] at 0x00C4EEBC. The compound path no longer reads this local
+after the flag checks. [EBP-12] holds the culler and [EBP-8] receives
+the private snapshot pointer. Recursive dispatch owns a distinct frame
+per invocation. No shared marker or cached object survives a visit.
+
+- Save at 0x00C49050 still allocates before classification, including
+  possible allocator recovery, and saves +0x90 in word zero. At
+  0x00C490A3, deferral requires signed program length +0x28 above zero,
+  return PC 0x00C4F005, the original predicate and restore call
+  displacements, and the same compound at culler +0xC0 after allocation.
+  It marks [caller EBP-4] zero. Other cases copy the full prefix eagerly.
+  The ordinary zero-length case bypasses this bracket at 0x00C4EF21.
+- The thiscall predicate at 0x00C491A0 can reject a missing or invalid
+  bound or fail the optional base frustum at 0x00C4924D. The latter
+  can clear bits in the base mask before rejecting. Neither touches
+  operand records. A positive program that passes these gates reaches
+  0x00C49277. For return PC 0x00C4F01A and a zero marker, 0x00C492FC
+  sets the marker nonzero and copies the operands before any tag runs.
+  The copy routine at 0x00C490D1 preserves EBX and the signed, wrapping
+  count and capacity checks. Dispatch shares the program pointer across
+  the three consecutive tag reads and reloads it after operand calls.
+  The x87 classifier and both operand call sites are unchanged.
+- After rejection or the optional +0xD4 callback, the caller reloads
+  +0xC0. Restore at 0x00C49100 always writes word zero on that receiver.
+  Only return PC 0x00C4F047 with a zero marker skips the record loop.
+  The original release and stack cleanup still run. No heap provider,
+  pool size, lifetime, or worker synchronization changes.
+
+The pre-CRT transaction also verifies the full caller and base classifier
+before writing. A conflict prevents installation. The deferred producer
+is installed last. This relies on the existing exclusive ownership of
+the live compound during evaluation and on stable verified code. Later
+rewrites of the caller frame, classifier or owned windows are unsupported.
+The separate storage transaction can still fall back to native allocation.
+
+With K operand words, R eligible early rejections save 2KR logical word
+copies. Each rejection still allocates or claims storage, copies the base
+twice, tests the bound and releases storage. Accepted bounds still copy all
+operands and pay the additional checks. The number of root visits,
+operand evaluations, pass registrations and draws is unchanged.
+The [offline native fixture](../psycho-engine-fixes/src/mods/perf/multibound/mask_tests.rs)
+checks the actual released slots and restored live masks, including
+partial base rejection, acceptance and an empty program. Its recursive
+timings separate accepted leaves from rejected leaves with the observer
+removed. These workloads establish the scaling of the bracket alone.
+
+The release fixture ran the same camera cases against the previous
+Psycho windows at `5273d27d` and the deferred windows, both with the
+scratch pool active. One parent encloses 10,000 leaves. In the rejection
+case it intersects the base plane and each leaf fails that plane. The
+acceptance case admits every node. Each program tests just one tag-7
+operand, so increasing the mask count increases the snapshot work
+without lengthening the program. Values are median ms per traversal
+from separate offline runs under Wine.
+
+| Total mask words | Rejected leaves before | Rejected leaves after | Accepted before | Accepted after |
+|---:|---:|---:|---:|---:|
+| 4 | 0.596 | 0.576 | 0.507 | 0.504 |
+| 32 | 1.109 | 0.577 | 1.034 | 0.888 |
+| 128 | 3.044 | 0.575 | 3.051 | 2.280 |
+
+The small difference at four words is insufficient to predict a gain
+in short programs. The accepted case still scales with mask count.
+Its timing also includes the revised copy loop. These are fixture
+sizes, not measured scene populations.
+
+### Limits on wider scene changes
+
+The [two attachment routes](../analysis/radare2/output/perf/fnv_static_roots_20261221.txt)
+converge at [0x005496B0](../analysis/radare2/output/perf/lod_stale_attachment_20261215.txt)
+directly or through the queued drain at 0x0054AEFF. The call at
+0x005496FD supplies 1 to virtual +0xDC. NiNode at 0x00A5ED10 can
+reuse an empty slot via 0x00A5EB20. The [in-range replacement](../analysis/radare2/output/perf/fnv_lazy_masks_20261221.txt)
+at 0x00A5EE30 clears the previous parent link at 0x00A5EEF9 and calls
+the assignment helper at 0x00A5EF2E. The downward paths at 0x00A5DD70
+and 0x00A5DED0 also write through +0x20 in place at 0x00A5DE4A and
+0x00A5E003. Tracking the cell queue, array identity, extent and virtual
++0xBC alone would miss changes. A stale group could hide visible objects.
+No complete invalidation point before list construction was established.
+Revalidating every slot retains the scan. The mask change leaves it intact.
+
+Equal spheres alone cannot establish that the compound, active masks and
+operands survived the intervening fade callback unchanged. Rechecking the
+whole operand array would reintroduce linear work. The native child test
+remains. [Stock shader inputs](#stock-shader-limits-on-batching) and
+[per-object setup](#cross-object-batching-actual-input-contract) also
+prevent using shared mesh identity to combine submissions. Neither
+classification reuse nor merging has an equivalent output proof here.
+
+The owner approved the playtest for deferred operand masks. No in-game
+frame times were reported. The rejection fraction, mask lengths and
+dominant frame cost remain unknown. To measure the effect, compare median
+and p99 frame times at fixed expensive and cheap views with the same save
+and graphics settings. Check visibility on turns, fades and room crossings.
 
 ## Evidence ledger
 

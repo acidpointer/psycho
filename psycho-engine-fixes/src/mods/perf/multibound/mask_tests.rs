@@ -69,7 +69,7 @@ fn compound_mask_benchmark() {
     let original = outcomes(&image);
     let original_runs = run_outcomes(&image);
     let original_random = random_outcomes(&image);
-    exercise(&image, "vanilla");
+    exercise(&image, "vanilla", 0);
     occluders(&image, "vanilla", false);
     assert_eq!(heap, [base, base, base + 0x10000, 0]);
 
@@ -97,17 +97,7 @@ fn compound_mask_benchmark() {
         get.enable().unwrap();
         alloc.enable().unwrap();
         free.enable().unwrap();
-        exercise(&image, "Psycho allocator");
-        super::save_patch(image.address(super::SAVE_PATCH.address()) as usize)
-            .apply()
-            .unwrap()
-            .unwrap();
-        super::restore_patch(image.address(super::RESTORE_PATCH.address()) as usize)
-            .apply()
-            .unwrap()
-            .unwrap();
-        assert_eq!(snapshots(&image), expected);
-        exercise(&image, "Psycho mask loops");
+        exercise(&image, "Psycho allocator", 0);
         super::mask_storage::DELTA.store(
             (image.address(0x400000) as usize).wrapping_sub(0x400000),
             std::sync::atomic::Ordering::Relaxed,
@@ -115,15 +105,40 @@ fn compound_mask_benchmark() {
         super::mask_storage::install().unwrap();
         assert_eq!(snapshots(&image), expected);
         saturation(&image);
+        exercise(&image, "Psycho storage only", 0);
         occluders(&image, "Psycho storage only", false);
-        super::bound_patch(image.address(super::BOUND_PATCH.address()) as usize)
-            .apply()
-            .unwrap()
+        for signature in [super::CULLER, super::BASE_FRUSTUM] {
+            libpsycho::os::windows::patch::CodeSignature::new(
+                signature.name(),
+                image.address(signature.address()) as usize,
+                signature.expected(),
+            )
+            .verify()
             .unwrap();
-        super::sphere_patch(image.address(super::SPHERE_PATCH.address()) as usize)
-            .apply()
-            .unwrap()
+        }
+        for patch in [
+            super::restore_patch(image.address(super::RESTORE_PATCH.address()) as usize),
+            super::sphere_patch(image.address(super::SPHERE_PATCH.address()) as usize),
+            super::bound_patch(image.address(super::BOUND_PATCH.address()) as usize),
+            super::save_patch(image.address(super::SAVE_PATCH.address()) as usize),
+        ] {
+            patch.apply().unwrap().unwrap();
+        }
+        // The fixture is rebased. Relocate the three new absolute return
+        // PCs just like the original PE loader does for image addresses.
+        for (operand, pc) in [
+            (0xc49127, 0xc4f047),
+            (0xc49160, 0xc4f005),
+            (0xc492ff, 0xc4f01a),
+        ] {
+            let slot = image.address(operand).cast::<usize>();
+            assert_eq!(slot.read_unaligned(), pc);
+            slot.write_unaligned(image.address(pc) as usize);
+        }
+        libpsycho::os::windows::winapi::flush_instructions_cache(image.address(0xc490a3), 0x2cd)
             .unwrap();
+        assert_eq!(snapshots(&image), expected);
+        saturation(&image);
         let patched = outcomes(&image);
         assert_eq!(patched.len(), original.len());
         for (i, pair) in patched.iter().zip(&original).enumerate() {
@@ -139,7 +154,11 @@ fn compound_mask_benchmark() {
         for (i, pair) in random.iter().zip(&original_random).enumerate() {
             assert_eq!(pair.0, pair.1, "random operand case {i}");
         }
-        exercise(&image, "Psycho full");
+        // Capacity above the slot limit exercises the patched loops
+        // with the actual ScrapHeap allocator for every node.
+        exercise(&image, "Psycho mask loops", 129);
+        exercise(&image, "Psycho full", 0);
+        rejected_snapshots(&image);
         occluders(&image, "Psycho full", true);
         assert_eq!(scrap::snapshot().live_allocs, 0);
         free.disable().unwrap();
@@ -148,7 +167,63 @@ fn compound_mask_benchmark() {
     }
 }
 
-fn exercise(image: &NativeImage, label: &str) {
+// A rejection by camera plane 1 after plane 0 cleared a bit needs only
+// the base mask. Observe writes in the actual scratch pool after release.
+fn rejected_snapshots(image: &NativeImage) {
+    use super::mask_storage::inspect_snapshots;
+    let visit: Visit = unsafe { std::mem::transmute(image.address(0xc4ee90)) };
+    let mut culler = [0usize; 64];
+    culler[0] = image.address(0x101e2ec) as usize;
+    let mut compound = [0usize; 44];
+    culler[0xc0 / 4] = compound.as_mut_ptr() as usize;
+    let program = [[7usize, 2, 3], [0, 0, 0], [2, 0, 0], [3, 0, 0]];
+    compound[6] = program.as_ptr() as usize;
+    compound[12] = 1f32.to_bits() as usize;
+    compound[17] = 1f32.to_bits() as usize;
+    compound[36] = 3;
+    let mut root = [0usize; 44];
+    root[0] = image.address(0x109b5ac) as usize;
+    for count in [3, 31, 127] {
+        let mut records = vec![[0usize; 25]; count + 1];
+        for record in &mut records {
+            record[0] = 1f32.to_bits() as usize;
+            record[24] = 1;
+        }
+        compound[2] = records.as_mut_ptr() as usize;
+        compound[4] = records.len();
+        compound[9] = count;
+        let before = records.clone();
+        for (program_len, y, expected) in [
+            (program.len(), 4., Some(count)),
+            (program.len(), -4., Some(0)),
+            // C4EF21 bypasses the entire bracket for zero. A negative
+            // length enters it but skips the operand program at C49268.
+            (0, 4., None),
+            (usize::MAX, 4., Some(count)),
+        ] {
+            compound[10] = program_len;
+            let sphere = [4f32, y, 0., 1.];
+            root[8] = sphere.as_ptr() as usize;
+            inspect_snapshots(|words| words.fill(u32::MAX));
+            unsafe { visit(culler.as_mut_ptr(), root.as_ptr()) };
+            assert_eq!(compound[36], 3);
+            assert_eq!(records, before);
+            let mut copies = Vec::new();
+            inspect_snapshots(|words| {
+                if words[0] == 3 {
+                    copies.push(words[1..].iter().filter(|&&mask| mask != u32::MAX).count());
+                }
+            });
+            assert_eq!(
+                copies,
+                expected.as_slice(),
+                "program={program_len}, camera Y={y}"
+            );
+        }
+    }
+}
+
+fn exercise(image: &NativeImage, label: &str, min_capacity: usize) {
     let visit: Visit = unsafe { std::mem::transmute(image.address(0xc4ee90)) };
     PREDICATE.store(image.address(0xc491a0) as usize, Relaxed);
     let observation = unsafe {
@@ -176,7 +251,7 @@ fn exercise(image: &NativeImage, label: &str) {
     root[0xa0 / 4] = children.as_ptr() as usize;
     root[0xa4 / 4] = CHILDREN | (CHILDREN << 16);
     for count in [3, 31, 127] {
-        let mut records = vec![[0usize; 25]; count + 1];
+        let mut records = vec![[0usize; 25]; min_capacity.max(count + 1)];
         for record in &mut records {
             record[0] = 1f32.to_bits() as usize;
             record[24] = 1;
@@ -200,30 +275,51 @@ fn exercise(image: &NativeImage, label: &str) {
             assert_eq!(records, before);
         }
         observation.disable().unwrap();
-        let mut run = || unsafe { visit(culler.as_mut_ptr(), root.as_ptr()) };
-        for _ in 0..3 {
-            run();
-        }
-        let mut times = [0.; 9];
-        for t in &mut times {
-            let start = Instant::now();
-            for _ in 0..8 {
-                run();
-            }
-            *t = start.elapsed().as_secs_f64() * 1000. / 8.;
-        }
-        times.sort_by(f64::total_cmp);
+        time_visits(label, "accepted", count, || unsafe {
+            visit(culler.as_mut_ptr(), root.as_ptr())
+        });
         assert_eq!(compound[36], 1);
         assert_eq!(records, before);
-        println!(
-            "{label}, {} masks, {} nodes: {:.3} ms ({:.3}..{:.3})",
-            count + 1,
-            CHILDREN + 1,
-            times[4],
-            times[2],
-            times[6]
-        );
+
+        // The parent intersects the camera plane. Reverse its normal so
+        // every leaf is outside while the tag-7 operand stays unchanged.
+        let enclosing = [0f32, 0., 0., 10.];
+        root[8] = enclosing.as_ptr() as usize;
+        compound[12] = (-1f32).to_bits() as usize;
+        observation.enable().unwrap();
+        unsafe { visit(culler.as_mut_ptr(), root.as_ptr()) };
+        observation.disable().unwrap();
+        assert_eq!(VISITS.swap(0, Relaxed), CHILDREN + 1);
+        assert_eq!(ACCEPTED.swap(0, Relaxed), 1);
+        time_visits(label, "rejected leaves", count, || unsafe {
+            visit(culler.as_mut_ptr(), root.as_ptr())
+        });
+        assert_eq!(compound[36], 1);
+        assert_eq!(records, before);
     }
+}
+
+fn time_visits(label: &str, case: &str, count: usize, mut run: impl FnMut()) {
+    for _ in 0..3 {
+        run();
+    }
+    let mut times = [0.; 9];
+    for t in &mut times {
+        let start = Instant::now();
+        for _ in 0..8 {
+            run();
+        }
+        *t = start.elapsed().as_secs_f64() * 1000. / 8.;
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{label}, {case}, {} masks, {} nodes: {:.3} ms ({:.3}..{:.3})",
+        count + 1,
+        CHILDREN + 1,
+        times[4],
+        times[2],
+        times[6]
+    );
 }
 
 type Save = unsafe extern "thiscall" fn(*const usize) -> *mut usize;

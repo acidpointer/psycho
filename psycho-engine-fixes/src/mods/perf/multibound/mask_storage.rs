@@ -42,6 +42,18 @@ static SLOTS: [Slot; 32] = [const {
     }
 }; 32];
 
+// The standalone native fixture can inspect the persistent scratch words
+// between visits. Claim each slot exactly as a regular user would.
+#[cfg(test)]
+pub(super) fn inspect_snapshots(mut inspect: impl FnMut(&mut Masks)) {
+    for slot in &SLOTS {
+        assert!(!slot.busy.swap(true, Ordering::Acquire));
+        // SAFETY: the fixture owns this slot until it publishes the release.
+        inspect(unsafe { &mut *slot.masks.get() });
+        slot.busy.store(false, Ordering::Release);
+    }
+}
+
 fn claim(heap: *mut c_void) -> Option<*mut c_void> {
     // Separate the starting points of different thread-local heap identities.
     let start = (heap as usize).wrapping_mul(0x9e3779b9) >> 27;
@@ -151,16 +163,9 @@ pub(super) fn install() -> Result<()> {
     // The only native caller keeps the snapshot in one private local and
     // consumes it on both the rejection and the normal callback exit.
     libpsycho::os::windows::patch::CodeSignature::new(
-        "compound predicate bracket",
-        address(0xc4eff7),
-        &[
-            0x8b, 0x4d, 0xf4, 0x8b, 0x89, 0xc0, 0x00, 0x00, 0x00, 0xe8, 0x4b, 0xa0, 0xff, 0xff,
-            0x89, 0x45, 0xf8, 0x8b, 0x55, 0x08, 0x52, 0x8b, 0x45, 0xf4, 0x8b, 0x88, 0xc0, 0x00,
-            0x00, 0x00, 0xe8, 0x86, 0xa1, 0xff, 0xff, 0x0f, 0xb6, 0xc8, 0x85, 0xc9, 0x74, 0x14,
-            0x8b, 0x55, 0xf4, 0x52, 0x8b, 0x45, 0x08, 0x8b, 0x10, 0x8b, 0x4d, 0x08, 0x8b, 0x82,
-            0xd4, 0x00, 0x00, 0x00, 0xff, 0xd0, 0x8b, 0x4d, 0xf8, 0x51, 0x8b, 0x55, 0xf4, 0x8b,
-            0x8a, 0xc0, 0x00, 0x00, 0x00, 0xe8, 0xb9, 0xa0, 0xff, 0xff,
-        ],
+        super::CULLER.name(),
+        address(super::CULLER.address()),
+        super::CULLER.expected(),
     )
     .verify()?;
     ensure!(
