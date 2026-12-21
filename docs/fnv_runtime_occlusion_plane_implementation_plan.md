@@ -2301,10 +2301,10 @@ boundary, shared cap and user-only runtime acceptance.
    because paths A and D exit at the first rejection.
 
 No native fact on which these proposals depend remains open. Section 17
-supersedes proposal 1: the executable default is `bMTRendering=0`. Psycho
-forces the flag on by default (`[performance].mt_rendering = true`,
-`docs/fnv_mt_rendering.md`), so path D is active unless that setting is
-explicitly disabled and the INI value remains 0.
+supersedes proposal 1. The executable defaults to `bMTRendering=0`.
+Path D requires either the game's INI setting or Psycho's experimental
+[`mt_rendering` override](fnv_mt_rendering.md) to enable the render worker.
+Both default off.
 
 ## 17. Static research results and change plan, 2026-12-11
 
@@ -2449,11 +2449,10 @@ new culling math and no Rust-side visibility test.
   Offline checks: byte and contract verification, the crate suite and the
   release build.
 
-**C1 status (2026-12-11): superseded, code removed.** Psycho forces
-`bMTRendering` on by default through `[performance].mt_rendering`, as described
-in `docs/fnv_mt_rendering.md`. With the default configuration DrawScene takes
-the native multithreaded partition (path D), which applies the ShadowSceneNode
-frustum on both threads; disabling the setting leaves the INI value in force.
+**C1 status (2026-12-11): superseded, code removed.** When multithreaded
+rendering is active, DrawScene takes the native multithreaded partition
+(path D), which applies the ShadowSceneNode frustum on both threads.
+With both settings at their defaults, DrawScene takes the single-threaded path.
 The single-threaded bridge never engages in MT mode, so it was removed before
 release. The static gates it closed still describe the native partition
 **(r2)**:

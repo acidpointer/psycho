@@ -1,7 +1,7 @@
 # Fallout New Vegas multithreaded rendering contract
 
-Psycho Engine Fixes enables the engine's own multithreaded scene culling
-(`bMTRendering`) by default through `[performance].mt_rendering`. This document
+Psycho Engine Fixes offers an experimental override for the engine's
+multithreaded scene culling (`bMTRendering`). It is off by default. This document
 records the native mechanism, the obligations it places on code that hooks the
 render frame, the configuration switch, and the static audit of Psycho, OMV
 and Atom against it.
@@ -33,16 +33,16 @@ products are not retained.
   is passed to `0x00AA6550`, which is an empty stub on PC (`ret 4`). The
   thread is created at normal priority.
 
-**Psycho activation.** `[performance].mt_rendering` defaults to true in both
-the core schema and the shipped TOML, and the in-game dashboard edits the same
-next-launch key. When enabled, `psycho-engine-fixes/src/mods/perf/mt_rendering/mod.rs`
+**Psycho activation.** `[performance].mt_rendering` defaults to false in the
+core, the shipped TOML and the in-game dashboard. Existing explicit values
+remain in effect. Changes apply on the next launch. When enabled,
+`psycho-engine-fixes/src/mods/perf/mt_rendering/mod.rs`
 replaces `mov dl,[eax]; mov [0x011F94B4],dl` at `0x004DBE57` with
 `mov byte [0x011F94B4],1; nop`. The patch is applied at the pre-CRT barrier,
 which precedes `Renderer_Init`, so an INI value of 0 is overridden. When the
 setting is false, the entire MT transaction and its optional list/pass patches
 are skipped; the game's `bMTRendering` INI value remains in force and startup
 logs `[MT_RENDERING] Disabled by config; the INI bMTRendering value remains`.
-Intended as an escape hatch for isolating rendering defects, it defaults on.
 A signature mismatch or failed transaction leaves the INI value in force. The
 setting object itself is unchanged, so console `GetINISetting` still reports
 the INI value.
@@ -537,13 +537,14 @@ The 12-byte node pool at `0x011C5F58` has no capacity limit and only grows.
   of exterior culling, all shadow-map culling, and the water, first-person and
   interface culling.
 
-Runtime acceptance is pending the owner's playtest:
+The owner approved the playtest for the default-off MT rendering override.
+The following checks cover both settings for future regression testing.
 
 - Cold start to gameplay with the default configuration. The log shows
-  `[MT_RENDERING] Multithreaded scene culling enabled`. With
-  `[performance].mt_rendering = false`, the log shows
   `[MT_RENDERING] Disabled by config; the INI bMTRendering value remains`, and
   the game takes its single-threaded render path when `bMTRendering=0`.
+  With `[performance].mt_rendering = true`, restart and check for
+  `[MT_RENDERING] Multithreaded scene culling enabled`.
 - Load a save directly into a cell (exterior, and an interior with rooms) and
   play. Expected: no crash on "Rendering Task Thread 2", and no missing or
   duplicated objects in the parallel half of the scene.

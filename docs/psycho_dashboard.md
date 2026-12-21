@@ -737,10 +737,10 @@ index setup and **Lighting matrix copies**. The latter edits
 `lighting_matrix_copies` and defaults on independently of transform index
 setup. It controls the [two native lighting argument copies](fnv_location_performance_static_audit.md#fixed-size-object-lighting-copies).
 These controls edit the next-launch TOML only. Runtime counters do not
-attribute work to an individual optimization. **Multithreaded rendering**
-edits `[performance].mt_rendering`, defaults on, and controls whether Psycho
-forces the engine's `bMTRendering` render worker; turning it off leaves the
-game's INI value in force for the next launch.
+attribute work to an individual optimization. **Multithreaded rendering
+(experimental)** edits `[performance].mt_rendering`. It defaults off, leaving
+the game's `bMTRendering` INI value in force. Enabling it forces the render
+worker on at the next launch.
 
 **Faster WAV loading** and **Faster sound updates** in **Performance** edit
 `[performance].audio_wav_loading` and `[performance].audio_voice_updates`.

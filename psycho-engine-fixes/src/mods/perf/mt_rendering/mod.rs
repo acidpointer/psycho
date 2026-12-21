@@ -6,10 +6,9 @@
 //! tasks on that worker (`0x00BA3390`, `0x00BA3190`) while the main thread
 //! continues. DrawScene `0x00873200` then also applies the ShadowSceneNode
 //! occlusion frustum to the static scene; terrain is routed to the list that
-//! keeps the single-threaded predicate (`terrain_route.rs`). Few setups
-//! enable the INI key, so `[performance].mt_rendering` defaults on and the
-//! core enables it for every installation unless the setting is explicitly
-//! disabled.
+//! keeps the single-threaded predicate (`terrain_route.rs`). The experimental
+//! `[performance].mt_rendering` override defaults off, leaving the game's
+//! INI setting in effect.
 //!
 //! The flag, renderer count, stage ledger and terrain routing form one
 //! transaction. A second transaction independently batches the two post-wait

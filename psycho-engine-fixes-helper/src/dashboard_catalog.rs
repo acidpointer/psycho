@@ -359,9 +359,9 @@ pub(crate) static FEATURES: &[Feature] = &[
     ),
     feature(
         "performance.mt_rendering",
-        "Multithreaded rendering",
+        "Multithreaded rendering (experimental)",
         Rendering,
-        "Splits each frame's visibility work across two threads, so a second CPU core can help the main game thread. Built into the engine but off on PC. Keep it on; turn it off only to test a visual problem. When off, the game's bMTRendering INI setting applies.",
+        "Splits visibility checks across two CPU threads. Off by default. When off, the game's bMTRendering INI setting applies. Restart required.",
     ),
     feature(
         "performance.occlusion_planes",

@@ -20,7 +20,7 @@ Fewer crashes, faster loading, smoother frame pacing.[/center]
 [*][b]Faster loading[/b]: two loading workers, faster decompression of saves and archives, and textures created on several threads.[/*]
 [*][b]Texture cache[/b]: textures the game has to resize or rebuild mipmaps for are cached on disk, so later loads skip that work.[/*]
 [*][b]LOD streaming[/b]: distant terrain, objects and trees load earlier and are no longer unloaded while still needed. Less pop-in, no stale LOD.[/*]
-[*][b]Multithreaded rendering[/b]: the engine's own multithreaded renderer, which the PC release ships switched off.[/*]
+[*][b]Multithreaded rendering (experimental)[/b] splits visibility checks across two CPU threads. Off by default.[/*]
 [*][b]Occlusion planes[/b]: invisible occluders are added to cells that have none, so the game stops drawing objects hidden behind large buildings.[/*]
 [*][b]Lighting and visibility[/b]: repeated CPU work removed. The image is unchanged.[/*]
 [*][b]Audio and radio[/b]: faster WAV loading and sound updates, less CPU work for radio station scans, and repeating or missing radio music fixed.[/*]
@@ -371,13 +371,10 @@ audio_voice_updates = true
 # Finish post-load cleanup before the first playable frame.
 post_load_reconciliation_prepass = true
 
-# Multithreaded rendering. Before each frame is drawn, the game works out
-# which objects are visible. Split that work across two threads so a second
-# CPU core can help and the main game thread does less. The engine has this
-# mode built in, but the PC release ships with it off. Keep it on; turn it off
-# only to test whether a visual problem comes from it. When off, the game's
-# own bMTRendering INI setting applies.
-mt_rendering = true
+# Multithreaded rendering (experimental, off by default).
+# Set to true to split visibility checks across two CPU threads.
+# Leave false to use the game's bMTRendering INI setting.
+mt_rendering = false
 
 # Visibility and lighting speedups. They remove repeated CPU work; the final
 # image and visibility decisions are unchanged.

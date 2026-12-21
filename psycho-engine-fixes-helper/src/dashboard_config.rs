@@ -195,7 +195,7 @@ impl Default for EditableConfig {
             post_load_reconciliation_prepass: true,
             light_property_score_reuse: true,
             scene_light_sequential_scan: true,
-            mt_rendering: true,
+            mt_rendering: false,
             multibound_frustum_tests: true,
             multibound_vertex_setup: true,
             multibound_loop_bookkeeping: true,

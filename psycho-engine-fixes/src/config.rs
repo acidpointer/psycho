@@ -334,7 +334,7 @@ impl Default for PerformanceConfig {
             post_load_reconciliation_prepass: true,
             light_property_score_reuse: true,
             scene_light_sequential_scan: true,
-            mt_rendering: true,
+            mt_rendering: false,
             multibound_frustum_tests: true,
             obsolete_radio_configured: false,
             multibound_vertex_setup: true,
@@ -980,20 +980,6 @@ mod tests {
                 Some(voices)
             );
         }
-    }
-
-    #[test]
-    fn mt_rendering_defaults_on_and_preserves_explicit_disable() {
-        let default: PsychoConfig = toml::from_str("").expect("empty configuration");
-        let shipped: PsychoConfig =
-            toml::from_str(include_str!("../config/psycho_engine_fixes.toml"))
-                .expect("shipped configuration");
-        assert!(default.performance.mt_rendering);
-        assert!(shipped.performance.mt_rendering);
-        let disabled: PsychoConfig = toml::from_str("[performance]\nmt_rendering = false\n")
-            .expect("explicitly disabled configuration");
-        let saved: PsychoConfig = toml::from_str(&toml::to_string(&disabled).unwrap()).unwrap();
-        assert!(!saved.performance.mt_rendering);
     }
 
     #[test]
