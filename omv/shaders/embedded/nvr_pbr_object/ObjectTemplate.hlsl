@@ -217,7 +217,6 @@ struct VS_OUTPUT {
     #if LIGHTS > 2
         float4 light3Attenuation : TEXCOORD6;
     #endif
-    float3 viewDir : TEXCOORD7;
 #else
     #ifdef NATIVE_ATTENUATION
         #if LIGHTS > 1
@@ -226,11 +225,11 @@ struct VS_OUTPUT {
         #if LIGHTS > 2
             float4 light3Attenuation : TEXCOORD5;
         #endif
+    #else
+        float4 tangentEyeX : TEXCOORD4;
+        float4 binormalEyeY : TEXCOORD5;
+        float4 normalEyeZ : TEXCOORD6;
     #endif
-    #ifdef MATERIAL_POINT_LIGHT
-        float3 light2Offset : TEXCOORD4;
-    #endif
-    float3 viewDir : TEXCOORD6;
     #ifdef PROJ_SHADOW
         float4 shadowUVs : TEXCOORD7;
     #endif
@@ -291,7 +290,9 @@ VS_OUTPUT main(VS_INPUT IN) {
     #endif
     
     OUT.lightDir.w = LightData[0].w;
-    #if defined(DIFFUSE) || defined(POINT) || defined(ONLY_SPECULAR)
+    #if defined(POINT)
+        OUT.lightDir.xyz = light;
+    #elif defined(DIFFUSE) || defined(ONLY_SPECULAR)
         OUT.lightDir.xyz = mul(tbn, light);
     #else
         // Native sunlight is normalized per vertex. Its interpolated length
@@ -303,28 +304,40 @@ VS_OUTPUT main(VS_INPUT IN) {
         OUT.lightAttenuation = objectAttenuationCoords(light, LightData[0].w);
     #endif
     
-    OUT.viewDir.xyz = mul(tbn, EyePosition.xyz - position.xyz);
+    #ifndef NATIVE_ATTENUATION
+        // Interpolate the frame and the eye offset independently. Projecting
+        // before interpolation couples vertex position to the local frame and
+        // can reverse the view vector on a convex face as the camera approaches.
+        float3 eye = EyePosition.xyz - position.xyz;
+        OUT.tangentEyeX = float4(tbn[0], eye.x);
+        OUT.binormalEyeY = float4(tbn[1], eye.y);
+        OUT.normalEyeZ = float4(tbn[2], eye.z);
+    #endif
     
     #if LIGHTS > 1 || NUM_PT_LIGHTS > 1
         light = LightData[1].xyz - position.xyz;
         OUT.light2Dir.w = LightData[1].w;
-        OUT.light2Dir.xyz = mul(tbn, light);
         #ifdef NATIVE_ATTENUATION
+            OUT.light2Dir.xyz = mul(tbn, light);
             OUT.light2Attenuation = objectAttenuationCoords(light, LightData[1].w);
         #elif defined(MATERIAL_POINT_LIGHT)
             // Interpolate distance in a common space. Tangent frames vary
             // across the triangle and can shorten even an out-of-range light.
             float radius = LightData[1].w;
-            OUT.light2Offset = light * rsqrt(max(radius * radius, 1e-8));
+            OUT.light2Dir.xyz = light * rsqrt(max(radius * radius, 1e-8));
+        #else
+            OUT.light2Dir.xyz = light;
         #endif
     #endif
     
     #if LIGHTS > 2 || NUM_PT_LIGHTS > 2
         light = LightData[2].xyz - position.xyz;
         OUT.light3Dir.w = LightData[2].w;
-        OUT.light3Dir.xyz = mul(tbn, light);
         #ifdef NATIVE_ATTENUATION
+            OUT.light3Dir.xyz = mul(tbn, light);
             OUT.light3Attenuation = objectAttenuationCoords(light, LightData[2].w);
+        #else
+            OUT.light3Dir.xyz = light;
         #endif
     #endif
     
@@ -359,36 +372,23 @@ VS_OUTPUT main(VS_INPUT IN) {
 
 #elif defined(VS) && LIGHTS >= 4
 
-#if LIGHTS > 4
-    #define MAX_LIGHTS 6
-#elif LIGHTS > 3 && !defined(SPECULAR)
-    #define MAX_LIGHTS 4
-#else
-    #define MAX_LIGHTS 3
-#endif
-
 struct VS_OUTPUT {
     float4 vertexColor : COLOR0;
     float4 fogColor : COLOR1;
     float4 sPosition : POSITION;
     float2 uv : TEXCOORD0;
     float4 lPosition : TEXCOORD1;
-    float4 lightDir : TEXCOORD2;  // .w = .x of viewDir
-    float4 light2 : TEXCOORD3;   // .w = .y of viewDir
-    float4 light3 : TEXCOORD4;  // .w = .z of viewDir
+    float4 sunEyeX : TEXCOORD2;
+    float4 tangentEyeY : TEXCOORD3;
+    float4 binormalEyeZ : TEXCOORD4;
 #if defined(SPECULAR)
-    // Native ADTS10 specular rows interpolate vertex-normalized halfway
-    // vectors. OMV also packs the view vector above for its per-pixel PBR
-    // response, so both contracts fit without sharing an approximation.
-    float3 nativeHalfway : TEXCOORD5;
-    float3 nativeHalfway2 : TEXCOORD6;
-    float3 nativeHalfway3 : TEXCOORD7;
-#elif MAX_LIGHTS > 3
-    float4 light4 : TEXCOORD5;
-    #if MAX_LIGHTS > 4
-    float4 light5 : TEXCOORD6;
-    float4 light6 : TEXCOORD7;
-    #endif
+    // Keep the native halfway vectors in xyz. Their spare components
+    // carry the normal so the full frame fits in eight texture coordinates.
+    float4 nativeHalfway : TEXCOORD5;
+    float4 nativeHalfway2 : TEXCOORD6;
+    float4 nativeHalfway3 : TEXCOORD7;
+#else
+    float3 frameNormal : TEXCOORD5;
 #endif
 };
 
@@ -432,69 +432,38 @@ VS_OUTPUT main(VS_INPUT IN) {
         OUT.sPosition.xyzw = mul(SkinModelViewProj, position.xyzw);
     #endif
     
-    float3 viewDir = mul(tbn, EyePosition.xyz - position.xyz);
-    
-    OUT.lPosition.xyz = position.xyz;
-    OUT.lPosition.w = LightData[0].w;
-    
+    float3 eye = EyePosition.xyz - position.xyz;
+    OUT.lPosition = float4(position.xyz, LightData[0].w);
+    OUT.tangentEyeY = float4(tbn[0], eye.y);
+    OUT.binormalEyeZ = float4(tbn[1], eye.z);
     #ifndef OPT
-        float lights = min(MAX_LIGHTS, fvars0.z);
-    #elif defined(SPECULAR)
-        float lights = min(MAX_LIGHTS, EyePosition.w);
+        OUT.sunEyeX = float4(StableNormalize(mul(tbn, LightData[0].xyz)), eye.x);
     #else
-        float lights = min(MAX_LIGHTS, LightData[0].w);
+        OUT.sunEyeX = float4(0, 0, 0, eye.x);
     #endif
-    float lightsFrac = frac(lights);
-    float lightsThreshold = (lights < 0.0 ? (-lightsFrac < lightsFrac ? 1.0 : 0.0) : 0) + (lights - lightsFrac);
-    float lightUsed;
-    
-    #ifndef OPT
-        OUT.lightDir.w = viewDir.x;
-        OUT.lightDir.xyz = StableNormalize(mul(tbn, LightData[0].xyz));
-    #else
-        lightUsed = 0 < lightsThreshold ? 1.0 : 0.0;
-        OUT.lightDir.xyz = lightUsed * mul(tbn, LightData[lightOffset + 0].xyz - position.xyz);
-        OUT.lightDir.w = viewDir.x;
-    #endif
-    
-    lightUsed = 1 < lightsThreshold ? 1.0 : 0.0;
-    OUT.light2.xyz = lightUsed * mul(tbn, LightData[lightOffset + 1].xyz - position.xyz);
-    OUT.light2.w = viewDir.y;
-    
-    lightUsed = 2 < lightsThreshold ? 1.0 : 0.0;
-    OUT.light3.xyz = lightUsed * mul(tbn, LightData[lightOffset + 2].xyz - position.xyz);
-    OUT.light3.w = viewDir.z;
 
     #if defined(SPECULAR)
-        const float3 stableViewDir = StableNormalize(viewDir);
+        // Only the native highlight limit needs per-vertex point directions.
+        float3 viewDir = StableNormalize(mul(tbn, eye));
         #ifndef OPT
-            OUT.nativeHalfway = StableHalfway(stableViewDir, OUT.lightDir.xyz);
+            float lights = fvars0.z;
+            OUT.nativeHalfway.xyz = StableHalfway(viewDir, OUT.sunEyeX.xyz);
         #else
-            OUT.nativeHalfway = (0 < lightsThreshold ? 1.0 : 0.0)
-                * StableHalfway(stableViewDir, StableNormalize(OUT.lightDir.xyz));
+            float lights = EyePosition.w;
+            float3 first = mul(tbn, LightData[1].xyz - position.xyz);
+            OUT.nativeHalfway.xyz = lights > 0 ? StableHalfway(viewDir, StableNormalize(first)) : 0;
         #endif
-        OUT.nativeHalfway2 = (1 < lightsThreshold ? 1.0 : 0.0)
-            * StableHalfway(stableViewDir, StableNormalize(OUT.light2.xyz));
-        OUT.nativeHalfway3 = (2 < lightsThreshold ? 1.0 : 0.0)
-            * StableHalfway(stableViewDir, StableNormalize(OUT.light3.xyz));
+        float3 second = mul(tbn, LightData[lightOffset + 1].xyz - position.xyz);
+        float3 third = mul(tbn, LightData[lightOffset + 2].xyz - position.xyz);
+        OUT.nativeHalfway2.xyz = lights > 1 ? StableHalfway(viewDir, StableNormalize(second)) : 0;
+        OUT.nativeHalfway3.xyz = lights > 2 ? StableHalfway(viewDir, StableNormalize(third)) : 0;
+        OUT.nativeHalfway.w = tbn[2].x;
+        OUT.nativeHalfway2.w = tbn[2].y;
+        OUT.nativeHalfway3.w = tbn[2].z;
+    #else
+        OUT.frameNormal = tbn[2];
     #endif
-    
-    #if MAX_LIGHTS > 3
-        lightUsed = 3 < lightsThreshold ? 1.0 : 0.0;
-        OUT.light4.xyz = lightUsed * mul(tbn, LightData[lightOffset + 3].xyz - position.xyz);
-        OUT.light4.w = lightUsed * LightData[lightOffset + 3].w;
-    #endif
-    
-    #if MAX_LIGHTS > 4
-        lightUsed = 4 < lightsThreshold ? 1.0 : 0.0;
-        OUT.light5.xyz = lightUsed * mul(tbn, LightData[lightOffset + 4].xyz - position.xyz);
-        OUT.light5.w = lightUsed * LightData[lightOffset + 4].w;
-        
-        lightUsed = 5 < lightsThreshold ? 1.0 : 0.0;
-        OUT.light6.xyz = lightUsed * mul(tbn, LightData[lightOffset + 5].xyz - position.xyz);
-        OUT.light6.w = lightUsed * LightData[lightOffset + 5].w;
-    #endif
-    
+
     OUT.vertexColor = clamp(IN.vertexColor, 0.0f, 1.0f);
 
     float3 fogPos = OUT.sPosition.xyz;
@@ -535,7 +504,6 @@ struct PS_INPUT {
     #if LIGHTS > 2
         float4 light3Attenuation : TEXCOORD6;
     #endif
-    float3 viewDir : TEXCOORD7_centroid;
 #else
     #ifdef NATIVE_ATTENUATION
         #if LIGHTS > 1
@@ -544,11 +512,11 @@ struct PS_INPUT {
         #if LIGHTS > 2
             float4 light3Attenuation : TEXCOORD5;
         #endif
+    #else
+        float4 tangentEyeX : TEXCOORD4_centroid;
+        float4 binormalEyeY : TEXCOORD5_centroid;
+        float4 normalEyeZ : TEXCOORD6_centroid;
     #endif
-    #ifdef MATERIAL_POINT_LIGHT
-        float3 light2Offset : TEXCOORD4;
-    #endif
-    float3 viewDir : TEXCOORD6_centroid;
     #ifdef PROJ_SHADOW
         float4 shadowUVs : TEXCOORD7;
     #endif
@@ -662,7 +630,11 @@ PS_OUTPUT main(PS_INPUT IN) {
         #endif
     #endif
 
-    float3 viewDir = SafeNormalize(IN.viewDir.xyz, normal.xyz);
+    #ifndef NATIVE_ATTENUATION
+        float3x3 tbn = float3x3(IN.tangentEyeX.xyz, IN.binormalEyeY.xyz, IN.normalEyeZ.xyz);
+        float3 eye = float3(IN.tangentEyeX.w, IN.binormalEyeY.w, IN.normalEyeZ.w);
+        float3 viewDir = StableNormalize(mul(tbn, eye));
+    #endif
     float3 materialAlbedo = lerp(luma(baseColor.rgb), baseColor.rgb, TESR_PBRExtraData.x);
     PbrObjectSurface pbrSurface = PreparePbrObjectSurface(materialAlbedo, materialResponse, normal.a, nativeSpecularFade);
     
@@ -712,12 +684,12 @@ PS_OUTPUT main(PS_INPUT IN) {
                 * sampleObjectAttenuation(IN.light3Attenuation) * PSLightColor[2].rgb;
         #endif
     #elif defined(POINT)
-        float3 lighting = getPointLightLighting(IN.lightDir.xyz, IN.lightDir.w, PSLightColor[0].rgb * shadowMultiplier, viewDir, normal.xyz, pbrSurface);
+        float3 lighting = getPointLightLighting(tbn, IN.lightDir.xyz, IN.lightDir.w, PSLightColor[0].rgb * shadowMultiplier, viewDir, normal.xyz, pbrSurface);
         #if NUM_PT_LIGHTS > 1
-            lighting += getPointLightLighting(IN.light2Dir.xyz, IN.light2Dir.w, PSLightColor[1].rgb, viewDir, normal.xyz, pbrSurface);
+            lighting += getPointLightLighting(tbn, IN.light2Dir.xyz, IN.light2Dir.w, PSLightColor[1].rgb, viewDir, normal.xyz, pbrSurface);
         #endif
         #if NUM_PT_LIGHTS > 2
-            lighting += getPointLightLighting(IN.light3Dir.xyz, IN.light3Dir.w, PSLightColor[2].rgb, viewDir, normal.xyz, pbrSurface);
+            lighting += getPointLightLighting(tbn, IN.light3Dir.xyz, IN.light3Dir.w, PSLightColor[2].rgb, viewDir, normal.xyz, pbrSurface);
         #endif
     #elif defined(ONLY_SPECULAR)
         float3 lighting = PBRBoundedSpecular(pbrSurface, 1.0, normal.xyz, viewDir, IN.lightDir.xyz,
@@ -728,8 +700,8 @@ PS_OUTPUT main(PS_INPUT IN) {
         float3 diffuse = getMaterialLighting(IN.lightDir.xyz, 1.0, PSLightColor[0].rgb * shadowMultiplier,
                                              viewDir, normal.xyz, pbrSurface, incident, specularSum, true);
         #ifdef MATERIAL_POINT_LIGHT
-            float att = saturate(1.0 - dot(IN.light2Offset, IN.light2Offset));
-            diffuse += getMaterialLighting(IN.light2Dir.xyz, att, PSLightColor[1].rgb,
+            float att = saturate(1.0 - dot(IN.light2Dir.xyz, IN.light2Dir.xyz));
+            diffuse += getMaterialLighting(mul(tbn, IN.light2Dir.xyz), att, PSLightColor[1].rgb,
                                             viewDir, normal.xyz, pbrSurface, incident, specularSum);
         #endif
         float3 lighting = min(diffuse * materialAlbedo * TESR_PBRData.z, incident * baseColor.rgb) + specularSum;
@@ -785,20 +757,18 @@ struct PS_INPUT {
     float4 fogColor : COLOR1;
     float4 sPosition : POSITION;
     float2 uv : TEXCOORD0;
-    float4 lPosition : TEXCOORD1;
-    float4 lightDir : TEXCOORD2_centroid;  // .w = .x of viewDir
-    float4 light2 : TEXCOORD3_centroid; // .w = .y of viewDir
-    float4 light3 : TEXCOORD4_centroid; // .w = .z of viewDir
+    float4 lPosition : TEXCOORD1_centroid;
+    float4 sunEyeX : TEXCOORD2_centroid;
+    float4 tangentEyeY : TEXCOORD3_centroid;
+    float4 binormalEyeZ : TEXCOORD4_centroid;
 #if defined(SPECULAR)
-    float3 nativeHalfway : TEXCOORD5;
-    float3 nativeHalfway2 : TEXCOORD6;
-    float3 nativeHalfway3 : TEXCOORD7;
-#elif MAX_LIGHTS > 3
-    float4 light4 : TEXCOORD5_centroid;
-    #if MAX_LIGHTS > 4
-    float4 light5 : TEXCOORD6_centroid;
-    float4 light6 : TEXCOORD7_centroid;
-    #endif
+    // Keep the native halfway vectors in xyz. Their spare components
+    // carry the normal so the full frame fits in eight texture coordinates.
+    float4 nativeHalfway : TEXCOORD5_centroid;
+    float4 nativeHalfway2 : TEXCOORD6_centroid;
+    float4 nativeHalfway3 : TEXCOORD7_centroid;
+#else
+    float3 frameNormal : TEXCOORD5_centroid;
 #endif
 };
 
@@ -854,11 +824,19 @@ PS_OUTPUT main(PS_INPUT IN) {
         float nativeSpecularFade = 1.0;
     #endif
     
-    // Lighting.
-    float3 viewDir = SafeNormalize(float3(IN.lightDir.w, IN.light2.w, IN.light3.w), normal.xyz);
+    // Project offsets at the shaded point, as in the ordinary material rows.
+    #ifdef SPECULAR
+        float3 frameNormal = float3(IN.nativeHalfway.w, IN.nativeHalfway2.w, IN.nativeHalfway3.w);
+    #else
+        float3 frameNormal = IN.frameNormal;
+    #endif
+    float3x3 tbn = float3x3(IN.tangentEyeY.xyz, IN.binormalEyeZ.xyz, frameNormal);
+    float3 eye = float3(IN.sunEyeX.w, IN.tangentEyeY.w, IN.binormalEyeZ.w);
+    float3 viewDir = StableNormalize(mul(tbn, eye));
     float3 materialAlbedo = lerp(luma(baseColor.rgb), baseColor.rgb, TESR_PBRExtraData.x);
     PbrObjectSurface pbrSurface = PreparePbrObjectSurface(materialAlbedo, materialResponse, normal.a, nativeSpecularFade);
     
+    float3 offset;
     float att;
     #if defined(SPECULAR)
         float3 nativeLight;
@@ -868,57 +846,69 @@ PS_OUTPUT main(PS_INPUT IN) {
     
     #ifndef OPT
         #if defined(SPECULAR)
-            float3 lighting = getBoundedLightingWithNativeCeiling(IN.lightDir.xyz, IN.nativeHalfway, 1.0, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight, true);
+            float3 lighting = getBoundedLightingWithNativeCeiling(IN.sunEyeX.xyz, IN.nativeHalfway.xyz, 1.0, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight, true);
             float3 nativeLightingCeiling = nativeLight;
         #else
-            float3 lighting = PBRDiffuse(IN.lightDir.xyz, PSLightColor[0].rgb, 1.0, viewDir, normal.xyz, incident, true);
+            float3 lighting = PBRDiffuse(IN.sunEyeX.xyz, PSLightColor[0].rgb, 1.0, viewDir, normal.xyz, incident, true);
         #endif
     #else
-        att = vanillaAtt(PSLightPosition[0].xyz - IN.lPosition.xyz, PSLightPosition[0].w);
-        #if defined(SPECULAR)
-            float3 lighting = getBoundedLightingWithNativeCeiling(IN.lightDir.xyz, IN.nativeHalfway, att, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
-            float3 nativeLightingCeiling = nativeLight;
-        #else
-            float3 lighting = PBRDiffuse(IN.lightDir.xyz, PSLightColor[0].rgb, att, viewDir, normal.xyz, incident);
+        float3 lighting = 0;
+        #ifdef SPECULAR
+            float3 nativeLightingCeiling = 0;
         #endif
+        [branch] if (lightsUsed > 0) {
+            offset = PSLightPosition[0].xyz - IN.lPosition.xyz;
+            att = vanillaAtt(offset, PSLightPosition[0].w);
+            #if defined(SPECULAR)
+                lighting = getBoundedLightingWithNativeCeiling(mul(tbn, offset), IN.nativeHalfway.xyz, att, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
+                nativeLightingCeiling = nativeLight;
+            #else
+                lighting = PBRDiffuse(mul(tbn, offset), PSLightColor[0].rgb, att, viewDir, normal.xyz, incident);
+            #endif
+        }
     #endif
     
     [branch] if (lightsUsed > 1) {
-        att = vanillaAtt(PSLightPosition[lightOffset + 0].xyz - IN.lPosition.xyz, PSLightPosition[lightOffset + 0].w);
+        offset = PSLightPosition[lightOffset + 0].xyz - IN.lPosition.xyz;
+        att = vanillaAtt(offset, PSLightPosition[lightOffset + 0].w);
         #if defined(SPECULAR)
-            lighting += getBoundedLightingWithNativeCeiling(IN.light2.xyz, IN.nativeHalfway2, att, PSLightColor[1].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
+            lighting += getBoundedLightingWithNativeCeiling(mul(tbn, offset), IN.nativeHalfway2.xyz, att, PSLightColor[1].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             nativeLightingCeiling += nativeLight;
         #else
-            lighting += PBRDiffuse(IN.light2.xyz, PSLightColor[1].rgb, att, viewDir, normal.xyz, incident);
+            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[1].rgb, att, viewDir, normal.xyz, incident);
         #endif
     }
     
     [branch] if (lightsUsed > 2) {
-        att = vanillaAtt(PSLightPosition[lightOffset + 1].xyz - IN.lPosition.xyz, PSLightPosition[lightOffset + 1].w);
+        offset = PSLightPosition[lightOffset + 1].xyz - IN.lPosition.xyz;
+        att = vanillaAtt(offset, PSLightPosition[lightOffset + 1].w);
         #if defined(SPECULAR)
-            lighting += getBoundedLightingWithNativeCeiling(IN.light3.xyz, IN.nativeHalfway3, att, PSLightColor[2].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
+            lighting += getBoundedLightingWithNativeCeiling(mul(tbn, offset), IN.nativeHalfway3.xyz, att, PSLightColor[2].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             nativeLightingCeiling += nativeLight;
         #else
-            lighting += PBRDiffuse(IN.light3.xyz, PSLightColor[2].rgb, att, viewDir, normal.xyz, incident);
+            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[2].rgb, att, viewDir, normal.xyz, incident);
         #endif
     }
     
     #if MAX_LIGHTS > 3
         [branch] if (lightsUsed > 3) {
-            att = vanillaAtt(PSLightPosition[lightOffset + 2].xyz - IN.lPosition.xyz, PSLightPosition[lightOffset + 2].w);
-            lighting += PBRDiffuse(IN.light4.xyz, PSLightColor[3].rgb, att, viewDir, normal.xyz, incident);
+            offset = PSLightPosition[lightOffset + 2].xyz - IN.lPosition.xyz;
+            att = vanillaAtt(offset, PSLightPosition[lightOffset + 2].w);
+            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[3].rgb, att, viewDir, normal.xyz, incident);
         }
     #endif
     
     #if MAX_LIGHTS > 4
         [branch] if (lightsUsed > 4) {
-            att = vanillaAtt(PSLightPosition[3].xyz - IN.lPosition.xyz, PSLightPosition[3].w);
-            lighting += PBRDiffuse(IN.light5.xyz, PSLightColor[4].rgb, att, viewDir, normal.xyz, incident);
+            offset = PSLightPosition[3].xyz - IN.lPosition.xyz;
+            att = vanillaAtt(offset, PSLightPosition[3].w);
+            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[4].rgb, att, viewDir, normal.xyz, incident);
         }
 
         [branch] if (lightsUsed > 5) {
-            att = vanillaAtt(PSLightPosition[4].xyz - IN.lPosition.xyz, PSLightPosition[4].w);
-            lighting += PBRDiffuse(IN.light6.xyz, PSLightColor[5].rgb, att, viewDir, normal.xyz, incident);
+            offset = PSLightPosition[4].xyz - IN.lPosition.xyz;
+            att = vanillaAtt(offset, PSLightPosition[4].w);
+            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[5].rgb, att, viewDir, normal.xyz, incident);
         }
     #endif
 

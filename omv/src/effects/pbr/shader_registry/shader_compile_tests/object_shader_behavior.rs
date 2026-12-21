@@ -382,6 +382,29 @@ impl ObjectDraw {
         }
     }
 
+    fn convex_surface() -> Self {
+        let mut draw = Self::new();
+        for vertex in &mut draw.vertices {
+            vertex.normal[0] *= -1.0;
+            vertex.tangent[2] *= -1.0;
+        }
+        draw
+    }
+
+    // Track the same point under perspective while the camera approaches
+    // along the Z axis. The center ray and the surface frame stay aligned.
+    fn approach(&mut self, pair: (u16, u16)) -> [f32; 4] {
+        let (v, p) = object_pair(pair);
+        let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+        self.vs[2] = [0.0, 0.0, 0.0, 1.0];
+        [10.0, 5.89, 5.87, 4.0].map(|distance| {
+            let eye_z = distance + self.vertices[0].position[2];
+            self.vs[3] = [0.0, 0.0, -1.0, eye_z];
+            self.vs[16][..3].copy_from_slice(&[0.0, 0.0, eye_z]);
+            self.render(&v, &p)[1][center][0]
+        })
+    }
+
     fn render(&self, vertex: &[u32], pixel: &[u32]) -> [Vec<[f32; 4]>; 3] {
         let device = self.owner.as_ref();
         device.set_pixel_shader_constant_f(0, &self.ps).unwrap();
@@ -446,6 +469,85 @@ fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
                 );
                 assert!((actual[x][3] - expected[x][3]).abs() < 0.002);
             }
+        }
+    }
+}
+
+#[test]
+fn object_approach_keeps_the_axial_view_on_a_rounded_surface() {
+    let mut draw = ObjectDraw::convex_surface();
+    draw.vs[25] = [0.0, 0.0, 1.0, 0.0];
+    for pair in [(2000, 2000), (2012, 2017), (2022, 2031), (2025, 2034)] {
+        let samples = draw.approach(pair);
+        assert!(
+            samples[0] > 0.1 && samples.iter().all(|x| (x - samples[0]).abs() <= 0.002),
+            "axial approach {pair:?}: {samples:?}"
+        );
+    }
+}
+
+#[test]
+fn object_point_lighting_stays_on_axis_across_the_distance_handoff() {
+    let mut draw = ObjectDraw::convex_surface();
+    draw.vs[26] = [0.0, 0.0, 4.5, 5.0];
+    draw.ps[19] = draw.vs[26];
+    draw.vs[17][2] = 2.0;
+    draw.ps[2][3] = 2.0;
+    let mut reference = None;
+    for (pair, opt) in [
+        ((2008, 2011), false),
+        ((2016, 2023), false),
+        ((2022, 2031), false),
+        ((2025, 2034), false),
+        ((2020, 2029), false),
+        ((2023, 2032), true),
+        ((2026, 2035), true),
+    ] {
+        draw.vs[16][3] = if opt { 1.0 } else { 0.0 };
+        draw.vs[25][3] = if pair.0 == 2023 { 1.0 } else { 0.0 };
+        draw.ps[3] = if opt { [1.0; 4] } else { [0.0; 4] };
+        draw.ps[4] = if opt { [0.0, 0.0, 0.0, 60.0] } else { [1.0; 4] };
+        let samples = draw.approach(pair);
+        let baseline = *reference.get_or_insert(samples[0]);
+        assert!(
+            baseline > 0.1 && samples.iter().all(|x| (x - baseline).abs() <= 0.002),
+            "point approach {pair:?}: {samples:?} versus {baseline}"
+        );
+    }
+}
+
+#[test]
+fn separate_point_highlights_respect_the_same_radius_as_combined_lighting() {
+    let mut draw = ObjectDraw::new();
+    let device = draw.owner.as_ref();
+    let normal = device
+        .create_texture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+        .unwrap();
+    normal.write_level0_argb_pixel(0xFF8080FF).unwrap();
+    device.set_texture(0, &normal).unwrap();
+    draw.vs[16] = [0.0, 0.0, 100.0, 0.0];
+    // The plane is four units from each light. Rotate the active slot to
+    // exercise every offset in the separate point-specular passes.
+    for (index, pair) in [(2044, 2051), (2046, 2053), (2048, 2055)]
+        .into_iter()
+        .enumerate()
+    {
+        let (v, p) = object_pair(pair);
+        for slot in 0..=index {
+            draw.ps[3..6].fill([0.0; 4]);
+            draw.ps[3 + slot] = [1.0, 0.5, 0.25, 0.0];
+            let [outside, inside] = [3.9, 5.0].map(|radius| {
+                draw.vs[25..28].fill([0.0, 0.0, 4.5, radius]);
+                draw.render(&v, &p)
+                    .into_iter()
+                    .flatten()
+                    .map(|pixel| pixel[0])
+                    .fold(0.0, f32::max)
+            });
+            assert!(
+                outside == 0.0 && inside > 0.01,
+                "{pair:?} slot {slot}: {outside}, {inside}"
+            );
         }
     }
 }
@@ -548,6 +650,47 @@ fn combined_specular_handoff_converges_to_the_non_specular_equation() {
             "{off:?} {full:?}"
         );
         assert!((mid[c] - (off[c] + full[c]) * 0.5).abs() <= 0.002);
+    }
+}
+
+#[test]
+fn high_light_count_gates_match_the_native_contract() {
+    let mut draw = ObjectDraw::new();
+    draw.vs[16] = [0.0, 0.0, 100.0, 0.0];
+    draw.vs[26..31].fill([0.0, 0.0, 4.5, 5.0]);
+    draw.ps[19..24].fill(draw.vs[26]);
+    // Leave the next light staged at full intensity. It must contribute
+    // exactly when the draw count includes its slot, including OPT slot zero.
+    for (pair, opt, capacity) in [
+        ((2020, 2029), false, 6),
+        ((2022, 2031), false, 4),
+        ((2023, 2032), true, 4),
+        ((2025, 2034), false, 3),
+        ((2026, 2035), true, 3),
+    ] {
+        let (v, p) = object_pair(pair);
+        for slot in usize::from(!opt)..capacity {
+            draw.ps[3..9].fill([0.0; 4]);
+            draw.ps[3 + slot] = [1.0, 0.5, 0.25, 0.0];
+            let [off, on] = [slot, slot + 1].map(|count| {
+                if opt {
+                    draw.vs[16][3] = count as f32;
+                    draw.vs[25][3] = if pair.0 == 2023 { count as f32 } else { 1.0 };
+                    draw.ps[3][3] = count as f32;
+                    draw.ps[4][3] = 60.0;
+                } else {
+                    draw.vs[17][2] = count as f32;
+                    draw.vs[25][3] = 1.0;
+                    draw.ps[2][3] = count as f32;
+                }
+                draw.render(&v, &p)[1][(TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize]
+            });
+            assert_eq!(off, [0.0, 0.0, 0.0, 1.0], "inactive {pair:?} slot {slot}");
+            assert!(
+                on[0] > 0.1 && on[1] > on[2] && on[2] > 0.0,
+                "active {pair:?} slot {slot}: {on:?}"
+            );
+        }
     }
 }
 
@@ -833,6 +976,7 @@ fn high_light_fixture_vertex_source() -> &'static [u8] {
     br#"
 float4 FixtureLight : register(c0);
 float4 FixtureView : register(c1);
+float4 NativeLayout : register(c2);
 
 struct Input { float4 position : POSITION; };
 struct Output {
@@ -844,9 +988,9 @@ struct Output {
     float4 lightDir : TEXCOORD2;
     float4 light2Dir : TEXCOORD3;
     float4 light3Dir : TEXCOORD4;
-    float3 halfway : TEXCOORD5;
-    float3 halfway2 : TEXCOORD6;
-    float3 halfway3 : TEXCOORD7;
+    float4 halfway : TEXCOORD5;
+    float4 halfway2 : TEXCOORD6;
+    float4 halfway3 : TEXCOORD7;
 };
 
 Output Main(Input input) {
@@ -863,11 +1007,13 @@ Output Main(Input input) {
     output.uv = 0.5;
     output.localPosition = float4(0.0, 0.0, 0.0, FixtureLight.w);
     output.lightDir = float4(light, view.x);
-    output.light2Dir = float4(light, view.y);
-    output.light3Dir = float4(light, view.z);
-    output.halfway = normalize(light + view);
+    // Native uses two more light directions. OMV uses these lanes and
+    // the unused halfway components for the surface's identity frame.
+    output.light2Dir = float4(NativeLayout.x ? light : float3(1, 0, 0), view.y);
+    output.light3Dir = float4(NativeLayout.x ? light : float3(0, 1, 0), view.z);
+    output.halfway = float4(normalize(light + view), 0);
     output.halfway2 = output.halfway;
-    output.halfway3 = output.halfway;
+    output.halfway3 = float4(output.halfway.xyz, 1);
     return output;
 }
 "#
@@ -1302,7 +1448,7 @@ float4 Main(Input input) : POSITION { return input.position; }
     let light = [radians.sin(), 0.0, radians.cos(), specular_fade];
     let view = [-radians.sin(), 0.0, radians.cos(), camera_distance];
     device
-        .set_vertex_shader_constant_f(0, &[light, view])
+        .set_vertex_shader_constant_f(0, &[light, view, [f32::from(native); 4]])
         .expect("only-specular camera/light fixture constants");
     let mut constants = [[0.0f32; 4]; 34];
     constants[1] = [0.04, 0.04, 0.04, 1.0];

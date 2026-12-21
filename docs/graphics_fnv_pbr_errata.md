@@ -833,13 +833,13 @@ material inputs and do not redistribute or edit another mod's texture assets.
 - Engine `glossPower` remains lobe width; the object roughness scale adjusts that exponent rather than replacing it with normal alpha.
 - Direct object specular uses a normalized, dielectric Blinn distribution with Schlick Fresnel and a bounded per-light result. This preserves the engine material controls without exposing the previous unbounded GGX peak.
 - Only combined-specular object rows consume the proven native fade. Diffuse and ambient are not attenuated by it.
-- Combined and non-specular rows use the same direct diffuse equation, so the result converges before `FUN_00BB4740` changes rows.
+- Combined and non-specular rows use the same direct diffuse equation at the
+  PPLighting specular endpoint.
 - Normal/view normalization and albedo preparation are performed once per pixel, not once per light.
 - Every registered object shader is compiled and guarded by family-specific
   bytecode and instruction-count budgets; pixel rows also have a texture-sample
-  ceiling. The current maxima are 520 instructions for the source-equivalent
-  skinned high-light vertex row, 328 for the high-light pixel row, and nine
-  texture samples for the native three-light SI projected-shadow row.
+  ceiling. The family limits allow up to 530 instructions for skinned vertex
+  rows, 340 for high-light pixel rows and nine texture samples per pixel.
 - Inactive ADTS10 lights are skipped with uniform branches, so their attenuation
   and BRDF are not evaluated.
 - Normal runtime mode performs no PBR diagnostic counter updates, draw-trace
@@ -909,8 +909,10 @@ the ceiling sooner on diffuse-only rows.
 The D3D9 handoff check compares the production SLS2025/2034 and SLS2022/2031
 pairs, plus SLS2026/2035 and SLS2023/2032 for point-only OPT. It holds light
 membership fixed while varying count, gain and subpixel position. In OPT,
-the specular vertex row takes its count from c16.w and fade from c25.w. The
-diffuse vertex row instead takes its count from c25.w.
+the specular vertex row takes its halfway-vector count from c16.w and fade
+from c25.w. The native OPT diffuse vertex row uses c25.w for count. OMV
+now needs only the pixel count for diffuse point lights, from c3.w for OPT
+and c2.w otherwise.
 
 For engine attribution, distinguish PPLighting GetRenderPasses at
 `0x00B67BE0` and its 2x path at `0x00BDF790` from Lighting30ShaderProperty
@@ -940,12 +942,10 @@ ADTS10 measures distance in a shared coordinate system. Native
 and [SLS2016](../analysis/shaders_disasm/shaderpackage019/SLS2016.vso.dis)
 also separate the attenuation coordinates from the tangent-space direction.
 
-The paired OMV two-light material shaders now pass the object-space offset
-from the transformed vertex to c26.xyz, divided by the guarded radius, in
-TEXCOORD4.xyz. The pixel stage uses its squared length for analytic attenuation.
-The tangent-space direction still controls incidence and gloss. This costs
-one interpolated vector and five additional vertex instructions in these
-pairs. Additive rows retain their own interpolator and sampler contracts.
+The paired OMV two-light material shaders pass the offset from the transformed
+vertex to c26.xyz, divided by the guarded radius, in TEXCOORD2.xyz. The pixel
+stage uses its squared length for analytic attenuation. Projecting that same
+offset into the interpolated tangent frame supplies incidence and gloss.
 
 At the fade endpoint both families limit direct diffuse RGB by the sum of
 incident RGB times vertex-modulated base color. This can limit boosted gain
@@ -959,6 +959,46 @@ SLS2016/2023 over rotating frames, inside and outside the light radius.
 SLS2000/2000 and SLS2012/2017 also check the ambient floor and the zero,
 half and full gloss response. These comparisons isolate shader behavior.
 They cannot identify the passes used by a particular object during gameplay.
+
+#### Camera approach across varying tangent frames
+
+Projecting the eye offset into each vertex's tangent frame and then
+interpolating the result can reverse the apparent view direction. On a
+rounded surface the lateral offsets and the frame rotations are correlated.
+Their products can add at the center of the face even where the lateral
+offset itself is zero. As the camera approaches, this error can cancel the
+forward component. Fresnel then changes sharply even with a stationary
+light, fixed material, zero gloss fade and no pass change. The same error
+can turn a point light behind the interpolated surface or shorten a
+separate specular pass's apparent distance to the light.
+
+OMV interpolates the tangent frame and eye offset independently after any
+skinning. The pixel shader projects the offset once and uses the shared
+zero-safe normalization. Ordinary material and standalone specular rows
+pack the frame and eye into TEXCOORD4..6. Standalone point specular rows
+use the full offset for range before projecting it for the lobe. Native
+lookup-based additive diffuse passes retain their sampler coordinates.
+
+ADTS10 uses the existing pixel positions at c19 onward for both direction
+and range. Only active point lights run the projection. The sun keeps its
+vertex-normalized incidence. Combined specular rows preserve the independent
+vertex halfway vectors in TEXCOORD5..7.xyz and pack the frame normal in
+their spare w components. Diffuse rows use TEXCOORD5.xyz for the normal.
+The paired shaders fit within eight texture coordinates. This moves work
+from vertex to pixel shading, with three dot products per view or point
+projection. It adds no draws, textures, engine constants or per-draw CPU
+work. The shader cache includes the full source of both stages in their
+respective keys.
+
+The [D3D9 regressions](../omv/src/effects/pbr/shader_registry/shader_compile_tests/object_shader_behavior.rs)
+track the center of a convex face during a perspective approach. With the
+view and light on the same fixed axis, direct diffuse must remain lit and
+constant across ordinary, ADTS10 and point-only passes. Additional draws
+isolate each active-count boundary and check separate highlights inside and
+outside the light radius. In-game acceptance still requires approaching
+and backing away from lit interior objects, checking curved and flat
+materials, and repeating the wearable bloom check. A change in the engine's
+light list, geometry or reflection pass needs separate runtime evidence.
 
 #### Grazing highlight limit
 

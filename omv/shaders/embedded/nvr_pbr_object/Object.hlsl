@@ -75,8 +75,8 @@ float3 getVanillaLightingAtt(float3 lightDir, float att, float3 lightColor, floa
 
 // PBR
 #if defined(ONLY_SPECULAR)
-float3 getPointLightLighting(float3 lightDir, float radius, float3 lightColor, float3 viewDir, float3 normal, PbrObjectSurface surface) {
-    return PBRBoundedSpecular(surface, vanillaAtt(lightDir, radius), normal, viewDir, lightDir, lightColor * TESR_PBRData.z);
+float3 getPointLightLighting(float3x3 tbn, float3 offset, float radius, float3 lightColor, float3 viewDir, float3 normal, PbrObjectSurface surface) {
+    return PBRBoundedSpecular(surface, vanillaAtt(offset, radius), normal, viewDir, mul(tbn, offset), lightColor * TESR_PBRData.z);
 }
 #endif
 

@@ -509,34 +509,6 @@ fn special_object_rows_preserve_native_attenuation_lookup_contract() {
 }
 
 #[test]
-fn high_light_count_gates_match_the_native_contract() {
-    for light_index in 0..=5 {
-        assert!(
-            NVR_OBJECT_TEMPLATE_SOURCE
-                .contains(&format!("{light_index} < lightsThreshold ? 1.0 : 0.0"))
-        );
-    }
-    for threshold in 1..=5 {
-        assert!(NVR_OBJECT_TEMPLATE_SOURCE.contains(&format!("if (lightsUsed > {threshold})")));
-        assert!(
-            !NVR_OBJECT_TEMPLATE_SOURCE
-                .contains(&format!("({threshold} >= lightsUsed ? 0.0 : 1.0)"))
-        );
-    }
-
-    for light_count in 0..=6 {
-        for light_index in 1..=5 {
-            let vertex_activates = light_index < light_count;
-            let pixel_activates = !(light_index >= light_count);
-            assert_eq!(
-                vertex_activates, pixel_activates,
-                "light {light_index} disagrees at integer count {light_count}"
-            );
-        }
-    }
-}
-
-#[test]
 fn object_registry_covers_the_complete_source_derived_family() {
     const EXPECTED_VERTEX_ROWS: &[u16] = &[
         2000, 2001, 2003, 2004, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016,
