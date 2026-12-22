@@ -222,6 +222,7 @@ pub(super) fn camera() -> Option<([f32; 3], u64)> {
 }
 
 unsafe extern "thiscall" fn capture_camera(owner: *mut c_void, camera: *mut c_void) {
+    super::visibility::invalidate();
     let pointer = CAMERA_PROVIDER.load(Ordering::Acquire);
     // SAFETY: both predecessors are published before either bridge is enabled.
     let provider = unsafe { FnPtr::<CameraFn>::from_address_unchecked(pointer as usize).as_fn() };

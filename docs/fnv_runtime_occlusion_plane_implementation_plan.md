@@ -2146,7 +2146,7 @@ frame.
 
 Closed scope facts:
 
-1. **Statics need path D.** `AttachReference3D` `0x00548880` attaches a static
+1. **Vanilla statics need path D.** `AttachReference3D` `0x00548880` attaches a static
    to slot 3 unless it has a multibound link and `bUseMultibounds:General`.
    Path A never tests slot 3.
 2. **Path D exists only with `bMTRendering`.** The non-MT branch calls
@@ -2449,7 +2449,9 @@ new culling math and no Rust-side visibility test.
   Offline checks: byte and contract verification, the crate suite and the
   release build.
 
-**C1 status (2026-12-11): superseded, code removed.** When multithreaded
+**Historical C1 status (2026-12-11), superseded and removed.** The
+[current static-only consumer](#21-single-thread-exterior-static-visibility)
+preserves intermediate node traversal and the draw camera. When multithreaded
 rendering is active, DrawScene takes the native multithreaded partition
 (path D), which applies the ShadowSceneNode frustum on both threads.
 With both settings at their defaults, DrawScene takes the single-threaded path.
@@ -2798,3 +2800,88 @@ with the default configuration:
   with visibly less occlusion. Once its walk completes, the Runtime
   dashboard's occlusion board should not stay at "No rectangles placed" in a
   cell that had planes before.
+
+## 21. Single-thread exterior static visibility
+
+The owner reported 41.3 FPS in Fairfax Ruins. Turning changed performance
+even while stationary. The screenshot contains individual GPU effects and
+frame times. It cannot identify the dominant CPU or GPU cost. A separate
+reproducible finding is that a fully hidden static reached OnVisible on the
+single-thread path even when the native compiled predicate rejected it.
+
+[Raw radare2 output](../analysis/radare2/output/perf/fnv_exterior_visibility_20261221.txt)
+covers the supported 1.4.0.525 executable and the call windows below.
+The [implementation](../psycho-engine-fixes/src/mods/perf/occlusion_planes/visibility.rs)
+uses the existing `performance.occlusion_planes` switch. It requires the
+normal camera bridge. With MT forced it installs no additional calls. With
+MT enabled by INI the added calls stay inert. The pre-CRT transaction
+requires the original targets. Ready checks late ownership, the culler
+dispatch, the classifier and the scene loop before publishing the thread
+and scratch storage. Failure leaves the native draw intact.
+
+- At 0x00B5F45B, call the original thiscall 0x00C49850 first. Only the
+  primary scene at 0x011F91C8 with compound at +0x138 can publish a
+  snapshot. The producer owns the arrays here. No array pointer survives.
+  Follow the mandatory prefix from +0x2C, up to 256 full tag-8 records.
+  The compiler places the false terminal at op count +2. Stop before
+  any other failure edge, partial mask, unsupported branch or invalid
+  extent. C33870 clears bit 1 on either side of the wall. Copy only the
+  active planes 0 and 2..5 of each 100-byte record with mask 0x3D.
+- At 0x0087415B, bracket cdecl 0x00B6BEE0(camera, world, culler) once.
+  Require the same scene, exterior TES +0x34, outside rooms +0x1DC, the
+  native culler and a perspective eye matching compound +0x94. The
+  current draw camera remains authoritative for the view. New camera
+  admission, standalone menus and world unload expire any pending snapshot.
+- The stock outside-rooms call at 0x00B5FBE7 targets NiNode 0x00A5DBE0.
+  The Fairfax session log recorded a different destination at Ready.
+  Requiring that call to retain its original target prevented activation
+  even with plane generation running. The caller is outside this feature's
+  ownership. Leave it untouched and identify the cell group directly.
+  DrawScene 0x0087351E obtains scene[3] via 0x0045BC00. That reads the
+  extent at +0xA6 via 0x00658930 and the array at +0xA0 via 0x00877A30.
+  The bridge matches this group by address, rechecking attachment when
+  the group visits each cell. It never calls through the group address.
+- Check the NiNode loop from its register setup through its back edge.
+  Its call at 0x00A5DC1E has parent EDI, child index ESI, child ECX
+  and culler on the stack, RET 4. The bridge tail-jumps to 0x00A59E00
+  unless the current parent matches. Only the owning thread and culler
+  can enter the nested group[i], cell[3] path. A traversal that bypasses
+  the checked loop entirely gets no extra culling.
+  The native loop still handles nulls, app culling, intermediate bounds,
+  child order and recursion. Slot 2 terrain, LOD, actor and dynamic
+  slots, room traversal and separate cullers receive no extra predicate.
+- For an ordinary static root, preserve special modes, a preexisting
+  compound and flags 0x1801. Screen active camera planes first to avoid
+  scanning occluders for off-screen roots. Screen four sides in parallel
+  and confirm every positive candidate with 0x004B6100 on all five
+  active planes, exactly the classification 1 required by 0x00C4A790.
+  Any uncertainty sends the object to vanilla. No mask is mutated. A
+  fully hidden root skips all descendant work. Cost is bounded by roots
+  times the copied prefix, plus a parent comparison on NiNode child calls.
+  A busy view with few rejections can still cost more. Missing planes,
+  oversized bounds and visible surfaces limit savings.
+
+The [release fixture](../psycho-engine-fixes/src/mods/perf/occlusion_planes/visibility_tests.rs)
+executes the native plane builder, compiler, predicate, child call,
+culler and recursive traversal. With one plane and with 128 planes it
+checks the final plane can reject a hidden root while preserving front,
+partial, side and terrain controls. It also covers the live camera
+mask, a changed eye, orthographic projection, room and mode fallback,
+visibility overrides, untouched plane records and an unscoped pass.
+The 128-plane case replays the observed displacement at Ready, then
+exercises native cell group traversal directly. An unrelated group and
+a group detached after draw entry both retain their original results.
+The test never executes the redirected call or assumes its behavior.
+The offline scope starts at the native NiNode. Whole-frame hook
+integration, live plane quality and performance require the owner.
+
+The owner approved the combined Fairfax playtest with this path enabled.
+For a separate visibility comparison, load the same save after a cold start with
+MT off and the same graphics settings. Check for
+`[OCCLUSION_PLANES] Single-thread exterior static culling enabled`.
+Compare the slow and fast directions from one position after settling.
+The Patches hit count measures skipped roots, including repeat frames.
+Compare frame times to the previous build at the same angles. Check
+doorways, walls, terrain, shadows, actors and lighting while turning,
+crossing a cell boundary and reloading. Setting `occlusion_planes = false`
+and restarting bypasses both generation and this consumer.

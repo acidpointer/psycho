@@ -19,9 +19,11 @@
 //!
 //! # Lifecycle
 //!
-//! Configuration and two inert publisher bridges are prepared at the pre-CRT
-//! barrier. Engine ready verifies native contracts, publishes synchronization
-//! and loads the cache. Only normal main-thread presentation drives cell/graph identity
+//! The pre-CRT barrier prepares publication, camera and static visibility
+//! hooks. Engine ready verifies native contracts, publishes synchronization
+//! and loads the cache. The single-thread draw can reject static roots using
+//! prepared occluders without changing the native culler. Only normal
+//! main-thread presentation drives the cell/graph identity
 //! check; a new cell must be stable before it replaces the current planes. On a
 //! transition the runtime rebuilds and then retries a bounded settle window, so
 //! references whose 3D attaches after the first frame are still collected; a
@@ -53,6 +55,7 @@ mod runtime_generate;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+mod visibility;
 
 use crate::config::PerformanceConfig;
 
@@ -66,6 +69,12 @@ pub(crate) fn install(performance: &PerformanceConfig) {
     }
     if enabled && let Err(error) = camera_guard::install() {
         log::warn!("[OCCLUSION_PLANES] Camera-scoped extraction unavailable: {error:#}");
+    }
+    if enabled
+        && !performance.mt_rendering
+        && let Err(error) = visibility::install()
+    {
+        log::warn!("[OCCLUSION_PLANES] Keeping native static traversal ({error:#})");
     }
     runtime::configure(
         enabled,
@@ -84,4 +93,12 @@ pub(crate) fn observe_event(event: crate::events::EngineEvent) {
 /// Read the occlusion-plane runtime counters for the dashboard.
 pub(crate) fn dashboard_counters() -> runtime::DashboardCounters {
     runtime::dashboard_counters()
+}
+
+/// Dashboard events count whole static subtrees omitted during main draws.
+pub(super) fn evidence() -> crate::mods::feature_probe::Evidence {
+    crate::mods::feature_probe::Evidence::counted(
+        runtime::dashboard_counters().ready != 0,
+        visibility::rejected(),
+    )
 }

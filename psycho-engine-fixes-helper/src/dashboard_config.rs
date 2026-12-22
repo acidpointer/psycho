@@ -142,6 +142,10 @@ pub(crate) struct EditableConfig {
     pub audio_wav_loading: bool,
     /// Restart-only reduction in active sound update work.
     pub audio_voice_updates: bool,
+    /// Index repeated geometry lookups within a light refresh.
+    pub light_membership_index: bool,
+    /// Index clear action checks within one OnHitWith form-list evaluation.
+    pub on_hit_with_index: bool,
 }
 
 impl Default for EditableConfig {
@@ -225,6 +229,8 @@ impl Default for EditableConfig {
             radio_fix: true,
             audio_wav_loading: true,
             audio_voice_updates: true,
+            light_membership_index: true,
+            on_hit_with_index: true,
         }
     }
 }
@@ -665,6 +671,18 @@ impl EditableConfig {
                 "audio_voice_updates",
                 defaults.audio_voice_updates,
             ),
+            light_membership_index: bool_or(
+                doc,
+                "performance",
+                "light_membership_index",
+                defaults.light_membership_index,
+            ),
+            on_hit_with_index: bool_or(
+                doc,
+                "performance",
+                "on_hit_with_index",
+                defaults.on_hit_with_index,
+            ),
         }
         .sanitized()
     }
@@ -1051,6 +1069,12 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
         "lighting_matrix_copies",
         lighting_matrix_copies
     );
+    setting!(
+        "performance",
+        "light_membership_index",
+        light_membership_index
+    );
+    setting!("performance", "on_hit_with_index", on_hit_with_index);
     setting!("performance", "occlusion_planes", occlusion_planes);
     setting!(
         "performance",
@@ -1329,6 +1353,8 @@ mod_owned_key = "untouched"
         config.scene_root_admission = !config.scene_root_admission;
         config.inverse_world_index_setup = !config.inverse_world_index_setup;
         config.lighting_matrix_copies = !config.lighting_matrix_copies;
+        config.light_membership_index = !config.light_membership_index;
+        config.on_hit_with_index = !config.on_hit_with_index;
         config.occlusion_planes = !config.occlusion_planes;
         config.occlusion_planes_max_per_cell = 200;
         config.occlusion_planes_grid_radius = 1;

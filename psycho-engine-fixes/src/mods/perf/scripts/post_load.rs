@@ -71,6 +71,6 @@ unsafe extern "thiscall" fn hook_top_level_load(
 }
 
 /// Whether the top-level load prepass hook is active.
-pub(super) fn is_live() -> bool {
+pub(in crate::mods::perf) fn is_live() -> bool {
     TOP_LEVEL_LOAD_HOOK.is_enabled()
 }

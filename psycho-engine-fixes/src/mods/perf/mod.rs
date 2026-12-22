@@ -14,11 +14,11 @@ mod mt_rendering;
 mod multibound;
 mod object_lighting;
 mod occlusion_planes;
-mod post_load;
 mod radio;
 mod rng;
 mod scene_light_scan;
 mod scene_root_admission;
+mod scripts;
 mod textures;
 
 pub(crate) use light_property_scores::install as install_light_property_score_reuse;
@@ -36,9 +36,9 @@ pub(crate) use textures::{
     TextureCacheSettings, install_parallel_texture_creation, install_texture_cache,
 };
 
-pub use post_load::install_post_load_reconciliation_prepass;
 pub use radio::install_radio_scan_fix;
 pub use rng::install_rng_hook;
+pub(crate) use scripts::install as install_script_patches;
 
 /// Routes native lifecycle events to performance subsystems.
 ///
@@ -49,7 +49,9 @@ pub(crate) fn observe_event(event: crate::events::EngineEvent) {
     radio::observe_event(event);
     light_property_scores::observe_event(event);
     scene_light_scan::observe_event(event);
+    object_lighting::membership::observe_event(event);
     occlusion_planes::observe_event(event);
+    scripts::observe_event(event);
 }
 
 // Dashboard evidence for every performance switch. Patch features report
@@ -79,7 +81,7 @@ pub(crate) static PROBES: &[Probe] = &[
     perf!(texture_cache, textures::cache_is_live),
     perf!(audio_wav_loading, crate::mods::audio::wav_is_live),
     perf!(audio_voice_updates, crate::mods::audio::voice_is_live),
-    perf!(post_load_reconciliation_prepass, post_load::is_live),
+    perf!(post_load_reconciliation_prepass, scripts::prepass_is_live),
     perf!(light_property_score_reuse, light_property_scores::is_live),
     perf!(scene_light_sequential_scan, scene_light_scan::is_live),
     perf!(multibound_frustum_tests, multibound::frustum_is_live),
@@ -97,14 +99,20 @@ pub(crate) static PROBES: &[Probe] = &[
         lighting_matrix_copies,
         object_lighting::matrix_copies_are_live
     ),
-    perf!(occlusion_planes, occlusion_planes_are_live),
+    perf!(light_membership_index, object_lighting::membership::is_live),
+    Probe {
+        key: "performance.occlusion_planes",
+        configured: |config| config.performance.occlusion_planes,
+        evidence: occlusion_planes::evidence,
+    },
+    Probe {
+        key: "performance.on_hit_with_index",
+        configured: |config| config.performance.on_hit_with_index,
+        evidence: scripts::index_evidence,
+    },
     Probe {
         key: "engine_fixes.radio_fix",
         configured: |config| config.engine_fixes.radio_fix,
         evidence: || Evidence::live(radio::is_live()),
     },
 ];
-
-fn occlusion_planes_are_live() -> bool {
-    occlusion_planes::dashboard_counters().ready != 0
-}

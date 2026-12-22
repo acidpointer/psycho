@@ -681,6 +681,7 @@ pub(super) fn observe_event(event: EngineEvent) {
 /// Invalidates only Rust work identities. Loading/unknown callbacks never
 /// dereference cells, traverse lists or release a native object.
 fn invalidate_world() {
+    super::visibility::invalidate();
     super::camera_guard::invalidate();
     WORLD_EPOCH.fetch_add(1, Ordering::AcqRel);
     RESET_PENDING.store(true, Ordering::Release);
@@ -706,6 +707,8 @@ fn activate() {
         log::warn!(
             "[OCCLUSION_PLANES] Camera-scoped admission unavailable; retaining legacy extraction: {error:#}"
         );
+    } else if let Err(error) = super::visibility::publish() {
+        log::warn!("[OCCLUSION_PLANES] Keeping native static traversal ({error:#})");
     }
     // Disk data contains local analysis only. Every live hit compares complete
     // mesh input; world placements are ephemeral and require source validation.

@@ -279,6 +279,10 @@ audio_voice_updates = true
 # Finish post-load cleanup before the first playable frame.
 post_load_reconciliation_prepass = true
 
+# Speed up OnHitWith scripts that check long weapon lists, such as gas traps.
+# The game still registers new actions and handles hits. Restart to apply.
+on_hit_with_index = true
+
 # Multithreaded rendering (experimental, off by default).
 # Set to true to split visibility checks across two CPU threads.
 # Leave false to use the game's bMTRendering INI setting.
@@ -304,6 +308,9 @@ scene_root_admission = true
 inverse_world_index_setup = true
 # Copy object transforms faster during lighting setup. Keep every lighting pass.
 lighting_matrix_copies = true
+# Speed up long geometry searches during light updates. Keep native lighting
+# order and fall back to ordinary searches if the list changes. Restart to apply.
+light_membership_index = true
 
 # Build textures on several loading threads at once instead of one at a time.
 # Loaded textures are unchanged. Set false to restore one-at-a-time creation.
@@ -318,9 +325,9 @@ texture_cache_path = "syringe/psycho_texture_cache"
 # Disk space limit in MiB (64 to 65536). When full, new textures are not saved.
 texture_cache_max_mib = 4096
 
-# Add invisible occluders to cells without authored visibility data, so hidden
-# objects behind large solid buildings are rejected earlier.
-# Enabled by default; set false to disable generated occluders.
+# Generate occlusion planes from solid surfaces. With single-thread rendering,
+# also skip exterior static objects completely hidden behind an admitted plane.
+# Set false and restart to disable both generation and the extra static checks.
 occlusion_planes = true
 
 # Shared budget and per-cell cap for generated occluders (1 to 256). Nearby

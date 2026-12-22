@@ -405,7 +405,7 @@ static PORTAL_PATCH: OwnedCodePatch = OwnedCodePatch::new(
 
 // Reuse depends on the classifier, distance and dot routines being pure.
 // Cover all three bodies, including the padding between them.
-static PLANE_MATH: CodeSignature = CodeSignature::new(
+pub(super) const PLANE_MATH: CodeSignature = CodeSignature::new(
     "Occluder sphere plane arithmetic",
     0x004B6100,
     &[

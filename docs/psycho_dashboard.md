@@ -128,6 +128,15 @@ needs is off; the core log says why), and a grey ring and "Off" when disabled.
 `install_path_registry_repair` has no probe: it is a one-time registry repair
 with no presence in the running process.
 
+The Speed feature **OnHitWith script index** controls
+`performance.on_hit_with_index` at the next restart. Its session count is
+the number of individual action searches avoided, including partial lists.
+The live flag reflects the current code check after engine readiness.
+It can recover if a verified implementation returns after a startup warning.
+A live row with no increase means no checks have been skipped in that
+interval. Hits, new registrations and the last check still run in the game.
+See the [engine contract](fnv_location_performance_static_audit.md#onhitwith-action-index).
+
 ## Contextual help contract
 
 The dashboard must be usable by a player who has not read the TOML comments or
@@ -742,6 +751,11 @@ attribute work to an individual optimization. **Multithreaded rendering
 the game's `bMTRendering` INI value in force. Enabling it forces the render
 worker on at the next launch.
 
+**Light membership index** edits `[performance].light_membership_index`.
+It defaults on and applies on restart. Active means the core admitted the
+[native index](fnv_location_performance_static_audit.md#fenced-light-membership-index)
+at engine ready. Short and unsupported searches can still run linearly.
+
 **Faster WAV loading** and **Faster sound updates** in **Performance** edit
 `[performance].audio_wav_loading` and `[performance].audio_voice_updates`.
 Both default on when omitted. Each can be disabled independently for the
@@ -765,7 +779,10 @@ The **Occlusion planes** controls own
 count accepts the core's supported 1--256 range, and the neighbor radius accepts
 0--2. The cache path accepts a Windows-visible absolute path or a path relative
 to the game directory. The verbose `occlusion_planes_debug_log` switch remains
-on the Diagnostics section.
+on the Diagnostics section. In Patches, hits for **Generated occlusion
+planes** count [skipped exterior static roots](fnv_runtime_occlusion_plane_implementation_plan.md#21-single-thread-exterior-static-visibility)
+on the single-thread draw path. A placed plane may have no hits. A hit
+can be due to either an authored or a generated plane.
 
 The **Encounter-zone guard** checkbox owns
 `[engine_fixes].encounter_zone_invalid_form_guard`. It defaults on and changes

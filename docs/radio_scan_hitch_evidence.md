@@ -2902,7 +2902,7 @@ Related post-load evidence:
 
 ```text
 analysis/ghidra/output/perf/phase10_post_load_spike_deep_audit.txt
-psycho-engine-fixes/src/mods/perf/post_load.rs
+psycho-engine-fixes/src/mods/perf/scripts/post_load.rs
 ```
 
 Historical Ghidra script (removed and deprecated) that generated the latest

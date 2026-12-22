@@ -102,13 +102,18 @@ transition, which occlusion already handles as it does in gameplay.
 
 ## Subscriber contract
 
-- `Ready`: radio policy and provider publication; light-score and scene-light
-  admission; resolution and model-postprocess ownership checks; the cursor-lock
+- `Ready`: radio policy and provider publication, light-score and scene-light
+  admission, [light index](fnv_location_performance_static_audit.md#fenced-light-membership-index)
+  allocation and owner publication, resolution and model-postprocess ownership checks, the cursor-lock
   window retry; the LowProcess first observation; occlusion activation, which
-  records the main thread ID.
+  records the main thread ID. The
+  [OnHitWith index](fnv_location_performance_static_audit.md#onhitwith-action-index)
+  records the main thread and checks its preinstalled caller last among
+  performance subscribers. Each indexed run rechecks the code and clears its
+  entries before handing control back to the native loop.
 - `WorldFrame`: the occlusion frame tick.
 - `StandaloneMenuFrame`: occlusion world invalidation (atomics only).
-- `WorldUnload`: occlusion world invalidation and a cache-save request.
+- `WorldUnload`: light index revocation, occlusion world invalidation and a cache-save request.
 
 Handlers must stay bounded, avoid file I/O, and never block on engine locks.
 `StandaloneMenuFrame` can run on a loading thread, so its handlers must be

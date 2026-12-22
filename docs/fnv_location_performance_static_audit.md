@@ -2505,7 +2505,7 @@ gain. No production code changed in this research pass.
 Sequential-scan preparation and qualification now accept vanilla or the three
 complete verified math replacements described above. `NativeRange` owns one
 optional immutable alternative in addition to its established native/owned
-expectation. Only the normalizer, vector magnitude and scalar wrapper use it.
+expectation. Lighting uses it for the normalizer, vector magnitude and scalar wrapper.
 The alternative files retain all native bytes beyond the installed leaf:
 18 bytes for the normalizer, 20 for magnitude, and 13 for the scalar wrapper.
 These bytes remain guarded even though the replacement returns earlier.
@@ -2513,7 +2513,8 @@ The [implementation contract](../analysis/radare2/output/fnv_scene_light_scan_ma
 records input derivation, executable acceptance evidence, bounded work costs,
 startup scope, and compiled qualification instructions.
 
-Preparation validates equal range lengths, prohibits combining a math
+All three math alternatives retain the full original length. Preparation
+bounds each alternative by its original range, prohibits combining an
 alternative with an owned overlay, and accepts either complete body. Runtime
 qualification retains both immutable choices, so seeing vanilla at the
 pre-CRT barrier does not prevent admitting a verified later replacement.
@@ -6369,9 +6370,11 @@ proposed here.
 ### Correct resource, constant and primitive boundaries
 
 An older selector/apply audit contains tentative table bases inferred from a
-function pointer and an assumed slot. Its candidate PPLighting base
-0x010BC074 is four bytes beyond the constructor-published base.
-Constructor 0x00BD44C0 writes **0x010BC070** at 0x00BD4515.
+function pointer and an assumed slot. Its candidate 0x010BC074 is four
+bytes beyond the base **0x010BC070** written by 0x00BD44C0 at 0x00BD4515.
+The [RTTI and selector trace](#shader-identity-and-draw-eligibility)
+identifies this table as SpeedTreeBranchShader. Its slots below cannot
+establish the callback contract for ordinary static meshes.
 
 | Actual shader slot | Target | Used contract |
 |---|---|---|
@@ -6793,7 +6796,7 @@ rather than inventing a high-array workload.
 The useful new finding is a repeated **request for product/transpose**, not a
 claim that every predefined constant performs an inverse every draw.
 
-The native PPLighting constants callback is 0x00BD4BA0:
+For SpeedTreeBranchShader, the native constants callback is 0x00BD4BA0.
 
 1. It calls 0x00B7DAB0 at 0x00BD4BE0.
 2. In the unskinned branch, 0x00B7DAB0 calls 0x00B7C750 at
@@ -6819,7 +6822,7 @@ with flags 0x20000009 and register zero through map +0x68 at
 table 0x010EF544 dispatches +0x78 to 0x00E826D0 and predefined +0x8C
 to 0x00E83DB0.
 
-The PPLighting object's **own** constants initializer is 0x00BD4D30.
+The SpeedTreeBranchShader object's **own** constants initializer is 0x00BD4D30.
 It builds its own maps and registers TreeData/WindMatrices through
 0x00BB2F50 at c42/c43. It does not call the inherited 0x00B7E430
 initializer. Do not count the two later own-map applications as two additional
@@ -6833,8 +6836,7 @@ operations can change inputs. Only exact current operand equality can admit
 reuse. No unconditional deletion of either operation is authorized.
 
 0x00B7C750 itself has five native callers. Hooking its inner math call reaches
-all of them; restrict eligibility by the actual math/input contract, rather
-than pretending the helper is exclusively the one PPLighting parent.
+all of them. Restrict eligibility by the actual math and input contract.
 
 #### Math provider, ABI and FP effects
 
@@ -8011,8 +8013,9 @@ instances and leaves texture, fog and other passes outside the calculation.
 ### Recurring CPU work and the parallelization boundary
 
 The ordinary dispatcher caches pass selection at `0x00B9951D`, but still
-calls the standard geometry path at `0x00B995F0`. For these IDs the shader
-`+0x7C` call at `0x00B98FE1` reaches `0x00BD4BA0 -> 0x00B7DAB0`. It reads the
+calls the standard geometry path at `0x00B995F0`. The shader `+0x7C`
+call at `0x00B98FE1` dispatches to `0x00B7DAB0` on ShadowLightShader and
+through `0x00BD4BA0` on SpeedTreeBranchShader. The shared routine reads the
 current record and ID from `0x011F91E0/0x011F91E4`, prepares the inverse
 world matrix at `0x00B7DB48` and, for an unskinned mesh, calls `0x00B7C750`
 at `0x00B7DB5B`. These calls recur even when the pass and shader match.
@@ -9187,6 +9190,564 @@ frame times were reported. The rejection fraction, mask lengths and
 dominant frame cost remain unknown. To measure the effect, compare median
 and p99 frame times at fixed expensive and cheap views with the same save
 and graphics settings. Check visibility on turns, fades and room crossings.
+
+## Dense locations without the render worker, 2026-12-21
+
+**Submit repeated static geometry in fewer draws.** The
+owner reports serious slowdowns with the worker off, instability for users
+with it on, and no perceptible improvement from enabling it. Keep the
+worker, its settings, queue tweaks and plane injection outside this project.
+No profiling data identifies a dominant frame phase. This ranking uses
+the amount of removable work, evidence of relevant content, and whether
+the work recurs in a fixed view. It does not predict FPS.
+
+The [new census, shader inputs and native traces](../analysis/radare2/output/perf/fnv_dense_submission_selection_20261221.txt)
+use the [supported executable](#executable-identity-and-evidence-interpretation).
+NVForever revision c08ed361 is comparison material. In
+`engine/nvf-assets/src/model.rs` it prepares shared meshes and materials
+separately from placement transforms. Its Bevy renderer can batch them.
+Its own `docs/design/frame-rate-audit.md`, sections 3, 4 and 13, reports
+a change from 3,455 to 2,420 visible meshes in REPCONN without a measurable
+frame improvement, and a separate reduction from 316 to 23 batch sets at
+Goodsprings with bindless materials. Neither result measures vanilla or
+establishes how many native draws could be removed. Reuse the separation
+of mesh and placement. Import no Bevy renderer, asset loader or game state.
+
+### Why prioritize submission over a scene index?
+
+At 0x0087415B the ordinary world call enters 0x00B6BEE0. The
+[outside-room traversal](fnv_runtime_occlusion_plane_implementation_plan.md#c1-single-threaded-plane-culling-parity)
+reaches 0x00B5FBE7 -> 0x00A5DBE0. Each node takes an extent once, reads
+the current array for each slot and passes non-null children to 0x00A59E00.
+The application cull bit, culler +0x44 and active camera planes can already
+reject a whole branch. The main culler does not have the global plane
+program here. A larger supply of injected planes cannot address ordinary
+statics on this route. In the [model sample](#how-deep-are-the-actual-models)
+1,635 of 1,790 exterior geometries were just one edge below a model root.
+A faster walk still leaves all the admitted passes. A persistent index
+would additionally need [complete invalidation](#limits-on-wider-scene-changes)
+for in-place bound updates and child replacement.
+
+The new census extends the [Fairfax join](#static-placements-and-submission-pressure).
+For each cell, group by resolved STAT model path and geometry block. Count
+each placement after the first in its group. The narrower selection requires
+one PPLighting property, no skin, no direct controller on the shape, lighting
+or alpha property, and either no alpha property or one test without blending.
+
+| Physical sample | All geometry occurrences | Selected repeats without alpha | Selected cutout repeats | Selected repeats in groups of 4+ | In groups of 8+ |
+|---|---:|---:|---:|---:|---:|
+| Seven exterior cells | 1,790 | 276 | 777 | 786 | 497 |
+| Maintenance and Metro | 1,324 | 302 | 388 | 458 | 221 |
+
+The last two columns overlap. The 1,053 exterior repeats are the optimistic
+saving for this selection with one submission per occurrence, all members
+visible, together and compatible, within each cell. Zero savings remain
+possible. No reference order is used as draw order. The sample excludes
+unresolved meshes and does not establish winning overrides, live shader
+selection, runtime controllers, visibility, active buffers or adjacency.
+All 777 exterior cutout repeats carry raw alpha flags 0x12EC with **12**
+thresholds. Thresholds 32, 160 and 128 alone account for 219, 163 and
+154 repeats. Keep the exact threshold and test function in the group key.
+An opaque-only implementation would leave most of this sample untouched.
+
+The same exterior groups contain 1,095 STAT references, no ACHR or ACRE
+records and no references resolved to LIGH by this two-file join. The
+two interior groups have six ACHR and 76 resolved LIGH references.
+Persistent groups elsewhere, scripted spawns, adjacent cells and mods can
+supply more actors and lights. These counts support a static-first study of
+this sample. They cannot rule out actor or lighting cost in play.
+
+### A native route to shared geometry
+
+The successful NiTriStrips copy path at table 0x0109CD44 +0x48 allocates
+a distinct object at 0x00A71DB0 and calls 0x00A9B140 -> 0x00A80400.
+At 0x00A80410 it reads source +0xB8, then calls destination +0xE4
+(0x00C1AD80 -> 0x00A80680). With different non-null incoming data the
+setter stores the pointer at +0xB8 and retains it at 0x00A806FF.
+The renderer reads geometry +0xB8 and data +0x34 at 0x00E748B2.
+Thus separate native objects can already point to the same buffer data.
+No NIF rewrite, replacement scene graph or path-based GPU cache is needed
+to find such a pair. Check the live data, buffers and ranges on each use.
+The copy route does not guarantee that all placements use it.
+
+```text
+Current   native cull -> ordered pass queue -> prepare and draw A -> prepare and draw B
+Proposed  native cull -> ordered pass queue -> prove adjacent run -> one indexed draw
+                                              failed proof      -> original records in order
+```
+
+The only proposed grouping interval is inside one ordinary drain on its
+owning thread. At 0x00B9A280 the record byte +7 can end the run. The
+caller at 0x00B9A2A1 pushes five DWORDs, passes the record first at callee
+ESP+4, and cleans 0x14 bytes at 0x00B9A2B7. Native code then retires one
+node, updates both counts and tests the next record at 0x00B9A331.
+Replacing just that CALL and drawing several records would draw later ones
+again. Skipping the entire loop would lose its list mutations.
+
+The following observations constrain a replacement of that interval.
+
+- 0x00B994F0 checks the pass and publishes the record and ID at
+  0x011F91E0/0x011F91E4. The selector at 0x00B9951D checks the prior ID,
+  special ID 0x2F6 and shader. Even the return from 0x00B98E80 can reach
+  0x00B7AC20, which changes constant enable bytes. Leave selection changes
+  and the first setup record native until the subsequent state is proven.
+- The [post-render slot](#shader-identity-and-draw-eligibility) +0x8C
+  at 0x00B990B5 can change state. Preparation at 0x00B98FD7,
+  0x00B98FE1 and 0x00B99097 still runs. The geometry call at 0x00B990A8
+  reaches 0x00A71D70 -> 0x00A80610, writes renderer +0x0C and walks the
+  geometry controller chain through virtual +0xA8. Reject non-null chains.
+- Renderer +0x1B8 reaches 0x00E74840. Device loss, active vertices,
+  partitioning, shader dispatch, renderer bound writes at +0x664..+0x670,
+  and the data word mask at 0x00E74A23 survive even if the ordinary indexed
+  call at 0x00E749E6 is combined. Check the exact [draw route](#which-loop-grows-with-the-view).
+  Any changed dispatch or unaccounted effect keeps the whole run native.
+  Never replace a shared device vtable or bypass an installed renderer
+  provider. Preserve native renderer cache state for the next draw.
+
+### Shader identity and draw eligibility
+
+The [constructor and RTTI traces](../analysis/radare2/output/perf/fnv_fenced_membership_20261221.txt)
+resolve two different receivers. Selector 0x00B55560 caches by ID at
+0x011F9548 + 4 * ID and indexes 0x00B55748 by ID minus one on creation.
+
+| ID | Creation route | Table and RTTI initializer | +0x78 / +0x7C / +0x8C |
+|---|---|---|---|
+| 1 | 0x00B555F1 -> 0x00B7A380 -> 0x00B79B00 | 0x010AF2F8, ShadowLightShader at 0x00FB9C50 | 0x00B7D200 / 0x00B7DAB0 / 0x00B7C320 |
+| 4 | 0x00B5560F requests 1, then 0x00BD4750 -> 0x00BD44C0 | 0x010BC070, SpeedTreeBranchShader at 0x00FBAD70 | 0x00BD4890 / 0x00BD4BA0 / 0x00A89AF0 |
+
+Both have 0x00BE1F90 at +0xF4. A shared method or a lighting property
+on disk cannot identify the live receiver. Only the branch shader in this
+pair has the empty RET 4 post-render callback. ShadowLightShader checks
+pass IDs 0x250 and 0x251, follows argument +0x10 to test bit 0 at +0x18,
+and for IDs 6 and 8 checks mask 0x40000 via +0x0C then +0x20. Its branches
+can invoke state setters and decrement global counters. Preserve those
+effects for every record. A guard based on the shared method alone fails.
+
+No ordered draw or saved renderer-state capture is available. The archived
+occlusion data lacks the matching bindings and adjacent draw records. The
+offline registration fixture stops before the drain and device submission.
+Neither source establishes a single eligible run in the reported slow view.
+
+### Stock shader feasibility
+
+Three actual preset sequences give a bounded starting set. The table
+bases are [verified at shader creation](#stock-shader-limits-on-batching).
+At 0x00BEBEE9 the first pair is assigned directly. At 0x00BEE877 and
+0x00BF4A30 the other two use 0x00B79950 and 0x00B80600, writing pass
++0x5C and +0x44 respectively. These assignments resolve the swapped
+names in parts of the decompilation. A preset is not a live binding.
+
+The 16 archived packages agree on the explicit register sets below.
+Use each object's already prepared float4 values without reconstructing
+a position, light or matrix. All three vertex programs declare v0..v5.
+The proposed additional input rows keep the original pixel shader intact.
+
+| SLS vertex / pixel | Per-instance VS rows | Bytes | Total VS inputs | VS rows that must match | PS rows that must match | Sampled slots |
+|---|---|---:|---:|---|---|---|
+| 2000 / 2000 | c0..3, c25 | 80 | 11 | c14, c15 | c1, c3, c27 | s0, s1 |
+| 2008 / 2011 | c0..3, c25..26 | 96 | 12 | c14, c15 | c1, c3, c4, c27 | s0, s1, s5 |
+| 2022 / 2031 | c0..3, c25..28 | 128 | 14 | c14, c15, c17 | c1..6, c19..21, c27 | s0, s1 |
+
+[Vertex shader 2.0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-vs-registers-vs-2-0)
+has 16 input registers and one input read port. Blindly substituting v6
+for c0 in a DP4 reading v0 would require two different input registers.
+Seven, eight and ten instructions respectively have this conflict.
+Stage incoming rows into unused temporaries before their use. The original
+maximum temporary indices are 0, 1 and 2 respectively, so even the last
+case can place eight rows at r3..r10 within the twelve-register limit.
+This closes the register budget only. Verify declarations, instruction
+limits, modifiers, precision and device support for each exact variant.
+Keep [indexed instancing](https://learn.microsoft.com/en-us/windows/win32/direct3d9/efficiently-drawing-multiple-instances-of-geometry)
+conditional on capable hardware and an available stream. Restore prior
+stream frequencies, bindings and declaration. No per-draw compilation.
+
+### Single implementation sequence and stop conditions
+
+1. **Qualify the real interval before production edits.** In
+   `psycho-engine-fixes/src/mods/perf/` reuse the existing relocated
+   `NativeImage` harness. Extend from the [registration benchmark](#batch-queue-measurements)
+   to the real drain and renderer with actual packaged shaders, matching
+   NIF data, valid engine objects and a real offscreen device. The current
+   registration harness never draws. Establish unchanged outputs, ordered
+   records, states and cost first. A fake device, synthesized list of
+   similar records or a disassembly count cannot qualify this. If the
+   actual operation cannot run offline, there is no offline acceptance
+   substitute. A user-supplied capture of the real view can establish
+   binding and adjacency evidence. No debug build or game launch by agents.
+2. **Decide whether there is enough work to remove.** Count only consecutive
+   eligible records in original order after all exclusions. For runs of
+   lengths n, possible device calls removed are sum(n-1). Measure both
+   draw and CPU setup time. If there are no substantial runs, or the
+   entire eligible interval costs less than the frame-time reduction
+   sought, stop. Do not sort opaque records to invent larger runs. Depth
+   ties, stencil, alpha and intervening callbacks can change the result.
+3. **Prove an unchanged-state run.** Start with 2000/2000, then qualify
+   cutouts and the other two bindings separately. Admit only warm ordinary
+   indexed one-array strips in the main world pass. Match effective shaders,
+   resource identity and ranges, declaration, topology, textures and
+   samplers, constants above, transforms outside the shader, targets,
+   viewport, scissor, depth, stencil, color masks, culling and alpha state.
+   Stop at a fence, pass change, fade, skin, controller, blended material,
+   decal, query, resource update, secondary view, unknown callback or
+   unsupported device. No speculative execution of the next object's
+   callbacks. Prove the per-object setup writes, reads and error paths
+   before eliding any of them. If eligibility requires doing all setup
+   twice or deferring a draw across an observable callback, reject it.
+4. **Build one optional native path only after those proofs.** Keep
+   selection, constant extraction, device resources and the native bridge
+   together under a dedicated performance module. Core startup owns
+   guarded installation, the render owner creates bounded instance
+   storage and prevalidated shader variants outside drawing. Use the
+   [startup safety contract](nvse_startup_phase_safety.md), independent configuration and live
+   feature evidence. Leave unsupported providers untouched. Never modify
+   driver dispatch, the helper, another mod or the other graphics systems.
+   No worker, persistent scene pointers or speculative future-frame data.
+   Resolve incoming edges, x86 stack and register state, queue ownership,
+   reset and loss callbacks before selecting a patch span. The addresses
+   here identify the research boundary only.
+5. **Commit effects once.** Preflight the entire run before changing
+   queue or device state. Preserve globals, dirty words, per-record
+   preparation effects, final native state and retirement in original
+   order. Restore every touched resource on exit. Before submission, a
+   failed preparation may use the original path only after complete
+   rollback. Never replay a possibly submitted draw. Require proven
+   failure semantics and loss/reset lifetime before enabling the path.
+6. **Test the complete cost.** Compare unchanged versus optimized color,
+   depth, stencil, successive draw state, record order, links, counts,
+   resource ownership and reset behavior. Include the three Fairfax model
+   examples above, all represented alpha thresholds, same mesh with
+   different lights, clipping, depth ties, singletons, alternating states
+   and unsupported providers. Require exact results. Charge validation,
+   uploads, state restoration and GPU work to the candidate. Discard it
+   if the full interval does not improve beyond run variation or the
+   common fallback regresses. Run focused and affected release suites,
+   architecture review and the supported i686 release build for code
+   changes. Only the owner can validate fixed slow and fast views and
+   cell crossings with identical settings, median and p99 frame times,
+   visual parity and mod compatibility. No such runtime result is available.
+
+### Other structural candidates
+
+**Light membership is the second candidate for moving-light workloads.**
+At 0x00B5D347 the scene opens a light refresh. The call at 0x00B9FC94
+prepends a marker via 0x00C1B4A0 and saves that head at light +0x138.
+0x00BA0110 can recurse through 0x00B9F6A0 to 0x00B9F480. Its search
+at 0x00B9F520 starts at the marker when present. A hit moves the node
+before the marker at 0x00B9F58B. New entries go to the head. End calls
+at 0x00B5D812 and 0x00B5D913 reach 0x00BA02B0, which consumes the
+remaining suffix and clears +0x138.
+
+For K distinct old members, each requested once with no other mutation,
+the same order costs 2K comparisons including the marker. Reverse order
+costs K(K+3)/2. M new misses against K untouched old entries cost M(K+1).
+The [light membership index](#fenced-light-membership-index) targets
+the repeated existing-member searches. The engine retains responsibility
+for relinking, insertion, property state and retirement.
+The [movement and dirtying rules](#property-dirtying-does-not-mean-membership-changed)
+prevent treating this as a universal recurring cost.
+
+**Other exclusions from this pass**
+
+- The radius check at 0x00B9DAE0 calls virtual +8 and rounds light minus
+  bound before adding the scene offset. The scorer at 0x00B9DBE0 adds
+  the offset before subtracting the bound. The results are not generally
+  interchangeable. A grid also needs current bounds, source order and
+  complete change notifications. NVForever has ECS change tracking.
+  Vanilla has no proven equivalent covering all writers here.
+- The [actor scans](#npc-work-with-different-scaling) have different
+  workloads. Avoidance calls virtual +0x1F4 at 0x009E57D4 before its
+  XY test. A timer-only grid changes the position-read contract.
+  Perception updates and removals can invalidate retained entries.
+- The suspected volume-query spin at 0x00B636F0 is gated. The direct
+  caller at 0x00493AC8 pushes false at 0x00493ABA, bypassing that branch.
+  This evidence cannot attribute a general GPU wait to animation.
+- Deferred streaming changes arrival times and cannot address a fixed
+  warm view by itself. No distance reduction, missing lights, changed
+  simulation cadence or hidden geometry counts as an equivalent result.
+
+**Decision.** The static evidence justifies testing the ordinary submission
+interval first. The clone and register questions have concrete answers.
+Live adjacency, state equivalence, resource lifetime and the frame-time
+share are open. Draw submission remains unchanged.
+
+### Fenced light membership index
+
+The [core module](../psycho-engine-fixes/src/mods/perf/object_lighting/membership.rs)
+owns `[performance].light_membership_index`. It defaults on independently of
+MT rendering. False bypasses the entire installer on restart. This is an
+unreleased candidate awaiting the owner's live test. The
+[native traces and measurements](../analysis/radare2/output/perf/fnv_light_index_20261221.txt)
+use the [supported executable](#executable-identity-and-evidence-interpretation).
+The [initial experiment](../analysis/radare2/output/perf/fnv_fenced_membership_20261221.txt)
+used a different index that read the entire suffix. The release path learns
+only the prefix visited by a long search.
+
+#### Ownership and validity
+
+The pre-CRT installer verifies the native windows, receiver setup and
+move-before body. It installs seven patches as one transaction with the
+search last. The Ready event checks the installed windows and unchanged
+contract again. Only then does it reserve one process-lifetime table
+(1 MiB of entries and six DWORDs) and publish the owner thread. The
+storage budget covers one full 16-bit child array. A light can span
+multiple arrays, so larger lists still take the native loop.
+Failed checks or allocation leave the index inactive. There is no worker,
+TLS, per-frame maintenance or per-visit allocation.
+
+| Intervention | Contract |
+|---|---|
+| 0x00B9FC99 | After 0x00C1B4A0, ESI is the list at light +0xE0, EDI the light. Replay the head load and +0x138 publication. Tag the aligned marker as fresh even on address reuse. Arm only for 33..65,536 old members, excluding the inserted marker. |
+| 0x00B9F50D..0x00B9F52E | In thiscall 0x00B9F480, EBX is the light, EDI the marker, ESI the geometry. Compare the marker and first remaining member inline. After the table is built, route even ordered hits through the cursor. An unfenced search starts at +0xE0. Return hits in EDX to 0x00B9F57F and misses to 0x00B9F52F. Both paths overwrite EAX and ECX. No FP operand survives the preceding RTTI call. |
+| 0x00BA02B4 and 0x00B9E771 | Revoke before stale-suffix cleanup or the alternate detach walk. Replay the marker load into ESI from EDI or ECX respectively. World unload also revokes admission. |
+| 0x00BA0208 and 0x00BA0249 | Bracket both 0x00BA01A0 unlink routes. Preserve ECX pointing to light +0xE0, hidden result and position/key arguments, RET 8 and the original return value from 0x00B9EFA0 or 0x00B9FCC0. |
+| 0x00B9EF7E | Bracket 0x00E74D40 on the geometry list during bulk removal, including the destructor path via 0x00B9F0F9. The following root-list clear is independent. |
+
+The removal bridges revoke admission before and after native calls and
+count outstanding writers, including recursive releases. The original
+interior removal returns its node to the shared pool at 0x00E6E87E
+**before** decrementing the list count at 0x00B9F067. Count equality alone
+cannot establish node lifetime. A new fence supersedes the preceding one.
+Index access requires the Ready thread, an exclusive nonblocking buffer
+lease and an armed marker outside retirement. The worker and contention
+paths can decline admission without waiting. There is no attempt to
+serialize the game's own accesses to a list.
+
+An ordered hit avoids table setup. The first search past eight old members
+indexes skipped links by geometry in traversal order. An equal key consumes
+the first unconsumed entry. A tombstone preserves the probe chain for later
+duplicates. When the prefix has no match, continue down the original
+suffix through the first match and record the newly skipped links. The
+unseen budget decreases for every visited link, including hits. At most
+half of the active power-of-two table can be occupied. Only that table
+range is cleared. The engine compares the selected payload and moves
+the node through 0x00B702E0, which stores that node at marker +4.
+Taking the head also advances the expected first member. Otherwise
+alternating distant and head visits would cancel reuse after two hits. A count change, unexpected links, unavailable key or failed ownership
+check abandons the index and repeats the ordinary search. Insertions still
+go to the head. The original 0x00B71560 property handling runs on both
+existing and new members.
+
+This contract covers the inspected native writer routes. It depends on the
+same live, stable links required by the engine during an individual search
+and relink. The index cannot make an already concurrent native unlink safe
+or detect an external writer that edits an interior link directly without
+using these routes. The checks at Ready do not prevent later code mutation.
+Actual mod compatibility, frequency of long searches and frame-time share
+remain unknown.
+
+#### Offline results and live acceptance
+
+The [release fixture](../psycho-engine-fixes/src/mods/perf/object_lighting/light_membership_tests.rs)
+runs 0x00B9F6A0 as thiscall on a private relocated image. The native fence
+insertion, selection, movement, duplicate keys, suppressed misses, removal
+by position and identity, immediate node reuse, allocation from the native
+pool, bulk clear, detach and an off-owner traversal are exercised. An
+intervening native move changes only the expected predecessor among the
+admission checks. The next request must still miss. The fixture checks
+node identity, both link directions, count, head, tail, marker, property
+dirty byte and cache key. Bound flag 0x800 isolates this traversal from
+radius calculations.
+
+Median microseconds for a root visit over 51 alternating pairs include
+index work during traversal. Fixture setup, code installation, fence
+insertion and cleanup are outside the timed interval.
+
+| Members | Order | Original | Release index |
+|---:|---|---:|---:|
+| 32 | Reverse, below threshold | 1.1 | 1.2 |
+| 128 | Reverse | 11.2 | 3.6 |
+| 512 | Reverse | 143.8 | 13.3 |
+| 1,024 | Ordered | 17.0 | 16.5 |
+| 1,024 | One adjacent swap | 17.0 | 16.5 |
+| 1,024 | Halves exchanged | 284.7 | 25.5 |
+| 1,024 | Reverse | 555.4 | 26.0 |
+| 1,025 | Reverse | 556.4 | 26.4 |
+| 2,048 | Ordered | 34.2 | 32.9 |
+| 2,048 | Reverse | 2,169.5 | 53.1 |
+| 2,048 | Interleaved | 1,101.7 | 52.1 |
+| 2,048 | Alternating | 1,110.4 | 53.8 |
+
+The [expanded native measurements](../analysis/radare2/output/perf/fnv_light_index_20261221.txt)
+include the previous 1,024-member cutoff and the same orders after extending
+the cursor. These controlled orders establish no FPS gain in an actual location.
+The owner's Fairfax Ruins report was persistent at rest and sensitive to
+camera direction. Light reassignment need not run for every view. The
+[exterior static path](fnv_runtime_occlusion_plane_implementation_plan.md#21-single-thread-exterior-static-visibility)
+runs during main scene accumulation independently of light assignment.
+To isolate lighting in a future comparison, cold-start with the usual mod list,
+confirm `[LIGHT_MEMBERSHIP] Fenced geometry index enabled` after engine
+ready, then compare the same save and camera path with the setting false
+and true across restarts. Keep MT rendering and other settings fixed.
+Include a stationary view, moving lights, a cell transition and reload.
+Check for missing, stale or flickering lights and compare median and p99
+frame times. Report any crash or visual change with the matching log.
+Restart with the setting false to bypass the seven patches.
+
+## OnHitWith action index
+
+In the Fairfax Ruins recording, 2,487 of 9,816 main-thread user CPU samples
+landed inside the action lookup with returns through 0x005CA1E6, 0x005CA7BA,
+0x005E16DF and 0x005E101F. All also passed through 0x0054C7DB and 0x004555C1
+on the exterior cell script path. The faster location had no such samples.
+The first uninterrupted nine seconds of each give 1,119/4,419 and 0/4,363.
+These are CPU samples. The locations differed and the stacks carry no live
+FormIDs. The comparison cannot isolate a camera-angle effect.
+
+Physical records give a candidate workload. Nineteen TrapGasFire01 references
+in FairfaxRuinsExterior02 use TrapGasSCRIPT (FalloutNV.esm 075333). Its
+OnHitWith block refers to ExplodesGasTrapsOnHit (07627F). The last inspected
+override has 215 distinct WEAP entries. Runtime resolution, script state and
+the number of loaded traps remain unconfirmed. Nothing in the patch depends
+on a particular location, plugin, form ID, renderer or save.
+
+With the entry hook enabled, matched 13-second intervals starting at second 6
+still showed 1,662 of 6,389 main-thread samples in that lookup, against
+1,624 of 6,383 before. The same recording contains 29 samples inside
+Psycho's index construction and probe code on the exterior script path.
+Both paths executed. Neither the exact runtime list length nor the reason
+for each native check is present in the samples.
+
+### Engine contract
+
+The [x86 disassembly and accessor evidence](../analysis/radare2/output/perf/fnv_profile_script_path_20261222.txt)
+use FalloutNV.exe 1.4.0.525, SHA-256
+`42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c`.
+After successful extraction and type 0x55 dispatch, Script::OnHitWithFunction
+(0x005CA6E0) gets the list normally. The sole patch is the loop's GetItem
+call at 0x005CA767. It calls the captured thiscall target 0x006815C0 with
+ECX = current node, no stack arguments and EAX = address of its payload
+at offset zero. It requires the original frame, return PC 0x005CA76C and
+the same node in EBP-0x0C. The verified caller loads this local at 0x005CA764
+and again at 0x005CA771. On success the bridge advances both EAX and the
+private cursor to the same retained link. The engine loads the form from
+EAX and calls GetNext on the cursor. EBP+0x10 holds the reference, +0x1C
+the script locals and +0x20 the result pointer. No list node is written.
+The single-form branch is untouched.
+
+The original loop takes each form's virtual predicate at +0xE4 and calls
+CheckFlag (0x005CA1C0) with mask 0x100. The slot must still point to 0x008D0360.
+The caller consumes AL at 0x005CA793. Both the stock 13-byte function
+and the complete three-byte x86 function `B0 01 C3` return AL = 1 with no
+stack arguments or observable side effects. The latter returns before
+any trailing bytes can execute. A leading B0 or even B0 01 alone cannot
+qualify. The first Fairfax rejection logged only B0. The subsequent Ready
+pass admitted the predicate and rejected GetItem. CheckActionFlag
+(0x005A8EF0) calls GetActionObject
+(0x005A90B0) with the fallback argument false. Both lists have payload at
++0 and next at +4. Locals +8 points to the action list. The first matching
+record's form at +0 and flags at +4 determine the result. A missing form
+can register a new zero-flag record through 0x005A8F17 and the head insertion
+at 0x005AE3D0. Even a negative check can therefore change future behavior.
+
+The [core implementation](../psycho-engine-fixes/src/mods/perf/scripts/on_hit/mod.rs)
+indexes the first occurrence of each non-null form encountered while advancing
+one action cursor. It skips only present entries with bit 0x100 clear. The
+first hit, miss, unexpected predicate, capacity limit or final real form
+resumes the original loop at that exact link. Every skipped check would
+write zero to the command result and continue. The retained check writes
+the result before reading any previous value. Native code still handles
+registration, early exit, x87 result stores, null-form checks and sentinels.
+The entry hook could never resume after a single native check. The loop
+hook re-enters on each remaining item that the native code reaches.
+
+```text
+Before   GetList -> one indexed run -> native remainder -> return
+Now      GetList -> GetItem -> indexed run -> retained native check
+                       ^                             |
+                       +------- next item if clear --+
+```
+
+Each run has 512 bucket heads on the stack. Collisions chain through
+one-based 16-bit indices in a reusable vector. One run skips at most 512
+forms and visits up to 65,535 action links. The first occurrence of a form
+wins even when later duplicates carry different flags. A run advances
+once per action link plus the bucket comparisons. Long collision chains,
+many registering misses and lists spanning multiple runs cost additional
+work. A cold miss can search twice, once for eligibility and once natively.
+
+Pre-CRT preparation checks the caller, flag functions, predicate and list
+operations. Ready records the engine thread and reports each rejected range
+without writing code. Every command and dashboard query checks the current
+bytes. A temporary mismatch at Ready keeps native searches in use until the
+verified code returns. The owner thread alone cannot authorize a skip.
+
+The [startup rejection and disassembly](../analysis/radare2/output/perf/fnv_profile_script_path_20261222.txt)
+locate the first GetItem difference at 0x006815C3. The alternative matched
+`8B C1 C3` through its return at 0x006815C2. The following NOP replaced
+an unreachable 0x51. The five shorter alternatives cover the complete
+predicate (3 bytes), lookup (59, including both exits), IsEmpty (9),
+GetItem (3) and GetNext (4). Only bytes after all exits are excluded.
+Stock forms still require their full signatures. There is no dynamic
+search for a return opcode or acceptance of arbitrary jump targets.
+The shorter lookup compares at 0x005A90C8 and tests the next link at
+0x005A90D4, consistent with the sampled offsets. This does not identify the
+live implementation. The bridge leaves shared functions, plugins and
+engine lists unchanged. Unsupported code keeps the native search.
+
+The main thread borrows both lists only inside one read-only run.
+A nonblocking try-lock guards scratch capacity. Unavailable storage,
+allocation failure or exhaustion keeps the unresolved check native.
+The vector grows fallibly via the Rust system allocator and clears before
+the next native call. Entries hold a comparison key, a bucket link and a
+flag, never a dereferenceable cached action or node. No engine allocation,
+callback, TLS or frame cache is involved.
+
+ScriptRunManager increments 0x011CAEDC at 0x005E25C1 and
+decrements it at 0x005E2714. The sampled return 0x005E265B is on its
+first-level path. Require count one before and after, and an unchanged
+action head. These checks reject observed nesting and overlap. They cannot
+protect against unsynchronized external list or code mutation. The same
+native lifetime requirement applies throughout the command. No index
+survives a return, load, cell transition or script reentry.
+
+### Qualification and acceptance
+
+The [offline test](../psycho-engine-fixes/src/mods/perf/scripts/on_hit/tests.rs)
+runs the relocated native loop from 0x005CA73E through its actual return.
+The table reports median nanoseconds per evaluation over 31 batches of 32.
+Inputs use distinct weapons with populated actions in reverse order and
+all hit bits clear. The 513-entry case crosses the former capacity limit.
+
+| Accessors | Original | With bridge and checks | Searches skipped |
+|---|---:|---:|---:|
+| Stock, 215 | 141,084 | 1,418 | 214 |
+| Shorter operations and three-byte predicate, 215 | 32,331 | 2,015 | 214 |
+| Stock, 513 | 832,037 | 3,428 | 512 |
+
+The unchanged bridge skipped zero searches on the 513-entry clear list
+and on a late hit. It skipped nine on the mixed 32-entry list. The new
+bridge skips 512, 511 and 30 respectively. The loop also checks hits on
+both sides of a batch boundary and native fallback with busy scratch.
+
+This isolates the native branch. It cannot establish FPS or the mix of live
+inputs. The offline loop reproduced both startup failures. It exercises
+all 32 combinations of stock and shortened bodies with NOP padding for
+both a clear list and a hit. Preparation and live checks reject a single-bit
+change at every byte position in the ten bodies. An unsupported but callable
+GetItem at Ready uses native searches and recovers after restoration without
+a second event. Both a false return and a sequence that changes AL after
+loading one leave the engine in charge of the null action. The test also
+exercises duplicate and changing flags, hit positions, sentinels,
+other predicates, size limits, thread and depth rejection, changed code and
+restoration. For a missing record it checks the exact resume link. The actual
+allocating registration path remains a gameplay check.
+
+The default-on `performance.on_hit_with_index` switch applies at restart.
+The owner approved the Fairfax Ruins playtest. In matched 13-second
+intervals starting six seconds into each capture, native OnHitWith lookups
+fell from 1,662 of 6,389 main-thread samples (26.01%) with the entry hook
+to 4 of 6,349 (0.063%) with the loop hook. The enclosing exterior script
+path fell from 1,804 to 132 samples, including 102 in the core in the
+second capture. These are CPU sample shares. Frame times were not recorded.
+See the [capture evidence](../analysis/radare2/output/perf/fnv_fairfax_cpu_20261222.txt).
+
+For regression checks, cold-start with the representative mod list,
+check for `[ON_HIT_WITH] Form-list action index enabled` after engine ready
+and confirm the dashboard count advances in Fairfax. Compare median and p99
+frame times at the same save, view and settings across off/on restarts.
+Check the first hit after loading, matching and nonmatching weapons, gas
+ignition, cell exit and return, save and reload. Restore the same pre-hit save
+for comparisons. Set the switch false and restart to omit the hook.
 
 ## Evidence ledger
 

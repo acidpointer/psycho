@@ -2132,6 +2132,11 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         "performance.post_load_reconciliation_prepass",
         &mut config.post_load_reconciliation_prepass,
     );
+    feature_checkbox(
+        ui,
+        "performance.on_hit_with_index",
+        &mut config.on_hit_with_index,
+    );
     feature_checkbox(ui, "performance.mt_rendering", &mut config.mt_rendering);
     feature_checkbox(
         ui,
@@ -2172,6 +2177,11 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         ui,
         "performance.lighting_matrix_copies",
         &mut config.lighting_matrix_copies,
+    );
+    feature_checkbox(
+        ui,
+        "performance.light_membership_index",
+        &mut config.light_membership_index,
     );
 
     ui.spacing();

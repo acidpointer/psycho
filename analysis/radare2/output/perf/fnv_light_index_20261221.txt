@@ -1,0 +1,1588 @@
+Fenced light index. Supported FalloutNV.exe 1.4.0.525, PE32 x86, base 0x00400000.
+SHA256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Companions fnv_dense_submission_selection_20261221.txt (instruction bytes)
+and fnv_fenced_membership_20261221.txt (initial test-only prototype).
+
+Direct reference, entry and window checks (radare2 aar then axt).
+The first two lists include each queried address. The subsequent probes
+include internal instruction boundaries. Absence of a direct reference
+does not rule out external changes. Relocations use preferred VAs.
+
+
+WARN: Invalid certificate table
+WARN: Relocs has not been applied. Please use `-e bin.relocs.apply=true` or `-e bin.cache=true` next time
+0xb9f480
+(nofunc) 0xb5b33d [CALL:--x] call 0xb9f480
+(nofunc) 0xb5b39d [CALL:--x] call 0xb9f480
+(nofunc) 0xb5b3e3 [CALL:--x] call 0xb9f480
+(nofunc) 0xb5b46e [CALL:--x] call 0xb9f480
+(nofunc) 0xb9f684 [CALL:--x] call 0xb9f480
+(nofunc) 0xb9f76b [CALL:--x] call 0xb9f480
+(nofunc) 0xba0191 [CALL:--x] call 0xb9f480
+0xb9f6a0
+(nofunc) 0xb9f734 [CALL:--x] call 0xb9f6a0
+(nofunc) 0xba0177 [CALL:--x] call 0xb9f6a0
+0xb9fba0
+(nofunc) 0x8718c3 [CALL:--x] call 0xb9fba0
+(nofunc) 0xb5d347 [CALL:--x] call 0xb9fba0
+0xba0110
+(nofunc) 0x87190e [CALL:--x] call 0xba0110
+(nofunc) 0xb5d5f8 [CALL:--x] call 0xba0110
+(nofunc) 0xb5d666 [CALL:--x] call 0xba0110
+(nofunc) 0xb5d6ac [CALL:--x] call 0xba0110
+(nofunc) 0xb5d75e [CALL:--x] call 0xba0110
+(nofunc) 0xb5d7f9 [CALL:--x] call 0xba0110
+(nofunc) 0xb5d85d [CALL:--x] call 0xba0110
+(nofunc) 0xb5d897 [CALL:--x] call 0xba0110
+(nofunc) 0xb5d8c3 [CALL:--x] call 0xba0110
+(nofunc) 0xb5d8fa [CALL:--x] call 0xba0110
+0xba02b0
+(nofunc) 0x871916 [CALL:--x] call 0xba02b0
+(nofunc) 0xb5d812 [CALL:--x] call 0xba02b0
+(nofunc) 0xb5d913 [CALL:--x] call 0xba02b0
+0xb5d300
+(nofunc) 0x8718ec [CALL:--x] call 0xb5d300
+(nofunc) 0xb5d9de [CALL:--x] call 0xb5d300
+(nofunc) 0xb5eda5 [CALL:--x] call 0xb5d300
+(nofunc) 0xb5edc6 [CALL:--x] call 0xb5d300
+(nofunc) 0xb5fdef [CALL:--x] call 0xb5d300
+0xb5d930
+(nofunc) 0xb5fde8 [CALL:--x] call 0xb5d930
+0xb702e0
+(nofunc) 0xb5ce11 [CALL:--x] call 0xb702e0
+(nofunc) 0xb5ce3c [CALL:--x] call 0xb702e0
+(nofunc) 0xb5cfb3 [CALL:--x] call 0xb702e0
+(nofunc) 0xb71595 [CALL:--x] call 0xb702e0
+(nofunc) 0xb9f58b [CALL:--x] call 0xb702e0
+0xb9f5b0
+(nofunc) 0xb9f656 [CALL:--x] call 0xb9f5b0
+(nofunc) 0xba016a [CALL:--x] call 0xb9f5b0
+0xb9f50d
+0xb9f519
+(nofunc) 0xb9f511 [CODE:--x] jne 0xb9f519
+0xb9f520
+(nofunc) 0xb9f52d [CODE:--x] jne 0xb9f520
+0xb9f52f
+(nofunc) 0xb9f51b [CODE:--x] je 0xb9f52f
+0xb9f57f
+(nofunc) 0xb9f529 [CODE:--x] je 0xb9f57f
+0xba0177
+
+
+WARN: Invalid certificate table
+WARN: Relocs has not been applied. Please use `-e bin.relocs.apply=true` or `-e bin.cache=true` next time
+0xba01a0
+(nofunc) 0xb5b136 [CALL:--x] call 0xba01a0
+(nofunc) 0xb716e1 [CALL:--x] call 0xba01a0
+(nofunc) 0xba02d1 [CALL:--x] call 0xba01a0
+0xb9ef30
+(nofunc) 0xb5b9ed [CALL:--x] call 0xb9ef30
+(nofunc) 0xb5d921 [CALL:--x] call 0xb9ef30
+(nofunc) 0xb5d971 [CALL:--x] call 0xb9ef30
+(nofunc) 0xb9f0f9 [CALL:--x] call 0xb9ef30
+0xb9efa0
+(nofunc) 0xb5d154 [CALL:--x] call 0xb9efa0
+(nofunc) 0xb5e9af [CALL:--x] call 0xb9efa0
+(nofunc) 0xb6d581 [CALL:--x] call 0xb9efa0
+(nofunc) 0xb9fd23 [CALL:--x] call 0xb9efa0
+(nofunc) 0xba0208 [CALL:--x] call 0xb9efa0
+0xb9fcc0
+(nofunc) 0xb5e960 [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb5efbb [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb5eff5 [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb6dab6 [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb6db0f [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb6db68 [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb6dbc1 [CALL:--x] call 0xb9fcc0
+(nofunc) 0xb6dc17 [CALL:--x] call 0xb9fcc0
+(nofunc) 0xba0249 [CALL:--x] call 0xb9fcc0
+0xb9e7c0
+(nofunc) 0xb6e1a7 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6e216 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6e285 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6e2f4 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6e35f [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6e8de [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6ea5d [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6ebd5 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6ed4d [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6efb4 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb6f317 [CALL:--x] call 0xb9e7c0
+(nofunc) 0xb9efe4 [CALL:--x] call 0xb9e7c0
+0xb9e850
+(nofunc) 0xb6d435 [CALL:--x] call 0xb9e850
+(nofunc) 0xb6eef7 [CALL:--x] call 0xb9e850
+(nofunc) 0xb6f0fe [CALL:--x] call 0xb9e850
+(nofunc) 0xb6f147 [CALL:--x] call 0xb9e850
+(nofunc) 0xb9f012 [CALL:--x] call 0xb9e850
+0xc1b4a0
+(nofunc) 0xb5cdfe [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb5ce29 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6da85 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6dade [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6db37 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6db90 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6dbe6 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e18a [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e1f9 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e268 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e2d7 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e342 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e8b0 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6e990 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6ea2f [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6eb08 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6eba7 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6ec80 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6ed1f [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6eded [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb6ef9a [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb9f569 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xb9fc94 [CALL:--x] call 0xc1b4a0
+(nofunc) 0xc1b642 [CALL:--x] call 0xc1b4a0
+
+axt B9FC99 B9FC9B BA02DA B9F523 B9F525 B9F527. p8 B9FC99 BA02DA B9F520
+WARN: Invalid certificate table
+WARN: Relocs has not been applied. Please use `-e bin.relocs.apply=true` or `-e bin.cache=true` next time
+(nofunc) 0xba02bc [CODE:--x] je 0xba02da
+8b06898738010000
+c7873801000000000000
+8d48088bd08b003931
+            ; CODE XREF from section..text @ +0x79f2bc(x)
+            0x00ba02da      c787380100..   mov dword [edi + 0x138], 0
+            0x00ba02e4      5f             pop edi
+            0x00ba02e5      5e             pop esi
+            0x00ba02e6      c3             ret
+            0x00ba02e7      cc             int3
+            0x00ba02e8      cc             int3
+            0x00ba02e9      cc             int3
+
+axt B9F50F B9F511 B9F513 B9EF7E BA0208 BA0249 B9E7B3 B9F58B BA02B4. p8 BA02B4 B9E7B3 B9EF7E BA0208 BA0249 B9F57F B9F569 B9F50D B9FC99 B9EF35 BA01C9 B9E771
+WARN: Invalid certificate table
+WARN: Relocs has not been applied. Please use `-e bin.relocs.apply=true` or `-e bin.cache=true` next time
+(nofunc) 0xb9e77c [CODE:--x] je 0xb9e7b3
+8bb73801000085f6741c8b
+89b9380100005f5ec3cccc
+e8bd5d2d008d8f2c010000
+e893edffff8b442420
+e872faffff8b44240c
+85ff740d57528d8be0000000e8500dfdff
+e832bf0700c705e0ff1f01000000005f
+8bc785ff75068b83e0000000
+8b06898738010000
+8bb7e0000000
+8b8fa8000000
+8bb138010000
+
+axt B9E771 B9E770 B9F51B B9F51D B9F529 B9F52B B9F52D. p8 B9FBA0 B9F480 B9EF30 BA01A0 B702E0 C1B4A0 B9EFA0 B9FCC0 E74D40 B9F57F
+WARN: Invalid certificate table
+WARN: Relocs has not been applied. Please use `-e bin.relocs.apply=true` or `-e bin.cache=true` next time
+(nofunc) 0xb5b0ce [CALL:--x] call 0xb9e770
+            ; CALL XREFS from section..text @ +0x75a9ed(x), +0x75c921(x), +0x75c971(x), +0x79e0f9(x)
+            0x00b9ef30      53             push ebx
+            0x00b9ef31      56             push esi
+            0x00b9ef32      57             push edi
+            0x00b9ef33      8bf9           mov edi, ecx
+            0x00b9ef35      8bb7e0000000   mov esi, dword [edi + 0xe0]
+            0x00b9ef3b      8d9fe0000000   lea ebx, [edi + 0xe0]
+            0x00b9ef41      85f6           test esi, esi
+          < 0x00b9ef43      7437           je 0xb9ef7c
+            ; CALL XREFS from section..text @ +0x75a136(x), +0x7706e1(x), +0x79f2d1(x)
+            0x00ba01a0      6aff           push 0xffffffffffffffff
+            0x00ba01a2      6878a3f200     push 0xf2a378
+            0x00ba01a7      64a100000000   mov eax, dword fs:[0]
+            0x00ba01ad      50             push eax
+            0x00ba01ae      51             push ecx
+            0x00ba01af      56             push esi
+            0x00ba01b0      57             push edi
+            0x00ba01b1      a1bc161c01     mov eax, dword [0x11c16bc]  ; [0x11c16bc:4]=0xbb40e64e
+            0x00ba01b6      33c4           xor eax, esp
+            0x00ba01b8      50             push eax
+            0x00ba01b9      8d442410       lea eax, [esp + 0x10]
+            0x00ba01bd      64a300000000   mov dword fs:[0], eax
+            ; XREFS: CALL 0x00b5b33d  CALL 0x00b5b39d  CALL 0x00b5b3e3
+            ; XREFS: CALL 0x00b5b46e  CALL 0x00b9f684  CALL 0x00b9f76b
+            ; XREFS: CALL 0x00ba0191
+            0x00b9f480      53             push ebx
+            0x00b9f481      b801000000     mov eax, 1
+            0x00b9f486      56             push esi
+            0x00b9f487      8bd9           mov ebx, ecx
+            0x00b9f489      8405e4ff1f01   test byte [0x11fffe4], al   ; [0x11fffe4:1]=0
+          < 0x00b9f48f      751d           jne 0xb9f4ae
+            0x00b9f491      0905e4ff1f01   or dword [0x11fffe4], eax   ; [0x11fffe4:4]=0
+            0x00b9f497      6810cefd00     push 0xfdce10
+6aff682aa2f20064
+53b801000000568b
+5356578bf98bb7e0000000
+6aff6878a3f20064
+8b4424048b5424083bc27443
+535556578bf98d5f088b
+6aff68b1a1f20064
+6aff6869a2f20064
+51538b195533ed894c2408
+85ff740d57528d8be0000000e8500dfdff8b762085f6
+            ; CODE XREFS from section..text @ +0x79ed59(x), +0x79ed68(x), +0x79ed78(x)
+            0x00b9fd83      8bc7           mov eax, edi
+            0x00b9fd85      8b4c241c       mov ecx, dword [esp + 0x1c]
+            0x00b9fd89      64890d0000..   mov dword fs:[0], ecx
+            0x00b9fd90      59             pop ecx
+            0x00b9fd91      5f             pop edi
+            ; CODE XREFS from section..text @ +0x79f213(x), +0x79f27f(x), +0x79f289(x)
+            0x00ba0294      8b4c2410       mov ecx, dword [esp + 0x10]
+            0x00ba0298      64890d0000..   mov dword fs:[0], ecx
+            0x00ba029f      59             pop ecx
+            0x00ba02a0      5f             pop edi
+            0x00ba02a1      5e             pop esi
+            0x00ba02a2      83c410         add esp, 0x10
+            0x00ba02a5      c20800         ret 8
+            0x00ba02a8      cc             int3
+            0x00ba02a9      cc             int3
+            0x00ba02aa      cc             int3
+
+p8 B702E0 B9FBA0 BA01A0 B9EFA0 B9FCC0 B9E770 BA02B0 B9FC90 B9F487 BA01C3 B9F57F B9FC91 B9F560 B9F501 BA0202 BA023B B9EF6B
+WARN: Invalid certificate table
+WARN: Relocs has not been applied. Please use `-e bin.relocs.apply=true` or `-e bin.cache=true` next time
+8b4424048b5424083bc2744356390175048b30893139117502890139410475068b70048971048b0885c974068b70048971048b480485c974048b3089318b4a0489480489105e85c974028901894204c20800
+6aff682aa2f20064a100
+6aff6878a3f20064a10000
+6aff68b1a1f20064a1000000
+6aff6869a2f20064a1000000
+568bb1380100005733ff
+56578bf98bb7
+00538bcee807b80700
+8bd98405e4ff1f0175
+8bf18b7c24208b8fa8000000
+85ff740d57528d8be0000000e8500dfdff
+538bcee807b80700
+ff1f018d8be0000000e832bf0700
+83fa0b7773578bbb380100008bc785ff7506
+8d8ee0000000e8
+8d8ee0000000c744242000000000
+c023c17408578bc8e82828fdff85f675c98bcb
+
+R2MCP disassemble 0xb9fba0
+0x00b9fba0      push 0xffffffffffffffff
+0x00b9fba2      push 0xf2a22a
+0x00b9fba7      mov eax, dword fs:[0]
+0x00b9fbad      push eax
+0x00b9fbae      sub esp, 8
+0x00b9fbb1      push ebx
+0x00b9fbb2      push esi
+0x00b9fbb3      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00b9fbb4      mov eax, dword [0x11c16bc]
+0x00b9fbb9      xor eax, esp
+0x00b9fbbb      push eax
+0x00b9fbbc      lea eax, [esp + 0x18]
+0x00b9fbc0      mov dword fs:[0], eax
+0x00b9fbc6      mov edi, ecx
+0x00b9fbc8      mov dword [esp + 0x14], edi
+0x00b9fbcc      cmp dword [edi + 0x13c], 0
+0x00b9fbd3      lea ebx, [edi + 0x13c]
+   ; likely
+0x00b9fbd9      jne 0xb9fc8b
+; 196
+0x00b9fbdf      push 0xc4
+   ; 0xaa13e0(0xfffffff4, 0x13c, 0x0, 0x0)
+0x00b9fbe4      call 0xaa13e0
+0x00b9fbe9      add esp, 4
+0x00b9fbec      mov dword [esp + 0x10], eax
+0x00b9fbf0      mov dword [esp + 0x20], 0
+0x00b9fbf8      test eax, eax
+   ; unlikely
+0x00b9fbfa      je 0xb9fc09
+0x00b9fbfc      push 0
+0x00b9fbfe      mov ecx, eax
+   ; 0xa74480(0xfffffff4, 0x13c, 0xfffffff4, 0x0)
+0x00b9fc00      call 0xa74480
+0x00b9fc05      mov edi, eax
+0x00b9fc07      jmp 0xb9fc0b
+0x00b9fc09      xor edi, edi
+0x00b9fc0b      mov esi, dword [ebx]
+; [0xffffffff:4]=-1
+; -1
+0x00b9fc0d      mov dword [esp + 0x20], 0xffffffff
+0x00b9fc15      cmp esi, edi
+   ; unlikely
+0x00b9fc17      je 0xb9fc44
+0x00b9fc19      test esi, esi
+   ; unlikely
+0x00b9fc1b      je 0xb9fc34
+0x00b9fc1d      lea eax, [esi + 4]
+0x00b9fc20      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(0x3, 0x13c, 0xfffffff4, 0x0)
+0x00b9fc21      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00b9fc27      test eax, eax
+   ; likely
+0x00b9fc29      jne 0xb9fc34
+0x00b9fc2b      mov edx, dword [esi]
+0x00b9fc2d      mov eax, dword [edx + 4]
+0x00b9fc30      mov ecx, esi
+   ; 0xffffffff(-1, 0x13c, -1, -1)
+0x00b9fc32      call eax
+0x00b9fc34      mov dword [ebx], edi
+0x00b9fc36      test edi, edi
+   ; likely
+0x00b9fc38      je 0xb9fc44
+0x00b9fc3a      add edi, 4
+0x00b9fc3d      push edi
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x13c, -1, -1)
+0x00b9fc3e      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+; 0x10b7ec0
+; "fence"
+0x00b9fc44      push str.fence
+   ; 0xa5b690(-1, 0x13c, -1, -1)
+0x00b9fc49      call 0xa5b690
+0x00b9fc4e      add esp, 4
+0x00b9fc51      mov dword [esp + 0x10], eax
+0x00b9fc55      mov ecx, dword [ebx]
+0x00b9fc57      lea edx, [esp + 0x10]
+0x00b9fc5b      push edx
+0x00b9fc5c      mov dword [esp + 0x24], 1
+   ; 0xa5b950(-1, 0x13c, -1, 0xffffffc8)
+0x00b9fc64      call 0xa5b950
+0x00b9fc69      mov eax, dword [esp + 0x10]
+; [0xffffffff:4]=-1
+; -1
+0x00b9fc6d      mov dword [esp + 0x20], 0xffffffff
+; [0x109b220:4]=0
+0x00b9fc75      cmp eax, dword [0x109b220]
+   ; unlikely
+0x00b9fc7b      je 0xb9fc87
+0x00b9fc7d      add eax, 0xfffffff8
+0x00b9fc80      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(0xfffffff7, 0x13c, -1, 0xffffffc8)
+0x00b9fc81      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00b9fc87      mov edi, dword [esp + 0x14]
+0x00b9fc8b      lea esi, [edi + 0xe0]
+0x00b9fc91      push ebx
+0x00b9fc92      mov ecx, esi
+   ; 0xc1b4a0(0xfffffff7, 0x13c, 0xdf, 0xffffffc8)
+0x00b9fc94      call 0xc1b4a0
+0x00b9fc99      mov eax, dword [esi]
+0x00b9fc9b      mov dword [edi + 0x138], eax
+0x00b9fca1      mov ecx, dword [esp + 0x18]
+0x00b9fca5      mov dword fs:[0], ecx
+0x00b9fcac      pop ecx
+0x00b9fcad      pop edi
+0x00b9fcae      pop esi
+0x00b9fcaf      pop ebx
+0x00b9fcb0      add esp, 0x14
+0x00b9fcb3      ret
+0x00b9fcb4      int3
+0x00b9fcb5      int3
+
+
+R2MCP disassemble 0xc1b4a0
+0x00c1b4a0      push ebx
+0x00c1b4a1      push ebp
+0x00c1b4a2      push esi
+0x00c1b4a3      push edi
+0x00c1b4a4      mov edi, ecx
+0x00c1b4a6      lea ebx, [edi + 8]
+0x00c1b4a9      mov ecx, ebx
+   ; 0x43a010(0x0, 0x8, 0x8, 0x0)
+0x00c1b4ab      call 0x43a010
+0x00c1b4b0      mov esi, eax
+0x00c1b4b2      mov ebp, dword [esi + 8]
+0x00c1b4b5      mov eax, dword [esp + 0x14]
+0x00c1b4b9      cmp ebp, dword [eax]
+   ; likely
+0x00c1b4bb      je 0xc1b4f0
+0x00c1b4bd      test ebp, ebp
+   ; unlikely
+0x00c1b4bf      je 0xc1b4d9
+0x00c1b4c1      lea ecx, [ebp + 4]
+0x00c1b4c4      push ecx
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(-1, 0x8, 0x3, 0x0)
+0x00c1b4c5      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00c1b4cb      test eax, eax
+   ; likely
+0x00c1b4cd      jne 0xc1b4d9
+0x00c1b4cf      mov edx, dword [ebp]
+0x00c1b4d2      mov eax, dword [edx + 4]
+0x00c1b4d5      mov ecx, ebp
+   ; 0xffffffff(-1, 0x8, -1, -1)
+0x00c1b4d7      call eax
+0x00c1b4d9      mov ecx, dword [esp + 0x14]
+0x00c1b4dd      mov eax, dword [ecx]
+0x00c1b4df      mov dword [esi + 8], eax
+0x00c1b4e2      test eax, eax
+   ; unlikely
+0x00c1b4e4      je 0xc1b4f0
+0x00c1b4e6      add eax, 4
+0x00c1b4e9      push eax
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x3, 0x8, -1, -1)
+0x00c1b4ea      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00c1b4f0      mov dword [esi + 4], 0
+0x00c1b4f7      mov edx, dword [edi]
+0x00c1b4f9      mov dword [esi], edx
+0x00c1b4fb      mov eax, dword [edi]
+0x00c1b4fd      test eax, eax
+   ; unlikely
+0x00c1b4ff      je 0xc1b50f
+0x00c1b501      mov dword [eax + 4], esi
+0x00c1b504      inc dword [ebx]
+0x00c1b506      mov dword [edi], esi
+0x00c1b508      pop edi
+0x00c1b509      pop esi
+0x00c1b50a      pop ebp
+0x00c1b50b      pop ebx
+0x00c1b50c      ret 4
+0x00c1b50f      inc dword [ebx]
+0x00c1b511      mov dword [edi + 4], esi
+0x00c1b514      mov dword [edi], esi
+0x00c1b516      pop edi
+0x00c1b517      pop esi
+0x00c1b518      pop ebp
+0x00c1b519      pop ebx
+0x00c1b51a      ret 4
+0x00c1b51d      int3
+0x00c1b51e      int3
+0x00c1b51f      int3
+
+
+R2MCP disassemble 0x43a010
+0x0043a010      push ebp
+0x0043a011      mov ebp, esp
+0x0043a013      sub esp, 8
+0x0043a016      mov dword [ebp - 8], ecx
+0x0043a019      push 0
+0x0043a01b      mov ecx, 0x11c5f80
+   ; 0x40fbf0(0x0, 0x0, 0x11c5f80, 0x0)
+0x0043a020      call 0x40fbf0
+; [0x11c5f58:4]=0
+0x0043a025      cmp dword [0x11c5f58], 0
+   ; unlikely
+0x0043a02c      jne 0x43a033
+   ; 0x43a080(0x0, 0x0, 0x11c5f80, 0x0)
+0x0043a02e      call 0x43a080
+; [0x11c5f58:4]=0
+0x0043a033      mov eax, dword [0x11c5f58]
+0x0043a038      mov dword [ebp - 4], eax
+; [0x11c5f58:4]=0
+0x0043a03b      mov ecx, dword [0x11c5f58]
+0x0043a041      mov edx, dword [ecx]
+; [0x11c5f58:4]=0
+0x0043a043      mov dword [0x11c5f58], edx
+0x0043a049      mov eax, dword [ebp - 4]
+0x0043a04c      mov dword [eax + 8], 0
+0x0043a053      mov ecx, dword [ebp - 4]
+0x0043a056      mov dword [ecx], 0
+0x0043a05c      mov edx, dword [ebp - 4]
+0x0043a05f      mov dword [edx + 4], 0
+0x0043a066      mov ecx, 0x11c5f80
+   ; 0x40fba0(-1, 0x0, 0x11c5f80, -1)
+0x0043a06b      call 0x40fba0
+0x0043a070      mov eax, dword [ebp - 4]
+0x0043a073      mov esp, ebp
+0x0043a075      pop ebp
+0x0043a076      ret
+0x0043a077      int3
+0x0043a078      int3
+0x0043a079      int3
+0x0043a07a      int3
+0x0043a07b      int3
+0x0043a07c      int3
+0x0043a07d      int3
+0x0043a07e      int3
+0x0043a07f      int3
+0x0043a080      push ebp
+0x0043a081      mov ebp, esp
+0x0043a083      sub esp, 0xc
+0x0043a086      xor ecx, ecx
+; [0x1188f7c:4]=0x800
+0x0043a088      mov eax, dword [0x1188f7c]
+; 12
+0x0043a08d      mov edx, 0xc
+0x0043a092      mul edx
+0x0043a094      seto cl
+0x0043a097      neg ecx
+0x0043a099      or ecx, eax
+0x0043a09b      push ecx
+   ; section..text
+   ; section..text(0x6000, 0x0, 0x6000, 0x0)
+0x0043a09c      call section..text
+0x0043a0a1      add esp, 4
+0x0043a0a4      mov dword [ebp - 0xc], eax
+0x0043a0a7      mov eax, dword [ebp - 0xc]
+; [0x11c5f58:4]=0
+0x0043a0aa      mov dword [0x11c5f58], eax
+; [0x1188f7c:4]=0x800
+0x0043a0af      mov ecx, dword [0x1188f7c]
+; 12
+0x0043a0b5      imul ecx, ecx, 0xc
+; [0x11c5f58:4]=0
+0x0043a0b8      mov edx, dword [0x11c5f58]
+0x0043a0be      lea eax, [edx + ecx - 0xc]
+0x0043a0c2      mov dword [ebp - 8], eax
+0x0043a0c5      mov ecx, dword [ebp - 8]
+0x0043a0c8      mov dword [ecx], 0
+0x0043a0ce      mov dword [ebp - 4], 1
+
+
+R2MCP disassemble 0xba02b0
+0x00ba02b0      push esi
+0x00ba02b1      push edi
+0x00ba02b2      mov edi, ecx
+0x00ba02b4      mov esi, dword [edi + 0x138]
+0x00ba02ba      test esi, esi
+   ; unlikely
+0x00ba02bc      je 0xba02da
+0x00ba02be      mov edi, edi
+0x00ba02c0      lea eax, [esi + 8]
+0x00ba02c3      mov eax, dword [eax]
+0x00ba02c5      mov ecx, esi
+0x00ba02c7      mov esi, dword [esi]
+0x00ba02c9      test eax, eax
+   ; unlikely
+0x00ba02cb      je 0xba02d6
+0x00ba02cd      push ecx
+0x00ba02ce      push eax
+0x00ba02cf      mov ecx, edi
+   ; 0xba01a0(-1, 0x0, 0x0, 0x0)
+0x00ba02d1      call 0xba01a0
+0x00ba02d6      test esi, esi
+   ; likely
+0x00ba02d8      jne 0xba02c0
+0x00ba02da      mov dword [edi + 0x138], 0
+0x00ba02e4      pop edi
+
+
+R2MCP disassemble 0xba01a0
+0x00ba01a0      push 0xffffffffffffffff
+0x00ba01a2      push 0xf2a378
+0x00ba01a7      mov eax, dword fs:[0]
+0x00ba01ad      push eax
+0x00ba01ae      push ecx
+0x00ba01af      push esi
+0x00ba01b0      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00ba01b1      mov eax, dword [0x11c16bc]
+0x00ba01b6      xor eax, esp
+0x00ba01b8      push eax
+0x00ba01b9      lea eax, [esp + 0x10]
+0x00ba01bd      mov dword fs:[0], eax
+0x00ba01c3      mov esi, ecx
+0x00ba01c5      mov edi, dword [esp + 0x20]
+0x00ba01c9      mov ecx, dword [edi + 0xa8]
+0x00ba01cf      test ecx, ecx
+   ; unlikely
+0x00ba01d1      je 0xba01f1
+0x00ba01d3      mov eax, dword [ecx + 0x1c]
+0x00ba01d6      dec eax
+; 11
+0x00ba01d7      mov edx, 0xb
+0x00ba01dc      cmp edx, eax
+0x00ba01de      sbb eax, eax
+0x00ba01e0      inc eax
+0x00ba01e1      neg eax
+0x00ba01e3      sbb eax, eax
+0x00ba01e5      and eax, ecx
+   ; likely
+0x00ba01e7      je 0xba01f1
+0x00ba01e9      push esi
+0x00ba01ea      mov ecx, eax
+   ; 0xb717a0(0x0, 0x0, 0x0, 0xb)
+0x00ba01ec      call 0xb717a0
+0x00ba01f1      cmp dword [esp + 0x24], 0
+   ; unlikely
+0x00ba01f6      je 0xba0223
+0x00ba01f8      lea eax, [esp + 0x24]
+0x00ba01fc      push eax
+0x00ba01fd      lea ecx, [esp + 0x24]
+0x00ba0201      push ecx
+0x00ba0202      lea ecx, [esi + 0xe0]
+   ; 0xb9efa0(0x0, 0x0, 0xe0, 0xb)
+0x00ba0208      call 0xb9efa0
+0x00ba020d      mov eax, dword [esp + 0x20]
+0x00ba0211      test eax, eax
+   ; unlikely
+0x00ba0213      je 0xba0294
+0x00ba0215      mov esi, eax
+0x00ba0217      add eax, 4
+0x00ba021a      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(0x3, 0x0, 0xe0, 0xb)
+0x00ba021b      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00ba0221      jmp 0xba0287
+0x00ba0223      mov dword [esp + 0x24], edi
+0x00ba0227      add edi, 4
+0x00ba022a      push edi
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x3, 0x0, 0xe0, 0xb)
+0x00ba022b      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00ba0231      lea ecx, [esp + 0x24]
+0x00ba0235      push ecx
+0x00ba0236      lea edx, [esp + 0x10]
+0x00ba023a      push edx
+0x00ba023b      lea ecx, [esi + 0xe0]
+0x00ba0241      mov dword [esp + 0x20], 0
+   ; 0xb9fcc0(0x3, 0x0, 0xdf, 0xffffffcc)
+0x00ba0249      call 0xb9fcc0
+0x00ba024e      mov eax, dword [esp + 0xc]
+; [0xfdf1c4:4]=0xd80cb8 reloc.KERNEL32.dll_InterlockedDecrement
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+0x00ba0252      mov edi, dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00ba0258      test eax, eax
+   ; unlikely
+0x00ba025a      je 0xba0271
+0x00ba025c      mov esi, eax
+0x00ba025e      add eax, 4
+0x00ba0261      push eax
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; reloc.KERNEL32.dll_InterlockedDecrement(0x3, 0x0, 0xdf, 0xffffffcc)
+0x00ba0262      call edi
+0x00ba0264      test eax, eax
+   ; likely
+0x00ba0266      jne 0xba0271
+0x00ba0268      mov eax, dword [esi]
+0x00ba026a      mov edx, dword [eax + 4]
+0x00ba026d      mov ecx, esi
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00ba026f      call edx
+0x00ba0271      mov esi, dword [esp + 0x24]
+; [0xffffffff:4]=-1
+; -1
+0x00ba0275      mov dword [esp + 0x18], 0xffffffff
+0x00ba027d      test esi, esi
+   ; unlikely
+0x00ba027f      je 0xba0294
+0x00ba0281      lea eax, [esi + 4]
+0x00ba0284      push eax
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; reloc.KERNEL32.dll_InterlockedDecrement(0x3, 0x0, -1, -1)
+0x00ba0285      call edi
+0x00ba0287      test eax, eax
+   ; likely
+0x00ba0289      jne 0xba0294
+0x00ba028b      mov edx, dword [esi]
+0x00ba028d      mov eax, dword [edx + 4]
+0x00ba0290      mov ecx, esi
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00ba0292      call eax
+0x00ba0294      mov ecx, dword [esp + 0x10]
+0x00ba0298      mov dword fs:[0], ecx
+0x00ba029f      pop ecx
+0x00ba02a0      pop edi
+0x00ba02a1      pop esi
+
+
+R2MCP disassemble 0xb9ef30
+0x00b9ef30      push ebx
+0x00b9ef31      push esi
+0x00b9ef32      push edi
+0x00b9ef33      mov edi, ecx
+0x00b9ef35      mov esi, dword [edi + 0xe0]
+0x00b9ef3b      lea ebx, [edi + 0xe0]
+0x00b9ef41      test esi, esi
+   ; unlikely
+0x00b9ef43      je 0xb9ef7c
+0x00b9ef45      lea eax, [esi + 8]
+0x00b9ef48      mov eax, dword [eax]
+0x00b9ef4a      mov esi, dword [esi]
+0x00b9ef4c      test eax, eax
+   ; unlikely
+0x00b9ef4e      je 0xb9ef78
+0x00b9ef50      mov ecx, dword [eax + 0xa8]
+0x00b9ef56      test ecx, ecx
+   ; unlikely
+0x00b9ef58      je 0xb9ef78
+0x00b9ef5a      mov eax, dword [ecx + 0x1c]
+0x00b9ef5d      dec eax
+; 11
+0x00b9ef5e      mov edx, 0xb
+0x00b9ef63      cmp edx, eax
+0x00b9ef65      sbb eax, eax
+0x00b9ef67      inc eax
+0x00b9ef68      neg eax
+0x00b9ef6a      sbb eax, eax
+0x00b9ef6c      and eax, ecx
+   ; likely
+0x00b9ef6e      je 0xb9ef78
+0x00b9ef70      push edi
+0x00b9ef71      mov ecx, eax
+   ; 0xb717a0(0x0, 0xe0, 0x0, 0xb)
+0x00b9ef73      call 0xb717a0
+0x00b9ef78      test esi, esi
+   ; likely
+0x00b9ef7a      jne 0xb9ef45
+0x00b9ef7c      mov ecx, ebx
+
+
+R2MCP disassemble 0xb9ef78
+0x00b9ef78      test esi, esi
+   ; unlikely
+0x00b9ef7a      jne 0xb9ef45
+0x00b9ef7c      mov ecx, ebx
+   ; 0xe74d40(0x0, 0x0, 0x0, 0x0)
+0x00b9ef7e      call 0xe74d40
+0x00b9ef83      lea ecx, [edi + 0x12c]
+0x00b9ef89      pop edi
+0x00b9ef8a      pop esi
+0x00b9ef8b      pop ebx
+0x00b9ef8c      jmp 0xe74d40
+0x00b9ef91      int3
+0x00b9ef92      int3
+
+
+R2MCP disassemble 0xb9e770
+0x00b9e770      push esi
+0x00b9e771      mov esi, dword [ecx + 0x138]
+0x00b9e777      push edi
+0x00b9e778      xor edi, edi
+0x00b9e77a      cmp esi, edi
+   ; unlikely
+0x00b9e77c      je 0xb9e7b3
+0x00b9e77e      push ebx
+0x00b9e77f      nop
+0x00b9e780      lea eax, [esi + 8]
+0x00b9e783      mov eax, dword [eax]
+0x00b9e785      mov esi, dword [esi]
+0x00b9e787      cmp eax, edi
+   ; unlikely
+0x00b9e789      je 0xb9e7ae
+0x00b9e78b      mov edx, dword [eax + 0xa8]
+0x00b9e791      cmp edx, edi
+   ; unlikely
+0x00b9e793      je 0xb9e7ae
+0x00b9e795      mov eax, dword [edx + 0x1c]
+0x00b9e798      dec eax
+; 11
+0x00b9e799      mov ebx, 0xb
+0x00b9e79e      cmp ebx, eax
+0x00b9e7a0      sbb eax, eax
+0x00b9e7a2      inc eax
+0x00b9e7a3      neg eax
+0x00b9e7a5      sbb eax, eax
+0x00b9e7a7      and eax, edx
+   ; likely
+0x00b9e7a9      je 0xb9e7ae
+0x00b9e7ab      mov dword [eax + 0x38], edi
+0x00b9e7ae      cmp esi, edi
+   ; likely
+0x00b9e7b0      jne 0xb9e780
+
+
+R2MCP disassemble 0xb9e7b3
+0x00b9e7b3      mov dword [ecx + 0x138], edi
+0x00b9e7b9      pop edi
+0x00b9e7ba      pop esi
+0x00b9e7bb      ret
+0x00b9e7bc      int3
+0x00b9e7bd      int3
+
+
+R2MCP disassemble 0xb9f0c0
+0x00b9f0c0      push 0xffffffffffffffff
+0x00b9f0c2      push 0xf2a34e
+0x00b9f0c7      mov eax, dword fs:[0]
+0x00b9f0cd      push eax
+0x00b9f0ce      push ecx
+0x00b9f0cf      push ebx
+0x00b9f0d0      push ebp
+0x00b9f0d1      push esi
+0x00b9f0d2      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00b9f0d3      mov eax, dword [0x11c16bc]
+0x00b9f0d8      xor eax, esp
+0x00b9f0da      push eax
+0x00b9f0db      lea eax, [esp + 0x18]
+0x00b9f0df      mov dword fs:[0], eax
+0x00b9f0e5      mov esi, ecx
+0x00b9f0e7      mov dword [esp + 0x14], esi
+; [0x10b7eb8:4]=0xba00e0
+0x00b9f0eb      mov dword [esi], 0x10b7eb8
+; [0xd:4]=-1
+; 13
+0x00b9f0f1      mov dword [esp + 0x20], 0xd
+   ; 0xb9ef30(0xfffffff4, 0x0, 0x0, 0x0)
+0x00b9f0f9      call 0xb9ef30
+0x00b9f0fe      mov ebx, dword [esi + 0xf0]
+; [0xfdf1c4:4]=0xd80cb8 reloc.KERNEL32.dll_InterlockedDecrement
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+0x00b9f104      mov ebp, dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00b9f10a      xor edi, edi
+0x00b9f10c      cmp ebx, edi
+   ; unlikely
+0x00b9f10e      je 0xb9f129
+0x00b9f110      lea eax, [ebx + 4]
+0x00b9f113      push eax
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; reloc.KERNEL32.dll_InterlockedDecrement(0x3, -1, 0x0, 0x0)
+0x00b9f114      call ebp
+0x00b9f116      test eax, eax
+   ; likely
+0x00b9f118      jne 0xb9f123
+0x00b9f11a      mov edx, dword [ebx]
+0x00b9f11c      mov eax, dword [edx + 4]
+0x00b9f11f      mov ecx, ebx
+   ; 0xffffffff(-1, -1, -1, -1)
+0x00b9f121      call eax
+0x00b9f123      mov dword [esi + 0xf0], edi
+0x00b9f129      mov ebx, dword [esi + 0xf8]
+0x00b9f12f      cmp ebx, edi
+   ; unlikely
+0x00b9f131      je 0xb9f14c
+0x00b9f133      lea ecx, [ebx + 4]
+
+
+R2MCP disassemble 0xb9efa0
+0x00b9efa0      push 0xffffffffffffffff
+0x00b9efa2      push 0xf2a1b1
+0x00b9efa7      mov eax, dword fs:[0]
+0x00b9efad      push eax
+0x00b9efae      push ecx
+0x00b9efaf      push ebp
+0x00b9efb0      push esi
+0x00b9efb1      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00b9efb2      mov eax, dword [0x11c16bc]
+0x00b9efb7      xor eax, esp
+0x00b9efb9      push eax
+0x00b9efba      lea eax, [esp + 0x14]
+0x00b9efbe      mov dword fs:[0], eax
+0x00b9efc4      mov ebp, ecx
+0x00b9efc6      mov dword [esp + 0x10], 0
+0x00b9efce      mov ecx, dword [esp + 0x28]
+0x00b9efd2      mov edi, dword [ecx]
+0x00b9efd4      cmp edi, dword [ebp]
+   ; unlikely
+0x00b9efd7      jne 0xb9f000
+0x00b9efd9      mov eax, dword [edi]
+0x00b9efdb      mov esi, dword [esp + 0x24]
+0x00b9efdf      mov dword [ecx], eax
+0x00b9efe1      push esi
+0x00b9efe2      mov ecx, ebp
+   ; 0xb9e7c0(-1, 0x0, 0x0, 0x0)
+0x00b9efe4      call 0xb9e7c0
+0x00b9efe9      mov eax, esi
+0x00b9efeb      mov ecx, dword [esp + 0x14]
+0x00b9efef      mov dword fs:[0], ecx
+0x00b9eff6      pop ecx
+0x00b9eff7      pop edi
+0x00b9eff8      pop esi
+0x00b9eff9      pop ebp
+0x00b9effa      add esp, 0x10
+0x00b9effd      ret 8
+0x00b9f000      cmp edi, dword [ebp + 4]
+   ; unlikely
+0x00b9f003      jne 0xb9f02e
+0x00b9f005      mov esi, dword [esp + 0x24]
+0x00b9f009      mov dword [ecx], 0
+0x00b9f00f      push esi
+0x00b9f010      mov ecx, ebp
+   ; 0xb9e850(-1, 0x0, -1, 0x0)
+0x00b9f012      call 0xb9e850
+0x00b9f017      mov eax, esi
+0x00b9f019      mov ecx, dword [esp + 0x14]
+0x00b9f01d      mov dword fs:[0], ecx
+0x00b9f024      pop ecx
+0x00b9f025      pop edi
+0x00b9f026      pop esi
+0x00b9f027      pop ebp
+0x00b9f028      add esp, 0x10
+0x00b9f02b      ret 8
+0x00b9f02e      mov edx, dword [edi + 4]
+0x00b9f031      mov eax, dword [edi]
+0x00b9f033      mov dword [ecx], eax
+0x00b9f035      test edx, edx
+   ; unlikely
+0x00b9f037      je 0xb9f03b
+0x00b9f039      mov dword [edx], eax
+0x00b9f03b      test eax, eax
+   ; unlikely
+0x00b9f03d      je 0xb9f042
+0x00b9f03f      mov dword [eax + 4], edx
+0x00b9f042      mov esi, dword [edi + 8]
+0x00b9f045      mov dword [esp + 0x28], esi
+0x00b9f049      test esi, esi
+   ; unlikely
+0x00b9f04b      je 0xb9f057
+0x00b9f04d      lea ecx, [esi + 4]
+0x00b9f050      push ecx
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, 0x3, -1)
+0x00b9f051      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b9f057      push edi
+0x00b9f058      mov ecx, ebp
+0x00b9f05a      mov dword [esp + 0x20], 1
+   ; 0xe6e830(-1, 0x0, -1, -1)
+0x00b9f062      call 0xe6e830
+0x00b9f067      dec dword [ebp + 8]
+0x00b9f06a      mov edi, dword [esp + 0x24]
+
+
+R2MCP disassemble 0xb9f000
+0x00b9f000      cmp edi, dword [ebp + 4]
+   ; likely
+0x00b9f003      jne 0xb9f02e
+0x00b9f005      mov esi, dword [esp + 0x24]
+0x00b9f009      mov dword [ecx], 0
+0x00b9f00f      push esi
+0x00b9f010      mov ecx, ebp
+   ; 0xb9e850(0x0, 0x0, 0x0, 0x0)
+0x00b9f012      call 0xb9e850
+0x00b9f017      mov eax, esi
+0x00b9f019      mov ecx, dword [esp + 0x14]
+0x00b9f01d      mov dword fs:[0], ecx
+0x00b9f024      pop ecx
+0x00b9f025      pop edi
+0x00b9f026      pop esi
+0x00b9f027      pop ebp
+0x00b9f028      add esp, 0x10
+0x00b9f02b      ret 8
+0x00b9f02e      mov edx, dword [edi + 4]
+0x00b9f031      mov eax, dword [edi]
+0x00b9f033      mov dword [ecx], eax
+0x00b9f035      test edx, edx
+   ; unlikely
+0x00b9f037      je 0xb9f03b
+0x00b9f039      mov dword [edx], eax
+0x00b9f03b      test eax, eax
+   ; unlikely
+0x00b9f03d      je 0xb9f042
+0x00b9f03f      mov dword [eax + 4], edx
+0x00b9f042      mov esi, dword [edi + 8]
+0x00b9f045      mov dword [esp + 0x28], esi
+0x00b9f049      test esi, esi
+   ; unlikely
+0x00b9f04b      je 0xb9f057
+0x00b9f04d      lea ecx, [esi + 4]
+0x00b9f050      push ecx
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, 0x3, -1)
+0x00b9f051      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b9f057      push edi
+0x00b9f058      mov ecx, ebp
+0x00b9f05a      mov dword [esp + 0x20], 1
+   ; 0xe6e830(-1, 0x0, -1, -1)
+0x00b9f062      call 0xe6e830
+0x00b9f067      dec dword [ebp + 8]
+0x00b9f06a      mov edi, dword [esp + 0x24]
+0x00b9f06e      mov dword [edi], esi
+0x00b9f070      test esi, esi
+   ; unlikely
+0x00b9f072      je 0xb9f07e
+0x00b9f074      lea edx, [esi + 4]
+0x00b9f077      push edx
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, -1, 0x3)
+0x00b9f078      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b9f07e      mov dword [esp + 0x10], 1
+0x00b9f086      mov byte [esp + 0x1c], 0
+0x00b9f08b      test esi, esi
+   ; unlikely
+0x00b9f08d      je 0xb9f0a6
+0x00b9f08f      lea eax, [esi + 4]
+0x00b9f092      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(0x3, 0x0, -1, 0x3)
+0x00b9f093      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00b9f099      test eax, eax
+   ; likely
+0x00b9f09b      jne 0xb9f0a6
+0x00b9f09d      mov edx, dword [esi]
+0x00b9f09f      mov eax, dword [edx + 4]
+0x00b9f0a2      mov ecx, esi
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00b9f0a4      call eax
+
+
+R2MCP disassemble 0xb9fcc0
+0x00b9fcc0      push 0xffffffffffffffff
+0x00b9fcc2      push 0xf2a269
+0x00b9fcc7      mov eax, dword fs:[0]
+0x00b9fccd      push eax
+0x00b9fcce      sub esp, 8
+0x00b9fcd1      push ebx
+0x00b9fcd2      push ebp
+0x00b9fcd3      push esi
+0x00b9fcd4      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00b9fcd5      mov eax, dword [0x11c16bc]
+0x00b9fcda      xor eax, esp
+0x00b9fcdc      push eax
+0x00b9fcdd      lea eax, [esp + 0x1c]
+0x00b9fce1      mov dword fs:[0], eax
+0x00b9fce7      xor ebx, ebx
+0x00b9fce9      mov dword [esp + 0x14], ebx
+0x00b9fced      mov eax, dword [ecx]
+0x00b9fcef      mov ebp, dword [esp + 0x30]
+0x00b9fcf3      test eax, eax
+   ; unlikely
+0x00b9fcf5      je 0xb9fd0f
+0x00b9fcf7      mov edi, dword [ebp]
+0x00b9fcfa      lea ebx, [ebx]
+0x00b9fd00      lea edx, [eax + 8]
+0x00b9fd03      mov esi, eax
+0x00b9fd05      mov eax, dword [eax]
+0x00b9fd07      cmp edi, dword [edx]
+   ; likely
+0x00b9fd09      je 0xb9fd2f
+0x00b9fd0b      test eax, eax
+   ; likely
+0x00b9fd0d      jne 0xb9fd00
+0x00b9fd0f      xor eax, eax
+0x00b9fd11      mov dword [esp + 0x30], eax
+0x00b9fd15      test eax, eax
+   ; likely
+0x00b9fd17      je 0xb9fd33
+0x00b9fd19      lea eax, [esp + 0x30]
+0x00b9fd1d      push eax
+0x00b9fd1e      lea edx, [esp + 0x1c]
+0x00b9fd22      push edx
+   ; 0xb9efa0(0x8, 0x0, 0x0, 0xfffffff0)
+0x00b9fd23      call 0xb9efa0
+0x00b9fd28      mov ebx, 1
+0x00b9fd2d      jmp 0xb9fd35
+0x00b9fd2f      mov eax, esi
+0x00b9fd31      jmp 0xb9fd11
+0x00b9fd33      mov eax, ebp
+0x00b9fd35      mov eax, dword [eax]
+0x00b9fd37      mov edi, dword [esp + 0x2c]
+0x00b9fd3b      mov dword [edi], eax
+0x00b9fd3d      test eax, eax
+   ; unlikely
+0x00b9fd3f      je 0xb9fd4b
+0x00b9fd41      add eax, 4
+0x00b9fd44      push eax
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x3, 0x1, 0x0, 0xfffffff0)
+0x00b9fd45      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b9fd4b      or ebx, 2
+0x00b9fd4e      mov dword [esp + 0x24], 0
+; 1
+0x00b9fd56      test bl, 1
+   ; unlikely
+0x00b9fd59      je 0xb9fd83
+0x00b9fd5b      mov eax, dword [esp + 0x18]
+; 4294967294
+0x00b9fd5f      and ebx, 0xfffffffe
+0x00b9fd62      mov dword [esp + 0x14], ebx
+0x00b9fd66      test eax, eax
+   ; unlikely
+0x00b9fd68      je 0xb9fd83
+
+
+R2MCP disassemble 0xb9e7c0
+0x00b9e7c0      push 0xffffffffffffffff
+0x00b9e7c2      push 0xf2a129
+0x00b9e7c7      mov eax, dword fs:[0]
+0x00b9e7cd      push eax
+0x00b9e7ce      push ecx
+0x00b9e7cf      push ebx
+0x00b9e7d0      push ebp
+0x00b9e7d1      push esi
+0x00b9e7d2      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00b9e7d3      mov eax, dword [0x11c16bc]
+0x00b9e7d8      xor eax, esp
+0x00b9e7da      push eax
+0x00b9e7db      lea eax, [esp + 0x18]
+0x00b9e7df      mov dword fs:[0], eax
+0x00b9e7e5      mov esi, ecx
+0x00b9e7e7      xor ebp, ebp
+0x00b9e7e9      mov dword [esp + 0x14], ebp
+0x00b9e7ed      mov edi, dword [esi]
+0x00b9e7ef      mov eax, dword [edi]
+0x00b9e7f1      mov dword [esi], eax
+0x00b9e7f3      cmp eax, ebp
+   ; unlikely
+0x00b9e7f5      je 0xb9e7fc
+0x00b9e7f7      mov dword [eax + 4], ebp
+0x00b9e7fa      jmp 0xb9e7ff
+0x00b9e7fc      mov dword [esi + 4], ebp
+0x00b9e7ff      mov eax, dword [edi + 8]
+0x00b9e802      mov ebx, dword [esp + 0x28]
+0x00b9e806      mov dword [ebx], eax
+0x00b9e808      cmp eax, ebp
+   ; unlikely
+0x00b9e80a      je 0xb9e816
+0x00b9e80c      add eax, 4
+0x00b9e80f      push eax
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x3, -1, 0x0, 0x0)
+0x00b9e810      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b9e816      push edi
+0x00b9e817      mov ecx, esi
+0x00b9e819      mov dword [esp + 0x24], ebp
+0x00b9e81d      mov dword [esp + 0x18], 1
+   ; 0xe6e830(0x3, -1, 0x0, 0x0)
+0x00b9e825      call 0xe6e830
+0x00b9e82a      dec dword [esi + 8]
+0x00b9e82d      mov eax, ebx
+0x00b9e82f      mov ecx, dword [esp + 0x18]
+0x00b9e833      mov dword fs:[0], ecx
+0x00b9e83a      pop ecx
+0x00b9e83b      pop edi
+0x00b9e83c      pop esi
+0x00b9e83d      pop ebp
+0x00b9e83e      pop ebx
+0x00b9e83f      add esp, 0x10
+0x00b9e842      ret 4
+0x00b9e845      int3
+0x00b9e846      int3
+0x00b9e847      int3
+0x00b9e848      int3
+
+
+R2MCP disassemble 0xb9e850
+0x00b9e850      push 0xffffffffffffffff
+0x00b9e852      push 0xf2a169
+0x00b9e857      mov eax, dword fs:[0]
+0x00b9e85d      push eax
+0x00b9e85e      push ecx
+0x00b9e85f      push ebx
+0x00b9e860      push esi
+0x00b9e861      push edi
+; [0x11c16bc:4]=0xbb40e64e
+0x00b9e862      mov eax, dword [0x11c16bc]
+0x00b9e867      xor eax, esp
+0x00b9e869      push eax
+0x00b9e86a      lea eax, [esp + 0x14]
+0x00b9e86e      mov dword fs:[0], eax
+0x00b9e874      mov esi, ecx
+0x00b9e876      mov dword [esp + 0x10], 0
+0x00b9e87e      mov edi, dword [esi + 4]
+0x00b9e881      mov eax, dword [edi + 4]
+0x00b9e884      mov dword [esi + 4], eax
+0x00b9e887      test eax, eax
+   ; unlikely
+0x00b9e889      je 0xb9e893
+0x00b9e88b      mov dword [eax], 0
+0x00b9e891      jmp 0xb9e899
+0x00b9e893      mov dword [esi], 0
+0x00b9e899      mov eax, dword [edi + 8]
+0x00b9e89c      mov ebx, dword [esp + 0x24]
+0x00b9e8a0      mov dword [ebx], eax
+0x00b9e8a2      test eax, eax
+   ; unlikely
+0x00b9e8a4      je 0xb9e8b0
+0x00b9e8a6      add eax, 4
+0x00b9e8a9      push eax
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x3, -1, 0x0, 0x0)
+0x00b9e8aa      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b9e8b0      push edi
+0x00b9e8b1      mov ecx, esi
+0x00b9e8b3      mov dword [esp + 0x20], 0
+0x00b9e8bb      mov dword [esp + 0x14], 1
+   ; 0xe6e830(0x3, -1, 0x0, 0x0)
+0x00b9e8c3      call 0xe6e830
+0x00b9e8c8      dec dword [esi + 8]
+0x00b9e8cb      mov eax, ebx
+0x00b9e8cd      mov ecx, dword [esp + 0x14]
+0x00b9e8d1      mov dword fs:[0], ecx
+0x00b9e8d8      pop ecx
+0x00b9e8d9      pop edi
+0x00b9e8da      pop esi
+0x00b9e8db      pop ebx
+0x00b9e8dc      add esp, 0x10
+0x00b9e8df      ret 4
+0x00b9e8e2      int3
+0x00b9e8e3      int3
+0x00b9e8e4      int3
+0x00b9e8e5      int3
+0x00b9e8e6      int3
+0x00b9e8e7      int3
+0x00b9e8e8      int3
+
+
+R2MCP disassemble 0xe6e830
+0x00e6e830      push esi
+0x00e6e831      mov esi, dword [esp + 8]
+0x00e6e835      push edi
+0x00e6e836      mov edi, dword [esi + 8]
+0x00e6e839      test edi, edi
+   ; unlikely
+0x00e6e83b      je 0xe6e85b
+0x00e6e83d      lea eax, [edi + 4]
+0x00e6e840      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(0x3, 0x0, 0x0, 0x0)
+0x00e6e841      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00e6e847      test eax, eax
+   ; likely
+0x00e6e849      jne 0xe6e854
+0x00e6e84b      mov edx, dword [edi]
+0x00e6e84d      mov eax, dword [edx + 4]
+0x00e6e850      mov ecx, edi
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00e6e852      call eax
+0x00e6e854      mov dword [esi + 8], 0
+0x00e6e85b      push 0
+0x00e6e85d      mov ecx, 0x11c5f80
+   ; 0x40fbf0(-1, 0x0, 0x11c5f80, -1)
+0x00e6e862      call 0x40fbf0
+0x00e6e867      mov dword [esi + 4], 0
+; [0x11c5f58:4]=0
+0x00e6e86e      mov ecx, dword [0x11c5f58]
+0x00e6e874      mov dword [esi], ecx
+; [0x11c5f84:4]=0
+0x00e6e876      sub dword [0x11c5f84], 1
+0x00e6e87d      pop edi
+; [0x11c5f58:4]=0
+0x00e6e87e      mov dword [0x11c5f58], esi
+0x00e6e884      pop esi
+   ; likely
+0x00e6e885      jne 0xe6e891
+; [0x11c5f80:4]=0
+0x00e6e887      mov dword [0x11c5f80], 0
+0x00e6e891      ret 4
+0x00e6e894      int3
+0x00e6e895      int3
+0x00e6e896      int3
+0x00e6e897      int3
+0x00e6e898      int3
+0x00e6e899      int3
+0x00e6e89a      int3
+0x00e6e89b      int3
+
+
+R2MCP disassemble 0xe74d40
+0x00e74d40      push ecx
+0x00e74d41      push ebx
+0x00e74d42      mov ebx, dword [ecx]
+0x00e74d44      push ebp
+0x00e74d45      xor ebp, ebp
+0x00e74d47      mov dword [esp + 8], ecx
+0x00e74d4b      cmp ebx, ebp
+   ; unlikely
+0x00e74d4d      je 0xe74dab
+0x00e74d4f      push esi
+0x00e74d50      push edi
+0x00e74d51      mov esi, ebx
+0x00e74d53      mov edi, dword [esi + 8]
+0x00e74d56      mov ebx, dword [ebx]
+0x00e74d58      cmp edi, ebp
+   ; unlikely
+0x00e74d5a      je 0xe74d76
+0x00e74d5c      lea eax, [edi + 4]
+0x00e74d5f      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(0x3, -1, 0x0, 0x0)
+0x00e74d60      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00e74d66      test eax, eax
+   ; likely
+0x00e74d68      jne 0xe74d73
+0x00e74d6a      mov edx, dword [edi]
+0x00e74d6c      mov eax, dword [edx + 4]
+0x00e74d6f      mov ecx, edi
+   ; 0xffffffff(-1, -1, -1, -1)
+0x00e74d71      call eax
+0x00e74d73      mov dword [esi + 8], ebp
+0x00e74d76      push ebp
+0x00e74d77      mov ecx, 0x11c5f80
+   ; 0x40fbf0(-1, -1, 0x11c5f80, -1)
+0x00e74d7c      call 0x40fbf0
+0x00e74d81      mov dword [esi + 4], ebp
+; [0x11c5f58:4]=0
+0x00e74d84      mov ecx, dword [0x11c5f58]
+0x00e74d8a      mov dword [esi], ecx
+; [0x11c5f84:4]=0
+0x00e74d8c      sub dword [0x11c5f84], 1
+; [0x11c5f58:4]=0
+0x00e74d93      mov dword [0x11c5f58], esi
+   ; likely
+0x00e74d99      jne 0xe74da1
+; [0x11c5f80:4]=0
+0x00e74d9b      mov dword [0x11c5f80], ebp
+0x00e74da1      cmp ebx, ebp
+   ; likely
+0x00e74da3      jne 0xe74d51
+0x00e74da5      mov ecx, dword [esp + 0x10]
+0x00e74da9      pop edi
+0x00e74daa      pop esi
+0x00e74dab      mov dword [ecx + 8], ebp
+0x00e74dae      mov dword [ecx], ebp
+0x00e74db0      mov dword [ecx + 4], ebp
+0x00e74db3      pop ebp
+0x00e74db4      pop ebx
+0x00e74db5      pop ecx
+0x00e74db6      ret
+0x00e74db7      int3
+0x00e74db8      int3
+0x00e74db9      int3
+0x00e74dba      int3
+0x00e74dbb      int3
+0x00e74dbc      int3
+0x00e74dbd      int3
+0x00e74dbe      int3
+0x00e74dbf      int3
+0x00e74dc0      sub esp, 0xc
+0x00e74dc3      push ebp
+0x00e74dc4      mov ebp, ecx
+0x00e74dc6      cmp byte [ebp + 0x6fc], 0
+0x00e74dcd      mov dword [esp + 4], ebp
+   ; likely
+0x00e74dd1      jne 0xe74f2f
+0x00e74dd7      mov ecx, dword [ebp + 0x888]
+0x00e74ddd      mov eax, dword [ecx]
+0x00e74ddf      mov edx, dword [eax + 0xa4]
+0x00e74de5      push esi
+
+
+R2MCP disassemble 0xaa13e0
+0x00aa13e0      push ecx
+0x00aa13e1      mov eax, dword [esp + 8]
+0x00aa13e5      test eax, eax
+   ; likely
+0x00aa13e7      jne 0xaa13ee
+0x00aa13e9      mov eax, 1
+0x00aa13ee      push 0
+0x00aa13f0      push 0xffffffffffffffff
+0x00aa13f2      mov dword [esp + 8], eax
+; [0x11f6080:4]=0
+0x00aa13f6      mov eax, dword [0x11f6080]
+0x00aa13fb      mov ecx, dword [eax]
+0x00aa13fd      push 0
+; 1
+0x00aa13ff      push 1
+
+
+Standalone i686 release, production bridges using relocated native image.
+51 paired samples per order alternating the first path. Times in ns for
+B9F6A0, excluding fixture, patch installation and fence insertion.
+indexed=0 original executable, indexed=1 installed release search.
+members=8 ordered indexed=0 ns p25/50/75=300/300/400
+members=8 ordered indexed=1 ns p25/50/75=300/300/400
+members=8 reverse indexed=0 ns p25/50/75=300/400/400
+members=8 reverse indexed=1 ns p25/50/75=400/400/500
+members=8 half-shift indexed=0 ns p25/50/75=300/300/400
+members=8 half-shift indexed=1 ns p25/50/75=300/400/400
+members=8 one-swap indexed=0 ns p25/50/75=300/300/400
+members=8 one-swap indexed=1 ns p25/50/75=300/300/400
+members=32 ordered indexed=0 ns p25/50/75=700/700/800
+members=32 ordered indexed=1 ns p25/50/75=700/700/800
+members=32 reverse indexed=0 ns p25/50/75=1100/1100/1200
+members=32 reverse indexed=1 ns p25/50/75=1200/1200/1300
+members=32 half-shift indexed=0 ns p25/50/75=900/900/900
+members=32 half-shift indexed=1 ns p25/50/75=900/900/900
+members=32 one-swap indexed=0 ns p25/50/75=700/700/800
+members=32 one-swap indexed=1 ns p25/50/75=700/700/800
+members=128 ordered indexed=0 ns p25/50/75=2300/2300/2300
+members=128 ordered indexed=1 ns p25/50/75=2200/2200/2300
+members=128 reverse indexed=0 ns p25/50/75=11200/11200/11300
+members=128 reverse indexed=1 ns p25/50/75=3600/3600/3700
+members=128 half-shift indexed=0 ns p25/50/75=6900/6900/6900
+members=128 half-shift indexed=1 ns p25/50/75=3000/3100/3100
+members=128 one-swap indexed=0 ns p25/50/75=2200/2300/2300
+members=128 one-swap indexed=1 ns p25/50/75=2200/2200/2300
+members=512 ordered indexed=0 ns p25/50/75=8400/8400/8500
+members=512 ordered indexed=1 ns p25/50/75=8100/8200/8300
+members=512 reverse indexed=0 ns p25/50/75=143800/144000/144100
+members=512 reverse indexed=1 ns p25/50/75=12900/13000/13000
+members=512 half-shift indexed=0 ns p25/50/75=76300/76400/76400
+members=512 half-shift indexed=1 ns p25/50/75=10600/10600/10700
+members=512 one-swap indexed=0 ns p25/50/75=8400/8400/8500
+members=512 one-swap indexed=1 ns p25/50/75=8100/8200/8300
+members=1024 ordered indexed=0 ns p25/50/75=16600/16700/16800
+members=1024 ordered indexed=1 ns p25/50/75=16000/16300/16300
+members=1024 reverse indexed=0 ns p25/50/75=551900/555700/556700
+members=1024 reverse indexed=1 ns p25/50/75=25300/25400/25500
+members=1024 half-shift indexed=0 ns p25/50/75=284400/284500/288500
+members=1024 half-shift indexed=1 ns p25/50/75=20600/20700/20800
+members=1024 one-swap indexed=0 ns p25/50/75=16600/16700/16800
+members=1024 one-swap indexed=1 ns p25/50/75=16100/16300/16300
+members=1025 ordered indexed=0 ns p25/50/75=16800/17300/17500
+members=1025 ordered indexed=1 ns p25/50/75=16500/16900/17100
+members=1025 reverse indexed=0 ns p25/50/75=552900/556500/558400
+members=1025 reverse indexed=1 ns p25/50/75=553200/556800/559000
+members=1025 half-shift indexed=0 ns p25/50/75=285000/285100/287900
+members=1025 half-shift indexed=1 ns p25/50/75=285200/285300/288900
+members=1025 one-swap indexed=0 ns p25/50/75=16600/16700/16800
+members=1025 one-swap indexed=1 ns p25/50/75=16200/16300/16500
+
+Expanded standalone release fixture, orders-before
+members=8 ordered indexed=0 ns p25/50/75=300/300/400
+members=8 ordered indexed=1 ns p25/50/75=300/300/400
+members=8 reverse indexed=0 ns p25/50/75=300/300/400
+members=8 reverse indexed=1 ns p25/50/75=300/400/400
+members=8 half-shift indexed=0 ns p25/50/75=300/300/400
+members=8 half-shift indexed=1 ns p25/50/75=300/400/400
+members=8 one-swap indexed=0 ns p25/50/75=300/300/400
+members=8 one-swap indexed=1 ns p25/50/75=300/400/400
+members=8 interleaved indexed=0 ns p25/50/75=300/300/400
+members=8 interleaved indexed=1 ns p25/50/75=300/400/400
+members=8 alternating indexed=0 ns p25/50/75=300/300/400
+members=8 alternating indexed=1 ns p25/50/75=300/400/400
+members=32 ordered indexed=0 ns p25/50/75=700/700/700
+members=32 ordered indexed=1 ns p25/50/75=700/700/800
+members=32 reverse indexed=0 ns p25/50/75=1100/1100/1200
+members=32 reverse indexed=1 ns p25/50/75=1200/1200/1400
+members=32 half-shift indexed=0 ns p25/50/75=800/900/900
+members=32 half-shift indexed=1 ns p25/50/75=900/900/900
+members=32 one-swap indexed=0 ns p25/50/75=700/700/800
+members=32 one-swap indexed=1 ns p25/50/75=700/700/800
+members=32 interleaved indexed=0 ns p25/50/75=800/900/900
+members=32 interleaved indexed=1 ns p25/50/75=900/900/900
+members=32 alternating indexed=0 ns p25/50/75=900/900/1000
+members=32 alternating indexed=1 ns p25/50/75=900/1000/1000
+members=128 ordered indexed=0 ns p25/50/75=2200/2300/2300
+members=128 ordered indexed=1 ns p25/50/75=2200/2200/2300
+members=128 reverse indexed=0 ns p25/50/75=11100/11200/11300
+members=128 reverse indexed=1 ns p25/50/75=3600/3700/3700
+members=128 half-shift indexed=0 ns p25/50/75=6900/6900/6900
+members=128 half-shift indexed=1 ns p25/50/75=3100/3100/3100
+members=128 one-swap indexed=0 ns p25/50/75=2300/2300/2300
+members=128 one-swap indexed=1 ns p25/50/75=2200/2300/2300
+members=128 interleaved indexed=0 ns p25/50/75=6900/6900/6900
+members=128 interleaved indexed=1 ns p25/50/75=7300/7300/7300
+members=128 alternating indexed=0 ns p25/50/75=6700/6800/6800
+members=128 alternating indexed=1 ns p25/50/75=7200/7200/7300
+members=512 ordered indexed=0 ns p25/50/75=8400/8400/8500
+members=512 ordered indexed=1 ns p25/50/75=8200/8300/8300
+members=512 reverse indexed=0 ns p25/50/75=143800/143900/144300
+members=512 reverse indexed=1 ns p25/50/75=13100/13200/13200
+members=512 half-shift indexed=0 ns p25/50/75=76300/76400/76400
+members=512 half-shift indexed=1 ns p25/50/75=10800/10900/10900
+members=512 one-swap indexed=0 ns p25/50/75=8400/8500/8500
+members=512 one-swap indexed=1 ns p25/50/75=8200/8300/8400
+members=512 interleaved indexed=0 ns p25/50/75=76300/76300/76400
+members=512 interleaved indexed=1 ns p25/50/75=76800/76900/76900
+members=512 alternating indexed=0 ns p25/50/75=76300/76400/76400
+members=512 alternating indexed=1 ns p25/50/75=76900/77000/78300
+members=1024 ordered indexed=0 ns p25/50/75=16600/16800/16900
+members=1024 ordered indexed=1 ns p25/50/75=16100/16200/16300
+members=1024 reverse indexed=0 ns p25/50/75=554200/556900/559400
+members=1024 reverse indexed=1 ns p25/50/75=26500/26600/27200
+members=1024 half-shift indexed=0 ns p25/50/75=285100/285200/289200
+members=1024 half-shift indexed=1 ns p25/50/75=21800/22000/22300
+members=1024 one-swap indexed=0 ns p25/50/75=17300/17500/17600
+members=1024 one-swap indexed=1 ns p25/50/75=17100/17300/17400
+members=1024 interleaved indexed=0 ns p25/50/75=285100/285200/289900
+members=1024 interleaved indexed=1 ns p25/50/75=285700/285900/290100
+members=1024 alternating indexed=0 ns p25/50/75=285500/285700/290000
+members=1024 alternating indexed=1 ns p25/50/75=286000/286600/290500
+members=1025 ordered indexed=0 ns p25/50/75=16600/16800/16900
+members=1025 ordered indexed=1 ns p25/50/75=16300/16500/16600
+members=1025 reverse indexed=0 ns p25/50/75=552800/556800/557500
+members=1025 reverse indexed=1 ns p25/50/75=553400/557500/560500
+members=1025 half-shift indexed=0 ns p25/50/75=285100/285300/290300
+members=1025 half-shift indexed=1 ns p25/50/75=285400/285600/289900
+members=1025 one-swap indexed=0 ns p25/50/75=16800/17000/17100
+members=1025 one-swap indexed=1 ns p25/50/75=16600/16800/16900
+members=1025 interleaved indexed=0 ns p25/50/75=285200/285300/289400
+members=1025 interleaved indexed=1 ns p25/50/75=285500/285600/289900
+members=1025 alternating indexed=0 ns p25/50/75=285200/286300/289700
+members=1025 alternating indexed=1 ns p25/50/75=285300/286200/289200
+members=2048 ordered indexed=0 ns p25/50/75=33400/33800/33900
+members=2048 ordered indexed=1 ns p25/50/75=32400/32800/32900
+members=2048 reverse indexed=0 ns p25/50/75=2173200/2178200/2187300
+members=2048 reverse indexed=1 ns p25/50/75=2171600/2176000/2183800
+members=2048 half-shift indexed=0 ns p25/50/75=1104800/1105300/1107800
+members=2048 half-shift indexed=1 ns p25/50/75=1104500/1105500/1109700
+members=2048 one-swap indexed=0 ns p25/50/75=37400/37900/37900
+members=2048 one-swap indexed=1 ns p25/50/75=36900/37300/37400
+members=2048 interleaved indexed=0 ns p25/50/75=1102900/1105000/1107500
+members=2048 interleaved indexed=1 ns p25/50/75=1103300/1105700/1108800
+members=2048 alternating indexed=0 ns p25/50/75=1110400/1112700/1116400
+members=2048 alternating indexed=1 ns p25/50/75=1104500/1105400/1109100
+
+Expanded standalone release fixture, orders-fast
+members=8 ordered indexed=0 ns p25/50/75=300/300/400
+members=8 ordered indexed=1 ns p25/50/75=300/300/400
+members=8 reverse indexed=0 ns p25/50/75=300/300/400
+members=8 reverse indexed=1 ns p25/50/75=400/400/400
+members=8 half-shift indexed=0 ns p25/50/75=300/300/400
+members=8 half-shift indexed=1 ns p25/50/75=300/400/400
+members=8 one-swap indexed=0 ns p25/50/75=300/300/300
+members=8 one-swap indexed=1 ns p25/50/75=300/300/400
+members=8 interleaved indexed=0 ns p25/50/75=300/300/400
+members=8 interleaved indexed=1 ns p25/50/75=300/400/400
+members=8 alternating indexed=0 ns p25/50/75=300/300/400
+members=8 alternating indexed=1 ns p25/50/75=300/400/400
+members=32 ordered indexed=0 ns p25/50/75=700/700/700
+members=32 ordered indexed=1 ns p25/50/75=700/700/800
+members=32 reverse indexed=0 ns p25/50/75=1100/1100/1200
+members=32 reverse indexed=1 ns p25/50/75=1200/1200/1200
+members=32 half-shift indexed=0 ns p25/50/75=900/900/900
+members=32 half-shift indexed=1 ns p25/50/75=900/900/1000
+members=32 one-swap indexed=0 ns p25/50/75=700/700/700
+members=32 one-swap indexed=1 ns p25/50/75=700/700/700
+members=32 interleaved indexed=0 ns p25/50/75=900/900/900
+members=32 interleaved indexed=1 ns p25/50/75=900/900/1000
+members=32 alternating indexed=0 ns p25/50/75=900/900/1000
+members=32 alternating indexed=1 ns p25/50/75=900/1000/1000
+members=128 ordered indexed=0 ns p25/50/75=2200/2300/2300
+members=128 ordered indexed=1 ns p25/50/75=2200/2200/2300
+members=128 reverse indexed=0 ns p25/50/75=11100/11200/11200
+members=128 reverse indexed=1 ns p25/50/75=3600/3600/3700
+members=128 half-shift indexed=0 ns p25/50/75=6900/6900/7000
+members=128 half-shift indexed=1 ns p25/50/75=3500/3600/3600
+members=128 one-swap indexed=0 ns p25/50/75=2300/2300/2300
+members=128 one-swap indexed=1 ns p25/50/75=2200/2300/2300
+members=128 interleaved indexed=0 ns p25/50/75=6900/6900/7000
+members=128 interleaved indexed=1 ns p25/50/75=3600/3600/3600
+members=128 alternating indexed=0 ns p25/50/75=6800/6800/6900
+members=128 alternating indexed=1 ns p25/50/75=3600/3700/3700
+members=512 ordered indexed=0 ns p25/50/75=8500/8500/8600
+members=512 ordered indexed=1 ns p25/50/75=8300/8300/8400
+members=512 reverse indexed=0 ns p25/50/75=143700/143800/143900
+members=512 reverse indexed=1 ns p25/50/75=13200/13300/13400
+members=512 half-shift indexed=0 ns p25/50/75=76400/76400/76500
+members=512 half-shift indexed=1 ns p25/50/75=12900/13000/13100
+members=512 one-swap indexed=0 ns p25/50/75=8500/8600/8600
+members=512 one-swap indexed=1 ns p25/50/75=8200/8300/8400
+members=512 interleaved indexed=0 ns p25/50/75=76400/76400/76500
+members=512 interleaved indexed=1 ns p25/50/75=12900/13000/13100
+members=512 alternating indexed=0 ns p25/50/75=76300/76400/76400
+members=512 alternating indexed=1 ns p25/50/75=13500/13600/13600
+members=1024 ordered indexed=0 ns p25/50/75=16800/17000/17100
+members=1024 ordered indexed=1 ns p25/50/75=16300/16500/16600
+members=1024 reverse indexed=0 ns p25/50/75=551500/555400/555900
+members=1024 reverse indexed=1 ns p25/50/75=25700/26000/26100
+members=1024 half-shift indexed=0 ns p25/50/75=284600/284700/288500
+members=1024 half-shift indexed=1 ns p25/50/75=25200/25500/25600
+members=1024 one-swap indexed=0 ns p25/50/75=16800/17000/17100
+members=1024 one-swap indexed=1 ns p25/50/75=16300/16500/16600
+members=1024 interleaved indexed=0 ns p25/50/75=284600/284700/288600
+members=1024 interleaved indexed=1 ns p25/50/75=25200/25500/25600
+members=1024 alternating indexed=0 ns p25/50/75=284800/284900/288700
+members=1024 alternating indexed=1 ns p25/50/75=25700/25900/26000
+members=1025 ordered indexed=0 ns p25/50/75=16900/17000/17100
+members=1025 ordered indexed=1 ns p25/50/75=16300/16500/16600
+members=1025 reverse indexed=0 ns p25/50/75=552600/556400/557000
+members=1025 reverse indexed=1 ns p25/50/75=26200/26400/26500
+members=1025 half-shift indexed=0 ns p25/50/75=285200/285200/289300
+members=1025 half-shift indexed=1 ns p25/50/75=25600/25800/25900
+members=1025 one-swap indexed=0 ns p25/50/75=16800/17000/17100
+members=1025 one-swap indexed=1 ns p25/50/75=16300/16500/16600
+members=1025 interleaved indexed=0 ns p25/50/75=285200/285200/289200
+members=1025 interleaved indexed=1 ns p25/50/75=25600/25800/25900
+members=1025 alternating indexed=0 ns p25/50/75=285200/285300/289400
+members=1025 alternating indexed=1 ns p25/50/75=26100/26400/26500
+members=2048 ordered indexed=0 ns p25/50/75=33500/34200/34300
+members=2048 ordered indexed=1 ns p25/50/75=32600/32900/33100
+members=2048 reverse indexed=0 ns p25/50/75=2166700/2169500/2172000
+members=2048 reverse indexed=1 ns p25/50/75=52700/53100/53300
+members=2048 half-shift indexed=0 ns p25/50/75=1101300/1101700/1102500
+members=2048 half-shift indexed=1 ns p25/50/75=51600/52000/52200
+members=2048 one-swap indexed=0 ns p25/50/75=33600/34100/34300
+members=2048 one-swap indexed=1 ns p25/50/75=32600/33000/33100
+members=2048 interleaved indexed=0 ns p25/50/75=1101200/1101700/1103200
+members=2048 interleaved indexed=1 ns p25/50/75=51700/52100/52300
+members=2048 alternating indexed=0 ns p25/50/75=1109000/1110400/1112000
+members=2048 alternating indexed=1 ns p25/50/75=53400/53800/54000

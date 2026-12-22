@@ -324,6 +324,10 @@ pub struct PerformanceConfig {
     pub audio_wav_loading: bool,
     /// Prepare each voice snapshot directly in the manager's local result.
     pub audio_voice_updates: bool,
+    /// Index repeated geometry lookups within a light refresh.
+    pub light_membership_index: bool,
+    /// Index clear action checks within one OnHitWith form-list evaluation.
+    pub on_hit_with_index: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -353,6 +357,8 @@ impl Default for PerformanceConfig {
             lighting_matrix_copies: true,
             audio_wav_loading: true,
             audio_voice_updates: true,
+            light_membership_index: true,
+            on_hit_with_index: true,
         }
     }
 }
@@ -430,6 +436,10 @@ impl PerformanceConfig {
             audio_voice_updates: raw
                 .audio_voice_updates
                 .unwrap_or(default.audio_voice_updates),
+            light_membership_index: raw
+                .light_membership_index
+                .unwrap_or(default.light_membership_index),
+            on_hit_with_index: raw.on_hit_with_index.unwrap_or(default.on_hit_with_index),
         }
     }
 }
@@ -810,6 +820,8 @@ struct RawPerformanceConfig {
     lighting_matrix_copies: Option<bool>,
     audio_wav_loading: Option<bool>,
     audio_voice_updates: Option<bool>,
+    light_membership_index: Option<bool>,
+    on_hit_with_index: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -979,6 +991,16 @@ mod tests {
                 saved["performance"]["audio_voice_updates"].as_bool(),
                 Some(voices)
             );
+        }
+    }
+
+    #[test]
+    fn on_hit_with_index_round_trips_explicit_choices() {
+        for enabled in [false, true] {
+            let config: PsychoConfig =
+                toml::from_str(&format!("[performance]\non_hit_with_index = {enabled}")).unwrap();
+            let saved: PsychoConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+            assert_eq!(saved.performance.on_hit_with_index, enabled);
         }
     }
 

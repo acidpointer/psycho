@@ -309,6 +309,40 @@ for surgical A/B correction.
 | 2026-12-19 | OMV adopts the shared deck theme: it embeds the two deck font faces as read-only data and links const-initialized deck accent state in psycho-imgui. The theme is applied only when `ensure_imgui` creates the ImGui context on the render thread after `DeferredInit`; `NVSEPlugin_Load`, config, presets and hook order are unchanged. A PE comparison shows OMV's and the helper's import tables and TLS directories unchanged; OMV's `.rdata` grows by the font bytes ([`graphics_fnv_imgui_diagnostics.md`](graphics_fnv_imgui_diagnostics.md)). | Focused workbench tests, helper suite, release build and formatting pass. The Proton load-to-gameplay playtest is pending. | Not yet an accepted baseline. |
 | 2026-12-19 | Sound-list retirement guard: the core adds one `[engine_fixes]` boolean (`sound_list_retirement_guard`, default on), one atomic store at the pre-CRT barrier and const-initialized statics. Both vtable-slot writes and the queue reservation run at the core's `Ready` event, after `DeferredInit` ([`crash_20261219_sound_list_unlocked_reader.md`](crash_20261219_sound_list_unlocked_reader.md)). No TLS, `LazyLock`, thread or import. | Offline suites, release build and formatting pass. The Proton load-to-gameplay playtest is pending. | Not yet an accepted baseline. |
 
+The [light membership index](fnv_location_performance_static_audit.md#fenced-light-membership-index)
+adds one default-on performance boolean to the core and helper, a dashboard
+entry and a core probe. The core installs seven checked windows at its
+pre-CRT barrier. Ready allocates the bounded table and admits the main thread.
+There is no new worker, TLS owner, helper callback or export. The offline
+comparison found unchanged imported symbols and TLS section sizes with
+changed image layout.
+
+[Exterior static visibility](fnv_runtime_occlusion_plane_implementation_plan.md#21-single-thread-exterior-static-visibility)
+adds three inert pre-CRT call bridges to the core when occlusion is enabled
+and MT is not forced. Main-thread admission and scratch allocation wait
+for Ready. The normal camera update revokes the preceding draw admission.
+The existing feature probe carries skipped-root counts.
+
+The [OnHitWith action index](fnv_location_performance_static_audit.md#onhitwith-action-index)
+appends one default-on performance boolean to core and helper config. The
+pre-CRT barrier prepares the checked call after the existing load prepass
+installation step. A single call container, immutable signatures with a
+prepared call overlay, thread ID and counter live in the core. Ready
+publishes the owner and reports mismatches. Each invocation requires a
+fresh match, allowing recovery after a temporary mismatch. A statically
+empty vector under a nonblocking try-lock grows on demand after Ready.
+Only spare capacity is reused across native checks. The bridge updates
+the active script frame's private cursor. No new worker, TLS, helper
+callback, export or runtime code write.
+The offline comparison found the same imports, exports, TLS extents and
+callback counts with changed image layout.
+
+The owner approved the Fairfax Ruins playtest on Proton. The startup log
+confirmed all three paths active with MT rendering disabled. The
+[sample comparison](fnv_location_performance_static_audit.md#onhitwith-action-index)
+measures the script lookup change. It does not isolate the effects of
+lighting or exterior culling.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

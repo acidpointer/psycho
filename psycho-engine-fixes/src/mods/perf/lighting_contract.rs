@@ -1,7 +1,9 @@
-//! Exact native-code admission shared by the two unreleased lighting candidates.
+//! Exact native-code admission for lighting and script optimizations.
 //!
-//! Signatures are bounded extracts of FNV 1.4.0.525 or explicitly verified math
-//! leaves with their native tails, never an arbitrary observed provider.
+//! Signatures are bounded extracts of FNV 1.4.0.525 or explicitly verified pure
+//! alternatives. Each signature covers the complete operation it admits.
+//! Lighting includes the original tails. A shorter script leaf ends only
+//! after every reachable exit has been independently verified.
 //! Preparation runs only at the pre-CRT barrier;
 //! replacement expectations are published before any bridge is enabled and
 //! retained for process lifetime. Hot checks use integer volatile reads, with
@@ -14,7 +16,7 @@ use std::sync::OnceLock;
 use anyhow::{Result, bail, ensure};
 use libpsycho::os::windows::patch::CodeSignature;
 
-/// One exact native range with an owned overlay or a verified math alternative.
+/// One exact native range with an owned overlay or a verified pure alternative.
 pub(super) struct NativeRange {
     signature: CodeSignature,
     installed: OnceLock<Box<[u8]>>,
@@ -31,8 +33,9 @@ impl NativeRange {
         }
     }
 
-    /// Admit one independently verified, complete math range as well as vanilla.
-    /// Preparation rejects a length mismatch or combining it with owned overlays.
+    /// Admit one independently verified, complete pure range as well as vanilla.
+    /// A shorter body must include all reachable instructions and exits.
+    /// Both forms must fit the original mapping. Neither may own overlays.
     /// Both immutable alternatives remain available after preparation; no live
     /// bytes are learned and the caller's installed arithmetic is never replaced.
     pub(super) const fn with_alternative(mut self, bytes: &'static [u8]) -> Self {
@@ -60,10 +63,10 @@ impl NativeRange {
     pub(super) fn prepare(&self, overlays: &[(usize, &[u8])]) -> Result<()> {
         if let Some(alternative) = self.alternative {
             ensure!(
-                alternative.len() == self.signature.expected().len(),
-                "math alternative length mismatch"
+                !alternative.is_empty() && alternative.len() <= self.signature.expected().len(),
+                "pure alternative outside native range"
             );
-            ensure!(overlays.is_empty(), "math alternative cannot own overlays");
+            ensure!(overlays.is_empty(), "pure alternative cannot own overlays");
             self.diagnose()?;
         } else {
             self.signature.verify()?;
@@ -86,7 +89,7 @@ impl NativeRange {
         }
         ensure!(
             self.installed.set(installed.into_boxed_slice()).is_ok(),
-            "lighting range already prepared"
+            "native range already prepared"
         );
         Ok(())
     }
@@ -101,7 +104,11 @@ impl NativeRange {
             .installed
             .get()
             .map_or(self.signature.expected(), |bytes| bytes.as_ref());
-        if observed == expected || self.alternative.is_some_and(|bytes| observed == bytes) {
+        if observed == expected
+            || self
+                .alternative
+                .is_some_and(|bytes| observed.starts_with(bytes))
+        {
             return Ok(());
         }
         // Prefer the alternative for a recognizably inlined but unsupported
@@ -140,7 +147,7 @@ impl NativeRange {
             .installed
             .get()
             .map_or(self.signature.expected(), |b| b.as_ref());
-        // A later PostPostLoad math replacement can be supported even when
+        // A later PostPostLoad leaf replacement can be supported even when
         // preparation saw vanilla. Never capture the first observed body as
         // the sole expectation or erase a traversal's existing rejection.
         (unsafe { self.matches_expected(expected) })
@@ -150,14 +157,12 @@ impl NativeRange {
     }
 
     // Safety: matches' mapped-lifetime contract applies to the entire expected
-    // slice. Preparation proves that an alternative has the same guarded extent.
+    // slice. Preparation bounds both possible bodies by the original mapping.
     #[inline]
     unsafe fn matches_expected(&self, expected: &[u8]) -> bool {
         let address = self.signature.address();
-        // All current signatures are at least one vector. Keep a bounded
-        // scalar path for shorter contracts. A final overlapping load avoids
-        // reading even one byte past the mapped range. Callers either run
-        // outside the engine ABI or protect XMM registers with FXSAVE.
+        // Short bodies use scalar reads. For longer bodies the last vector
+        // may overlap the previous one to stay within the verified body.
         if expected.len() < 16 {
             return expected
                 .iter()

@@ -367,7 +367,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         "performance.occlusion_planes",
         "Generated occlusion planes",
         Rendering,
-        "Adds invisible occluders to cells without authored visibility data. Hidden objects behind large solid buildings are rejected earlier.",
+        "Generates occlusion planes. With single-thread rendering, skips fully hidden exterior statics. Hits count static roots skipped this session. Restart required.",
     ),
     feature(
         "performance.light_property_score_reuse",
@@ -418,6 +418,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Copies object transforms faster during lighting setup. Keeps all lights and rendering passes.",
     ),
     feature(
+        "performance.light_membership_index",
+        "Light membership index",
+        Rendering,
+        "Speeds up repeated geometry searches while a light updates. Preserves lighting order. Disable if lighting changes unexpectedly.",
+    ),
+    feature(
         "performance.parallel_texture_creation",
         "Parallel texture creation",
         Rendering,
@@ -446,6 +452,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Post-load cleanup",
         Speed,
         "Finishes post-load cleanup before the first playable frame, reducing the initial stall.",
+    ),
+    feature(
+        "performance.on_hit_with_index",
+        "OnHitWith script index",
+        Speed,
+        "Speeds up scripts that check long weapon lists, including gas traps. The counter shows repeated action searches avoided. Disable if scripted hits behave differently.",
     ),
     feature(
         "engine_fixes.radio_fix",

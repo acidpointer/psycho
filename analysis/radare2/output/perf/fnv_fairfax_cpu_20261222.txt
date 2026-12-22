@@ -1,0 +1,196 @@
+Fairfax CPU profile, 20261222-024004-slow. Main thread 118066, seconds [6,19).
+Module attribution only. Static disassembly of sampled code in nvse_stewie_tweaks.dll.
+Captured load base 0A6D0000, disassembly image base 10000000.
+RVA 2EC70 low process list update, timeGetTime returns to RVA 2ECF3.
+RVA 2FD30 NiNode child traversal. Compare Process.cpp and Rendering.cpp in
+Stewie Tweaks 10.05 Source, code/Features/Inlines. Samples identify work,
+not a measured overhead relative to stock code.
+
+0x1002ec70      sub esp, 0x14
+0x1002ec73      push ebx
+0x1002ec74      push ebp
+0x1002ec75      push esi
+; [0x11e0e68:4]=-1
+0x1002ec76      mov esi, dword [0x11e0e68]
+0x1002ec7c      push edi
+0x1002ec7d      mov edi, ecx
+; 0x100bc220
+; "*\x99\x0f"
+   ; reloc.WINMM.dll_timeGetTime
+   ; sym.imp.WINMM.dll_timeGetTime(0x0, 0x0, 0x0, 0x0)
+0x1002ec7f      call dword [sym.imp.WINMM.dll_timeGetTime]
+0x1002ec85      mov ecx, dword [edi + 0x30]
+0x1002ec88      add edi, 4
+; [0x100fb144:4]=-1
+0x1002ec8b      mov ebx, dword [0x100fb144]
+0x1002ec91      add eax, esi
+0x1002ec93      mov dword [esp + 0x1c], eax
+0x1002ec97      mov dword [esp + 0x20], edi
+0x1002ec9b      mov dword [esp + 0x14], ecx
+0x1002ec9f      cmp ebx, ecx
+   ; unlikely
+0x1002eca1      jb 0x1002ecac
+0x1002eca3      mov ebx, dword [edi + 0x1c]
+; [0x100fb144:4]=-1
+0x1002eca6      mov dword [0x100fb144], ebx
+; [0x11de7c4:4]=-1
+0x1002ecac      mov eax, dword [0x11de7c4]
+0x1002ecb1      xor esi, esi
+0x1002ecb3      xor ebp, ebp
+0x1002ecb5      test eax, eax
+   ; unlikely
+0x1002ecb7      je 0x1002ecc0
+0x1002ecb9      movss xmm0, dword [eax + 0x24]
+0x1002ecbe      jmp 0x1002ecc8
+; [0x100efbe4:4]=0x41400000
+0x1002ecc0      movss xmm0, dword [0x100efbe4]
+; [0x11e0e34:1]=255
+0x1002ecc8      mov al, byte [0x11e0e34]
+0x1002eccd      mov byte [esp + 0x12], al
+; [0x118c685:1]=255
+0x1002ecd1      mov al, byte [0x118c685]
+0x1002ecd6      movss dword [esp + 0x18], xmm0
+0x1002ecdc      mov byte [esp + 0x13], al
+0x1002ece0      cmp ebx, ecx
+   ; likely
+0x1002ece2      jae 0x1002ee16
+
+; 8
+0x1002ece8      test bl, 8
+   ; unlikely
+0x1002eceb      jne 0x1002ed01
+; 0x100bc220
+; "*\x99\x0f"
+   ; reloc.WINMM.dll_timeGetTime
+   ; sym.imp.WINMM.dll_timeGetTime(0x0, 0x0, 0x0, 0x0)
+0x1002eced      call dword [sym.imp.WINMM.dll_timeGetTime]
+0x1002ecf3      cmp eax, dword [esp + 0x1c]
+
+0x1002ecf3      cmp eax, dword [esp + 0x1c]
+   ; unlikely
+0x1002ecf7      ja 0x1002ee16
+0x1002ecfd      mov ecx, dword [esp + 0x14]
+0x1002ed01      mov eax, dword [edi + 4]
+0x1002ed04      mov edi, dword [eax + ebx*4]
+0x1002ed07      test edi, edi
+   ; unlikely
+0x1002ed09      je 0x1002ee09
+0x1002ed0f      mov edx, dword [edi + 0x68]
+0x1002ed12      test edx, edx
+   ; unlikely
+0x1002ed14      je 0x1002ee09
+0x1002ed1a      mov ecx, dword [edi + 8]
+0x1002ed1d      mov eax, ecx
+0x1002ed1f      shr eax, 0x15
+; 1
+0x1002ed22      test al, 1
+   ; likely
+0x1002ed24      jne 0x1002ee05
+0x1002ed2a      mov eax, ecx
+0x1002ed2c      shr eax, 0xb
+; 1
+0x1002ed2f      test al, 1
+   ; likely
+0x1002ed31      jne 0x1002edea
+0x1002ed37      shr ecx, 5
+; 1
+0x1002ed3a      test cl, 1
+   ; likely
+0x1002ed3d      jne 0x1002edea
+0x1002ed43      cmp dword [edx + 0x28], 3
+   ; likely
+0x1002ed47      jne 0x1002edea
+0x1002ed4d      cmp byte [esp + 0x12], 0
+   ; likely
+0x1002ed52      jne 0x1002ee05
+0x1002ed58      cmp byte [edi + 0x87], 0
+   ; unlikely
+0x1002ed5f      je 0x1002edc2
+
+0x1002ee09      mov edi, dword [esp + 0x20]
+0x1002ee0d      inc ebx
+0x1002ee0e      cmp ebx, ecx
+   ; unlikely
+0x1002ee10      jb 0x1002ece8
+; [0x100fb144:4]=-1
+0x1002ee16      mov dword [0x100fb144], ebx
+0x1002ee1c      mov ebx, 0x96aaf0
+0x1002ee21      mov edx, 0xaa4060
+0x1002ee26      test esi, esi
+   ; likely
+0x1002ee28      je 0x1002ee7e
+; 3
+0x1002ee2a      push 3
+0x1002ee2c      push esi
+0x1002ee2d      mov ecx, edi
+   ; 0x96aaf0(0x0, 0x96aaf0, -1, 0xaa4060)
+0x1002ee2f      call ebx
+0x1002ee31      mov eax, dword [esi + 8]
+0x1002ee34      shr eax, 0xb
+; 1
+0x1002ee37      test al, 1
+   ; unlikely
+0x1002ee39      je 0x1002ee79
+0x1002ee3b      mov ecx, 0x11f11a0
+
+0x1002ee7e      mov eax, ebp
+0x1002ee80      test ebp, ebp
+   ; likely
+0x1002ee82      je 0x1002ee94
+0x1002ee84      mov esi, dword [ebp]
+0x1002ee87      mov ecx, 0x11f6238
+0x1002ee8c      mov ebp, dword [ebp + 4]
+0x1002ee8f      push eax
+   ; pe_dos_header(0x0, 0x0, 0x11f6238, 0x0)
+0x1002ee90      call edx
+0x1002ee92      jmp 0x1002ee21
+0x1002ee94      pop edi
+
+0x1002fd30      push edi
+0x1002fd31      mov edi, ecx
+0x1002fd33      mov eax, dword [edi + 0x20]
+0x1002fd36      test eax, eax
+   ; unlikely
+0x1002fd38      je 0x1002fd84
+
+0x1002fd40      push ebx
+0x1002fd41      movzx ebx, word [edi + 0xa6]
+0x1002fd48      push ebp
+0x1002fd49      mov ebp, dword [esp + 0x10]
+0x1002fd4d      push esi
+0x1002fd4e      xor esi, esi
+0x1002fd50      mov eax, dword [ebp]
+0x1002fd53      mov edx, dword [eax + 0x44]
+0x1002fd56      mov dword [esp + 0x14], edx
+0x1002fd5a      test ebx, ebx
+   ; unlikely
+0x1002fd5c      je 0x1002fd81
+0x1002fd5e      nop
+0x1002fd60      mov eax, dword [edi + 0xa0]
+0x1002fd66      mov eax, dword [eax + esi*4]
+
+0x1002fd69      test eax, eax
+   ; likely
+0x1002fd6b      je 0x1002fd7c
+0x1002fd6d      test byte [eax + 0x30], 1
+   ; likely
+0x1002fd71      jne 0x1002fd7c
+0x1002fd73      push eax
+0x1002fd74      mov ecx, ebp
+   ; pe_dos_header(0x0, 0x0, 0x0, 0x0)
+0x1002fd76      call edx
+0x1002fd78      mov edx, dword [esp + 0x14]
+0x1002fd7c      inc esi
+0x1002fd7d      cmp esi, ebx
+   ; unlikely
+0x1002fd7f      jl 0x1002fd60
+0x1002fd81      pop esi
+0x1002fd82      pop ebp
+0x1002fd83      pop ebx
+0x1002fd84      pop edi
+
+Main-thread cpu-clock:u at 499 Hz, [6,19) seconds from first sample.
+Native lookup requires 005A90B0..005A9136 with caller chain
+005CA1E6 005CA7BA 005E16DF 005E101F. Exterior includes 004555C1.
+fnv-20261222-015221-slow main 6389 lookup 1662 exterior 1804 exterior with core leaf 24
+fnv-20261222-024004-slow main 6349 lookup 4 exterior 132 exterior with core leaf 102
