@@ -1,7 +1,7 @@
 ---
 name: psycho
-description: Use for work in the Psycho Fallout New Vegas repository - engine fixes, OMV graphics, Atom gameplay, libpsycho hooks/WinAPI, crash triage, radare2 reverse engineering, config/MCM/dashboard changes, deslop-please architecture reviews, tests, local builds, and docs. Use when locating the game, logs, reports, or analysis evidence, or when deciding which contract document and validation gate apply.
-compatibility: Requires git. Build work requires cargo, the i686-pc-windows-gnu Rust target, i686-w64-mingw32-gcc, and Wine. Reverse engineering prefers radare2; r2mcp is optional and never required.
+description: Use for work in the Psycho Fallout New Vegas repository - engine fixes, OMV graphics, Atom gameplay, libpsycho hooks/WinAPI, crash triage, optional CPU profiling and interactive flame charts, radare2 reverse engineering, config/MCM/dashboard changes, deslop-please architecture reviews, tests, local builds, and docs. Use when locating the game, logs, reports, or analysis evidence, or when deciding which contract document and validation gate apply.
+compatibility: Requires git. Build work requires cargo, the i686-pc-windows-gnu Rust target, i686-w64-mingw32-gcc, and Wine. Reverse engineering prefers radare2; r2mcp is optional. Only live CPU capture and raw perf.data decoding need Linux perf.
 metadata:
   version: "1"
 ---
@@ -48,6 +48,7 @@ Repository paths below are relative to the repository root.
 |---|---|---|
 | Core startup/lifecycle | `docs/nvse_startup_phase_safety.md`; `docs/core_engine_lifecycle.md`; `psycho-engine-fixes/src/{entry,startup,events}.rs`, `mods/lifecycle.rs` | entry, startup, events, lifecycle |
 | New engine fix/hook | owning `docs/crash_*.md` or contract; `mods/engine_fixes/{mod,statics,types,patching}.rs` | new module, install, config, dashboard |
+| Profile a running game or analyze saved CPU samples | [Profiling](references/profiling.md) | Local report only |
 | Performance hook | `docs/fnv_location_performance_static_audit.md`; `mods/perf` | module, signatures, tests |
 | Allocator/gheap | `psycho-engine-fixes/src/mods/heap_replacer/gheap/AGENTS.md`; `docs/gheap_large_modlist_compatibility.md` | `heap_replacer/*` |
 | IO/LOD | `docs/parallel_io_engine_contract.md`; `docs/lod_streaming_handoff_engine_fix_plan.md` | `engine_fixes/{io,lod}` |
@@ -100,12 +101,21 @@ checks are the authority.
 
 See [`references/reverse-engineering.md`](references/reverse-engineering.md).
 
+## Optional profiling
+
+On a direct request such as "profile now", follow [profiling](references/profiling.md).
+Use one 10-second recording of the user's running game. No scenario label,
+baseline run or debug build is needed. For analysis questions, use an existing
+recording. Never collect samples as an automatic part of another task.
+Missing Linux perf never blocks ordinary skill use or saved-stack analysis.
+
 ## Non-negotiables
 
 - Unknown means stop and inspect or ask. Never fill a gap with inference.
 - Runtime testing is user-only. Never launch or drive Fallout New Vegas,
   Mod Organizer, or equivalent tools, or attach to a live game to test it.
-  Offline repository test harnesses are allowed. Give the user the steps and
+  The root profiling exception only allows passive, explicitly requested
+  recording. Offline repository test harnesses are allowed. Give the user the steps and
   expected results for runtime checks. The user must confirm behavior changes,
   subject to the root exception for changes proven to preserve behavior.
 - Behavioral tests execute the shipped path. Models, mocks, source-text checks,

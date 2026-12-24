@@ -28,8 +28,12 @@ Do not trade correctness for speed. Do not add process, diagnostics, or abstract
 - Agents must never perform runtime testing or launch, restart, or drive a game
   instance, Mod Organizer, a game launcher, or any equivalent tool. This applies
   to direct execution and indirect routes such as scripts, Steam, Proton, Wine,
-  remote tools, and automation. Agents must also never attach to or control a
-  running game session to conduct a test.
+  remote tools, and automation. Never attach to or control a session for testing.
+- Only on a direct user request to record a profile, an agent may run one
+  passive, process-scoped Linux perf capture of the user's already running
+  FalloutNV.exe via the Psycho skill (10 seconds). No game control, memory
+  or register dumps, system-wide sampling, privilege changes or automatic
+  retries. This exception does not grant runtime testing or acceptance.
 - Delegate all runtime testing to the user, including reproduction, startup,
   gameplay, in-game graphics and performance, and live mod compatibility. Give
   the user the setup, steps, and expected result. Agents may analyze logs,

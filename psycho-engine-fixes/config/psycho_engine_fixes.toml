@@ -16,7 +16,6 @@
 # MEMORY
 # =============================================================================
 [memory]
-
 # Allocator mode:
 #   3 = mimalloc game heap + scrap heap. Experimental, but worth trying: can
 #       feel faster than mode 2. Freed memory stays readable until up to
@@ -40,7 +39,6 @@ gheap_periodic_pdd_purge = false
 # ENGINE FIXES
 # =============================================================================
 [engine_fixes]
-
 # These fixes prevent known crashes and broken behavior. Leave them on unless
 # support asks you to test one as a possible mod conflict. Normal valid game
 # behavior is preserved; a guard only rejects bad data.
@@ -56,7 +54,7 @@ install_path_registry_repair = true
 # the folder containing FalloutNV.exe. Examples:
 #   fallout3_install_path = '..\Fallout 3'
 #   fallout3_install_path = 'Z:\Games\Fallout 3'
-fallout3_install_path = ''
+fallout3_install_path = ""
 
 # --- Display and input ------------------------------------------------------
 
@@ -220,7 +218,6 @@ radio_fix = true
 # NATIVE IO
 # =============================================================================
 [io]
-
 # Use two loading workers while guarding shared game state. Keep on for faster
 # loading; turn off only to isolate a loading-related conflict.
 parallel_enabled = true
@@ -229,7 +226,6 @@ parallel_enabled = true
 # LOD STREAMING
 # =============================================================================
 [lod]
-
 # Improve distant terrain, object, and tree loading. Keep on.
 enabled = true
 
@@ -263,7 +259,6 @@ terrain_retention_multiplier = 1.20
 # PERFORMANCE
 # =============================================================================
 [performance]
-
 # Faster random numbers. Ranges and game cases remain compatible; the exact
 # sequence differs from vanilla.
 rng = true
@@ -348,7 +343,6 @@ occlusion_planes_debug_log = false
 # DIAGNOSTICS
 # =============================================================================
 [diagnostics]
-
 # Detailed log for bug reports. Keep on.
 debug_log = true
 

@@ -1176,7 +1176,7 @@ pub(super) unsafe fn collect_directional_roots(
         if root.is_null() {
             continue;
         }
-        let snapshot = unsafe { retained_object_world_snapshot(root) };
+        let snapshot = unsafe { retained_object_world_snapshot(root, false) };
         if !push_directional_root(
             roots,
             root,
@@ -1247,7 +1247,7 @@ unsafe fn push_player_directional_root(
         false,
         false,
         0,
-        unsafe { retained_object_world_snapshot(node) }.bound,
+        unsafe { retained_object_world_snapshot(node, true) }.bound,
     )
 }
 
@@ -1265,7 +1265,7 @@ unsafe fn collect_cell_directional_roots(cell: *mut u8, roots: &mut Vec<Directio
     if !cell_state.is_null() {
         let master = unsafe { read::<*mut u8>(cell_state, CELL_STRUCT_MASTER_NODE) };
         if let Some(land) = unsafe { node_child(master, LAND_CHILD_INDEX) } {
-            let snapshot = unsafe { retained_object_world_snapshot(land) };
+            let snapshot = unsafe { retained_object_world_snapshot(land, false) };
             if !push_directional_root(
                 roots,
                 land,
@@ -1280,6 +1280,7 @@ unsafe fn collect_cell_directional_roots(cell: *mut u8, roots: &mut Vec<Directio
         }
     }
 
+    let first_reference = roots.len();
     let mut entry = unsafe { cell.add(NativeLayout::CELL_OBJECT_LIST) };
     let mut budget = TraversalBudget::new(MAX_CELL_REFERENCES);
     while !entry.is_null() {
@@ -1299,28 +1300,25 @@ unsafe fn collect_cell_directional_roots(cell: *mut u8, roots: &mut Vec<Directio
                 let node =
                     unsafe { read::<*mut u8>(render_data, NativeLayout::REFERENCE_DATA_NODE) };
                 let form_type = unsafe { read::<u8>(base, NativeLayout::TES_FORM_TYPE) };
-                if !node.is_null() {
-                    let snapshot = unsafe { retained_object_world_snapshot(node) };
-                    let world_state = if matches!(form_type, 0x2A..=0x2C) {
-                        0
-                    } else {
-                        snapshot.state
-                    };
-                    if !push_directional_root(
-                        roots,
-                        node,
-                        Some(form_type),
-                        false,
-                        false,
-                        world_state,
-                        snapshot.bound,
-                    ) {
-                        return false;
-                    }
+                if !node.is_null()
+                    && !push_directional_root(roots, node, Some(form_type), false, false, 0, None)
+                {
+                    return false;
                 }
             }
         }
         entry = unsafe { read::<*mut u8>(entry, LIST_NEXT) };
+    }
+
+    // The linked list is walked only once. Read bounds and transforms from
+    // the resulting contiguous slice, without chasing each reference chain
+    // first. The caller discards the entire vector on any traversal failure.
+    // Earlier cells and the land child already have complete snapshots.
+    for root in &mut roots[first_reference..] {
+        let snapshot =
+            unsafe { retained_object_world_snapshot(root.node(), root.is_dynamic_actor()) };
+        root.world_state = snapshot.state;
+        root.world_bound = snapshot.bound;
     }
     true
 }
@@ -1359,7 +1357,8 @@ struct RetainedWorldSnapshot {
 /// # Safety
 ///
 /// `object` must be a live `NiAVObject` in the current common-shadow epoch.
-unsafe fn retained_object_world_snapshot(object: *mut u8) -> RetainedWorldSnapshot {
+#[inline(always)]
+unsafe fn retained_object_world_snapshot(object: *mut u8, actor: bool) -> RetainedWorldSnapshot {
     if object.is_null() {
         return RetainedWorldSnapshot {
             state: u32::MAX,
@@ -1367,32 +1366,37 @@ unsafe fn retained_object_world_snapshot(object: *mut u8) -> RetainedWorldSnapsh
         };
     }
     let bound = unsafe { read_world_bound(object) };
-    let transform = unsafe {
-        read_unaligned::<[f32; 13]>(
+    let valid_bound = bound.and_then(|bound| {
+        let [x, y, z] = bound.center;
+        let sphere = [x, y, z, bound.radius];
+        (sphere.into_iter().all(f32::is_finite) && bound.radius >= 0.0).then_some(sphere)
+    });
+    // Actor pose is tracked separately. Its static hash is always zero.
+    let state = if actor {
+        0
+    } else {
+        // The live NiAVObject holds 13 consecutive floats at +0x68.
+        // Feed them to the hash in place to avoid staging a copy on x86.
+        let world = unsafe {
             object
                 .add(NativeLayout::NI_AV_OBJECT_WORLD_TRANSFORM)
-                .cast(),
-        )
+                .cast::<f32>()
+        };
+        let transform = (0..13).map(|i| unsafe { read_unaligned(world.add(i)) });
+        retained_object_state_signature(bound, transform)
     };
-    let valid_bound = bound.and_then(|bound| {
-        (bound.center.into_iter().all(f32::is_finite)
-            && bound.radius.is_finite()
-            && bound.radius >= 0.0)
-            .then_some([
-                bound.center[0],
-                bound.center[1],
-                bound.center[2],
-                bound.radius,
-            ])
-    });
     RetainedWorldSnapshot {
-        state: retained_object_state_signature(bound, transform),
+        state,
         bound: valid_bound,
     }
 }
 
 /// Hash the retained fields of one native object's absolute world state.
-fn retained_object_state_signature(bound: Option<NativeBound>, transform: [f32; 13]) -> u32 {
+#[inline(always)]
+fn retained_object_state_signature(
+    bound: Option<NativeBound>,
+    transform: impl IntoIterator<Item = f32>,
+) -> u32 {
     let mut state = 0x811C_9DC5_u32;
     let bound_values = bound.map_or([f32::NAN; 4], |bound| {
         [

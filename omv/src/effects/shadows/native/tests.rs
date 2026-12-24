@@ -1150,3 +1150,160 @@ fn benchmark_moving_light_spatial_planning() {
         println!("Spatial refresh and signatures changing={changing}, ms/frame {times:.4?}");
     }
 }
+
+// Exercise the collector at its binary input boundary. xNVSE provides the
+// cell and base form layouts. GameObjects.h gives TESObjectREFR (0x68) and
+// RenderState through niNode (+0x14). No engine callbacks are involved.
+fn with_cell_inventory(
+    count: usize,
+    scattered: bool,
+    run: impl FnOnce(&mut [libnvse::TESObjectCELL], *mut [u8; super::NativeLayout::NI_NODE_SIZE]),
+) {
+    use libnvse::{TESForm, TESObjectCELL};
+    // Both bindings contain only integer, float and raw pointer fields.
+    // Null cell state also excludes the separate landscape branch.
+    let mut cells: Vec<TESObjectCELL> = (0..count.div_ceil(super::MAX_CELL_REFERENCES))
+        .map(|_| unsafe { core::mem::zeroed() })
+        .collect();
+    let mut forms: Vec<TESForm> = (0..count).map(|_| unsafe { core::mem::zeroed() }).collect();
+    let mut entries: Vec<_> = (0..count).map(|_| cells[0].objectList.m_listHead).collect();
+    let mut refs = vec![[0u8; 0x68]; count];
+    let mut render = vec![[0u8; 0x18]; count];
+    let mut nodes = vec![[0u8; super::NativeLayout::NI_NODE_SIZE]; count];
+    let mut bounds = vec![
+        NativeBound {
+            center: [10., 20., 30.],
+            radius: 64.
+        };
+        count
+    ];
+    let first_node = nodes.as_mut_ptr();
+    // Finish writing each backing record before passing its pointer on.
+    // All storage stays fixed until the callback returns. Fields of the
+    // opaque records use the same unaligned ABI as the native reader.
+    for j in 0..count {
+        forms[j].typeID = 0x20;
+        bounds[j].center[0] = j as f32;
+        unsafe {
+            let node = first_node.add(j).cast::<u8>();
+            node.add(0x20)
+                .cast::<*mut NativeBound>()
+                .write_unaligned(&raw mut bounds[j]);
+            node.add(0x68)
+                .cast::<[f32; 13]>()
+                .write_unaligned([1., 0., 0., 0., 1., 0., 0., 0., 1., j as f32, 20., 30., 1.]);
+            let data = render[j].as_mut_ptr();
+            data.add(0x14).cast::<*mut u8>().write_unaligned(node);
+            let reference = refs[j].as_mut_ptr();
+            reference
+                .add(0x20)
+                .cast::<*mut TESForm>()
+                .write_unaligned(&raw mut forms[j]);
+            reference.add(0x64).cast::<*mut u8>().write_unaligned(data);
+        }
+    }
+    let links = entries.as_mut_ptr();
+    for i in 0..count {
+        let entry = unsafe { &mut *links.add(i) };
+        // Same full-inventory permutation as benchmark_moving_light_spatial_planning.
+        let j = if scattered { i * 7919 % count } else { i };
+        entry.data = refs[j].as_mut_ptr().cast();
+        if i + 1 < count && (i + 1) % super::MAX_CELL_REFERENCES != 0 {
+            entry.next = unsafe { links.add(i + 1) };
+        }
+        if i % super::MAX_CELL_REFERENCES == 0 {
+            cells[i / super::MAX_CELL_REFERENCES].objectList.m_listHead = *entry;
+        }
+    }
+    run(&mut cells, first_node)
+}
+
+#[test]
+fn cell_inventory_preserves_order_and_observes_changes_between_collections() {
+    with_cell_inventory(67, false, |cells, nodes| {
+        let cell = (&raw mut cells[0]).cast();
+        // The first list entry is inline. The rest are linked in index order.
+        let second = cells[0].objectList.m_listHead.next;
+        let flags = unsafe { (*second).data.cast::<u8>().add(8).cast::<u32>() };
+        unsafe {
+            flags.write_unaligned(super::FORM_NOT_CAST_SHADOWS);
+            let third = (*second).next;
+            (*third)
+                .data
+                .cast::<u8>()
+                .add(0x64)
+                .cast::<*mut u8>()
+                .write_unaligned(core::ptr::null_mut());
+            let bound = |i: usize| {
+                nodes
+                    .add(i)
+                    .cast::<u8>()
+                    .add(0x20)
+                    .cast::<*mut NativeBound>()
+            };
+            bound(3).write_unaligned(core::ptr::null_mut());
+            (*bound(4).read_unaligned()).radius = -1.;
+            let actor = (*third.add(3)).data.cast::<u8>();
+            let base = super::read::<*mut libnvse::TESForm>(actor, 0x20);
+            (*base).typeID = 0x2A;
+        }
+        let mut roots = Vec::with_capacity(65);
+        assert!(unsafe { super::collect_cell_directional_roots(cell, &mut roots) });
+        assert_eq!(roots.len(), 65);
+        for (root, index) in roots.iter().zip([0].into_iter().chain(3..67)) {
+            assert_eq!(root.node(), unsafe { nodes.add(index).cast() });
+            assert_eq!(
+                root.world_sphere(),
+                (index != 3 && index != 4).then_some([index as f32, 20., 30., 64.])
+            );
+        }
+        assert!(roots[3].is_dynamic_actor());
+        assert_eq!(roots[3].world_state_hash(), 0);
+        // A later cell must not revisit earlier roots. Rotate a static
+        // caster without moving its bound, then append the same list again.
+        let previous = roots[32].world_state_hash();
+        let transform = unsafe { nodes.add(34).cast::<u8>().add(0x68).cast::<f32>() };
+        unsafe { transform.write_unaligned(-1.) };
+        let mut combined = Vec::with_capacity(130);
+        combined.extend_from_slice(&roots);
+        assert!(unsafe { super::collect_cell_directional_roots(cell, &mut combined) });
+        assert_eq!(combined[32].world_state_hash(), previous);
+        assert_ne!(combined[65 + 32].world_state_hash(), previous);
+        unsafe { flags.write_unaligned(0) };
+        roots.clear();
+        assert!(!unsafe { super::collect_cell_directional_roots(cell, &mut roots) });
+    })
+}
+
+#[test]
+#[ignore = "explicit loaded-cell shadow discovery CPU benchmark"]
+fn benchmark_cell_inventory() {
+    use std::{hint::black_box, time::Instant};
+    let count = super::DIRECTIONAL_ROOT_CACHE_CAPACITY;
+    for scattered in [false, true] {
+        with_cell_inventory(count, scattered, |cells, _| {
+            let mut roots = Vec::with_capacity(count);
+            let mut times = Vec::new();
+            for round in 0..12 {
+                let start = Instant::now();
+                for _ in 0..16 {
+                    roots.clear();
+                    for cell in &mut *cells {
+                        assert!(unsafe {
+                            super::collect_cell_directional_roots(
+                                black_box(core::ptr::from_mut(cell).cast()),
+                                &mut roots,
+                            )
+                        });
+                    }
+                    assert_eq!(black_box(&roots).len(), count);
+                }
+                if round >= 2 {
+                    times.push(start.elapsed().as_secs_f64() * 1000. / 16.);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!("cell inventory scattered={scattered} ms {times:.3?}");
+        });
+    }
+}

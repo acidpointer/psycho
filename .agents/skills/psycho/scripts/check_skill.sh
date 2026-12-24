@@ -93,7 +93,7 @@ else
     ok "no hardcoded developer storage path"
 fi
 
-python3 - "$SKILL/scripts/psycho_env.py" "$SKILL/scripts/r2q.py" "$SKILL/scripts/docs_index.py" "$SKILL/scripts/install_claude_skill.py" <<'PY'
+python3 - "$SKILL"/scripts/*.py <<'PY'
 import sys
 
 for path in sys.argv[1:]:
@@ -108,14 +108,14 @@ ok "documentation index"
 bash -n "$SKILL/scripts/check.sh" "$SKILL/scripts/check_skill.sh"
 ok "shell scripts parse"
 
-chain_bytes=$(cat \
-    "$ROOT/AGENTS.md" \
-    "$ROOT/omv/AGENTS.md" \
-    "$ROOT/psycho-engine-fixes/src/mods/heap_replacer/gheap/AGENTS.md" | wc -c)
-if (( chain_bytes < 28672 )); then
-    ok "instruction chain is ${chain_bytes} bytes (below 28 KiB)"
-else
-    fail "instruction chain is ${chain_bytes} bytes (28 KiB limit)"
-fi
+# Only ancestors of a given subtree apply together.
+for guide in "$ROOT/omv/AGENTS.md" "$ROOT/psycho-engine-fixes/src/mods/heap_replacer/gheap/AGENTS.md"; do
+    chain_bytes=$(cat "$ROOT/AGENTS.md" "$guide" | wc -c)
+    if (( chain_bytes < 28672 )); then
+        ok "$guide chain is $chain_bytes bytes (below 28 KiB)"
+    else
+        fail "$guide chain is $chain_bytes bytes (28 KiB limit)"
+    fi
+done
 
 exit "$status"

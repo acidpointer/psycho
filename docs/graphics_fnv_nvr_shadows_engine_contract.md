@@ -1752,6 +1752,21 @@ clears it and falls back to the complete bounded per-cascade traversal; it
 never reallocates or publishes incomplete coverage. The cache is cleared
 before the native tail resumes and never owns engine pointers across epochs.
 
+Within each cell, OMV walks the linked list once to append eligible node
+identities and form types in native order. It then reads bounds and transforms
+from those nodes in a second pass over the new slice of the existing vector.
+This separates dependent reference lookups from world-state reads. The
+land child and earlier cells are already complete and are never revisited.
+No consumer sees the intermediate entries. A failed list budget or capacity
+check still discards the entire inventory.
+
+Static roots feed all 13 transform floats directly into the existing hash in
+native order. Actors keep their world sphere and a zero static hash. Their
+pose changes remain the responsibility of the separate actor path. The
+offline `benchmark_cell_inventory` exercises both sequential and scattered
+reference order. In game, verify streamed cells, rotating doors and animated
+actor shadows with directional and point lights active.
+
 At 1920 by 1080 the exterior resource estimate falls from 415,094,784 bytes to
 230,545,408 bytes, and the retained two-branch estimate falls from 516,524,032
 to 331,974,656 bytes. These are residency and bandwidth bounds, not a runtime

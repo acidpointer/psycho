@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Fallout New Vegas | CPU profile</title>
+<style>
+:root{color-scheme:dark;--bg:#0f141a;--panel:#181f28;--line:#303a46;--muted:#a9b7c7;--fg:#f3f5f9;--accent:#6edfc2}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1490px;margin:auto;padding:24px 4% 60px}
+header,.row,.controls,.tabs{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.row{justify-content:space-between}
+header{padding-bottom:15px;border-bottom:1px solid var(--line)}
+strong.logo,.kicker{font-size:12px;letter-spacing:.13em;text-transform:uppercase;color:var(--accent);font-weight:700}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,3vw,34px);font-weight:630;letter-spacing:-.03em;line-height:1.2}
+.bounds{display:flex;align-items:center;gap:6px;font-size:13px}
+.bounds input{width:78px;padding:5px}
+h2{font-size:18px;letter-spacing:-.015em}
+small,.sub,summary,#timeLabel{font-size:13px;color:var(--muted)}
+.intro{margin:23px 0 16px}
+#lead{font-size:16px;max-width:90ch;margin-top:7px;color:#c3cfdb}
+button,select,input{font:inherit;font-size:14px;border:1px solid #394656;background:#101720;color:var(--fg);border-radius:6px;padding:7px 11px;max-width:100%}
+button,select,summary{cursor:pointer}
+button:hover,select:hover{border-color:var(--muted);background:#222f3c}
+button[aria-pressed=true]{color:#83f2d5;background:#1c3938;border-color:#337465}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:17px 20px;margin-top:15px;min-width:0}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.metrics .card{margin-top:0;padding:13px 16px}
+.num{font-size:25px;font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+.num span{font-size:14px;font-weight:400;color:var(--muted)}
+.tabs{gap:5px}
+#legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:9px 0}
+#legend button,.link{border:0;background:transparent;color:inherit;padding:2px 0;font-size:13px;text-align:left}
+#legend button:hover,.link:hover{text-decoration:underline;color:var(--accent)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;flex-shrink:0}
+#overview,#chart{display:block;width:100%;touch-action:none}
+#overview{height:78px;cursor:crosshair;margin-top:7px}
+#chart{cursor:grab;margin-top:8px}
+#chartWrap{overflow:auto;max-height:510px;scrollbar-gutter:stable}
+.zoomRow{margin:10px 0 4px;gap:8px 14px}
+.zoomRow button{padding:4px 11px;min-width:34px;font-weight:600}
+#scale{min-width:86px;text-align:center;color:var(--accent)}
+#panBar{flex:1 1 180px;position:relative;overflow:hidden;touch-action:none;cursor:pointer;background:#101720;border-radius:5px}
+#strip{display:block;width:100%;height:28px}
+#marker{position:absolute;inset-block:0;min-width:10px;box-shadow:0 0 0 2000px #08111db0;background:#ffffff22;border:2px solid white;cursor:grab}
+#panBar:active #marker{cursor:grabbing}
+#panBar[aria-disabled=true],#panBar[aria-disabled=true] #marker{cursor:default}
+#window{font:13px monospace;color:var(--muted);min-width:23ch;text-align:right}
+#axis{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}
+#desc{margin:7px 0}
+#inspection{margin-top:10px;border-top:1px solid var(--line);padding-top:11px;overflow-wrap:anywhere}
+#detail{flex:1;min-width:0}
+#tip{position:fixed;z-index:10;pointer-events:none;max-width:min(370px,94vw);padding:10px 12px;white-space:pre-line;background:#080d12;color:white;border:1px solid #546373;border-radius:8px;font-size:13px;overflow-wrap:anywhere}
+#filter{color:#9cf7db;overflow-wrap:anywhere;font-size:14px}
+#summary{margin:10px 0 6px}
+#peak{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;color:#d4dee8;font-size:14px}
+#peak:not(:empty){border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+#peak button{color:#ffbd72}
+table{border-collapse:collapse;width:100%;margin:6px 0}
+th,td{text-align:right;padding:9px 8px;border-bottom:1px solid var(--line);font-size:14px;white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px}
+th:first-child,td:first-child{text-align:left;width:53%;white-space:normal;overflow-wrap:anywhere}
+td .link{font-size:14px}
+td small{display:block;margin-left:16px;font:12px/1.6 monospace}
+td:last-child{min-width:145px}
+.bar{display:inline-block;width:70px;border-radius:3px;background:#2c3845;height:7px;margin-left:12px;overflow:hidden}
+.bar i{display:block;height:100%}
+.scroll{overflow-x:auto}
+details{padding:14px 2px;color:var(--muted);font-size:14px}
+details p{margin:9px 0}
+summary{color:#d1dae5;font-size:14px}
+@media(max-width:760px){main{padding:14px 12px}.metrics{grid-template-columns:1fr 1fr}.card,.metrics .card{padding:12px}.tabs{margin:4px 0}.bar{display:none}td:last-child{min-width:58px}td,th{font-size:12px;padding:7px 3px}.num{font-size:21px}input,select{min-width:0}}
+</style>
+<main>
+<header><strong class="logo">Psycho &nbsp; / &nbsp; CPU profile</strong><small id="meta"></small></header>
+<section class="intro">
+<div class="row"><h1>Where CPU time goes</h1><div class="controls">
+<label for="thread">Thread</label><select id="thread"></select>
+<button id="reset">Reset view</button></div></div>
+<p id="lead"></p>
+</section>
+<div class="metrics">
+<div class="card"><small>Selected samples</small><div class="num" id="total"></div><small id="portion"></small></div>
+<div class="card"><small>Samples involving scripts</small><div class="num" id="scriptShare"></div><small id="scriptHint"></small></div>
+<div class="card"><small>Top script operation</small><div class="num" id="hits"></div><small id="hitHint"></small></div>
+<div class="card"><small>Samples with callers</small><div class="num" id="quality"></div><small>Short stacks can hide work</small></div>
+</div>
+<section class="card">
+<div class="row"><h2>Activity over time</h2><div class="controls">
+<form class="bounds" id="bounds"><label>From <input id="startSec" type="number" step="any" min="0" required></label>
+<label>to <input id="endSec" type="number" step="any" min="0" required></label> s <button>Apply</button></form><button id="rangeReset">Full interval</button></div></div>
+<div class="sub">Each column counts samples by active code. Drag to select an interval or click to inspect a second. Empty space means no samples.</div>
+<div id="legend"></div>
+<canvas id="overview" aria-label="Sample activity by time and type of work"></canvas>
+<div id="axis"></div><div id="peak"></div>
+</section>
+<section class="card">
+<div class="row"><div class="tabs" id="modes">
+<button data-mode="graph" aria-pressed="true">Flame graph</button>
+<button data-mode="time">Flame chart</button></div>
+<div class="controls"><input type="search" id="search" placeholder="Find work, DLL or address" aria-label="Filter stacks">
+<button id="back">Back</button><button id="clear">Clear filters</button></div></div>
+<p class="sub" id="desc"></p><div id="filter"></div>
+<div class="row zoomRow">
+<div class="tabs">
+<button id="smaller" aria-label="Zoom out">−</button>
+<output id="scale">1×</output>
+<button id="larger" aria-label="Zoom in">+</button>
+<button id="fit" aria-label="Fit full chart">Fit</button>
+</div>
+<div id="panBar" role="slider" tabindex="0" aria-label="Pan horizontally" aria-valuemin="0" aria-valuemax="100">
+<canvas id="strip"></canvas><div id="marker"></div>
+</div>
+<span id="window"></span>
+</div>
+<div id="chartWrap"><canvas id="chart" tabindex="0" aria-label="Call paths, listed in detail below"></canvas></div>
+<div class="row" id="inspection"><div id="detail" aria-live="polite"></div>
+<button id="isolate" hidden>Isolate path</button></div>
+</section>
+<section class="card">
+<div class="row"><h2>Explore the evidence</h2><div class="tabs" id="tabs">
+<button data-tab="self" aria-pressed="true">Direct cost</button><button data-tab="all">Inclusive cost</button>
+<button data-tab="scripts">Scripts</button><button data-tab="modules">Modules</button>
+<button data-tab="threads">Threads</button><button data-tab="addresses">Instructions</button></div></div>
+<p class="sub" id="summary"></p><div class="scroll"><table><thead id="columns"></thead><tbody id="rank"></tbody></table></div>
+<button id="more">Show more</button>
+</section>
+<details open><summary>How to read this recording</summary>
+<p>Each sample is a snapshot of code running on the CPU. Direct cost counts where the CPU was executing. The top script operation is the innermost identified script routine in each sample, measured against all selected samples. A stack also includes the functions that called it. Their shares overlap and cannot be added. A high share can mean frequent calls or expensive work.</p>
+<p>Graphics includes code in graphics modules. Rendering covers identified game draw routines. Scene includes visibility, bounds and updates. Plugins can perform work on the game's behalf. A module share alone cannot measure added overhead.</p>
+<p>Script samples reveal engine operations and callers. They do not identify individual scripts, weapons or objects. OnHitWith counts only verified action searches under that specific event check. Frame pointers can be missing or unreliable. Consecutive frames in the same unresolved module are folded for display.</p>
+<p>Shares describe sampled user CPU execution. The recording does not measure FPS, GPU frame time, blocked time, invocation counts or the duration of a single call.</p>
+<div id="notes"></div></details>
+</main>
+<div id="tip" hidden></div>
+<script type="application/json" id="data">__PROFILE_DATA__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("data").textContent);
+const frames=data.frames, all=data.samples, lengthSec=data.duration;
+const colors={Scripts:"#ffb668",Rendering:"#63dac5",Graphics:"#78b4ff",Scene:"#b3df79",Engine:"#9caeca",
+    Plugins:"#d4a6fa",System:"#7bc7e8",Audio:"#f897b4",Simulation:"#f3ce72",Physics:"#ff967c",Unknown:"#89909d"};
+const fmt=n=>n.toLocaleString("en-US"),pct=(n,d)=>d?(100*n/d).toFixed(n/d<.01?3:1)+"%":"-";
+const hex=n=>"0x"+n.toString(16).toUpperCase().padStart(8,"0");
+const sec=n=>n.toFixed(2)+" s", text=(id,t)=>$(id).textContent=t;
+const elem=(type,content,cls)=>{const e=document.createElement(type);e.textContent=content;if(cls)e.className=cls;return e};
+const dot=c=>{const e=elem("i","","dot");e.style.background=c;return e};
+const direct=r=>frames[r[3][0]],group=r=>direct(r).group;
+const operation=r=>r[3].find(i=>frames[i].group==="Scripts");
+const script=r=>operation(r)!==undefined;
+const hit=r=>data.verified&&r[4][0]>=0x5a90b0&&r[4][0]<0x5a9137&&
+    [0x5ca1e6,0x5ca7ba,0x5e16df,0x5e101f].every((ip,i)=>ip===r[4][i+1]);
+const threadName=k=>(k===data.pid?"Main game thread":data.threads[k].name)+" · "+k;
+const title=f=>[f.module,f.symbol,f.address&&hex(f.address)].filter(Boolean).join(" / ");
+const labels=new Map();
+for(const group of Object.keys(colors)){
+ labels.set(group,frames.length);
+ frames.push({name:group,group,module:"Type of work",symbol:"",address:null})
+}
+const list=Object.keys(data.threads).sort((a,b)=>data.threads[b].samples-data.threads[a].samples);
+const initial=data.threads[data.pid]?data.pid:list[0];
+for(const k of list)$("thread").add(new Option(threadName(k),k));
+$("thread").value=initial;
+text("meta","Fallout New Vegas   /   "+sec(lengthSec)+"   /   "+list.length+" threads   /   "+fmt(all.length)+" samples");
+for(const n of [data.verified?"Engine mapping verified for FalloutNV 1.4.0.525. Function names describe the original address ranges.":"Engine mapping unavailable.",
+    data.started&&("Capture started "+data.started),data.frequency&&("Requested "+data.frequency+" samples per second of active CPU time."),
+    ...Object.entries(data.gpu).map(([k,v])=>k+" median GPU activity "+v+"% across the device during the entire capture."),
+    ...data.warnings])if(n)$("notes").append(elem("p",n));
+let lo=0,hi=lengthSec,mode="graph",tab="self",limit=12,filters=[],base=[],view=[],boxes=[];
+function count(rows,key){
+ const map=new Map();
+ for(const r of rows){const k=key(r);map.set(k,(map.get(k)||0)+1)}
+ return sorted(map)
+}
+const sorted=m=>[...m].sort((a,b)=>b[1]-a[1]);
+function focus(name,test){
+ filters.push({name,test,mode,lo,hi,term:$("search").value,zoom,left,top:wrap.scrollTop});
+ limit=12;render()
+}
+function clear(){filters=[];$("search").value="";limit=12}
+function chooseThread(k){$("thread").value=k;clear();tab="self";render()}
+$("thread").onchange=()=>chooseThread($("thread").value);
+$("clear").onclick=()=>{clear();render()};
+$("back").onclick=()=>{
+ const prev=filters.pop();render();
+ if(prev&&prev.mode===mode&&prev.lo===lo&&prev.hi===hi&&prev.term===$("search").value){
+   setWindow(prev.zoom,prev.left);wrap.scrollTop=prev.top
+ }
+};
+$("reset").onclick=()=>{lo=0;hi=lengthSec;mode="graph";chooseThread(initial)};
+$("rangeReset").onclick=()=>{lo=0;hi=lengthSec;render()};
+$("search").oninput=()=>{limit=12;render()};
+$("more").onclick=()=>{limit+=30;table()};
+for(const b of $("tabs").children)b.onclick=()=>{tab=b.dataset.tab;limit=12;table()};
+for(const b of $("modes").children)b.onclick=()=>{if(mode!==b.dataset.mode){mode=b.dataset.mode;render()}};
+$("bounds").onsubmit=e=>{
+ e.preventDefault();
+ const a=$("startSec").valueAsNumber,b=$("endSec").valueAsNumber;
+ if(a>=b||b>lengthSec+.00001){text("detail","Choose an increasing range within "+sec(lengthSec));return}
+ lo=a;hi=Math.min(lengthSec,b);render()
+};
+const needle=frames.map(f=>(f.name+" "+title(f)).toLowerCase());
+function render(){
+ const term=$("search").value.toLowerCase().trim(), key=$("thread").value;
+ base=all.filter(r=>r[1]===key&&filters.every(h=>h.test(r))&&(!term||
+   r[3].some(i=>needle[i].includes(term))||r[4].some(x=>hex(x).toLowerCase().includes(term))));
+ view=base.filter(r=>r[0]>=lo&&r[0]<hi);
+ $("back").disabled=!filters.length;$("clear").disabled=!filters.length&&!term;
+ $("rangeReset").disabled=lo===0&&hi===lengthSec;
+ $("startSec").value=+lo.toFixed(5);$("endSec").value=+hi.toFixed(5);
+ text("filter",filters.map(x=>x.name).join("  /  "));
+ const n=view.length, groups=count(view,group), scripts=view.filter(script),sn=scripts.length;
+ const first=count(scripts,operation)[0], hottest=count(view,r=>r[3][0])[0];
+ text("lead",n?"The largest category is "+groups[0][0]+" ("+pct(groups[0][1],n)+"). The busiest entry is "+frames[hottest[0]].name+" ("+pct(hottest[1],n)+").":
+   "No samples in this selection. Clear the filters or select a wider interval.");
+ text("total",fmt(n));text("portion",pct(n,data.threads[key].samples)+" of this thread");
+ text("scriptShare",data.verified?pct(sn,n):"Unknown");text("scriptHint",data.verified?fmt(sn)+" samples include scripts":"Needs verified game image");
+ text("hits",data.verified?(first?pct(first[1],n):"-"):"Unknown");
+ text("hitHint",first?frames[first[0]].name:"No script frames resolved");
+ $("peak").replaceChildren();
+ if(sn){
+   const [second,v]=count(scripts,r=>Math.floor(r[0]))[0];
+   const slice=view.filter(r=>Math.floor(r[0])===second);
+   const [op,score]=count(slice.filter(script),operation)[0];
+   const a=Math.max(second,lo),b=Math.min(second+1,hi);
+   const btn=elem("button","Inspect "+sec(a)+" - "+sec(b));
+   btn.onclick=()=>{lo=a;hi=b;tab="scripts";limit=12;render()};
+   $("peak").append(btn,elem("span","Peak script activity. "+v+" of "+slice.length+
+     " samples involve scripts. Top operation is "+frames[op].name+" ("+score+")."))
+ }
+ text("quality",pct(view.filter(r=>r[3].length>1).length,n));
+ $("legend").replaceChildren();
+ for(const [g,v] of groups){
+   const b=elem("button",g+"  "+pct(v,n));b.prepend(dot(colors[g]));
+   b.onclick=()=>focus(g,r=>group(r)===g);$("legend").append(b)
+ }
+ text("detail",hint);selected=null;$("isolate").hidden=true;
+ $("tip").hidden=true;
+ for(const b of $("modes").children)b.setAttribute("aria-pressed",b.dataset.mode===mode);
+ text("desc","Scroll to zoom. Shift + wheel pans. Shift + drag moves faster. Click the strip to jump. "+(mode==="graph"?"Read down from type of work to the active function, then its callers. Wider blocks mean more samples.":
+ "Time runs left to right. Read down from caller to active code. Consecutive samples with matching callers share blocks."));
+ drawOverview();drawChart();table()
+}
+function canvas(id,height){
+ const e=$(id), scale=window.devicePixelRatio||1,w=e.clientWidth;
+ e.width=w*scale;e.height=height*scale;e.style.height=height+"px";
+ const c=e.getContext("2d");c.scale(scale,scale);c.font="500 12px system-ui";
+ return [c,w]
+}
+function tooltip(e,content){
+ const el=$("tip");el.hidden=false;el.textContent=content;
+ el.style.left=Math.max(4,Math.min(innerWidth-el.offsetWidth-8,e.clientX+14))+"px";
+ el.style.top=Math.max(4,Math.min(innerHeight-el.offsetHeight-8,e.clientY+15))+"px"
+}
+let drag=null;
+const point=e=>Math.min(lengthSec,Math.max(0,e.offsetX/$("overview").clientWidth*lengthSec));
+function drawOverview(){
+ const [c,w]=canvas("overview",78), bins=Math.min(Math.ceil(lengthSec*10),Math.floor(w/3))||1;
+ const buckets=Array.from({length:bins},()=>[]);
+ for(const r of base)buckets[Math.min(bins-1,Math.floor(r[0]/lengthSec*bins))].push(r);
+ const max=Math.max(1,...buckets.map(b=>b.length)),dx=w/bins;
+ buckets.forEach((bucket,i)=>{
+   const totals=new Map(count(bucket,group));let y=78;
+   for(const g of Object.keys(colors)){
+     const height=76*(totals.get(g)||0)/max;
+     c.fillStyle=colors[g];c.fillRect(i*dx,y-height,dx-1,height);y-=height
+   }
+ });
+ const a=drag?Math.min(...drag):lo,b=drag?Math.max(...drag):hi;
+ c.fillStyle="#070d15b8";c.fillRect(0,0,w*a/lengthSec,78);c.fillRect(w*b/lengthSec,0,w,78);
+ $("axis").replaceChildren(...Array.from({length:w>600?11:6},(_,i)=>elem("span",sec(lengthSec*i/(w>600?10:5)))));
+ $("overview").onpointermove=e=>{
+   if(drag){drag[1]=point(e);drawOverview();return}
+   const i=Math.min(bins-1,Math.max(0,Math.floor(e.offsetX/dx))),bucket=buckets[i];
+   tooltip(e,[sec(i*lengthSec/bins)+" - "+sec((i+1)*lengthSec/bins),bucket.length+" samples",
+      ...count(bucket,group).map(([g,n])=>g+"  "+n)].join("\n"))
+ }
+}
+$("overview").onpointerdown=e=>{
+ $("tip").hidden=true;$("overview").setPointerCapture(e.pointerId);drag=[point(e),point(e)]
+};
+$("overview").onpointerup=e=>{
+ if(!drag)return;
+ const a=drag[0],b=point(e);drag=null;lo=Math.min(a,b);hi=Math.max(a,b);
+ if(hi-lo<.025){lo=Math.floor(lo);hi=Math.min(lengthSec,lo+1)}
+ if(hi<=lo){lo=0;hi=lengthSec}
+ render()
+};
+$("overview").onpointercancel=()=>{drag=null;drawOverview()};
+function route(r,style=mode){
+ const out=[];
+ for(const i of r[3]){
+   if(!frames[i].symbol&&out.at(-1)===i)continue;
+   out.push(i)
+ }
+ return style==="graph"?[labels.get(group(r)),...out]:out.reverse()
+}
+// Keep the canvas at screen resolution. The visible window is expressed
+// as a fraction of the full sample count (graph) or time interval (chart).
+const chart=$("chart"),wrap=$("chartWrap"),rowHeight=29;
+const hint="Click to pin details. Double-click to fit a block. Escape unpins. Alt + wheel scrolls vertically.";
+let selected=null,zoom=1,left=0,maxZoom=1,layout=[],pan=null,paintPending=false;
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+function setWindow(scale,origin){
+ zoom=scale;left=clamp(origin,0,1-1/zoom);
+ $("tip").hidden=true;
+ if(!paintPending){
+   paintPending=true;
+   requestAnimationFrame(()=>{paintPending=false;paintChart()})
+ }
+}
+function zoomAt(factor,anchor=.5){
+ const next=clamp(zoom*factor,1,maxZoom);
+ setWindow(next,left+anchor*(1/zoom-1/next))
+}
+$("smaller").onclick=()=>zoomAt(.5);
+$("larger").onclick=()=>zoomAt(2);
+$("fit").onclick=()=>{wrap.scrollTop=0;setWindow(1,0)};
+// The strip covers the entire selection. Its marker stays easy to grab
+// even when the visible interval is narrower than a pixel.
+const bar=$("panBar"),marker=$("marker");
+function drawStrip(){
+ const [c,w]=canvas("strip",28);
+ if(mode==="time"){
+   for(const row of view){
+     c.fillStyle=colors[group(row)];
+     c.fillRect(w*(row[0]-lo)/(hi-lo),0,Math.max(1,w*row[2]/1e9/(hi-lo)),28)
+   }
+ }else{
+   for(const b of layout)if(b.path.length===1){
+     c.fillStyle=colors[frames[b.path[0]].group];c.fillRect(w*b.start,0,w*b.size,28)
+   }
+ }
+}
+let scrub=null;
+function scrubTo(e){
+ const bounds=bar.getBoundingClientRect();
+ const center=(e.clientX-bounds.left-scrub.offset)/bounds.width;
+ setWindow(zoom,center-.5/zoom)
+}
+bar.onpointerdown=e=>{
+ if(zoom===1||e.button!==0||!e.isPrimary)return;
+ bar.setPointerCapture(e.pointerId);
+ const bounds=bar.getBoundingClientRect(),x=e.clientX-bounds.left;
+ const offset=x-(left+.5/zoom)*bounds.width;
+ scrub={id:e.pointerId,offset:Math.abs(offset)<=marker.offsetWidth/2?offset:0};
+ scrubTo(e)
+};
+bar.onpointermove=e=>{if(scrub?.id===e.pointerId)scrubTo(e)};
+bar.onlostpointercapture=()=>{scrub=null};
+function moveWindow(pages){setWindow(zoom,left+pages/zoom)}
+for(const el of [bar,chart]){
+ el.onkeydown=e=>{
+   if(e.ctrlKey||e.metaKey||e.altKey)return;
+   switch(e.key){
+     case "ArrowLeft":moveWindow(e.shiftKey?-.9:-.1);break;
+     case "ArrowRight":moveWindow(e.shiftKey ? .9 : .1);break;
+     case "Home":setWindow(zoom,0);break;
+     case "End":setWindow(zoom,1);break;
+     case "Escape":selectBlock(null);break;
+     default:return
+   }
+   e.preventDefault()
+ };
+ el.addEventListener("wheel",e=>{
+   if(!view.length||e.ctrlKey||e.metaKey)return;
+   e.preventDefault();
+   const unit=e.deltaMode===1?32:e.deltaMode===2?chart.clientWidth:1;
+   if(e.altKey)wrap.scrollTop+=(e.deltaY||e.deltaX)*unit;
+   else if(e.shiftKey||el===bar)moveWindow((e.deltaY||e.deltaX)*unit/200);
+   else if(e.deltaX)moveWindow(e.deltaX*unit/chart.clientWidth);
+   else zoomAt(2**clamp(-e.deltaY*unit/100,-2,2),clamp(e.offsetX/chart.clientWidth,0,1))
+ },{passive:false})
+}
+
+// Join only adjacent observations on this thread, up to their first
+// differing caller. A filtered sample or a whole missing period breaks a run.
+function timeline(paths){
+ const order=new Map(),open=[],thread=$("thread").value;
+ for(const r of all)if(r[1]===thread)order.set(r,order.size);
+ paths.forEach((path,k)=>{
+   const row=view[k],prev=view[k-1],start=(row[0]-lo)/(hi-lo);
+   const size=Math.min(row[2]/1e9,(view[k+1]?.[0]??hi)-row[0])/(hi-lo);
+   if(size<=0){open.length=0;return}
+   maxZoom=Math.max(maxZoom,Math.ceil(1/size));
+   let level=0;
+   if(prev&&order.get(row)===order.get(prev)+1&&row[0]-prev[0]<2*prev[2]/1e9){
+     while(level<open.length&&open[level].path[level]===path[level]){
+       const b=open[level++];
+       b.size=start+size-b.start;b.n++
+     }
+   }
+   open.length=level;
+   for(;level<path.length;level++){
+     const b={start,size,path,level,n:1,first:k};
+     open.push(b);layout.push(b)
+   }
+ })
+}
+
+function drawChart(){
+ pan=scrub=null;chart.style.cursor="";
+ zoom=1;left=0;wrap.scrollTop=0;layout=[];
+ const paths=view.map(r=>route(r)),time=mode==="time";
+ maxZoom=Math.max(1,view.length);
+ if(time){
+   timeline(paths);
+ }else if(paths.length){
+   const root={children:new Map()};
+   for(const path of paths){
+     let node=root;
+     for(const i of path){
+       if(!node.children.has(i))node.children.set(i,{n:0,children:new Map()});
+       node=node.children.get(i);node.n++
+     }
+   }
+   function tree(node,offset,path){
+     for(const [i,child] of [...node.children].sort((a,b)=>b[1].n-a[1].n)){
+       const branch=path.concat(i);
+       layout.push({start:offset/view.length,size:child.n/view.length,path:branch,level:path.length,n:child.n});
+       tree(child,offset,branch);
+       offset+=child.n
+     }
+   }
+   tree(root,0,[])
+ }
+ const depth=paths.reduce((m,p)=>Math.max(m,p.length),1);
+ chart.style.height=Math.max(96,rowHeight*depth)+"px";
+ drawStrip();paintChart()
+}
+function paintChart(){
+ const time=mode==="time",right=left+1/zoom;
+ const [c,w]=canvas("chart",chart.clientHeight);
+ c.font="500 14px system-ui";boxes=[];
+ text("scale",+zoom.toFixed(2)+"×");
+ $("smaller").disabled=$("fit").disabled=zoom===1;
+ $("larger").disabled=zoom>=maxZoom;
+ bar.setAttribute("aria-disabled",zoom===1);
+ bar.setAttribute("aria-valuenow",zoom===1?0:100*left/(1-1/zoom));
+ marker.style.width=100/zoom+"%";
+ marker.style.left=clamp((left+.5/zoom)*bar.clientWidth-marker.offsetWidth/2,0,bar.clientWidth-marker.offsetWidth)+"px";
+ const position=x=>time?(lo+x*(hi-lo)).toFixed(hi-lo<zoom?5:2)+" s":(100*x).toFixed(zoom>=100?3:1)+"%";
+ text("window",position(left)+" – "+position(right));
+ bar.setAttribute("aria-valuetext",$("window").textContent);
+ if(!view.length){c.fillStyle="#bccada";c.fillText("No samples in this interval",12,32);return}
+ function block(b,level,x,end){
+   const path=b.path,f=frames[path[level]],y=level*rowHeight,width=end-x;
+   if(width<.45&&!time)return;
+   c.fillStyle=colors[f.group];
+   c.fillRect(x,y,Math.max(.65,width-(width>2?1:0)),rowHeight-2);
+   if(b===selected){
+     c.strokeStyle="#101720";c.lineWidth=2;
+     c.strokeRect(x+1,y+1,Math.max(0,width-3),rowHeight-4)
+   }
+   if(width>34){
+     c.save();c.beginPath();c.rect(x+3,y,width-6,rowHeight-2);c.clip();c.fillStyle="#0b1521";
+     let label=f.name+(time?"":"   "+pct(b.n,view.length));
+     if(c.measureText(label).width>width-12){
+       label=f.name;
+       if(c.measureText(label).width>width-12){
+         let low=0,high=label.length;
+         while(high-low>1){
+           const mid=(low+high)>>1;
+           if(c.measureText(label.slice(0,mid)+"…").width>width-12)high=mid;
+           else low=mid
+         }
+         label=label.slice(0,low)+"…"
+       }
+     }
+     c.fillText(label,x+6,y+19);c.restore()
+   }
+   (boxes[level]??=[]).push({x,end:Math.max(x+1,end),b})
+ }
+ // Both layouts emit blocks in increasing start order.
+ for(const b of layout){
+   if(b.start>=right)break;
+   if(b.start+b.size<=left)continue;
+   const x=Math.max(0,(b.start-left)*zoom*w),end=Math.min(w,(b.start+b.size-left)*zoom*w);
+   block(b,b.level,x,end)
+ }
+}
+function under(e){return boxes[Math.floor(e.offsetY/rowHeight)]?.findLast(b=>b.x<=e.offsetX&&e.offsetX<b.end)}
+function describe(b,x){
+ const f=frames[b.path[b.level]];
+ let details=fmt(b.n)+" samples on this path  /  "+pct(b.n,view.length);
+ if(b.first!=null){
+   const t=lo+(left+x/(chart.clientWidth*zoom))*(hi-lo);
+   let i=b.first,end=b.first+b.n;
+   while(end-i>1){
+     const mid=(i+end)>>1;
+     if(view[mid][0]<=t)i=mid;
+     else end=mid
+   }
+   const row=view[i];
+   details=(b.n>1?fmt(b.n)+" samples on this path\n":"")+
+     "Sample at "+row[0].toFixed(5)+" s  /  Active instruction "+hex(row[4][0])
+ }
+ return [f.name,title(f)===f.name?"":title(f),details].filter(Boolean).join("\n")
+}
+function selectBlock(b,x){
+ selected=b;$("isolate").hidden=!b;
+ text("detail",b?describe(b,x).replaceAll("\n","  /  "):hint);
+ setWindow(zoom,left)
+}
+$("isolate").onclick=()=>{
+ if(!selected)return;
+ const style=mode,path=selected.path.slice(0,selected.level+1);
+ focus(frames[path.at(-1)].name,r=>{const p=route(r,style);return path.every((i,j)=>i===p[j])})
+};
+chart.onpointerdown=e=>{
+ if(e.button!==0||!e.isPrimary)return;
+ chart.setPointerCapture(e.pointerId);
+ $("tip").hidden=true;
+ pan={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false}
+};
+chart.onpointermove=e=>{
+ if(pan){
+   if(pan.id!==e.pointerId)return;
+   const dx=pan.x-e.clientX,dy=pan.y-e.clientY;
+   if(!pan.moved&&Math.hypot(dx,dy)<4)return;
+   pan.moved=true;chart.style.cursor="grabbing";
+   // Use the last position so reversing at an edge responds immediately.
+   pan.x=e.clientX;pan.y=e.clientY;wrap.scrollTop+=dy;
+   moveWindow(dx*(e.shiftKey?5:1)/chart.clientWidth);return
+ }
+ const box=under(e);
+ if(!box){$("tip").hidden=true;return}
+ const msg=describe(box.b,e.offsetX);
+ tooltip(e,msg);
+ if(!selected)text("detail",msg.replaceAll("\n","  /  "))
+};
+chart.onpointerup=e=>{
+ if(!pan||pan.id!==e.pointerId)return;
+ const click=!pan.moved;pan=null;chart.style.cursor="";
+ if(click)selectBlock(under(e)?.b??null,e.offsetX)
+};
+chart.ondblclick=e=>{
+ const b=under(e)?.b;
+ if(b&&selected===b)setWindow(clamp(1/b.size,1,maxZoom),b.start)
+};
+chart.onlostpointercapture=e=>{if(pan?.id===e.pointerId){pan=null;chart.style.cursor=""}};
+for(const c of [$("chart"),$("overview")])c.onpointerleave=()=>{$("tip").hidden=true};
+const guides={
+ self:"Where the CPU was executing. Modules without function names are grouped. Select a row to isolate its samples.",
+ all:"Each function includes work it called. A sample can appear in several rows. Select a row to explore the call paths.",
+ scripts:"Each row includes work called by that script function. These shares can overlap. The action search below counts only lookups through the OnHitWith event.",
+ modules:"Direct CPU samples grouped by the code file. Select a module to see its call paths.",
+ threads:"All threads in the full capture. CPU seconds and runnable wait come from the scheduler when available. Choose a thread to switch views.",
+ addresses:"Individual sampled instructions. The offset is relative to the recorded image when available."
+};
+function table(){
+ for(const b of $("tabs").children)b.setAttribute("aria-pressed",b.dataset.tab===tab);
+ text("summary",guides[tab]);
+ const threads=tab==="threads",total=threads?all.length:view.length;
+ const headings=threads?["Thread","CPU / wait","Samples","Process share"]:["Work","Samples","Share"];
+ const tr=elem("tr","");for(const h of headings)tr.append(elem("th",h));$("columns").replaceChildren(tr);
+ const body=$("rank");body.replaceChildren();let items;
+ if(threads)items=list.map(k=>[k,data.threads[k].samples]);
+ else if(tab==="all"||tab==="scripts"){
+   const counts=new Map();
+   for(const r of view)for(const i of new Set(r[3])){
+     if(tab==="all"||frames[i].group==="Scripts")counts.set(i,(counts.get(i)||0)+1)
+   }
+   items=sorted(counts)
+ }else items=count(view,r=>tab==="modules"?direct(r).module:tab==="addresses"?r[4][0]:r[3][0]);
+ if(tab==="scripts"&&data.verified){
+   const n=view.filter(hit).length;
+   const b=elem("button","Isolate OnHitWith action searches ("+fmt(n)+" / "+pct(n,total)+")");
+   b.disabled=!n;b.onclick=()=>focus("OnHitWith lookup",hit);$("summary").append(" ",b)
+ }
+ for(const [key,n] of items.slice(0,limit)){
+   let label,hint,test,color;
+   if(threads){
+     label=threadName(key);hint=key===data.pid?"Main thread":"Worker thread";color=colors.Engine
+   }else if(tab==="modules"||tab==="addresses"){
+     const address=tab==="addresses";
+     test=r=>address?r[4][0]===key:direct(r).module===key;
+     const f=direct(view.find(test));color=colors[f.group];
+     label=address?hex(key):key;
+     hint=address?f.name+" / "+f.module+(f.image!=null?" + "+hex(key-f.image):""):f.group
+   }else{
+     const f=frames[key];label=f.name;hint=title(f);color=colors[f.group];
+     const self=tab==="self";test=r=>self?r[3][0]===key:r[3].includes(key)
+   }
+   const row=elem("tr",""),name=elem("td",""),b=elem("button",label,"link");b.prepend(dot(color));
+   b.onclick=()=>{if(threads)chooseThread(key);else focus(label,test);$("chart").scrollIntoView({block:"center"})};
+   name.append(b,elem("small",hint));row.append(name);
+   if(threads){
+     const t=data.threads[key];row.append(elem("td",[t.cpu_ns,t.runqueue_ns].map(v=>v==null?"-":sec(v/1e9)).join(" / ")))
+   }
+   const share=elem("td",pct(n,total)),bar=elem("span","","bar"),fill=elem("i","");
+   fill.style.width=100*n/total+"%";fill.style.background=color;bar.append(fill);share.append(bar);
+   row.append(elem("td",fmt(n)),share);body.append(row)
+ }
+ $("more").hidden=items.length<=limit;
+ if(!items.length)body.insertRow().insertCell().textContent="No matching entries."
+}
+window.addEventListener("resize",()=>{drawOverview();drawStrip();paintChart()});
+render();
+</script>
+</html>
