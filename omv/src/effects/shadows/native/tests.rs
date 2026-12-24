@@ -728,8 +728,7 @@ fn point_static_spatial_masks_match_the_exhaustive_caster_contract() {
     .expect("root-aligned exhaustive masks");
 
     let mut spatial = PointStaticSpatialIndex::with_capacity();
-    let index_capacity = spatial.indices.capacity();
-    let node_capacity = spatial.nodes.capacity();
+    let capacities = spatial.capacities();
     assert!(spatial.rebuild(&roots));
     let mut spatial_masks = vec![[0_u8; super::POINT_LIGHT_CAPACITY]; roots.len()];
     let indexed = spatial
@@ -762,8 +761,7 @@ fn point_static_spatial_masks_match_the_exhaustive_caster_contract() {
         "unchanged bounds repeated the spatial sort"
     );
     assert_eq!(spatial_masks, exhaustive_masks);
-    assert_eq!(spatial.indices.capacity(), index_capacity);
-    assert_eq!(spatial.nodes.capacity(), node_capacity);
+    assert_eq!(spatial.capacities(), capacities);
 }
 
 #[test]
@@ -804,6 +802,121 @@ fn point_spatial_reuse_tracks_live_identities_bounds_and_membership() {
     check(&roots);
     roots.truncate(16);
     check(&roots);
+}
+
+#[test]
+fn point_spatial_refit_tracks_both_extremes_and_invalidates_replay() {
+    let mut roots: Vec<_> = (0..32)
+        .map(|i| DirectionalRoot {
+            root: i + 1,
+            form_type: Some(0x20),
+            is_land: false,
+            is_lod: false,
+            world_state: i as u32,
+            world_bound: Some([i as f32 * 128., 0., 0., 2.]),
+        })
+        .collect();
+    // A tie outside the moved leaves must not cause a global resort.
+    roots[13].world_bound = roots[12].world_bound;
+    let mut index = PointStaticSpatialIndex::with_capacity();
+    assert!(index.rebuild(&roots));
+    let sorted = index.sort_items;
+    let mut check = |roots: &[DirectionalRoot]| {
+        assert!(index.rebuild(roots));
+        assert_eq!(index.caster_indices(0), None);
+        let mut fresh = PointStaticSpatialIndex::with_capacity();
+        assert!(fresh.rebuild(roots));
+        for (x, radius) in [
+            (-96., 16.),
+            (0., 16.),
+            (128., 16.),
+            (3968., 16.),
+            (4064., 16.),
+            (0., 16384.),
+        ] {
+            let position = [x, 0., 0.];
+            assert_eq!(
+                index.signatures_for_light(roots, 0, position, radius, 0.5),
+                Some(point_scene_static_signatures(roots, position, radius))
+            );
+            fresh
+                .signatures_for_light(roots, 0, position, radius, 0.5)
+                .unwrap();
+            assert_eq!(index.caster_indices(0), fresh.caster_indices(0));
+        }
+        index.sort_items
+    };
+    roots[0].world_bound = Some([-96., 0., 0., 2.]);
+    roots[31].world_bound = Some([3968., 0., 0., 100.]);
+    assert_eq!(check(&roots), sorted);
+    roots[31].world_bound = Some([3968., 0., 0., 2.]);
+    assert_eq!(check(&roots), sorted);
+    roots[0].world_bound = Some([-128., 0., 0., 2.]);
+    roots[1].world_bound = None;
+    check(&roots);
+    roots[1].world_bound = Some([128., 0., 0., 2.]);
+    let before_tie = check(&roots);
+    roots[7].world_bound = roots[8].world_bound;
+    assert!(check(&roots) > before_tie);
+    roots[8].world_bound = Some([1024., 8192., 0., 2.]);
+    check(&roots);
+    roots[8].world_bound = Some([1024., 0., 0., 2.]);
+    roots.swap(0, 31);
+    check(&roots);
+    roots[0].world_bound = Some([f32::MAX, 0., 0., f32::MAX]);
+    check(&roots);
+    roots[0].world_bound = None;
+    check(&roots);
+    roots[0].world_bound = Some([3968., 0., 0., 2.]);
+    check(&roots);
+}
+
+#[test]
+fn point_spatial_omits_object_lod_even_with_missing_or_changing_bounds() {
+    let root = DirectionalRoot {
+        root: 1,
+        form_type: Some(0x20),
+        is_land: false,
+        is_lod: false,
+        world_state: 0,
+        world_bound: Some([0., 0., 0., 32.]),
+    };
+    let mut roots = [
+        root,
+        DirectionalRoot {
+            is_lod: true,
+            root: 2,
+            ..root
+        },
+        DirectionalRoot {
+            is_lod: true,
+            root: 3,
+            world_bound: None,
+            ..root
+        },
+    ];
+    let mut index = PointStaticSpatialIndex::with_capacity();
+    for radius in [32., 8192.] {
+        roots[1].world_bound = Some([0., 0., 0., radius]);
+        assert!(index.rebuild(&roots));
+        for query in [64., f32::NAN] {
+            let mut visits = Vec::new();
+            index
+                .try_visit_light_candidates(&roots, [0.; 3], query, |i| {
+                    visits.push(i);
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            assert_eq!(visits, [0]);
+        }
+        assert_eq!(index.sort_items, 1);
+    }
+    roots[2].is_lod = false;
+    assert!(index.rebuild(&roots));
+    index
+        .signatures_for_light(&roots, 0, [0.; 3], 64., 0.5)
+        .unwrap();
+    assert_eq!(index.caster_indices(0), Some(&[0, 2][..]));
 }
 
 #[test]
@@ -995,7 +1108,7 @@ fn benchmark_moving_light_spatial_planning() {
     use std::{hint::black_box, time::Instant};
     // Same full inventory and influence radius as the candidate-visit budget.
     // Permute positions to exercise the unsorted input path.
-    let roots: Vec<_> = (0..super::DIRECTIONAL_ROOT_CACHE_CAPACITY)
+    let mut roots: Vec<_> = (0..super::DIRECTIONAL_ROOT_CACHE_CAPACITY)
         .map(|i| DirectionalRoot {
             root: i + 1,
             form_type: Some(0x20),
@@ -1011,24 +1124,29 @@ fn benchmark_moving_light_spatial_planning() {
         })
         .collect();
     let mut index = PointStaticSpatialIndex::with_capacity();
-    let mut times = Vec::new();
-    for round in 0..12 {
-        let start = Instant::now();
-        for frame in 0..16 {
-            assert!(index.rebuild(black_box(&roots)));
-            for source in 0..super::POINT_LIGHT_CAPACITY {
-                let position = [source as f32 * 262144. + frame as f32, 0., 0.];
-                black_box(
-                    index
-                        .signatures_for_light(&roots, source, position, 256., 0.5)
-                        .unwrap(),
-                );
+    for changing in [false, true] {
+        let mut times = Vec::new();
+        for round in 0..12 {
+            let start = Instant::now();
+            for frame in 0..16 {
+                if changing {
+                    roots[0].world_bound = Some([-(frame as f32), 0., 0., 1.]);
+                }
+                assert!(index.rebuild(black_box(&roots)));
+                for source in 0..super::POINT_LIGHT_CAPACITY {
+                    let position = [source as f32 * 262144. + frame as f32, 0., 0.];
+                    black_box(
+                        index
+                            .signatures_for_light(&roots, source, position, 256., 0.5)
+                            .unwrap(),
+                    );
+                }
+            }
+            if round >= 2 {
+                times.push(start.elapsed().as_secs_f64() * 1000. / 16.);
             }
         }
-        if round >= 2 {
-            times.push(start.elapsed().as_secs_f64() * 1000. / 16.);
-        }
+        times.sort_by(f64::total_cmp);
+        println!("Spatial refresh and signatures changing={changing}, ms/frame {times:.4?}");
     }
-    times.sort_by(f64::total_cmp);
-    println!("Static spatial index and moving-light signatures, ms/frame {times:.4?}");
 }

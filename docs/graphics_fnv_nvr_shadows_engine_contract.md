@@ -7149,12 +7149,30 @@ roots times sixteen selected lights before any admitted hierarchy traversal.
 
 `ShadowResources`, which is boxed and created after DeferredInit, now owns one
 fixed-capacity spatial index beside the existing root-aligned mask buffer. The
-index is rebuilt only when at least one light actually needs regional static
+index is refreshed only when at least one light actually needs regional static
 ownership. It contains scalar root indices, never native pointers. Bounded
 immutable roots are sorted along the largest current center extent and grouped
 into eight-root leaves; internal nodes store conservative world-space AABBs.
 Missing or invalid bounds occupy a separate tail visited by every light.
 Landscape and dynamic actors retain their independent established paths.
+Object LOD is excluded at input comparison, construction and exhaustive
+visitation by the same predicate that excludes it from local casting.
+Directional LOD and the separate scene inventory signature are unchanged.
+
+`native/spatial.rs` compares membership and exact bound bits by root position.
+Each bounded input remembers its leaf. A changed bound marks that leaf when
+the widest center axis and the order of its keys still match a fresh build.
+The old snapshot stays intact while checking both neighbors of each changed
+key, including ties across leaf boundaries. Moving an extremum inward requires
+another center scan. A reverse pass updates dirty leaves and propagates both
+growth and shrinkage to their parents. Membership, axis or comparison changes
+discard the partial update and rebuild. Missing snapshot storage also takes
+the full build path. An incomplete tree retains the exhaustive fallback.
+
+Refresh still compares the whole input slice. A refit scans the node flags
+and recomputes bounds only on affected paths. Every refresh clears per-light
+replay ranges, even when the tree is unchanged. Current identities, transforms
+and light inputs still determine signatures and caster admission.
 
 Both signature/mask planning and dirty-face submission query the same index.
 The light sphere first rejects unrelated nodes, the existing exact root-sphere
@@ -8042,7 +8060,15 @@ Entering, leaving or changing an admitted root still invalidates that quadrant.
 
 The fixed transaction preparation table now covers all generation families.
 Native type queries and immutable skin-partition validation reuse one journal
-generation. Material classification additionally requires exact agreement of
+generation. Consecutive queries for the same address reuse the last probe,
+including an overflow miss, because slots cannot be evicted within a journal.
+An adjusted native cast pointer gets its own lookup. The compact table holds
+type results and an optional index into preallocated geometry records.
+Classification and skin work claim these records on demand. Restore drops
+the records and last lookup. Generation rollover clears all slot identities.
+Point and directional walks share multibound type confirmation but still
+read the current shape and test its bounds for each projection.
+Material classification additionally requires exact agreement of
 cube/terrain/LOD policy, minimum radius, first-person root and shadow origin.
 Frustum and multibound admission remain live checks. Copied bone blocks retain
 the existing revision, allocation, partition and origin key. Table exhaustion

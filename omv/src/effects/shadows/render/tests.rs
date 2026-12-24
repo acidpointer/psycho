@@ -104,6 +104,7 @@ fn point_multibound_is_read_only_from_an_engine_confirmed_owner() {
     // value. Ownership must be confirmed through the engine virtual before
     // that field is read: treating the value as a BSMultiBound pointer
     // dereferences garbage and faults.
+    let mut scratch = TraversalScratch::with_capacity();
     let mut node_vtable = [deny as VirtualCast; NI_OBJECT_IS_MULTIBOUND_NODE_SLOT + 1];
     let mut object = [0_u8; BS_MULTIBOUND + core::mem::size_of::<*const core::ffi::c_void>()];
     unsafe {
@@ -119,7 +120,13 @@ fn point_multibound_is_read_only_from_an_engine_confirmed_owner() {
         );
     }
     assert_eq!(
-        multibound_face_mask(object.as_mut_ptr(), [0.0; 3], Some([0.0; 3]), Some(64.0)),
+        multibound_face_mask(
+            &mut scratch,
+            object.as_mut_ptr(),
+            [0.0; 3],
+            Some([0.0; 3]),
+            Some(64.0)
+        ),
         ALL_CUBE_FACES,
         "an unrelated field on an unconfirmed node was read as a BSMultiBound"
     );
@@ -139,7 +146,13 @@ fn point_multibound_is_read_only_from_an_engine_confirmed_owner() {
         );
     }
     assert_eq!(
-        multibound_face_mask(object.as_mut_ptr(), [0.0; 3], Some([0.0; 3]), Some(64.0)),
+        multibound_face_mask(
+            &mut scratch,
+            object.as_mut_ptr(),
+            [0.0; 3],
+            Some([0.0; 3]),
+            Some(64.0)
+        ),
         ALL_CUBE_FACES
     );
 
@@ -169,7 +182,13 @@ fn point_multibound_is_read_only_from_an_engine_confirmed_owner() {
         );
     }
     assert_eq!(
-        multibound_face_mask(object.as_mut_ptr(), [0.0; 3], Some([0.0; 3]), Some(64.0)),
+        multibound_face_mask(
+            &mut scratch,
+            object.as_mut_ptr(),
+            [0.0; 3],
+            Some([0.0; 3]),
+            Some(64.0)
+        ),
         1 << 0,
         "a +X multibound reaches only the +X face"
     );
@@ -265,6 +284,66 @@ fn unfamiliar_skin_partition_is_omitted_without_widening_the_shader_abi() {
     assert!(!skinned_partition_bones_are_supported(
         super::MAX_BONES_PER_PARTITION + 1
     ));
+}
+
+#[test]
+fn caster_queries_share_one_probe_only_for_the_same_live_object() {
+    let mut renderer = vec![0_u8; NativeLayout::NIDX9_RENDERER_RENDER_STATE + size_of::<usize>()];
+    let mut render_state =
+        vec![0_u8; NativeLayout::NIDX9_RENDER_STATE_INTERNAL_NORMALIZE_NORMALS + 1];
+    let renderer = renderer.as_mut_ptr();
+    unsafe {
+        write(
+            renderer,
+            NativeLayout::NIDX9_RENDERER_RENDER_STATE,
+            render_state.as_mut_ptr(),
+        )
+    };
+    let mut objects = vec![0usize; super::MAX_SKIN_STATE_SNAPSHOTS + 1];
+    let mut scratch = TraversalScratch::with_capacity();
+    let first = objects.as_mut_ptr().cast::<u8>();
+    assert_eq!(scratch.caster_preparation_index(first as usize), None);
+    unsafe { scratch.begin_native_state_journal(renderer.cast()).unwrap() };
+    // A null vtable exercises the real negative type-query path.
+    for slot in [
+        super::NI_OBJECT_IS_GEOMETRY_SLOT,
+        super::NI_OBJECT_IS_NODE_SLOT,
+        super::NI_OBJECT_IS_FADE_NODE_SLOT,
+        super::NI_OBJECT_IS_MULTIBOUND_NODE_SLOT,
+    ] {
+        assert!(unsafe { scratch.caster_virtual_cast(first, slot) }.is_null());
+    }
+    let entry = scratch.caster_preparation_index(first as usize).unwrap();
+    let details = scratch.caster_geometry_index(first as usize).unwrap();
+    scratch.caster_geometry[details].validated_partition = 17;
+    assert_eq!(scratch.caster_probes, 1);
+    for object in &mut objects[1..super::MAX_SKIN_STATE_SNAPSHOTS] {
+        let key = core::ptr::from_mut(object) as usize;
+        let other = scratch.caster_preparation_index(key).unwrap();
+        assert_ne!(entry, other);
+        assert_eq!(scratch.caster_preparation[other].object, key);
+    }
+    let last = core::ptr::from_mut(objects.last_mut().unwrap()) as usize;
+    assert_eq!(scratch.caster_preparation_index(last), None);
+    assert_eq!(scratch.caster_preparation_index(last), None);
+    assert_eq!(
+        scratch.caster_preparation_index(first as usize),
+        Some(entry)
+    );
+    assert_eq!(scratch.caster_preparation[entry].geometry, Some(0));
+    assert_eq!(scratch.caster_geometry_index(last), None);
+    let retained = scratch.caster_geometry_index(first as usize).unwrap();
+    assert_eq!(scratch.caster_geometry[retained].validated_partition, 17);
+    unsafe { scratch.restore_native_state_journal().unwrap() };
+    assert_eq!(scratch.caster_preparation_index(first as usize), None);
+    scratch.skin_lookup_generation = u32::MAX;
+    unsafe { scratch.begin_native_state_journal(renderer.cast()).unwrap() };
+    let next = scratch.caster_preparation_index(first as usize).unwrap();
+    assert_eq!(scratch.caster_preparation[next].geometry, None);
+    let renewed = scratch.caster_geometry_index(first as usize).unwrap();
+    assert_eq!(scratch.caster_geometry[renewed].validated_partition, 0);
+    assert!(scratch.caster_preparation_index(last).is_some());
+    unsafe { scratch.restore_native_state_journal().unwrap() };
 }
 
 #[test]

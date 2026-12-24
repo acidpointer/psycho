@@ -69,17 +69,7 @@ impl TraversalScratch {
             if data.is_null() {
                 continue;
             }
-            let switch = {
-                let index = self.caster_preparation_index(node as usize);
-                let cached = index.and_then(|i| self.caster_preparation[i].switch);
-                let value =
-                    cached.unwrap_or_else(|| unsafe { rtti_is_kind_of(node, NI_SWITCH_NODE_RTTI) });
-                if let Some(index) = index {
-                    self.caster_preparation[index].switch = Some(value);
-                }
-                value
-            };
-            if switch {
+            if unsafe { self.caster_is_switch(node) } {
                 let active = unsafe { read::<i32>(node, NI_SWITCH_ACTIVE_INDEX) };
                 if let Some(active) = switch_active_child_index(active, end) {
                     let child = unsafe { read_unaligned(data.add(active)) };
@@ -197,6 +187,7 @@ impl TraversalScratch {
             let bound = unsafe { object_bound(node, context.camera_translation) };
             let node_mask = object_face_mask(context, bound, inherited, false)
                 & multibound_face_mask(
+                    self,
                     node,
                     context.camera_translation,
                     context.cube_center,
@@ -228,17 +219,7 @@ impl TraversalScratch {
             if data.is_null() {
                 continue;
             }
-            let switch = {
-                let index = self.caster_preparation_index(node as usize);
-                let cached = index.and_then(|i| self.caster_preparation[i].switch);
-                let value =
-                    cached.unwrap_or_else(|| unsafe { rtti_is_kind_of(node, NI_SWITCH_NODE_RTTI) });
-                if let Some(index) = index {
-                    self.caster_preparation[index].switch = Some(value);
-                }
-                value
-            };
-            if switch {
+            if unsafe { self.caster_is_switch(node) } {
                 let active = unsafe { read::<i32>(node, NI_SWITCH_ACTIVE_INDEX) };
                 if let Some(active) = switch_active_child_index(active, end) {
                     let child = unsafe { read_unaligned(data.add(active)) };
@@ -310,9 +291,9 @@ impl TraversalScratch {
             0
         };
 
-        let preparation = self.caster_preparation_index(geometry as usize);
+        let preparation = self.caster_geometry_index(geometry as usize);
         let partition_is_validated = preparation.is_some_and(|index| {
-            self.caster_preparation[index].validated_partition == partition as usize
+            self.caster_geometry[index].validated_partition == partition as usize
         });
         // Native drawing owns buffers and skin calculation state; it does not
         // mutate partition topology inside this serialized journal. Revalidate
@@ -347,7 +328,7 @@ impl TraversalScratch {
             }
 
             if let Some(index) = preparation {
-                self.caster_preparation[index].validated_partition = partition as usize;
+                self.caster_geometry[index].validated_partition = partition as usize;
             }
         }
 
@@ -380,7 +361,7 @@ impl TraversalScratch {
         });
         let copied = preparation
             .filter(|_| requires_calculation)
-            .and_then(|index| self.caster_preparation[index].copied_skin)
+            .and_then(|index| self.caster_geometry[index].copied_skin)
             .filter(|copied| copied.key == key)
             .filter(|copied| unsafe {
                 // Native draw helpers do not mutate partition topology or bone
@@ -482,13 +463,13 @@ impl TraversalScratch {
             if let Some(index) = preparation {
                 // Publication here is provisional: reuse admission above checks
                 // every enabled copied block, including ones not yet gathered.
-                let previous = self.caster_preparation[index].copied_skin;
+                let previous = self.caster_geometry[index].copied_skin;
                 if previous.is_none_or(|previous| {
                     previous.key != calculation.key
                         || previous.matrix_revision != calculation.matrix_revision
                         || previous.matrix_storage != calculation.matrix_storage
                 }) {
-                    self.caster_preparation[index].copied_skin = Some(calculation);
+                    self.caster_geometry[index].copied_skin = Some(calculation);
                 }
             }
             calculation

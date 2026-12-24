@@ -318,6 +318,10 @@ pub(super) struct TraversalScratch {
     // ownership. These borrowed identities are admitted only by this journal.
     caster_preparation: Vec<CasterPreparationSlot>,
     caster_preparation_count: usize,
+    last_caster: (usize, Option<usize>),
+    caster_geometry: Vec<CasterGeometryPreparation>,
+    #[cfg(test)]
+    caster_probes: usize,
     bone_uploads: Vec<BoneUploadSlot>,
     bone_upload_count: usize,
 }
@@ -375,6 +379,13 @@ struct CasterPreparationSlot {
     fade: Option<usize>,
     multibound: Option<usize>,
     switch: Option<bool>,
+    details: Option<usize>,
+}
+
+/// Dense journal entries for geometry only. A node type probe never has to
+/// initialize or fetch a material, partition or copied skin calculation.
+#[derive(Default)]
+struct CasterGeometryPreparation {
     classification: Option<Option<GeometryClassification>>,
     classification_policy: Option<ClassificationPolicy>,
     validated_partition: usize,
@@ -495,6 +506,10 @@ impl TraversalScratch {
             render_state: None,
             caster_preparation: vec![CasterPreparationSlot::default(); SKIN_LOOKUP_CAPACITY],
             caster_preparation_count: 0,
+            last_caster: (0, None),
+            caster_geometry: Vec::with_capacity(MAX_SKIN_STATE_SNAPSHOTS),
+            #[cfg(test)]
+            caster_probes: 0,
             bone_uploads: vec![BoneUploadSlot::default(); SKIN_LOOKUP_CAPACITY],
             bone_upload_count: 0,
         }
@@ -539,7 +554,6 @@ impl TraversalScratch {
         // destruction/reuse cannot alias an old encoding entry.
         self.declarations.clear();
         self.begin_skin_lookup_generation();
-        self.caster_preparation_count = 0;
         self.bone_upload_count = 0;
         Ok(())
     }
@@ -563,6 +577,8 @@ impl TraversalScratch {
         let Some(render_state) = self.render_state.take() else {
             return Err(direct3d_failure());
         };
+        self.last_caster = (0, None);
+        self.caster_geometry.clear();
         for snapshot in self.skin_states.drain(..) {
             let skin = snapshot.skin as *mut u8;
             if let Some(mut replay) = snapshot.calculation_replay {
@@ -615,6 +631,8 @@ impl TraversalScratch {
 
     /// Advance the allocation-free skin lookup to a logically empty epoch.
     fn begin_skin_lookup_generation(&mut self) {
+        self.caster_preparation_count = 0;
+        self.last_caster = (0, None);
         self.skin_lookup_generation = self.skin_lookup_generation.wrapping_add(1);
         if self.skin_lookup_generation == 0 {
             // Wrapping once requires billions of successful producer
@@ -645,6 +663,22 @@ impl TraversalScratch {
         if self.render_state.is_none() || object == 0 {
             return None;
         }
+        // Type queries, classification and skin submission often operate on
+        // the same address. Adjusted cast pointers must resolve their own slot.
+        // Slots never move or become available again within this generation.
+        if self.last_caster.0 == object {
+            return self.last_caster.1;
+        }
+        let index = self.probe_caster(object);
+        self.last_caster = (object, index);
+        index
+    }
+
+    fn probe_caster(&mut self, object: usize) -> Option<usize> {
+        #[cfg(test)]
+        {
+            self.caster_probes += 1;
+        }
         let start = Self::skin_lookup_start(object);
         for probe in 0..SKIN_LOOKUP_CAPACITY {
             let index = (start + probe) & (SKIN_LOOKUP_CAPACITY - 1);
@@ -666,6 +700,35 @@ impl TraversalScratch {
             }
         }
         None
+    }
+
+    fn caster_geometry_index(&mut self, geometry: usize) -> Option<usize> {
+        let index = self.caster_preparation_index(geometry)?;
+        let slot = &mut self.caster_preparation[index];
+        if let Some(details) = slot.details {
+            return Some(details);
+        }
+        let details = self.caster_geometry.len();
+        if details == self.caster_geometry.capacity() {
+            return None;
+        }
+        self.caster_geometry
+            .push(CasterGeometryPreparation::default());
+        slot.details = Some(details);
+        Some(details)
+    }
+
+    // The caller supplies the live node returned by the native node cast.
+    unsafe fn caster_is_switch(&mut self, node: *mut u8) -> bool {
+        let index = self.caster_preparation_index(node as usize);
+        if let Some(value) = index.and_then(|i| self.caster_preparation[i].switch) {
+            return value;
+        }
+        let value = unsafe { rtti_is_kind_of(node, NI_SWITCH_NODE_RTTI) };
+        if let Some(i) = index {
+            self.caster_preparation[i].switch = Some(value);
+        }
+        value
     }
 
     /// Reuse native type queries across all needed shadow maps. The caller holds the
@@ -711,18 +774,18 @@ impl TraversalScratch {
             first_person_root: context.first_person_root as usize,
             origin: context.camera_translation.map(f32::to_bits),
         };
-        let index = self.caster_preparation_index(geometry as usize);
+        let index = self.caster_geometry_index(geometry as usize);
         if let Some(index) = index {
-            if self.caster_preparation[index].classification_policy == Some(policy)
-                && let Some(value) = self.caster_preparation[index].classification
+            if self.caster_geometry[index].classification_policy == Some(policy)
+                && let Some(value) = self.caster_geometry[index].classification
             {
                 return Ok(value);
             }
         }
         let value = unsafe { classify_geometry(context, geometry) }?;
         if let Some(index) = index {
-            self.caster_preparation[index].classification = Some(value);
-            self.caster_preparation[index].classification_policy = Some(policy);
+            self.caster_geometry[index].classification = Some(value);
+            self.caster_geometry[index].classification_policy = Some(policy);
         }
         Ok(value)
     }
@@ -1527,13 +1590,14 @@ pub(super) fn point_leaf_faces(bound: Sphere, light: [f32; 3], inherited: u8) ->
 /// and treating that value as a bound pointer faults. Absent/invalid shapes admit
 /// every face.
 fn multibound_face_mask(
+    scratch: &mut TraversalScratch,
     object: *mut u8,
     camera_translation: [f32; 3],
     cube_center: Option<[f32; 3]>,
     cube_radius: Option<f32>,
 ) -> u8 {
     let all = super::contract::ALL_CUBE_FACES;
-    if unsafe { virtual_cast(object, NI_OBJECT_IS_MULTIBOUND_NODE_SLOT) }.is_null() {
+    if unsafe { scratch.caster_virtual_cast(object, NI_OBJECT_IS_MULTIBOUND_NODE_SLOT) }.is_null() {
         return all;
     }
     let multibound = unsafe { read::<*mut u8>(object, BS_MULTIBOUND) };
