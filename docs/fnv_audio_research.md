@@ -23,8 +23,229 @@ have different signatures. Neither symptom has been reproduced here.
 - The record and WAV results describe the local `FalloutNV.esm` and
   `Fallout - Sound.bsa`. Winning records, replacement sounds, effective
   settings, loaded audio provider and device format remain unverified.
-  No in-game audio capture, CPU profile or reproducible playback failure
-  is available. Runtime acceptance is pending.
+  The owner reports a recurring burst. No synchronized capture or
+  deterministic trigger is available. The cause remains unresolved.
+
+## Intermittent loud burst at the Citadel and during play
+
+The owner identifies the brief, loud distortion as the same event heard
+while loading the Citadel Laboratory. It recurs at irregular intervals.
+Its pitch, duration, affected voices and position in the mix are unmeasured.
+The [first explicit record found](../analysis/radare2/output/gheap_citadel_audio_20261214.txt)
+is dated December 14, 2026. The [recovery investigation](gheap_large_modlist_compatibility.md#radio-ownership-during-recovery)
+already describes a recurrence. Neither dates the onset. The saved
+[Citadel route](../.reports/20261214-160755-crash/README.md) documents a
+separate crash and supplies a workload, not an event timestamp.
+
+### Regression window
+
+The owner remembers v2.0.8 as unaffected and is unsure about v2.0.9.
+The v2.0.8 tag and `12be4136` have the same Git tree. Use the latter on
+the v2.0.9 ancestry to avoid counting duplicated history.
+
+| Interval | Relevant changes and limits |
+|---|---|
+| August 25 to November 5, v2.0.8 to v2.0.9 | September 1 changed gheap reclamation and reuse (`ede22bb4`, `29e805ce`). The September and October radio changes added DirectShow timing and playlist handling. The IO scheduler diff changes a log message only. |
+| After v2.0.9 through December 13 | Allocator work includes `4852184b`, `8373eb50` and `3f23abe7`. December 8 changed IO worker wakeups (`b5bb6e0a`). Radio search changed, while `perf/radio/music.rs` stayed identical. The [December 14 session](../.reports/20261214-160755-crash/psycho-engine-fixes-latest.log#L343) reports base `9965a56a`, mode 2 and two IO workers. A logged commit cannot identify local edits. |
+| December 14 and later | The noise persisted after removing radio toggles from recovery. The WAV copy and voice snapshot optimizations first appear in `a31a9063` on December 16. They postdate the report. |
+
+### Where a burst could enter the signal
+
+The [retail instructions and file survey](../analysis/radare2/output/fnv_audio_burst_20261225.txt)
+cover three distinct paths. No path has been observed failing at the time
+of a burst.
+
+* **Sound loading.** A cache miss on message 37 submits an AudioLoadTask
+  at `0x00ADF394`. IOManager vtable `0x010C1604 + 0x48` leads to
+  `0x00C3DE80 -> 0x00C3FB50` and the accepted wake at `0x00C3FC5F`.
+  The [December scheduler change](parallel_io_engine_contract.md#user-visible-behavior-and-ownership)
+  preserves the primary wake and permits a supplemental wake during an
+  active primary task. It changes when sound loads can run. The task calls
+  Open at `0x00AE7265`. Both WAV and Ogg loaders clear their GameHeap
+  destination before filling it. The older 71-minute run recorded two
+  pressure cleanups and no audio-update-thread retry. That counter misses
+  IO workers, ordinary reuse and lock waits.
+* **Vorbis error handling.** At `0x00AF2145` the engine requests signed
+  little-endian 16-bit PCM. [ov_read](https://xiph.org/vorbis/doc/vorbisfile/ov_read.html)
+  can return negative errors. The engine adds the result to both the
+  byte count and the output pointer before testing only for zero. If
+  `OV_HOLE` (-3) follows at least three decoded bytes and decoding resumes,
+  the next write begins three bytes earlier, off the sample boundary.
+  The caller at `0x00AEC421` ignores the total. Ordinary preparation copies
+  the declared length at `0x00AECE31`. This is a native defect shared by
+  both versions. No negative return was captured. The
+  [libogg page check](https://xiph.org/ogg/doc/libogg/ogg_sync_pageout.html)
+  found no sync losses or sequence gaps in 99,220 entries and loose files.
+  It cannot establish the bytes supplied by the game or decoder results.
+  All 13 surveyed TTW plains gusts were 22.05 kHz stereo PCM without
+  `smpl`. Some loose WAVs exceed the 16-bit rate field. No such file is
+  tied to the event.
+* **Music.** The media worker logs `FalloutAudioMedia Synch` at
+  `0x00831858` before checking the interfaces and attempting the seek at
+  `0x008318B2`. The message establishes a requested correction only.
+  A zero current position can also come from a failed or invalid query
+  in [checked_media_position](../psycho-engine-fixes/src/mods/perf/radio/music.rs#L779).
+  A correction alone cannot establish PCM corruption or successful seeking.
+
+### Parallel IO comparison
+
+The owner heard no burst during an initial run with parallel IO disabled.
+The [startup records and saved CPU samples](../analysis/radare2/output/fnv_audio_burst_20261225.txt#L657)
+show mode 2 and both audio optimizations active during the quiet run.
+The next startup restored parallel IO. Both reported the same source
+commit but different build times. The starts were less than five minutes
+apart, a short observation window for an intermittent failure.
+
+The [IO switch](../psycho-engine-fixes/src/mods/engine_fixes/io/mod.rs#L31)
+controls a group of changes including the additional worker, wake policy,
+BSFile cache fallback and synchronization around cell loading. The logs
+show SpeedTree, vertex buffer and model postprocessing guards remained on.
+The December 24 samples place both WAV and Vorbis reads under native worker
+dispatch at `0x00C41255 -> 0x00C3FC80`. The worker calls task slot `+4`.
+AudioLoadTask vtable `0x010A3718` selects `0x00AE7050`, which dispatches
+the sound's current Open implementation at `0x00AE7265`. The samples have
+an intervening frame outside the executable. A probe confined to the
+retail WAV copy loop cannot establish coverage of the active Open path.
+
+Two workers can access the same last-precache hash and tick at
+`0x011F6E0C/10`. The task checks them separately before Open and updates
+them separately after success for flag `0x8000`. They control one-second
+duplicate suppression. Neither holds audio samples. The uncompressed
+archive read at `0x00AFB7A0` takes the archive critical section at
+`0x00AFB833` around shared cursor and buffer access. The available
+stacks do not establish simultaneous decodes or a corrupt read.
+
+The owner heard the burst during the December 25 session with parallel
+IO enabled. The [saved trace](../.reports/20261225-004015Z-audio/core-after-exit.log#L419)
+confirms 6,377 us of overlap between two precache tasks (IDs 0x101 and
+0x102) on threads 632 and 1252. Those tasks ran before the first save
+load. The only batch on disk covers that startup window, ending at
+00:41:11 UTC. Its zero negative-read count says nothing about the later
+burst. The [session ended](../.reports/20261225-004015Z-audio/atom-after-exit.log#L206)
+at 01:07:31 UTC without another batch. An unload-only trace can lose
+all gameplay observations on exit.
+
+### Interpreting the temporary parallel IO diagnostics
+
+The following procedure describes the temporary diagnostic build used
+for this investigation. The current core omits the recorder and its
+`[IO-AUDIO]` messages. The diagnostic build kept both workers active
+and forwarded decoder errors unchanged.
+
+1. Keep `parallel_enabled = true`, allocator mode 2 and the same audio
+   settings. Check for `[IO-AUDIO] Task trace active, decoder site owned=true`
+   after startup. Use the Citadel Laboratory reload, courtyard exit and
+   ordinary play. Keep the listening level low.
+2. Check for `Automatic reporting active`. Note the time of the burst.
+   Allow a couple seconds of ordinary play afterward and keep
+   `psycho-engine-fixes-latest.log` before restarting. No reload or
+   recording is required.
+3. Find the corresponding `[IO-AUDIO] batch_us` block. Its log timestamp
+   is UTC. Batch and event times count forward in microseconds from
+   trace activation. A negative time indicates a missing or invalid timestamp.
+   Match `ov_read(requested)=result` to a Run by thread ID and interval.
+   A zero result with a positive request means the read ended with bytes
+   outstanding. A negative result can move the native cursor backwards.
+   A zero request followed by zero is the ordinary full-buffer termination.
+
+The temporary recorder retained 128 completed task intervals and
+nonpositive read events combined.
+`overlap=true` means two retained phase-one intervals intersected on
+different threads. The intervals include dispatch overhead and time spent
+waiting. They cannot prove that two decoders accessed shared data. The
+later finisher can see a peer from an earlier batch. Match intervals
+across batches even when the earlier row reports no overlap. Overwrites
+count unsent records displaced since the previous batch. Missed events
+from contention and negative read counts are cumulative. A busy snapshot
+retains the history.
+Missing records, cached voices, alternative readers and playback outside
+these calls limit what can be ruled out.
+
+The [native evidence](../analysis/radare2/output/fnv_audio_burst_20261225.txt)
+shows precache and ordinary construction at `0x00ADDB20/0x00ADF302`.
+The [phase-one hook](../psycho-engine-fixes/src/mods/engine_fixes/io/scheduler.rs#L524)
+observes the task during its existing claim. At Ready the core checks the
+Run slot and sound access instruction. Only the matching vtable permits
+reading the task's sound at +0x30, its ID at +4 and flags at +8. Init
+and Copy assign that ID, which can be zero. Run can delete the sound at
+`0x00AE7241/0x00AE7341`. Finish follows through worker slot +0x50 and
+task slot +8. Cancel at `0x00AE7390` can also delete the temporary sound.
+No pointer is followed after dispatch. The direct reference scan found
+no direct Run calls and cannot exclude other virtual dispatch paths.
+
+When parallel installation succeeds, a separate pre-CRT transaction checks
+the engine's direct call at `0x00AF2145` and thunk at `0x00EE8204`. The
+probe passes the seven x86 cdecl arguments to that thunk and returns EAX
+unchanged. It never reads PCM or decoder state. A failed probe leaves
+parallel IO enabled. Ready checks whether the call still targets the
+probe. A false ownership result limits decoder coverage. The new call
+hook adds startup preparation and static storage. It adds no worker,
+TLS, configuration or helper dependency. Recording starts at Ready.
+Workers use a nonblocking append. Empty world frames check one atomic
+flag. The main thread formats a single message for pending records at
+most once per second, with earlier reporting on negative reads or world
+unload. The logger thread handles file writes. The last batch can still be
+lost if frames stop before it is sent.
+
+### Fix plan for the intermittent burst
+
+1. **Establish the failing operation.** Correlate the incident with the
+   report above, including earlier loads of cached sounds where retained.
+   The quiet run justifies isolating this path. Keep the December 8 wake
+   fix and native queue intact.
+2. **Distinguish overlap from bad data.** For the affected voice, check
+   the actual Open result, decoder errors and PCM at load completion and
+   playback handoff, using only verified live, immutable spans. Determine
+   whether another audio task overlaps a failing read or state change.
+   Two active workers alone are insufficient. If the bytes are already
+   wrong during a single load, follow that reader. If correct PCM reaches
+   playback, check refill timing, cursor movement and output instead.
+3. **Contain a verified overlap.** If two audio tasks interfere, protect
+   the smallest proven shared operation. The outer bound is the original
+   phase-one call for AudioLoadTask only. Verify lock order, nested loads,
+   worker progress during cancellation, queue drains and allocation
+   recovery before introducing a wait. Never hold a guard across phase
+   two. Preserve one native dispatch per claim, all callbacks, existing
+   providers and worker wakeups. Unrelated tasks must bypass the guard.
+   Measure any delay when both workers claim audio. If a negative decoder
+   return caused the fault, handle the error at the read boundary and
+   leave scheduling unchanged. Do not combine the two changes.
+4. **Qualify the candidate.** Compare the affected build and candidate
+   with parallel IO on, using the same Citadel Laboratory reload,
+   courtyard exit and sustained play. Require the observed failure to
+   disappear at its original boundary, clean sound, intact dialogue,
+   radio and music, continued two-worker progress and no load stalls.
+   Run applicable offline regressions, the engine-fixes suite, 32-bit
+   release build, formatting and diff checks. Only the owner can confirm
+   the audible result. If the burst persists without overlapping audio
+   loads for the affected sound, reject the serialization candidate.
+
+### Catching an unpredictable event
+
+For a user-run Linux capture, select the output carrying the game as the
+default sink. This records **all sound on that output**. Close unrelated
+audio and keep listening levels low. The command uses a new private
+directory and rotates four 15-second WAVs. Stop with Ctrl+C a few seconds
+after the burst. Keep adjacent segments in modification-time order, note
+the time and save the core and engine error logs before restarting.
+
+```bash
+(
+  set -eu
+  sink=$(pactl get-default-sink)
+  test -n "$sink"
+  capture=$(mktemp -d)
+  printf 'Recording %s.monitor in %s\n' "$sink" "$capture"
+  ffmpeg -hide_banner -loglevel warning -f pulse -i "$sink.monitor" \
+    -c:a pcm_f32le -f segment -segment_time 15 -segment_wrap 4 \
+    -reset_timestamps 1 "$capture/burst-%d.wav"
+)
+```
+
+Keep the save, route and settings fixed. Record elapsed gameplay,
+reloads and burst counts, including quiet runs. The existing comparison
+is enough to prioritize parallel IO. The missing evidence is what
+happened to the affected sound during the failure.
 
 ## Who plays what
 

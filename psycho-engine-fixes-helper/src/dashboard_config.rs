@@ -146,6 +146,10 @@ pub(crate) struct EditableConfig {
     pub light_membership_index: bool,
     /// Index clear action checks within one OnHitWith form-list evaluation.
     pub on_hit_with_index: bool,
+    /// Reduce native render pass setup and queue traversal work.
+    pub render_passes: bool,
+    /// Streamline native shader constant scans and per-light preparation.
+    pub shader_setup: bool,
 }
 
 impl Default for EditableConfig {
@@ -231,6 +235,8 @@ impl Default for EditableConfig {
             audio_voice_updates: true,
             light_membership_index: true,
             on_hit_with_index: true,
+            render_passes: true,
+            shader_setup: true,
         }
     }
 }
@@ -683,6 +689,8 @@ impl EditableConfig {
                 "on_hit_with_index",
                 defaults.on_hit_with_index,
             ),
+            render_passes: bool_or(doc, "performance", "render_passes", defaults.render_passes),
+            shader_setup: bool_or(doc, "performance", "shader_setup", defaults.shader_setup),
         }
         .sanitized()
     }
@@ -1059,6 +1067,8 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
         multibound_loop_bookkeeping
     );
     setting!("performance", "scene_root_admission", scene_root_admission);
+    setting!("performance", "render_passes", render_passes);
+    setting!("performance", "shader_setup", shader_setup);
     setting!(
         "performance",
         "inverse_world_index_setup",
@@ -1211,6 +1221,8 @@ mod_owned_key = "untouched"
         config.multibound_vertex_setup = false;
         config.multibound_loop_bookkeeping = false;
         config.scene_root_admission = false;
+        config.render_passes = false;
+        config.shader_setup = false;
         config.inverse_world_index_setup = false;
         config.occlusion_planes = false;
         config.occlusion_planes_max_per_cell = 64;
@@ -1264,6 +1276,8 @@ mod_owned_key = "untouched"
         assert!(!EditableConfig::from_document(&reparsed).multibound_vertex_setup);
         assert!(!EditableConfig::from_document(&reparsed).multibound_loop_bookkeeping);
         assert!(!EditableConfig::from_document(&reparsed).scene_root_admission);
+        assert!(!EditableConfig::from_document(&reparsed).render_passes);
+        assert!(!EditableConfig::from_document(&reparsed).shader_setup);
         assert!(!EditableConfig::from_document(&reparsed).inverse_world_index_setup);
         assert!(!EditableConfig::from_document(&reparsed).occlusion_planes);
         assert_eq!(
@@ -1351,6 +1365,8 @@ mod_owned_key = "untouched"
         config.multibound_vertex_setup = !config.multibound_vertex_setup;
         config.multibound_loop_bookkeeping = !config.multibound_loop_bookkeeping;
         config.scene_root_admission = !config.scene_root_admission;
+        config.render_passes = !config.render_passes;
+        config.shader_setup = !config.shader_setup;
         config.inverse_world_index_setup = !config.inverse_world_index_setup;
         config.lighting_matrix_copies = !config.lighting_matrix_copies;
         config.light_membership_index = !config.light_membership_index;

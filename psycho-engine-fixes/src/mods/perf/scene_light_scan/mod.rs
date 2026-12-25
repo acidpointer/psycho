@@ -36,7 +36,6 @@ pub(super) fn is_live() -> bool {
 }
 
 #[cfg(test)]
-#[path = "scene_light_scan_tests.rs"]
 mod tests;
 
 type Getter = unsafe extern "thiscall" fn(*mut c_void, u32) -> *mut c_void;
@@ -64,24 +63,26 @@ native_range!(PROPERTY_NEXT, 0xB70700, "property_next");
 static NORMALIZE: NativeRange = NativeRange::new(
     "NORMALIZE",
     0x4A0C10,
-    include_bytes!("lighting_signatures/normalize.bin"),
+    include_bytes!("../lighting_signatures/normalize.bin"),
 )
-.with_alternative(include_bytes!("lighting_signatures/normalize_inlined.bin"));
+.with_alternative(include_bytes!(
+    "../lighting_signatures/normalize_inlined.bin"
+));
 static VECTOR_LENGTH: NativeRange = NativeRange::new(
     "VECTOR_LENGTH",
     0x457990,
-    include_bytes!("lighting_signatures/vector_length.bin"),
+    include_bytes!("../lighting_signatures/vector_length.bin"),
 )
 .with_alternative(include_bytes!(
-    "lighting_signatures/vector_length_inlined.bin"
+    "../lighting_signatures/vector_length_inlined.bin"
 ));
 static VECTOR_SQRT: NativeRange = NativeRange::new(
     "VECTOR_SQRT",
     0x4579E0,
-    include_bytes!("lighting_signatures/vector_sqrt.bin"),
+    include_bytes!("../lighting_signatures/vector_sqrt.bin"),
 )
 .with_alternative(include_bytes!(
-    "lighting_signatures/vector_sqrt_inlined.bin"
+    "../lighting_signatures/vector_sqrt_inlined.bin"
 ));
 native_range!(SCALAR_SQRT, 0x4019B0, "scalar_sqrt");
 const CALLEES: [&NativeRange; 7] = [
@@ -158,7 +159,7 @@ fn prepare_and_install() -> Result<()> {
         camera_to_vector as *const () as usize,
         camera_next as *const () as usize,
     ];
-    let native = include_bytes!("lighting_signatures/camera_scan.bin");
+    let native = include_bytes!("../lighting_signatures/camera_scan.bin");
     let mut camera_overlays = Vec::with_capacity(4);
     let mut patches = Vec::with_capacity(4);
     for index in 0..4 {

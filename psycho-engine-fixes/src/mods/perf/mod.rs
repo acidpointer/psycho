@@ -15,6 +15,7 @@ mod multibound;
 mod object_lighting;
 mod occlusion_planes;
 mod radio;
+mod render_passes;
 mod rng;
 mod scene_light_scan;
 mod scene_root_admission;
@@ -37,6 +38,7 @@ pub(crate) use textures::{
 };
 
 pub use radio::install_radio_scan_fix;
+pub(crate) use render_passes::install as install_render_passes;
 pub use rng::install_rng_hook;
 pub(crate) use scripts::install as install_script_patches;
 
@@ -115,4 +117,6 @@ pub(crate) static PROBES: &[Probe] = &[
         configured: |config| config.engine_fixes.radio_fix,
         evidence: || Evidence::live(radio::is_live()),
     },
+    perf!(render_passes, render_passes::is_live),
+    perf!(shader_setup, render_passes::shaders_live),
 ];

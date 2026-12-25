@@ -406,6 +406,18 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Combines the room lookup and insert, avoiding a duplicate search for the same room.",
     ),
     feature(
+        "performance.render_passes",
+        "Render pass speedup",
+        Rendering,
+        "Reduces CPU work when preparing objects and advancing the draw queue. Keeps draw order and all passes. Works with single-threaded rendering.",
+    ),
+    feature(
+        "performance.shader_setup",
+        "Shader setup",
+        Rendering,
+        "Speeds up light calculations and shader parameter scans. Keeps the original precision, upload order and draw calls.",
+    ),
+    feature(
         "performance.inverse_world_index_setup",
         "Transform index speedup",
         Rendering,

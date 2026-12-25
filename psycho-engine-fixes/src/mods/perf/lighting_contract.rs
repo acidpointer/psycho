@@ -224,7 +224,12 @@ macro_rules! native_range {
             super::lighting_contract::NativeRange::new(
                 stringify!($name),
                 $address,
-                include_bytes!(concat!("lighting_signatures/", $file, ".bin")),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/mods/perf/lighting_signatures/",
+                    $file,
+                    ".bin"
+                )),
             );
     };
 }

@@ -299,6 +299,12 @@ multibound_vertex_setup = true
 multibound_loop_bookkeeping = true
 # Combine room lookup and insertion into one search.
 scene_root_admission = true
+# Speed up render pass setup and queue processing. Keeps all draws in order.
+# Independent of MT rendering. Restart the game after changing this setting.
+render_passes = true
+# Speed up lighting and shader parameter setup without skipping uploads.
+# Independent of render_passes. Restart after changing this setting.
+shader_setup = true
 # Remove redundant index work when building object transforms.
 inverse_world_index_setup = true
 # Copy object transforms faster during lighting setup. Keep every lighting pass.

@@ -328,6 +328,10 @@ pub struct PerformanceConfig {
     pub light_membership_index: bool,
     /// Index clear action checks within one OnHitWith form-list evaluation.
     pub on_hit_with_index: bool,
+    /// Reduce native render pass setup and queue traversal work.
+    pub render_passes: bool,
+    /// Streamline native shader constant scans and per-light preparation.
+    pub shader_setup: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -359,6 +363,8 @@ impl Default for PerformanceConfig {
             audio_voice_updates: true,
             light_membership_index: true,
             on_hit_with_index: true,
+            render_passes: true,
+            shader_setup: true,
         }
     }
 }
@@ -440,6 +446,8 @@ impl PerformanceConfig {
                 .light_membership_index
                 .unwrap_or(default.light_membership_index),
             on_hit_with_index: raw.on_hit_with_index.unwrap_or(default.on_hit_with_index),
+            render_passes: raw.render_passes.unwrap_or(default.render_passes),
+            shader_setup: raw.shader_setup.unwrap_or(default.shader_setup),
         }
     }
 }
@@ -822,6 +830,8 @@ struct RawPerformanceConfig {
     audio_voice_updates: Option<bool>,
     light_membership_index: Option<bool>,
     on_hit_with_index: Option<bool>,
+    render_passes: Option<bool>,
+    shader_setup: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -991,6 +1001,20 @@ mod tests {
                 saved["performance"]["audio_voice_updates"].as_bool(),
                 Some(voices)
             );
+        }
+    }
+
+    #[test]
+    fn render_passes_round_trips_explicit_choices() {
+        for enabled in [false, true] {
+            let config: PsychoConfig = toml::from_str(&format!(
+                "[performance]\nrender_passes = {enabled}\nshader_setup = {}",
+                !enabled
+            ))
+            .unwrap();
+            let saved: PsychoConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+            assert_eq!(saved.performance.render_passes, enabled);
+            assert_eq!(saved.performance.shader_setup, !enabled);
         }
     }
 

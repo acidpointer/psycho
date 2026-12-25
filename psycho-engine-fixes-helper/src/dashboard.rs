@@ -2168,6 +2168,8 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         "performance.scene_root_admission",
         &mut config.scene_root_admission,
     );
+    feature_checkbox(ui, "performance.render_passes", &mut config.render_passes);
+    feature_checkbox(ui, "performance.shader_setup", &mut config.shader_setup);
     feature_checkbox(
         ui,
         "performance.inverse_world_index_setup",

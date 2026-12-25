@@ -14,18 +14,18 @@ use super::{NORMALIZE, NativeRange, VECTOR_LENGTH, VECTOR_SQRT};
 const CASES: [(&NativeRange, &[u8], &[u8]); 3] = [
     (
         &NORMALIZE,
-        include_bytes!("lighting_signatures/normalize.bin"),
-        include_bytes!("lighting_signatures/normalize_inlined.bin"),
+        include_bytes!("../lighting_signatures/normalize.bin"),
+        include_bytes!("../lighting_signatures/normalize_inlined.bin"),
     ),
     (
         &VECTOR_LENGTH,
-        include_bytes!("lighting_signatures/vector_length.bin"),
-        include_bytes!("lighting_signatures/vector_length_inlined.bin"),
+        include_bytes!("../lighting_signatures/vector_length.bin"),
+        include_bytes!("../lighting_signatures/vector_length_inlined.bin"),
     ),
     (
         &VECTOR_SQRT,
-        include_bytes!("lighting_signatures/vector_sqrt.bin"),
-        include_bytes!("lighting_signatures/vector_sqrt_inlined.bin"),
+        include_bytes!("../lighting_signatures/vector_sqrt.bin"),
+        include_bytes!("../lighting_signatures/vector_sqrt_inlined.bin"),
     ),
 ];
 

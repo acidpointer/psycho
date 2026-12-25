@@ -1015,7 +1015,7 @@ worker topology are outside these changes.
 | Planned file | Change and purpose |
 |---|---|
 | `psycho-engine-fixes/src/mods/perf/light_property_scores.rs` (new) | Own the sorter contract, native score adapter, optimized operation, provider admission, and installation for fix 1 |
-| `psycho-engine-fixes/src/mods/perf/scene_light_scan.rs` (new) | Own the two native consumers, cursor lifetime, loop bridges, and one complete installation transaction for fix 2 |
+| `psycho-engine-fixes/src/mods/perf/scene_light_scan/mod.rs` (new) | Own the two native consumers, cursor lifetime, loop bridges, and one complete installation transaction for fix 2 |
 | [Performance module](../psycho-engine-fixes/src/mods/perf/mod.rs) | Declare the modules and integrate their installation/publication with existing performance lifecycle routing |
 | [Core startup](../psycho-engine-fixes/src/startup.rs) | Integrate preparation at the established core startup boundary without reordering existing fixes |
 | [Core configuration](../psycho-engine-fixes/src/config.rs) | Extend `PerformanceConfig`, `RawPerformanceConfig`, defaults, and raw-to-runtime conversion for the two independent switches |
@@ -2190,7 +2190,7 @@ diagnostic/math side effects or exclude a provider change during sorting.
 
 ### Implemented sequential scans
 
-[scene_light_scan.rs](../psycho-engine-fixes/src/mods/perf/scene_light_scan.rs)
+[scene_light_scan/mod.rs](../psycho-engine-fixes/src/mods/perf/scene_light_scan/mod.rs)
 implements the four shadow CALL bridges and four camera patches together.
 The first lookup in each null-property shadow pass initializes `S+0x68`, then
 executes its captured index-zero getter unchanged. Subsequent admitted lookups
@@ -9807,6 +9807,163 @@ frame times at the same save, view and settings across off/on restarts.
 Check the first hit after loading, matching and nonmatching weapons, gas
 ignition, cell exit and return, save and reload. Restore the same pre-hit save
 for comparisons. Set the switch false and restart to omit the hook.
+
+## Render pass processing
+
+The 2026-12-24 21:08:26 UTC profile recorded 120 main-thread samples in
+`ProcessCommands` and 90 in `BSBatchRenderer::RenderNextRenderPass` out
+of 3,986. Together these two functions account for 5.27% of the samples.
+The three replaced ranges contained 40, 33 and 73 instruction samples
+respectively (146 total, 3.66%). Sampling can attribute a stall to a
+later instruction. Neither these shares nor the isolated timings below
+measure the effect on frame time.
+
+The [retail disassembly and replacement assembly](../analysis/radare2/output/perf/fnv_render_pass_loops_20261224.txt)
+cover FalloutNV.exe 1.4.0.525, x86, base 00400000. The record includes the
+executable SHA-256, cross-references and the exact code for each site.
+The comparison sources under `.research/fnv_decomp/src` are
+`staging/blk_00b60000_o2.cpp` (RSCommandList and ProcessCommands) and
+`bsshader/bsbatchrenderer.cpp` (RenderNextRenderPass and
+RenderPassImmediately). The executable determines register use, calling
+conventions and branch boundaries. All end addresses below are exclusive.
+
+### Per-object setup
+
+B5761B takes the address of the cdecl command processor B64020. B64480 and
+B644A1 jump to it. The native code still performs the shadow and extra
+command checks. The first replacement, B640A8 through B64136, resolves
+EDI from the TLS vector and reads the thread index at +2BC. The unsigned
+remainder equals the index when it is below the group count at ESI+18C.
+Other indices take the native unsigned division, including the zero-divisor
+fault case. Group selection reads the pointer array at ESI+174. The group
+is active when its signed +34 field is positive and its +38 byte is nonzero.
+The packet at [ESP+28] retains this state in bit 9 at +20. A transition
+clears the packet's +38 field and the optional +3C target's +10 field.
+The join restores EBP to the packet and EBX to zero.
+
+The original virtual call through slot +A0 at B6415F returns a borrowed
+command list in EAX. B64161 through B641B0 starts the non-null list count
+load (+10) while checking the separate packet flag at +24. Bit 6 follows
+the byte at ESI+85. A change clears packet +38. An unchanged bit avoids a
+redundant read-modify-write. Null and empty lists still update the flag
+before exiting at B643EF. EDX and [ESP+10] hold the list. ECX and [ESP+1C]
+start at zero for the first item. B641B0 still loads the item array at +4
+and checks the pass ID and type at +4 and +6. The B6431D back edge still
+observes the live list after each dispatch.
+
+### Batch consumption
+
+B63990 calls the thiscall B9A120 with the renderer in ECX. The native
+lookup and five bucket-specific state paths remain intact. Each iteration
+calls the cdecl B994F0 at B9A2A1. B9A2A6 through B9A339 balances the five
+arguments and reloads the bucket from [EBP] and the group array from
+[EDI+8] after the call. ESI is the group offset (104 bytes per group).
+Each 20-byte queue has head, tail, spare and count at +4, +8, +C and +10.
+Each 12-byte node has next, previous and pass at +0, +4 and +8.
+
+Within the native owner's uninterrupted dequeue, EDX holds the head, EBX
+the successor and EAX the old spare. This avoids spilling the successor
+and recomputing the same queue. The group count at +64 decreases even if
+the post-call head is null. A popped head moves to the spare chain, fixing
+the tail, both affected back links and queue count. A non-null successor
+supplies its pass pointer before the previous link is cleared. The native
+kind check at B9A280, next-kind output at B9A339 and EBX restore at B9A347
+remain. No pointer is retained across a draw or outside the native iteration.
+As in the original code, the owner must have exclusive mutation of the
+queue during the splice.
+
+The 22:56:44 UTC interior capture recorded 130 of 4,001 main-thread samples
+in the dequeue, including 42 on geometry prefetch instructions. Instruction
+sampling cannot distinguish the hints from a preceding dependent load.
+The revised loop removes both hints and the speculative geometry pointer
+read. The renderer decides whether it needs geometry after checking the
+pass kind and ID. Different scenes prevent a causal comparison of captures.
+
+### Shader constants and lighting
+
+In the same interior capture, 54 samples landed inside the two constant
+scan windows and 67 inside the three light windows. The five windows
+cover 3.02% of main-thread samples. The decompilation sources are
+`gamebryo2.2/corelibs/niconsolerenderer/nid3dshaderconstantmap.cpp`,
+`bsshader/shadowlightshader.cpp` and `bsshader/bsshaderlightingproperty.cpp`.
+The paired disassembly above includes the original code and replacement
+NASM source. No new calls, worker, per-frame storage or persistent pointers
+are required.
+
+**Constant maps.** E826D0 is a thiscall with eleven stack arguments
+(RET 2C). ESI holds the current map. E82700 through E82734 scans the
+defined entries at +20 with the original saved +26 count. E82790 through
+E827DA scans regular entries at +10 with the saved +16 count. Keep the
+array address in a volatile register across skips without calls. Both
+loops still read live pointers, enabled bytes (+08), register (+1C),
+optional name (+24) and high flag nibble (+14). Only tag 2 belongs to the
+defined loop. Its native dispatch receives the next index at [ESP+44].
+Regular dispatch receives the next index at [ESP+10], the register at
+[ESP+44] and the masked tag in ECX. Both keep EAX as the active entry.
+The map owner must keep each array stable while scanning between calls.
+Callbacks re-enter through the original loop edges and reload the array.
+Device uploads, all virtual calls, the failure flag and program publication
+remain native. A global cache would need to track mutable entries and
+setter side effects.
+
+**Lighting.** The B713AF and B78B60 callers enter cdecl B70820, named
+`UpdateWaterTint` in the comparison source. B78A90 uses it for each pass
+light. The current pass, shader property and output tables belong to
+the native renderer. EBP holds the slot, EDI the light wrapper, ESI the
+underlying light, BL the point flag. Keep the original slot guard, ambient
+branch, specular callback, coordinate transforms and final light-kind
+publication. No values cross a draw boundary.
+
+- B70A82 through B70AE0 packs XYZ from +8C and one directly into four
+  outgoing floats. The native slot push and call to 4E20C0 remain.
+- B70BCF through B70C85 removes integer copies between x87 multiplies.
+  ST0 and ST1 enter with the dimmer and scale. Keep operand order and
+  round each RGB lane to binary32 after the dimmer, scale and wrapper
+  fade. The scale remains on top for the native comparison.
+- B70D10 through B70DBF publishes RGBA to 011FA0D0 + 16 * slot after
+  any callbacks. A point light also publishes radius, zero, zero and
+  one at 011FA1F0 + 16 * slot. The original light record stays borrowed
+  only for the duration of this invocation.
+
+### Qualification and fallback
+
+`performance.render_passes` and `performance.shader_setup` default on
+independently of MT rendering. The former controls the three command and
+batch changes, the latter the five constant and lighting changes. At the
+pre-CRT barrier each site must match its full original or replacement
+bytes. A conflict leaves that site untouched. The core log identifies
+skipped sites. Each dashboard probe checks all replacements for its own
+switch. Disable either setting and restart to omit its group.
+
+The release tests in `mods::perf::render_passes` execute retail code in an
+isolated mapping. They compare packet state, dirty targets, first-pass
+selection, queue contents, spare links, counts and next-kind output.
+Shader cases compare the first selected entry and dispatch inputs, and
+run unknown tags through the native error path. Light cases compare
+the tables bit for bit for all subsets of the light changes, including
+directional and point inputs, exceptional float values and slot limits.
+
+| Isolated release median over 21 rounds | Retail | Patched |
+|---|---:|---:|
+| Single command, inactive / active (ns) | 4.09 / 4.34 | 3.57 / 3.61 |
+| Drain a 4,096-node batch (ns/node) | 4.95 | 3.58 |
+| Regular / defined disabled constants (ns/entry) | 0.90 / 0.90 | 0.48 / 0.49 |
+| Regular / defined mixed skips (ns/entry) | 1.15 / 1.13 | 0.88 / 0.90 |
+| Point light setup (ns/light) | 29.96 | 20.69 |
+
+The earlier prefetch path took 3.95 ns/node in a separate run of the
+same benchmark. The batch uses an unmatched ID to return before device
+work. The 64-entry maps are disabled or alternate disabled and wrong-tag
+entries. Timings exclude actual draws, active constant uploads and
+scene-dependent memory pressure. They cannot predict FPS.
+
+The owner approved the playtest with both optimizations active. For a
+future comparison, cold-start and check both log messages
+(`[RENDER_PASSES] 3/3`, `[SHADER_SETUP] 5/5`) before
+`[LIFECYCLE] Game engine ready`. Compare median and p99 frame times with
+the same interior save, camera angle and settings, changing one switch
+per restart. Check moving lights, seams, specular changes, transparency,
+fences, foliage and actors while turning, then leave and re-enter the cell.
 
 ## Evidence ledger
 

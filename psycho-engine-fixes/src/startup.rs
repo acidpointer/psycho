@@ -266,6 +266,7 @@ fn install_runtime_hooks(
         log::info!("[MULTIBOUND_LOOPS] Loop optimization disabled by config");
     }
 
+    crate::mods::perf::install_render_passes(performance);
     install_object_lighting(performance);
 
     if performance.scene_root_admission {

@@ -345,6 +345,20 @@ confirmed all three paths active with MT rendering disabled. The
 measures the script lookup change. It does not isolate the effects of
 lighting or exterior culling.
 
+The [render pass optimizations](fnv_location_performance_static_audit.md#render-pass-processing)
+append default-on `performance.render_passes` and `performance.shader_setup`
+booleans to the core and helper configuration. The core applies three
+batch and command replacements and five shader setup replacements after
+multibound loop setup and before object lighting at the pre-CRT barrier.
+Each checks the original bytes independently. Descriptors and dashboard
+probes are static.
+No new constructor, worker, callback, lazy initialization, per-frame
+storage or post-startup code write is required. The helper edits the
+restart settings through the existing configuration path. Offline comparison
+found unchanged imports, exports, TLS extents and callback counts with
+changed image layout. The owner approved the Proton playtest. The startup
+log confirmed all three render pass and five shader setup sites active.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.
