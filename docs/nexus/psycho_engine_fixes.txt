@@ -17,14 +17,17 @@ Fewer crashes, faster loading, smoother frame pacing.[/center]
 
 [b]Performance[/b]
 [list]
+[*][b]Rendering in busy areas[/b] uses less CPU time to prepare each object for drawing. The game keeps the same draw order and rendering passes.[/*]
+[*][b]Lighting updates[/b] reuse earlier searches when a light affects many objects, even as new objects come into range.[/*]
+[*][b]Occlusion planes[/b] help the game skip objects hidden behind walls and buildings. Outdoors, single-threaded rendering can skip fully hidden static objects earlier in the frame.[/*]
+[*][b]OnHitWith scripts[/b] check long weapon lists faster. Gas traps are one example.[/*]
 [*][b]Faster loading[/b]: two loading workers, faster decompression of saves and archives, and textures created on several threads.[/*]
 [*][b]Texture cache[/b]: textures the game has to resize or rebuild mipmaps for are cached on disk, so later loads skip that work.[/*]
 [*][b]LOD streaming[/b]: distant terrain, objects and trees load earlier and are no longer unloaded while still needed. Less pop-in, no stale LOD.[/*]
-[*][b]Multithreaded rendering (experimental)[/b] splits visibility checks across two CPU threads. Off by default.[/*]
-[*][b]Occlusion planes[/b]: invisible occluders are added to cells that have none, so the game stops drawing objects hidden behind large buildings.[/*]
-[*][b]Lighting and visibility[/b]: repeated CPU work removed. The image is unchanged.[/*]
 [*][b]Audio and radio[/b]: faster WAV loading and sound updates, less CPU work for radio station scans, and repeating or missing radio music fixed.[/*]
 [/list]
+
+[b]Multithreaded rendering is experimental and off by default.[/b] It splits visibility checks across two CPU threads. The rendering, shader and lighting optimizations work out of the box with this option off.
 
 [b]Display and input[/b]
 [list]
@@ -78,7 +81,8 @@ mods/psycho.toml[/code]
 An in-game dashboard. Press [b]F10[/b], or type [b]PsychoInfo[/b] in the console.
 [list]
 [*][b]Overview[/b] and [b]Memory[/b]: memory health and address-space usage, live.[/*]
-[*][b]Patches[/b]: which features are active and how often they did their work.[/*]
+[*][b]Patches[/b] shows which features are active, with usage counts where available.[/*]
+[*][b]Runtime[/b] shows live counters for occlusion, background loading and safety checks.[/*]
 [*][b]Configuration[/b]: edit every setting. Changes are saved for the next launch.[/*]
 [*][b]Log browser[/b]: read and filter the log without leaving the game.[/*]
 [/list]
@@ -87,7 +91,14 @@ An in-game dashboard. Press [b]F10[/b], or type [b]PsychoInfo[/b] in the console
 
 [size=5][b]Settings[/b][/size]
 
-The defaults suit almost everyone. Settings live in [b]syringe/psycho_engine_fixes.toml[/b], or press F10 with the Helper. Restart the game after a change, and change one setting at a time when you are looking for a conflict.
+The defaults suit most players. Edit [b]syringe/psycho_engine_fixes.toml[/b] or press [b]F10[/b] with the Helper. Fully restart the game after each change.
+
+[b]Keeping an older settings file?[/b] The three options below are on by default, even if your file lacks those entries. To troubleshoot a rendering problem, turn off one option at a time under [b]Performance[/b] and compare the same view after each restart.
+[list]
+[*][b]Render pass speedup[/b] (render_passes) controls how the game prepares and queues objects for drawing.[/*]
+[*][b]Shader setup[/b] (shader_setup) controls how the game prepares lighting and other values for shaders.[/*]
+[*][b]Light membership index[/b] (light_membership_index) speeds up checks for objects affected by a light.[/*]
+[/list]
 
 [spoiler]
 [code]# =============================================================================
@@ -108,7 +119,6 @@ The defaults suit almost everyone. Settings live in [b]syringe/psycho_engine_fix
 # MEMORY
 # =============================================================================
 [memory]
-
 # Allocator mode:
 #   3 = mimalloc game heap + scrap heap. Experimental, but worth trying: can
 #       feel faster than mode 2. Freed memory stays readable until up to
@@ -132,7 +142,6 @@ gheap_periodic_pdd_purge = false
 # ENGINE FIXES
 # =============================================================================
 [engine_fixes]
-
 # These fixes prevent known crashes and broken behavior. Leave them on unless
 # support asks you to test one as a possible mod conflict. Normal valid game
 # behavior is preserved; a guard only rejects bad data.
@@ -148,7 +157,7 @@ install_path_registry_repair = true
 # the folder containing FalloutNV.exe. Examples:
 #   fallout3_install_path = '..\Fallout 3'
 #   fallout3_install_path = 'Z:\Games\Fallout 3'
-fallout3_install_path = ''
+fallout3_install_path = ""
 
 # --- Display and input ------------------------------------------------------
 
@@ -312,7 +321,6 @@ radio_fix = true
 # NATIVE IO
 # =============================================================================
 [io]
-
 # Use two loading workers while guarding shared game state. Keep on for faster
 # loading; turn off only to isolate a loading-related conflict.
 parallel_enabled = true
@@ -321,7 +329,6 @@ parallel_enabled = true
 # LOD STREAMING
 # =============================================================================
 [lod]
-
 # Improve distant terrain, object, and tree loading. Keep on.
 enabled = true
 
@@ -355,7 +362,6 @@ terrain_retention_multiplier = 1.20
 # PERFORMANCE
 # =============================================================================
 [performance]
-
 # Faster random numbers. Ranges and game cases remain compatible; the exact
 # sequence differs from vanilla.
 rng = true
@@ -370,6 +376,10 @@ audio_voice_updates = true
 
 # Finish post-load cleanup before the first playable frame.
 post_load_reconciliation_prepass = true
+
+# Speed up OnHitWith scripts that check long weapon lists, such as gas traps.
+# The game still registers new actions and handles hits. Restart to apply.
+on_hit_with_index = true
 
 # Multithreaded rendering (experimental, off by default).
 # Set to true to split visibility checks across two CPU threads.
@@ -402,6 +412,9 @@ shader_setup = true
 inverse_world_index_setup = true
 # Copy object transforms faster during lighting setup. Keep every lighting pass.
 lighting_matrix_copies = true
+# Speed up long geometry searches during light updates. Keep native lighting
+# order and fall back to ordinary searches if the list changes. Restart to apply.
+light_membership_index = true
 
 # Build textures on several loading threads at once instead of one at a time.
 # Loaded textures are unchanged. Set false to restore one-at-a-time creation.
@@ -416,9 +429,9 @@ texture_cache_path = "syringe/psycho_texture_cache"
 # Disk space limit in MiB (64 to 65536). When full, new textures are not saved.
 texture_cache_max_mib = 4096
 
-# Add invisible occluders to cells without authored visibility data, so hidden
-# objects behind large solid buildings are rejected earlier.
-# Enabled by default; set false to disable generated occluders.
+# Generate occlusion planes from solid surfaces. With single-thread rendering,
+# also skip exterior static objects completely hidden behind an admitted plane.
+# Set false and restart to disable both generation and the extra static checks.
 occlusion_planes = true
 
 # Shared budget and per-cell cap for generated occluders (1 to 256). Nearby
@@ -439,7 +452,6 @@ occlusion_planes_debug_log = false
 # DIAGNOSTICS
 # =============================================================================
 [diagnostics]
-
 # Detailed log for bug reports. Keep on.
 debug_log = true
 
@@ -451,7 +463,8 @@ console = false
 task_lifetime_trace = false
 
 # Record LOD streaming events for troubleshooting.
-lod_streaming_trace = false[/code]
+lod_streaming_trace = false
+[/code]
 [/spoiler]
 
 [line]
