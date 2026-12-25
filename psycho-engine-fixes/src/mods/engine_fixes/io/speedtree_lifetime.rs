@@ -17,10 +17,7 @@ use std::{
     ffi::c_void,
     mem::size_of,
     ptr,
-    sync::{
-        LazyLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use anyhow::Context;
@@ -50,7 +47,7 @@ const OWNER_MIN_SIZE: usize = 0x18;
 const MAX_OWNER_CLONES: usize = 65_536;
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
-static TRANSACTION_LOCK: LazyLock<ReentrantMutex<()>> = LazyLock::new(|| ReentrantMutex::new(()));
+static TRANSACTION_LOCK: ReentrantMutex<()> = ReentrantMutex::new(());
 static MISSING_MEMBER_REJECTS: AtomicU64 = AtomicU64::new(0);
 static DUPLICATE_MEMBER_REJECTS: AtomicU64 = AtomicU64::new(0);
 static INVALID_BOUNDS_REJECTS: AtomicU64 = AtomicU64::new(0);
@@ -219,16 +216,7 @@ fn with_transaction<T>(_scope: TransactionScope, operation: impl FnOnce() -> T) 
     // proven native owner pin spans the slow materializers. Keep one reentrant
     // transaction as the correctness fallback; scheduler admission and
     // priority elevation bound its impact without weakening lifetime safety.
-    let nested = TRANSACTION_LOCK.is_owned_by_current_thread();
-    let _priority = if nested {
-        None
-    } else {
-        super::scheduler::supplemental_priority_guard()
-    };
-    let guard = TRANSACTION_LOCK.lock();
-    let result = operation();
-    drop(guard);
-    result
+    super::scheduler::with_worker_lock(&TRANSACTION_LOCK, operation)
 }
 
 unsafe extern "thiscall" fn hook_clone_constructor(
@@ -473,9 +461,10 @@ pub(super) fn snapshot() -> Snapshot {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::{
         sync::{
-            Arc, Barrier, Mutex,
+            Arc, Barrier,
             atomic::{AtomicBool, Ordering},
             mpsc,
         },
@@ -489,7 +478,7 @@ mod tests {
 
     #[test]
     fn compute_transactions_cannot_overlap_across_workers() {
-        let _test = TEST_LOCK.lock().expect("serialize SpeedTree lock tests");
+        let _test = TEST_LOCK.lock();
         let release_first = Arc::new(Barrier::new(2));
         let second_entered = Arc::new(AtomicBool::new(false));
         let (first_entered_tx, first_entered_rx) = mpsc::channel();
@@ -533,7 +522,7 @@ mod tests {
 
     #[test]
     fn tree_materialization_blocks_independent_compute() {
-        let _test = TEST_LOCK.lock().expect("serialize SpeedTree lock tests");
+        let _test = TEST_LOCK.lock();
         let release_tree = Arc::new(Barrier::new(2));
         let compute_entered = Arc::new(AtomicBool::new(false));
         let (tree_entered_tx, tree_entered_rx) = mpsc::channel();
@@ -576,8 +565,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "offline lock and priority timing, run serially in release mode"]
+    fn io_transaction_timing() {
+        let _test = TEST_LOCK.lock();
+        super::super::scheduler::time_transaction("materialization + Compute", || {
+            with_tree_materialization(|| with_compute_lock(|| std::hint::black_box(())));
+        });
+    }
+
+    #[test]
     fn nested_speedtree_hooks_remain_reentrant() {
-        let _test = TEST_LOCK.lock().expect("serialize SpeedTree lock tests");
+        let _test = TEST_LOCK.lock();
         let result = with_tree_materialization(|| with_compute_lock(|| 0x5Au8));
         assert_eq!(result, 0x5A);
     }

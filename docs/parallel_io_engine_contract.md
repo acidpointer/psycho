@@ -134,6 +134,17 @@ Each supplemental wake permits at most one completed task. The native
 primary path remains responsible for queue progress while the supplemental
 worker yields.
 
+The [native resume loop](../analysis/radare2/output/io_worker_resume_20261226.txt)
+at `0x00C3E838` calls `0x00446FF0` on every worker, independently of
+Psycho's advisory wake policy. The constructor therefore publishes the
+supplemental object's identity for the yield decision even if setting
+priority fails or the thread ID is zero. In that case the dashboard reports
+the worker as unready, extra wakes and priority boosts stay disabled, and
+native resume still yields after a completed claim. A missed claim keeps
+searching. Submissions skip the locked budget update when the primary is
+idle or the wake was already issued. Only a successful atomic transition
+can authorize an extra wake.
+
 ## Atomic installation contract
 
 Vanilla constructs the IOManager with one worker using `push 1` at
@@ -352,6 +363,24 @@ retry, so lock contention returns through that native retry boundary instead
 of blocking a render-side caller. Direct allocation and retirement retain the
 blocking lock because they have no independently proven deferral contract.
 Both workers and every geometry category remain enabled.
+
+The [native stream wrapper and static vtable](../analysis/radare2/output/io_nested_stream_20261226.txt)
+show the synchronous calls at `0x00E8BFB7` (retire, slot `+0x1C`) and
+`0x00E8BFC2` (allocate, slot `+0x18`). The outer guard spans both calls,
+chip publication and validation. When another thread already holds the
+geometry lock, the retryable stream entry can defer before changing priority.
+An unlocked observation still requires a successful nonblocking acquisition.
+Direct mutation from another thread always waits.
+
+Geometry and SpeedTree use separate const-initialized `parking_lot` reentrant
+mutexes. Only a confirmed same-thread owner can reuse its existing lock and
+priority scope. This also covers Compute nested inside tree materialization.
+The outer guard releases its mutex before restoring priority. No lock is
+shared between subsystems and no work moves outside its protected lifetime.
+The ignored `io_transaction_timing` benchmarks measure synchronization and
+priority changes alone. Run them serially in the 32-bit release test binary.
+In-game verification still needs terrain streaming, busy geometry retries,
+tree materialization and successful world-load completion with both workers.
 
 ### SpeedTree clone ownership
 

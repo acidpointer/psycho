@@ -1,0 +1,404 @@
+FalloutNV.exe 1.4.0.525 PE32 x86 0x00400000
+
+SHA256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+radare2 MCP, static disassembly
+
+disassemble address=0x00c3e5f5 num_instructions=38
+0x00c3e5f5      mov eax, dword [ebp - 0x10]
+0x00c3e5f8      add eax, 1
+0x00c3e5fb      mov dword [ebp - 0x10], eax
+0x00c3e5fe      mov ecx, dword [ebp - 0x30]
+0x00c3e601      mov edx, dword [ebp - 0x10]
+0x00c3e604      cmp edx, dword [ecx + 0x4c]
+   ; likely
+0x00c3e607      jae 0xc3e66d
+; '4'
+; 52
+0x00c3e609      push 0x34
+0x00c3e60b      mov ecx, 0x11f6238
+   ; 0xaa3e40(0x0, 0x0, 0x11f6238, -1)
+0x00c3e610      call 0xaa3e40
+0x00c3e615      mov dword [ebp - 0x20], eax
+0x00c3e618      mov byte [ebp - 4], 1
+0x00c3e61c      cmp dword [ebp - 0x20], 0
+   ; unlikely
+0x00c3e620      je 0xc3e63a
+0x00c3e622      mov eax, dword [ebp - 0x10]
+0x00c3e625      add eax, 2
+0x00c3e628      push eax
+0x00c3e629      mov ecx, dword [ebp - 0x30]
+0x00c3e62c      push ecx
+0x00c3e62d      mov ecx, dword [ebp - 0x20]
+   ; 0xc3ee70(0x1, 0x0, -1, -1)
+0x00c3e630      call 0xc3ee70
+0x00c3e635      mov dword [ebp - 0x34], eax
+0x00c3e638      jmp 0xc3e641
+0x00c3e63a      mov dword [ebp - 0x34], 0
+0x00c3e641      mov edx, dword [ebp - 0x34]
+0x00c3e644      mov dword [ebp - 0x1c], edx
+0x00c3e647      mov byte [ebp - 4], 0
+0x00c3e64b      mov eax, dword [ebp - 0x30]
+0x00c3e64e      mov ecx, dword [eax + 0x50]
+0x00c3e651      mov edx, dword [ebp - 0x10]
+0x00c3e654      mov eax, dword [ebp - 0x1c]
+0x00c3e657      mov dword [ecx + edx*4], eax
+0x00c3e65a      mov ecx, dword [ebp - 0x30]
+0x00c3e65d      mov edx, dword [ecx + 0x50]
+0x00c3e660      mov eax, dword [ebp - 0x10]
+0x00c3e663      mov ecx, dword [edx + eax*4]
+   ; 0xc42f50(-1, 0x0, -1, -1)
+0x00c3e666      call 0xc42f50
+0x00c3e66b      jmp 0xc3e5f5
+
+disassemble address=0x00c3ee70 num_instructions=18
+0x00c3ee70      push ebp
+0x00c3ee71      mov ebp, esp
+0x00c3ee73      push ecx
+0x00c3ee74      mov dword [ebp - 4], ecx
+; 0x10c1748
+; "BSTaskManagerThread"
+0x00c3ee77      push str.BSTaskManagerThread
+0x00c3ee7c      mov eax, dword [ebp + 0xc]
+0x00c3ee7f      push eax
+0x00c3ee80      mov ecx, dword [ebp - 4]
+   ; 0xc42dd0(-1, 0x0, -1, -1)
+0x00c3ee83      call 0xc42dd0
+0x00c3ee88      mov ecx, dword [ebp - 4]
+; [0x10c1740:4]=0xc3f130
+0x00c3ee8b      mov dword [ecx], 0x10c1740
+0x00c3ee91      mov edx, dword [ebp - 4]
+0x00c3ee94      mov eax, dword [ebp + 8]
+0x00c3ee97      mov dword [edx + 0x30], eax
+0x00c3ee9a      mov eax, dword [ebp - 4]
+0x00c3ee9d      mov esp, ebp
+0x00c3ee9f      pop ebp
+0x00c3eea0      ret 8
+
+disassemble address=0x00c42e7e num_instructions=12
+0x00c42e7e      mov edx, dword [ebp - 0x18]
+0x00c42e81      add edx, 8
+0x00c42e84      push edx
+; 4
+0x00c42e85      push 4
+0x00c42e87      mov eax, dword [ebp - 0x18]
+0x00c42e8a      push eax
+0x00c42e8b      push 0xc42da0
+0x00c42e90      push 0
+0x00c42e92      push 0
+; 0xfdf124
+; "X\x11\xd8"
+   ; reloc.KERNEL32.dll_CreateThread
+   ; HANDLE CreateThread(-1, -1, -1, -1, -1, -1)
+; HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId)
+0x00c42e94      call dword [sym.imp.KERNEL32.dll_CreateThread]
+0x00c42e9a      mov ecx, dword [ebp - 0x18]
+0x00c42e9d      mov dword [ecx + 4], eax
+
+disassemble address=0x00c42f50 num_instructions=12
+0x00c42f50      push ebp
+0x00c42f51      mov ebp, esp
+0x00c42f53      push ecx
+0x00c42f54      mov dword [ebp - 4], ecx
+0x00c42f57      mov eax, dword [ebp - 4]
+0x00c42f5a      mov ecx, dword [eax + 4]
+0x00c42f5d      push ecx
+; 0xfdf158
+; "r\x1a\xd8"
+   ; reloc.KERNEL32.dll_ResumeThread
+   ; DWORD ResumeThread(-1)
+; DWORD ResumeThread(HANDLE hThread)
+0x00c42f5e      call dword [sym.imp.KERNEL32.dll_ResumeThread]
+0x00c42f64      mov esp, ebp
+0x00c42f66      pop ebp
+0x00c42f67      ret
+0x00c42f68      int3
+
+disassemble address=0x00c3e821 num_instructions=14
+0x00c3e821      mov eax, dword [ebp - 0x14]
+0x00c3e824      mov ecx, dword [ebp - 4]
+0x00c3e827      cmp ecx, dword [eax + 0x4c]
+   ; likely
+0x00c3e82a      jae 0xc3e84c
+0x00c3e82c      mov edx, dword [ebp - 0x14]
+0x00c3e82f      mov eax, dword [edx + 0x50]
+0x00c3e832      mov ecx, dword [ebp - 4]
+0x00c3e835      mov ecx, dword [eax + ecx*4]
+   ; 0x446ff0(-1, 0x0, -1, -1)
+0x00c3e838      call 0x446ff0
+0x00c3e83d      mov edx, dword [ebp - 0x14]
+; 68
+0x00c3e840      add edx, 0x44
+0x00c3e843      push edx
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(-1, 0x0, -1, 0x43)
+0x00c3e844      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00c3e84a      jmp 0xc3e818
+
+disassemble address=0x00446ff0 num_instructions=10
+0x00446ff0      push ebp
+0x00446ff1      mov ebp, esp
+0x00446ff3      push ecx
+0x00446ff4      mov dword [ebp - 4], ecx
+0x00446ff7      mov ecx, dword [ebp - 4]
+   ; 0x442600(0xffffff00, 0x0, -1, -1)
+0x00446ffa      call 0x442600
+0x00446fff      mov ecx, dword [ebp - 4]
+   ; 0x442530(0xffffff00, 0x0, -1, -1)
+0x00447002      call 0x442530
+0x00447007      mov esp, ebp
+0x00447009      pop ebp
+
+disassemble address=0x00c410b0 num_instructions=183
+0x00c410b0      push ebp
+0x00c410b1      mov ebp, esp
+0x00c410b3      push 0xffffffffffffffff
+0x00c410b5      push 0xf2e0a0
+0x00c410ba      mov eax, dword fs:[0]
+0x00c410c0      push eax
+0x00c410c1      sub esp, 0x7c
+; [0x11c16bc:4]=0xbb40e64e
+0x00c410c4      mov eax, dword [0x11c16bc]
+0x00c410c9      xor eax, ebp
+0x00c410cb      push eax
+0x00c410cc      lea eax, [ebp - 0xc]
+0x00c410cf      mov dword fs:[0], eax
+0x00c410d5      mov dword [ebp - 0x88], ecx
+0x00c410db      mov eax, dword [ebp - 0x88]
+0x00c410e1      mov ecx, dword [eax + 0x30]
+0x00c410e4      movzx edx, byte [ecx + 0x40]
+; 1
+0x00c410e8      cmp edx, 1
+   ; unlikely
+0x00c410eb      je 0xc4131a
+0x00c410f1      mov eax, dword [ebp - 0x88]
+; 12
+0x00c410f7      add eax, 0xc
+0x00c410fa      mov dword [ebp - 0x40], eax
+0x00c410fd      push 0xffffffffffffffff
+0x00c410ff      mov ecx, dword [ebp - 0x40]
+0x00c41102      mov edx, dword [ecx + 4]
+0x00c41105      push edx
+; 0xfdf1c8
+; "$\r\xd8"
+   ; reloc.KERNEL32.dll_WaitForSingleObject
+   ; DWORD WaitForSingleObject(-1, -1)
+; DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds)
+0x00c41106      call dword [sym.imp.KERNEL32.dll_WaitForSingleObject]
+0x00c4110c      mov eax, dword [ebp - 0x40]
+0x00c4110f      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(-1, 0x0, -1, -1)
+0x00c41110      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00c41116      mov dword [ebp - 0x2c], 0x10c1670
+0x00c4111d      mov dword [ebp - 0x24], 0
+0x00c41124      mov dword [ebp - 0x1c], 0
+0x00c4112b      mov dword [ebp - 0x18], 0
+0x00c41132      mov byte [ebp - 0x14], 0
+0x00c41136      mov dword [ebp - 0x2c], 0x10c1664
+0x00c4113d      mov dword [ebp - 4], 0
+0x00c41144      mov byte [ebp - 0x2d], 0
+0x00c41148      movzx ecx, byte [ebp - 0x14]
+0x00c4114c      and ecx, 2
+0x00c4114f      setne dl
+0x00c41152      movzx eax, dl
+0x00c41155      test eax, eax
+   ; likely
+0x00c41157      jne 0xc41307
+0x00c4115d      push 0
+0x00c4115f      mov ecx, dword [ebp - 0x88]
+0x00c41165      mov edx, dword [ecx + 0x1c]
+0x00c41168      push edx
+; 0xfdf1c8
+; "$\r\xd8"
+   ; reloc.KERNEL32.dll_WaitForSingleObject
+   ; DWORD WaitForSingleObject(-1, -1)
+; DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds)
+0x00c41169      call dword [sym.imp.KERNEL32.dll_WaitForSingleObject]
+0x00c4116f      xor ecx, ecx
+; 258
+0x00c41171      cmp eax, 0x102
+0x00c41176      sete cl
+0x00c41179      movzx edx, cl
+0x00c4117c      test edx, edx
+   ; likely
+0x00c4117e      je 0xc411af
+0x00c41180      mov eax, dword [ebp - 0x88]
+; 24
+0x00c41186      add eax, 0x18
+0x00c41189      mov dword [ebp - 0x44], eax
+0x00c4118c      push 0xffffffffffffffff
+0x00c4118e      mov ecx, dword [ebp - 0x44]
+0x00c41191      mov edx, dword [ecx + 4]
+0x00c41194      push edx
+; 0xfdf1c8
+; "$\r\xd8"
+   ; reloc.KERNEL32.dll_WaitForSingleObject
+   ; DWORD WaitForSingleObject(-1, -1)
+; DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds)
+0x00c41195      call dword [sym.imp.KERNEL32.dll_WaitForSingleObject]
+0x00c4119b      mov eax, dword [ebp - 0x44]
+0x00c4119e      push eax
+; 0xfdf1c4
+   ; reloc.KERNEL32.dll_InterlockedDecrement
+   ; sym.imp.KERNEL32.dll_InterlockedDecrement(-1, 0x0, -1, -1)
+0x00c4119f      call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00c411a5      push 0
+0x00c411a7      lea ecx, [ebp - 0x2c]
+   ; 0xc42060(-1, 0x0, 0xfffffca8, -1)
+0x00c411aa      call 0xc42060
+0x00c411af      mov dword [ebp - 0x34], 0
+0x00c411b6      cmp dword [ebp - 0x34], 0
+   ; unlikely
+0x00c411ba      je 0xc411cf
+0x00c411bc      mov ecx, dword [ebp - 0x34]
+0x00c411bf      mov dword [ebp - 0x48], ecx
+0x00c411c2      mov edx, dword [ebp - 0x48]
+0x00c411c5      add edx, 8
+0x00c411c8      push edx
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, -1, 0x7)
+0x00c411c9      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00c411cf      mov byte [ebp - 4], 1
+0x00c411d3      movzx eax, byte [ebp - 0x2d]
+0x00c411d7      test eax, eax
+0x00c411d9      sete cl
+0x00c411dc      movzx edx, cl
+0x00c411df      push edx
+0x00c411e0      lea eax, [ebp - 0x34]
+0x00c411e3      push eax
+0x00c411e4      lea ecx, [ebp - 0x3c]
+0x00c411e7      push ecx
+0x00c411e8      lea edx, [ebp - 0x2c]
+0x00c411eb      push edx
+0x00c411ec      mov eax, dword [ebp - 0x88]
+0x00c411f2      mov ecx, dword [eax + 0x30]
+   ; 0xc40e70(-1, 0x0, -1, 0xfffffca8)
+0x00c411f5      call 0xc40e70
+0x00c411fa      movzx ecx, al
+0x00c411fd      test ecx, ecx
+   ; unlikely
+0x00c411ff      je 0xc41276
+0x00c41201      mov edx, dword [ebp - 0x34]
+0x00c41204      cmp dword [edx + 0xc], 1
+   ; likely
+0x00c41208      jne 0xc41274
+0x00c4120a      mov eax, dword [ebp - 0x34]
+0x00c4120d      mov dword [ebp - 0x60], eax
+; 1
+0x00c41210      push 1
+; 3
+0x00c41212      push 3
+0x00c41214      mov ecx, dword [ebp - 0x60]
+; 12
+0x00c41217      add ecx, 0xc
+0x00c4121a      push ecx
+; 0xfdf1bc
+   ; reloc.KERNEL32.dll_InterlockedCompareExchange
+   ; sym.imp.KERNEL32.dll_InterlockedCompareExchange(-1, 0x0, 0xb, -1)
+0x00c4121b      call dword [sym.imp.KERNEL32.dll_InterlockedCompareExchange]
+0x00c41221      sub eax, 1
+0x00c41224      neg eax
+0x00c41226      sbb eax, eax
+0x00c41228      add eax, 1
+0x00c4122b      mov byte [ebp - 0x61], al
+0x00c4122e      movzx edx, byte [ebp - 0x61]
+0x00c41232      test edx, edx
+   ; unlikely
+0x00c41234      je 0xc41274
+0x00c41236      mov byte [ebp - 0x2d], 1
+0x00c4123a      mov eax, dword [ebp - 0x34]
+0x00c4123d      push eax
+0x00c4123e      mov ecx, dword [ebp - 0x88]
+0x00c41244      mov edx, dword [ecx + 0x30]
+0x00c41247      mov eax, dword [ebp - 0x88]
+0x00c4124d      mov ecx, dword [eax + 0x30]
+0x00c41250      mov edx, dword [edx]
+0x00c41252      mov eax, dword [edx + 0x4c]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00c41255      call eax
+0x00c41257      mov ecx, dword [ebp - 0x34]
+0x00c4125a      push ecx
+0x00c4125b      mov edx, dword [ebp - 0x88]
+0x00c41261      mov eax, dword [edx + 0x30]
+0x00c41264      mov ecx, dword [ebp - 0x88]
+0x00c4126a      mov ecx, dword [ecx + 0x30]
+0x00c4126d      mov edx, dword [eax]
+0x00c4126f      mov eax, dword [edx + 0x50]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00c41272      call eax
+0x00c41274      jmp 0xc41295
+0x00c41276      movzx ecx, byte [ebp - 0x14]
+0x00c4127a      and ecx, 2
+0x00c4127d      setne dl
+0x00c41280      movzx eax, dl
+0x00c41283      test eax, eax
+   ; likely
+0x00c41285      jne 0xc41295
+0x00c41287      push 0
+0x00c41289      lea ecx, [ebp - 0x2c]
+   ; 0xc42060(0x1, 0x0, 0xfffffca8, 0xffffff01)
+0x00c4128c      call 0xc42060
+0x00c41291      mov byte [ebp - 0x2d], 0
+0x00c41295      cmp dword [ebp - 0x34], 0
+   ; unlikely
+0x00c41299      je 0xc412c9
+0x00c4129b      cmp dword [ebp - 0x34], 0
+   ; unlikely
+0x00c4129f      je 0xc412a9
+0x00c412a1      mov ecx, dword [ebp - 0x34]
+   ; 0x44dd60(0x1, 0x0, -1, 0xffffff01)
+0x00c412a4      call 0x44dd60
+0x00c412a9      mov dword [ebp - 0x34], 0
+0x00c412b0      cmp dword [ebp - 0x34], 0
+   ; unlikely
+0x00c412b4      je 0xc412c9
+0x00c412b6      mov ecx, dword [ebp - 0x34]
+0x00c412b9      mov dword [ebp - 0x74], ecx
+0x00c412bc      mov edx, dword [ebp - 0x74]
+0x00c412bf      add edx, 8
+0x00c412c2      push edx
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(0x1, 0x0, -1, 0x7)
+0x00c412c3      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00c412c9      mov eax, dword [ebp - 0x88]
+; 24
+0x00c412cf      add eax, 0x18
+0x00c412d2      mov dword [ebp - 0x78], eax
+0x00c412d5      push 0
+; 1
+0x00c412d7      push 1
+0x00c412d9      mov ecx, dword [ebp - 0x78]
+0x00c412dc      mov edx, dword [ecx + 4]
+0x00c412df      push edx
+; 0xfdf1b4
+; ":\r\xd8"
+   ; reloc.KERNEL32.dll_ReleaseSemaphore
+   ; BOOL ReleaseSemaphore(-1, -1, -1)
+; BOOL ReleaseSemaphore(HANDLE hSemaphore, LONG lReleaseCount, LPLONG lpPreviousCount)
+0x00c412e0      call dword [sym.imp.KERNEL32.dll_ReleaseSemaphore]
+0x00c412e6      mov eax, dword [ebp - 0x78]
+0x00c412e9      push eax
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, -1, -1)
+0x00c412ea      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00c412f0      mov byte [ebp - 4], 0
+0x00c412f4      cmp dword [ebp - 0x34], 0
+   ; unlikely
+0x00c412f8      je 0xc41302
+0x00c412fa      mov ecx, dword [ebp - 0x34]
+   ; 0x44dd60(-1, 0x0, -1, -1)
+0x00c412fd      call 0x44dd60
+0x00c41302      jmp 0xc41148
+; -1
+0x00c41307      mov dword [ebp - 4], 0xffffffff
+0x00c4130e      mov dword [ebp - 0x2c], 0x10c1670
+0x00c41315      jmp 0xc410db
+0x00c4131a      mov ecx, dword [ebp - 0xc]
+0x00c4131d      mov dword fs:[0], ecx
+0x00c41324      pop ecx

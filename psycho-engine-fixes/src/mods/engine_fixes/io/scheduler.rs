@@ -416,19 +416,9 @@ unsafe extern "thiscall" fn wake_after_submission(primary: *mut c_void) {
     if primary as usize != PRIMARY_WORKER.load(Ordering::Acquire) {
         return;
     }
-    let published_worker = SUPPLEMENTAL_WORKER.load(Ordering::Acquire);
-    if published_worker == 0
-        || PRIMARY_ASSIST
-            .compare_exchange(
-                ASSIST_AVAILABLE,
-                ASSIST_ISSUED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-    {
+    let Some(published_worker) = claim_supplemental_wake() else {
         return;
-    }
+    };
 
     // SAFETY: The native submission owns the primary and its manager for
     // this call. Read the supplemental receiver from that live manager.
@@ -462,6 +452,25 @@ unsafe extern "thiscall" fn wake_after_submission(primary: *mut c_void) {
         unsafe { wake(supplemental) };
         set_last_error(last_error);
     }
+}
+
+fn claim_supplemental_wake() -> Option<usize> {
+    // Skip the locked compare-exchange when the primary is idle or has
+    // already had help. Only the CAS below can grant a wake.
+    if PRIMARY_ASSIST.load(Ordering::Relaxed) != ASSIST_AVAILABLE
+        || SUPPLEMENTAL_THREAD_ID.load(Ordering::Acquire) == 0
+    {
+        return None;
+    }
+    PRIMARY_ASSIST
+        .compare_exchange(
+            ASSIST_AVAILABLE,
+            ASSIST_ISSUED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .ok()?;
+    Some(SUPPLEMENTAL_WORKER.load(Ordering::Relaxed))
 }
 
 unsafe extern "thiscall" fn hook_io_worker_constructor(
@@ -507,18 +516,25 @@ unsafe extern "thiscall" fn hook_io_worker_constructor(
                     set_borrowed_thread_priority(handle, ThreadPriority::BelowNormal)
                 })
                 .is_ok();
-            if priority_ready && thread_id != 0 {
-                SUPPLEMENTAL_THREAD_ID.store(thread_id, Ordering::Release);
-                SUPPLEMENTAL_WORKER.store(worker as usize, Ordering::Release);
-            } else {
-                log::error!(
-                    "[IO] Supplemental worker remains disabled because its below-normal priority could not be established"
-                );
-            }
+            publish_supplemental_worker(worker, thread_id, priority_ready);
         }
         _ => {}
     }
     constructed
+}
+
+fn publish_supplemental_worker(worker: *mut c_void, thread_id: u32, priority_ready: bool) {
+    // Native resume wakes both workers even when priority setup fails.
+    // Publish the quantum identity before arming advisory wakes and boosts.
+    SUPPLEMENTAL_WORKER.store(worker as usize, Ordering::Release);
+    if priority_ready && thread_id != 0 {
+        SUPPLEMENTAL_THREAD_ID.store(thread_id, Ordering::Release);
+    } else {
+        SUPPLEMENTAL_THREAD_ID.store(0, Ordering::Release);
+        log::error!(
+            "[IO] Supplemental priority or thread ID unavailable. Extra wakes disabled, native resume still limited to one completed task"
+        );
+    }
 }
 
 unsafe extern "thiscall" fn hook_io_task_phase_one(manager: *mut c_void, task: *mut c_void) {
@@ -592,6 +608,20 @@ fn relative_branch(opcode: u8, address: usize, target: usize) -> [u8; 5] {
     replacement[0] = opcode;
     replacement[1..].copy_from_slice(&displacement.to_le_bytes());
     replacement
+}
+
+/// Run a synchronous operation under the owning subsystem's lifetime lock.
+/// A nested call inherits both guards until the outer operation returns.
+#[inline]
+pub(super) fn with_worker_lock<T>(lock: &ReentrantMutex<()>, operation: impl FnOnce() -> T) -> T {
+    // The cheap hint only skips an owner lookup. Only confirmed ownership
+    // permits entry without acquiring the lock.
+    if lock.is_locked() && lock.is_owned_by_current_thread() {
+        return operation();
+    }
+    let _priority = supplemental_priority_guard();
+    let _guard = lock.lock();
+    operation()
 }
 
 /// Raise the supplemental IO worker only while it can block a normal-priority
@@ -842,7 +872,7 @@ pub(super) fn snapshot() -> Snapshot {
         capacity_failures: u64::from(CAPACITY_FAILURES.load(Ordering::Relaxed)),
         cache_fallbacks: u64::from(CACHE_FALLBACKS.load(Ordering::Relaxed)),
         primary_thread_ready: PRIMARY_THREAD_ID.load(Ordering::Acquire) != 0,
-        supplemental_thread_ready: SUPPLEMENTAL_WORKER.load(Ordering::Acquire) != 0,
+        supplemental_thread_ready: SUPPLEMENTAL_THREAD_ID.load(Ordering::Acquire) != 0,
     }
 }
 
@@ -864,9 +894,78 @@ pub(super) fn parallel_installed() -> bool {
 }
 
 #[cfg(test)]
+static WORKER_TEST: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+/// Measure just the production synchronization and priority work on a real
+/// thread. The caller supplies the same transaction for both priority cases.
+pub(super) fn time_transaction(name: &str, operation: impl Fn()) {
+    use std::time::Instant;
+
+    let _worker = WORKER_TEST.lock();
+    for supplemental in [false, true] {
+        let _priority = supplemental.then(|| {
+            let guard = set_current_thread_priority_scoped(ThreadPriority::BelowNormal).unwrap();
+            SUPPLEMENTAL_THREAD_ID.store(get_current_thread_id(), Ordering::Release);
+            guard
+        });
+        let iterations = if supplemental { 2_000 } else { 200_000 };
+        let mut samples = [0.0; 7];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..iterations {
+                operation();
+            }
+            *sample = start.elapsed().as_secs_f64() * 1e9 / iterations as f64;
+        }
+        SUPPLEMENTAL_THREAD_ID.store(0, Ordering::Release);
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "{name} supplemental={supplemental} iterations={iterations} ns/transaction {samples:.1?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn native_resume_limits_supplemental_work_even_when_priority_setup_fails() {
+        let _worker = WORKER_TEST.lock();
+        // The dispatcher only compares identities and never dereferences them.
+        let current = thread::current();
+        let worker = ptr::from_ref(&current).cast_mut().cast();
+        let id = get_current_thread_id();
+        PRIMARY_ASSIST.store(ASSIST_AVAILABLE, Ordering::Release);
+        for (thread_id, priority_ready) in [(id, false), (0, true)] {
+            publish_supplemental_worker(worker, thread_id, priority_ready);
+            assert_eq!(claim_supplemental_wake(), None);
+            assert!(supplemental_priority_guard().is_none());
+            assert_eq!(
+                supplemental_quantum_dispatch(worker, 0),
+                statics::IO_WORKER_CONTINUE_ADDR
+            );
+            assert_eq!(
+                supplemental_quantum_dispatch(worker, 1),
+                statics::IO_WORKER_WAIT_ADDR
+            );
+        }
+        PRIMARY_ASSIST.store(PRIMARY_IDLE, Ordering::Release);
+        publish_supplemental_worker(worker, id, true);
+        assert_eq!(claim_supplemental_wake(), None);
+        PRIMARY_ASSIST.store(ASSIST_AVAILABLE, Ordering::Release);
+        assert_eq!(claim_supplemental_wake(), Some(worker as usize));
+        assert_eq!(claim_supplemental_wake(), None);
+        assert_eq!(
+            supplemental_quantum_dispatch(worker, 1),
+            statics::IO_WORKER_WAIT_ADDR
+        );
+        PRIMARY_ASSIST.store(PRIMARY_IDLE, Ordering::Release);
+        SUPPLEMENTAL_THREAD_ID.store(0, Ordering::Release);
+        SUPPLEMENTAL_WORKER.store(0, Ordering::Release);
+    }
 
     #[test]
     fn region_publication_serializes_across_workers_and_leaves_ownership_parallel() {

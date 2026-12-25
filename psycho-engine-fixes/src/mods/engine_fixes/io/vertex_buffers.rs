@@ -36,8 +36,7 @@ const VALID_CALL_3: [u8; 5] = [0xE8, 0xD5, 0xC3, 0x01, 0x00];
 const VALID_CALL_4: [u8; 5] = [0xE8, 0xD5, 0xA1, 0x01, 0x00];
 const VALID_CALL_5: [u8; 5] = [0xE8, 0xCF, 0x23, 0x01, 0x00];
 
-static STATIC_LIFETIME_LOCK: LazyLock<ReentrantMutex<()>> =
-    LazyLock::new(|| ReentrantMutex::new(()));
+static STATIC_LIFETIME_LOCK: ReentrantMutex<()> = ReentrantMutex::new(());
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static NULL_ALLOCATION_FAILURES: AtomicU64 = AtomicU64::new(0);
 static INVALID_PUBLICATIONS: AtomicU64 = AtomicU64::new(0);
@@ -166,6 +165,36 @@ unsafe extern "stdcall" fn hook_geometry_stream_allocate(geometry: *mut c_void, 
         return unsafe { original(geometry, stream) };
     }
 
+    try_with_static_stream(|| {
+        let allocated = unsafe { original(geometry, stream) };
+        if allocated == 0 || stream_chip_is_valid(geometry, stream) {
+            return allocated;
+        }
+
+        let count = INVALID_PUBLICATIONS.fetch_add(1, Ordering::Relaxed) + 1;
+        unsafe { retire_static_stream(geometry, stream) };
+        if should_log_power_of_two(count) {
+            log::warn!(
+                "[IO] Rejected static VB chip without a Direct3D buffer geometry=0x{:08X} stream={} count={count}",
+                geometry as usize,
+                stream,
+            );
+        }
+        0
+    })
+}
+
+fn try_with_static_stream(operation: impl FnOnce() -> u8) -> u8 {
+    // A busy stream can defer before paying for a priority change. Only
+    // same-thread nesting may enter directly. A free observation still
+    // requires try_lock because another thread can acquire in the meantime.
+    if STATIC_LIFETIME_LOCK.is_locked() {
+        return if STATIC_LIFETIME_LOCK.is_owned_by_current_thread() {
+            operation()
+        } else {
+            0
+        };
+    }
     let _priority = super::scheduler::supplemental_priority_guard();
     // This outer allocation entry already reports failure to the native
     // deferred-pack path. Deferring on contention avoids making a render-side
@@ -174,21 +203,13 @@ unsafe extern "stdcall" fn hook_geometry_stream_allocate(geometry: *mut c_void, 
     let Some(_guard) = STATIC_LIFETIME_LOCK.try_lock() else {
         return 0;
     };
-    let allocated = unsafe { original(geometry, stream) };
-    if allocated == 0 || stream_chip_is_valid(geometry, stream) {
-        return allocated;
-    }
+    operation()
+}
 
-    let count = INVALID_PUBLICATIONS.fetch_add(1, Ordering::Relaxed) + 1;
-    unsafe { retire_static_stream(geometry, stream) };
-    if should_log_power_of_two(count) {
-        log::warn!(
-            "[IO] Rejected static VB chip without a Direct3D buffer geometry=0x{:08X} stream={} count={count}",
-            geometry as usize,
-            stream,
-        );
-    }
-    0
+fn with_static_mutation<T>(operation: impl FnOnce() -> T) -> T {
+    // The stream wrapper calls retirement and allocation synchronously.
+    // Its lock and priority guard span both calls and chip publication.
+    super::scheduler::with_worker_lock(&STATIC_LIFETIME_LOCK, operation)
 }
 
 unsafe extern "thiscall" fn hook_static_geometry_allocate(
@@ -204,9 +225,7 @@ unsafe extern "thiscall" fn hook_static_geometry_allocate(
         }
     };
 
-    let _priority = super::scheduler::supplemental_priority_guard();
-    let _guard = STATIC_LIFETIME_LOCK.lock();
-    unsafe { original(group, geometry, stream) }
+    with_static_mutation(|| unsafe { original(group, geometry, stream) })
 }
 
 unsafe extern "thiscall" fn hook_static_geometry_retire(
@@ -222,9 +241,7 @@ unsafe extern "thiscall" fn hook_static_geometry_retire(
         }
     };
 
-    let _priority = super::scheduler::supplemental_priority_guard();
-    let _guard = STATIC_LIFETIME_LOCK.lock();
-    unsafe { original(group, geometry, stream) };
+    with_static_mutation(|| unsafe { original(group, geometry, stream) });
 }
 
 fn is_static_geometry(geometry: *mut c_void) -> bool {
@@ -307,5 +324,66 @@ pub(in crate::mods::engine_fixes) fn snapshot() -> Snapshot {
         installed: INSTALLED.load(Ordering::Acquire),
         null_allocation_failures: NULL_ALLOCATION_FAILURES.load(Ordering::Relaxed),
         invalid_publications: INVALID_PUBLICATIONS.load(Ordering::Relaxed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{try_with_static_stream, with_static_mutation};
+    use parking_lot::Mutex;
+    use std::{hint::black_box, sync::mpsc, thread, time::Duration};
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn static_stream_defers_competitors_and_excludes_direct_mutation_through_publication() {
+        let _test = TEST_LOCK.lock();
+        let (attempt, attempted) = mpsc::channel();
+        let (entered, mutation) = mpsc::channel();
+        thread::scope(|scope| {
+            let result = try_with_static_stream(|| {
+                with_static_mutation(|| {
+                    scope.spawn(move || {
+                        let result = try_with_static_stream(|| 1);
+                        attempt.send(result).unwrap();
+                        with_static_mutation(|| entered.send(()).unwrap());
+                    });
+                    assert_eq!(attempted.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+                });
+                assert_eq!(try_with_static_stream(|| with_static_mutation(|| 1)), 1);
+                assert_eq!(
+                    mutation.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                );
+                1
+            });
+            assert_eq!(result, 1);
+            mutation.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+    }
+
+    #[test]
+    #[ignore = "offline lock and priority timing, run serially in release mode"]
+    fn io_transaction_timing() {
+        let _test = TEST_LOCK.lock();
+        super::super::scheduler::time_transaction("static stream", || {
+            let result = try_with_static_stream(|| {
+                with_static_mutation(|| black_box(()));
+                with_static_mutation(|| black_box(1))
+            });
+            assert_eq!(result, 1);
+        });
+        super::super::scheduler::time_transaction("direct static mutation", || {
+            with_static_mutation(|| black_box(()));
+        });
+        with_static_mutation(|| {
+            thread::spawn(|| {
+                super::super::scheduler::time_transaction("busy static stream", || {
+                    assert_eq!(try_with_static_stream(|| black_box(1)), 0);
+                });
+            })
+            .join()
+            .unwrap();
+        });
     }
 }

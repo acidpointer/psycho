@@ -1,0 +1,54 @@
+FalloutNV.exe 1.4.0.525 PE32 x86 0x00400000
+
+SHA256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+radare2 MCP, static disassembly and vtable
+
+disassemble address=0x00e8bfa0 num_instructions=34
+0x00e8bfa0      push ebx
+0x00e8bfa1      mov ebx, dword [esp + 0xc]
+0x00e8bfa5      push esi
+0x00e8bfa6      push edi
+0x00e8bfa7      mov edi, dword [esp + 0x10]
+0x00e8bfab      mov esi, dword [edi + 8]
+0x00e8bfae      mov eax, dword [esi]
+0x00e8bfb0      mov edx, dword [eax + 0x1c]
+0x00e8bfb3      push ebx
+0x00e8bfb4      push edi
+0x00e8bfb5      mov ecx, esi
+   ; 0xffffffff(-1, -1, -1, -1)
+0x00e8bfb7      call edx
+0x00e8bfb9      mov eax, dword [esi]
+0x00e8bfbb      mov edx, dword [eax + 0x18]
+0x00e8bfbe      push ebx
+0x00e8bfbf      push edi
+0x00e8bfc0      mov ecx, esi
+   ; 0xffffffff(-1, -1, -1, -1)
+0x00e8bfc2      call edx
+0x00e8bfc4      test eax, eax
+   ; unlikely
+0x00e8bfc6      je 0xe8bfdb
+0x00e8bfc8      cmp ebx, dword [edi + 0x20]
+   ; likely
+0x00e8bfcb      jae 0xe8bfd3
+0x00e8bfcd      mov ecx, dword [edi + 0x28]
+0x00e8bfd0      mov dword [ecx + ebx*4], eax
+0x00e8bfd3      pop edi
+0x00e8bfd4      pop esi
+0x00e8bfd5      mov al, 1
+0x00e8bfd7      pop ebx
+0x00e8bfd8      ret 8
+0x00e8bfdb      pop edi
+0x00e8bfdc      pop esi
+0x00e8bfdd      xor al, al
+0x00e8bfdf      pop ebx
+0x00e8bfe0      ret 8
+
+hexdump address=0x010f0fd4 size=32
+- offset -  D4D5 D6D7 D8D9 DADB DCDD DEDF E0E1 E2E3  456789ABCDEF0123
+0x010f0fd4  b046 e900 304a e900 f048 e900 b04d e900  .F..0J...H...M..
+0x010f0fe4  004d e900 4047 e900 204c e900 7047 e900  .M..@G.. L..pG..
+
+disassemble address=0x0066afce num_instructions=1
+   ; 0xb044a0(0xffffff00, 0x0, -1, -1)
+0x0066afce      call 0xb044a0
