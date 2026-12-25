@@ -266,6 +266,8 @@ fn fenced_light_membership_benchmark() {
         *scene.light,
     );
     retirement(&image, false);
+    reused_head(&image, true);
+    reused_head(&image, false);
     let mut equal = Scene::new(&image, 128);
     duplicate_visits(&image, visit, &mut equal);
     let duplicate_state = (
@@ -301,6 +303,8 @@ fn fenced_light_membership_benchmark() {
     scene.verify(&reverse);
     assert_eq!(super::ARMED.load(Acquire), 0);
     retirement(&image, true);
+    reused_head(&image, true);
+    reused_head(&image, false);
     duplicate_visits(&image, visit, &mut equal);
     assert_eq!(
         (equal.members, equal.properties, *equal.light),
@@ -310,6 +314,18 @@ fn fenced_light_membership_benchmark() {
         patch.restore().unwrap();
     }
 
+    for count in [64, 256, 1024, 2048] {
+        for pattern in [
+            Pattern::NoFence,
+            Pattern::NoFenceGrowth,
+            Pattern::FencedGrowth,
+            Pattern::Suppressed,
+            Pattern::NewFirst,
+            Pattern::OrderedPrefix,
+        ] {
+            mixed_root(&image, visit, &patches, count, pattern);
+        }
+    }
     for count in [8, 32, 128, 512, 1024, 1025, 2048] {
         let mut scene = Scene::new(&image, count);
         for pattern in [
@@ -369,5 +385,165 @@ fn fenced_light_membership_benchmark() {
                 );
             }
         }
+    }
+}
+
+// Mixed roots use the native free list for new members. These cases measure
+// the complete visit, including the first cold search and all insertions.
+#[derive(Clone, Copy, Debug)]
+enum Pattern {
+    NoFence,
+    NoFenceGrowth,
+    FencedGrowth,
+    Suppressed,
+    NewFirst,
+    OrderedPrefix,
+}
+
+fn mixed_root(
+    image: &NativeImage,
+    visit: Visit,
+    patches: &[super::OwnedCodePatch; super::SITES],
+    count: usize,
+    pattern: Pattern,
+) {
+    let mut scene = Scene::new(image, count);
+    let fenced = !matches!(pattern, Pattern::NoFence | Pattern::NoFenceGrowth);
+    let old = if matches!(pattern, Pattern::NoFence) {
+        count
+    } else {
+        count / 2
+    };
+    let mut order: Vec<_> = (1..=count).rev().collect();
+    if matches!(pattern, Pattern::OrderedPrefix) {
+        order.rotate_right(8);
+        order[..8].reverse();
+    } else if old < count && !matches!(pattern, Pattern::NewFirst) {
+        for (i, key) in order.iter_mut().enumerate() {
+            *key = if i % 2 == 0 {
+                old - i / 2
+            } else {
+                old + 1 + i / 2
+            };
+        }
+    }
+    let pool = image.address(0x11c5f58).cast::<usize>();
+    let mut times = [[0u128; 21]; 2];
+    let mut stock = None;
+    for round in 0..21 {
+        for patched in [round % 2 == 1, round % 2 == 0] {
+            let installed = patched.then(|| patches.map(|p| p.apply().unwrap().unwrap()));
+            super::observe_event(super::EngineEvent::WorldFrame);
+            for (member, geometry) in scene.members.iter_mut().zip(&mut scene.geometry) {
+                geometry[1] = 2;
+                member[2] = geometry.as_mut_ptr() as usize;
+            }
+            if fenced {
+                open(image, &mut scene, &order);
+            } else {
+                scene.reset(&order);
+                scene.light[0x138 / 4] = 0;
+                scene.light[0xe0 / 4] = scene.members[1].as_ptr() as usize;
+                scene.members[1][1] = 0;
+            }
+            scene.light[0xe8 / 4] = old + usize::from(fenced);
+            scene.light[0xe4 / 4] = scene.members[old].as_ptr() as usize;
+            scene.members[old][0] = 0;
+            let mut free = 0;
+            for i in (old + 1..=count).rev() {
+                scene.members[i] = [free, 0, 0];
+                free = scene.members[i].as_ptr() as usize;
+                if !matches!(pattern, Pattern::Suppressed) {
+                    scene.properties[i - 1][0x20 / 4] = 0;
+                }
+            }
+            // Only this fixture uses the PE's node pool. Each successful
+            // native AddHead consumes one of the preallocated links.
+            unsafe { pool.write(free) };
+            let start = Instant::now();
+            unsafe { visit(scene.light.as_mut_ptr(), scene.root.as_mut_ptr()) };
+            times[patched as usize][round] = start.elapsed().as_nanos();
+            let state = (
+                *scene.light,
+                scene.members.clone(),
+                scene.properties.clone(),
+                scene.geometry.iter().map(|g| g[1]).collect::<Vec<_>>(),
+                unsafe { pool.read() },
+            );
+            if let Some(ref expected) = stock {
+                assert!(
+                    state == *expected,
+                    "{pattern:?} count={count} round={round} patched={patched}"
+                );
+            } else {
+                assert!(!patched);
+                assert_eq!(state.4 == 0, !matches!(pattern, Pattern::Suppressed));
+                assert_eq!(state.2[0][0x74 / 4], 1);
+                stock = Some(state);
+            }
+            unsafe { pool.write(0) };
+            if let Some(installed) = installed {
+                for change in installed {
+                    change.restore().unwrap();
+                }
+            }
+        }
+    }
+    for row in &mut times {
+        row.sort_unstable();
+    }
+    eprintln!(
+        "mixed {pattern:?} count={count} native={} installed={} ns",
+        times[0][10], times[1][10]
+    );
+}
+
+// Remove the head and immediately reuse its pool address for different
+// geometry. Head, tail and count match the cached header after AddHead.
+fn reused_head(image: &NativeImage, by_position: bool) {
+    let mut scene = Scene::new(image, 129);
+    scene.reset(&(1..=129).collect::<Vec<_>>());
+    for g in &mut scene.geometry {
+        g[1] = 2;
+    }
+    let head = scene.members[1].as_ptr() as usize;
+    let tail = scene.members[128].as_ptr() as usize;
+    scene.light[0x138 / 4] = 0;
+    scene.light[0xe0 / 4] = head;
+    scene.light[0xe4 / 4] = tail;
+    scene.light[0xe8 / 4] = 128;
+    scene.members[1][1] = 0;
+    scene.members[128][0] = 0;
+    scene.properties[128][0x20 / 4] = 0;
+    super::observe_event(super::EngineEvent::WorldFrame);
+    // The mapped pool is empty. A retained reference prevents destruction.
+    // The native remove and insert functions run with no changes to links
+    // or count by the fixture between the warm lookups and the final miss.
+    unsafe {
+        let pool = image.address(0x11c5f58).cast::<usize>();
+        pool.write(0);
+        let light = scene.light.as_mut_ptr();
+        let add: Visit = std::mem::transmute(image.address(0xb9f480));
+        let remove: unsafe extern "thiscall" fn(*mut usize, *mut usize, usize) =
+            std::mem::transmute(image.address(0xba01a0));
+        for i in [128, 127, 126] {
+            add(light, scene.geometry[i].as_mut_ptr());
+        }
+        let property = scene.geometry[1][0xa8 / 4];
+        scene.geometry[1][0xa8 / 4] = 0;
+        remove(
+            light,
+            scene.geometry[1].as_mut_ptr(),
+            if by_position { head } else { 0 },
+        );
+        scene.geometry[1][0xa8 / 4] = property;
+        assert_eq!(pool.read(), head);
+        add(light, scene.geometry[129].as_mut_ptr());
+        assert_eq!(pool.read(), 0);
+        assert_eq!(&scene.light[0xe0 / 4..=0xe8 / 4], &[head, tail, 128]);
+        assert_eq!(scene.members[1][2], scene.geometry[129].as_ptr() as usize);
+        add(light, scene.geometry[1].as_mut_ptr());
+        assert_eq!(scene.properties[0][0x74 / 4], 0);
+        assert_eq!(scene.properties[128][0x74 / 4], 1);
     }
 }

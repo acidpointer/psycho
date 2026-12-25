@@ -1,10 +1,13 @@
-//! Per-fence acceleration of ShadowSceneLight::AddGeometry.
+//! Fenced and unfenced acceleration of ShadowSceneLight::AddGeometry.
 //!
 //! Only the engine-ready thread may borrow the index. A native fence insertion
 //! arms one list. Retirement, clear, a second fence, or an unexpected move
 //! cancels it before another lookup. No node is retained by reference count.
-//! The search returns a node to the original relink, insertion, property
-//! and cleanup paths. No heap work, waiting or diagnostics during a visit.
+//! Without a fence, only key membership matters. Frame-local sets never
+//! supply a node. The original engine owns relinks, property updates and
+//! cleanup. No heap work, waiting or diagnostics during a visit.
+
+mod unfenced;
 
 use super::super::lighting_contract::branch;
 use crate::events::EngineEvent;
@@ -23,7 +26,7 @@ use std::{
     },
 };
 
-// Bound storage to 1 MiB, enough for a full u16 child array.
+// Bound the fence table to 1 MiB, enough for a full u16 child array.
 const LIMIT: usize = 1 << 16;
 // Engine links are DWORD aligned. A consumed hash slot must remain occupied.
 const CONSUMED: usize = 1;
@@ -32,7 +35,9 @@ const SITES: usize = 7;
 static PATCHES: OnceLock<[OwnedCodePatch; SITES]> = OnceLock::new();
 static PREPARED: AtomicBool = AtomicBool::new(false);
 static OWNER: AtomicU32 = AtomicU32::new(0);
-static BUFFER: AtomicPtr<Index> = AtomicPtr::new(ptr::null_mut());
+// Writer bridges revoke both kinds of lookup before native recycling.
+static FRAME_DIRTY: AtomicBool = AtomicBool::new(false);
+static BUFFER: AtomicPtr<Scratch> = AtomicPtr::new(ptr::null_mut());
 // Aligned native marker, low bit set until the first cold search. Zero
 // disables all further index use until a new fence has been published.
 static ARMED: AtomicUsize = AtomicUsize::new(0);
@@ -49,7 +54,26 @@ struct Entry {
     node: usize,
 }
 
-struct Index {
+struct Scratch {
+    fence: FenceIndex,
+    frame: unfenced::FrameIndex,
+}
+
+// The unfenced hit does not use EDX. One cannot be a native node address.
+const PRESENT: usize = 1;
+
+// Safety: only the current nonempty list's live head may be read. The old
+// head is compared as a scalar and never followed.
+unsafe fn prepended(head: usize, old: usize) -> bool {
+    let link = head as *const usize;
+    head != 0
+        && head != old
+        && head & 3 == 0
+        && unsafe { link.read() == old && link.add(1).read() == 0 }
+}
+
+struct FenceIndex {
+    head: usize,
     first: usize,
     previous: usize,
     count: usize,
@@ -59,12 +83,14 @@ struct Index {
     slots: [Entry; LIMIT * 2],
 }
 
-impl Index {
+impl FenceIndex {
     fn bucket(&self, key: usize) -> usize {
         key.wrapping_mul(0x9e37_79b9) >> self.mask.leading_zeros()
     }
 
-    fn reset(&mut self, first: usize, count: usize) {
+    fn reset(&mut self, head: usize, first: usize, previous: usize, count: usize) {
+        self.head = head;
+        self.previous = previous;
         self.first = first;
         self.rest = first;
         self.count = count;
@@ -111,69 +137,125 @@ impl Index {
         }
         None
     }
+
+    // Safety: the caller holds the scratch lease and a live current fence.
+    // A miss exhausts only the suffix. Native insertion prepends before the
+    // fence, so the same suffix and its first-equal ordering remain usable.
+    unsafe fn select(&mut self, light: usize, marker: usize, target: usize) -> usize {
+        let armed = ARMED.load(Acquire);
+        let link = marker as *const usize;
+        let head = unsafe { *((light + 0xe0) as *const usize) };
+        let count = unsafe { *((light + 0xe8) as *const usize) };
+        let first = unsafe { link.read() };
+        if armed == marker {
+            if first != self.first {
+                return marker;
+            }
+            let previous = unsafe { link.add(1).read() };
+            if count == self.count {
+                if self.previous != previous || head != self.head {
+                    return marker;
+                }
+            } else {
+                // AddHead changes marker.prev only when the marker was head.
+                // Count is a consistency check, never proof of lifetime.
+                let expected = if self.head == marker {
+                    head
+                } else {
+                    self.previous
+                };
+                if self.count.checked_add(1) != Some(count)
+                    || previous != expected
+                    || !unsafe { prepended(head, self.head) }
+                {
+                    return marker;
+                }
+                self.count = count;
+                self.head = head;
+                self.previous = previous;
+            }
+        } else {
+            if armed != (marker | FRESH)
+                || !(34..=LIMIT + 1).contains(&count)
+                || ARMED
+                    .compare_exchange(armed, marker, AcqRel, Acquire)
+                    .is_err()
+            {
+                return marker;
+            }
+            self.reset(head, first, unsafe { link.add(1).read() }, count);
+        }
+        if let Some(node) = unsafe { self.find(target) } {
+            // B702E0 moves the selected member directly before the marker.
+            if head == marker {
+                self.head = node;
+            }
+            self.previous = node;
+            if first == node {
+                self.first = unsafe { (node as *const usize).read() };
+            }
+            node
+        } else if self.rest == 0 {
+            // The count includes ordered hits already moved before the first
+            // deep search. Null ends the suffix even with budget left. A miss
+            // leaves the current predecessor in place until a native prepend.
+            0
+        } else {
+            marker
+        }
+    }
 }
 
-// Safety: called at B9F50D, before any callback, with the native light,
-// nonnull marker and geometry. The only indexed return is an unconsumed
-// member. Every fallback restarts at the original marker.
+// B9F50D, before any callback. Return an unconsumed node, PRESENT for an
+// unfenced hit, zero for an exact miss, or the native start for fallback.
+// Safety: the engine owns the live light and list for the whole search.
 unsafe extern "C" fn select(light: usize, marker: usize, target: usize) -> usize {
-    let armed = ARMED.load(Acquire);
-    if armed & !FRESH != marker
-        || OWNER.load(Acquire) != get_current_thread_id()
-        || RETIRING.load(Acquire) != 0
-    {
-        ARMED.store(0, Release);
-        return marker;
-    }
-    let buffer = BUFFER.swap(ptr::null_mut(), AcqRel);
-    if buffer.is_null() {
-        ARMED.store(0, Release);
-        return marker;
-    }
-    // This exclusive lease contains no native calls. The light's E8 count
-    // is an additional consistency check, never a lifetime guarantee.
-    let index = unsafe { &mut *buffer };
-    let count = unsafe { *((light + 0xe8) as *const usize) };
-    let link = marker as *const usize;
-    let first = unsafe { link.read() };
-    let valid = if armed & FRESH != 0 {
-        if (34..=LIMIT + 1).contains(&count)
-            && ARMED
-                .compare_exchange(armed, marker, AcqRel, Acquire)
-                .is_ok()
-        {
-            index.reset(first, count);
-            true
+    let fallback = || {
+        if marker == 0 {
+            unsafe { *((light + 0xe0) as *const usize) }
         } else {
-            false
+            ARMED.store(0, Release);
+            marker
         }
-    } else {
-        index.count == count
-            && index.first == first
-            && index.previous == unsafe { link.add(1).read() }
     };
-    let found = if valid {
-        unsafe { index.find(target) }
-    } else {
-        None
-    };
-    if let Some(node) = found {
-        // B702E0 moves this member before the marker, consuming the
-        // head only if it was the first member of the remaining suffix.
-        index.previous = node;
-        if first == node {
-            index.first = unsafe { (node as *const usize).read() };
-        }
+    if OWNER.load(Acquire) != get_current_thread_id() || RETIRING.load(Acquire) != 0 {
+        return fallback();
     }
+    // Ready publishes once. Only its thread reaches this point, and writer
+    // bridges never access BUFFER. Mark the lease unavailable before forming
+    // a reference. No callback or allocation intervenes, so no locked swap
+    // is needed. A nested lookup during the lease would see null.
+    let buffer = BUFFER.load(Acquire);
+    if buffer.is_null() {
+        return fallback();
+    }
+    BUFFER.store(ptr::null_mut(), Release);
+    let scratch = unsafe { &mut *buffer };
+    let result = if marker == 0 {
+        if FRAME_DIRTY.load(Acquire) {
+            // Only this owner can clear the flag. Discard everything before
+            // looking up a key, then reject any invalidation during the walk.
+            FRAME_DIRTY.store(false, Release);
+            scratch.frame.reset();
+        }
+        if RETIRING.load(Acquire) == 0 {
+            unsafe { scratch.frame.contains(light, target) }
+                .map(|found| if found { PRESENT } else { 0 })
+        } else {
+            None
+        }
+    } else {
+        Some(unsafe { scratch.fence.select(light, marker, target) })
+    };
     BUFFER.store(buffer, Release);
-    if let Some(node) = found
-        && ARMED.load(Acquire) == marker
-        && RETIRING.load(Acquire) == 0
-    {
-        return node;
+    if RETIRING.load(Acquire) != 0 {
+        return fallback();
     }
-    ARMED.store(0, Release);
-    marker
+    match result {
+        Some(value) if marker == 0 && !FRAME_DIRTY.load(Acquire) => value,
+        Some(value) if marker != 0 && value != marker && ARMED.load(Acquire) == marker => value,
+        _ => fallback(),
+    }
 }
 
 // After native AddHead, the old index is inaccessible even if this marker
@@ -188,19 +270,19 @@ unsafe extern "C" fn begin() {
         "cmp dword ptr [esi+8], {max_count}", "ja 2f",
         "cmp dword ptr [{retiring}], 0", "jne 2f",
         "lea ecx, [eax+1]",
-        "2:", "mov [{armed}], ecx", "pop ecx", "popfd", "ret",
-        owner = sym OWNER, retiring = sym RETIRING, armed = sym ARMED, max_count = const LIMIT + 1,
+        "2:", "mov byte ptr [{dirty}], 1", "mov [{armed}], ecx", "pop ecx", "popfd", "ret",
+        dirty = sym FRAME_DIRTY, owner = sym OWNER, retiring = sym RETIRING, armed = sym ARMED, max_count = const LIMIT + 1,
     );
 }
 
 #[unsafe(naked)]
 unsafe extern "C" fn finish() {
-    naked_asm!("mov dword ptr [{armed}], 0", "mov esi, [edi+0x138]", "ret", armed = sym ARMED);
+    naked_asm!("mov byte ptr [{dirty}], 1", "mov dword ptr [{armed}], 0", "mov esi, [edi+0x138]", "ret", dirty = sym FRAME_DIRTY, armed = sym ARMED);
 }
 
 #[unsafe(naked)]
 unsafe extern "C" fn detach() {
-    naked_asm!("mov dword ptr [{armed}], 0", "mov esi, [ecx+0x138]", "ret", armed = sym ARMED);
+    naked_asm!("mov byte ptr [{dirty}], 1", "mov dword ptr [{armed}], 0", "mov esi, [ecx+0x138]", "ret", dirty = sym FRAME_DIRTY, armed = sym ARMED);
 }
 
 // The two thiscall removers take a hidden result and position/key, RET 8.
@@ -211,10 +293,10 @@ macro_rules! remove_bridge {
         #[unsafe(naked)]
         unsafe extern "C" fn $name() {
             naked_asm!(
-                "lock inc dword ptr [{retiring}]", "mov dword ptr [{armed}], 0",
+                "lock inc dword ptr [{retiring}]", "mov dword ptr [{armed}], 0", "mov byte ptr [{dirty}], 1",
                 "push dword ptr [esp+8]", "push dword ptr [esp+8]", "call dword ptr [{callee}]",
-                "pushfd", "mov dword ptr [{armed}], 0", "lock dec dword ptr [{retiring}]", "popfd", "ret 8",
-                armed = sym ARMED, retiring = sym RETIRING, callee = sym $callee,
+                "pushfd", "mov dword ptr [{armed}], 0", "mov byte ptr [{dirty}], 1", "lock dec dword ptr [{retiring}]", "popfd", "ret 8",
+                dirty = sym FRAME_DIRTY, armed = sym ARMED, retiring = sym RETIRING, callee = sym $callee,
             );
         }
     };
@@ -225,37 +307,40 @@ remove_bridge!(remove_key, REMOVE_KEY);
 #[unsafe(naked)]
 unsafe extern "C" fn clear() {
     naked_asm!(
-        "lock inc dword ptr [{retiring}]", "mov dword ptr [{armed}], 0", "call dword ptr [{callee}]",
-        "pushfd", "mov dword ptr [{armed}], 0", "lock dec dword ptr [{retiring}]", "popfd", "ret",
-        armed = sym ARMED, retiring = sym RETIRING, callee = sym CLEAR,
+        "lock inc dword ptr [{retiring}]", "mov dword ptr [{armed}], 0", "mov byte ptr [{dirty}], 1", "call dword ptr [{callee}]",
+        "pushfd", "mov dword ptr [{armed}], 0", "mov byte ptr [{dirty}], 1", "lock dec dword ptr [{retiring}]", "popfd", "ret",
+        dirty = sym FRAME_DIRTY, armed = sym ARMED, retiring = sym RETIRING, callee = sym CLEAR,
     );
 }
 
-// Entered by JMP. EDX holds the first equal node on hit.
-// The unindexed loop uses the original
-// next-then-payload reads. The native continuation owns both outcomes.
+// Entered by JMP. EDX holds the first equal node on fenced hits.
+// With EDI zero, B9F581 skips the only use of EDX (MoveNodeBefore).
+// The native loop and the final check of a selected node read next,
+// then payload. The original continuation owns both outcomes.
 // No XMM/x87 value is live after the RTTI call at B9F4C5. Index arithmetic
 // is integer only. The callee preserves the four nonvolatile registers.
 #[unsafe(naked)]
 unsafe extern "C" fn search() {
     naked_asm!(
-        "test edi, edi", "jnz 2f", "mov eax, [ebx+0xe0]", "jmp 5f",
+        "test edi, edi", "jnz 2f", "mov eax, [ebx+0xe0]",
+        "cmp dword ptr [ebx+0xe8], 33", "jb 5f", "jmp 9f",
         "2:", "mov edx, edi", "cmp [edx+8], esi", "je 8f", "mov eax, [edx]",
         "mov ecx, [{armed}]", "cmp ecx, edi", "je 4f",
         "and ecx, -2", "cmp ecx, edi", "jne 5f",
-        "mov ecx, 8",
+        "9:", "mov ecx, 8",
         "3:", "test eax, eax", "jz 7f", "mov edx, eax", "mov eax, [eax]",
         "cmp [edx+8], esi", "je 8f", "dec ecx", "jnz 3b",
         "test eax, eax", "jz 7f",
         "4:", "push ebp", "mov ebp, esp", "and esp, -16",
         "push 0", "push esi", "push edi", "push ebx",
         "call {select}", "mov esp, ebp", "pop ebp",
+        "cmp eax, {present}", "je 8f",
         "5:", "test eax, eax", "jz 7f",
         "6:", "mov edx, eax", "mov eax, [eax]", "cmp [edx+8], esi", "je 8f",
         "test eax, eax", "jnz 6b",
         "7:", "jmp dword ptr [{miss}]",
         "8:", "jmp dword ptr [{hit}]",
-        armed = sym ARMED, select = sym select, hit = sym HIT, miss = sym MISS,
+        armed = sym ARMED, select = sym select, present = const PRESENT, hit = sym HIT, miss = sym MISS,
     );
 }
 
@@ -314,6 +399,15 @@ fn verify_contract(address: impl Fn(usize) -> usize) -> Result<()> {
             0xb9f563,
             &[0x8d, 0x8b, 0xe0, 0, 0, 0, 0xe8, 0x32, 0xbf, 7, 0],
         ),
+        // Nonempty AddHead publishes the old head as next and increments
+        // count before replacing the head. Both growth checks rely on it.
+        (
+            0xc1b4f0,
+            &[
+                0xc7, 0x46, 0x04, 0, 0, 0, 0, 0x8b, 0x17, 0x89, 0x16, 0x8b, 0x07, 0x85, 0xc0, 0x74,
+                0x0e, 0x89, 0x70, 0x04, 0xff, 0x03, 0x89, 0x37,
+            ],
+        ),
         (0xb9fc91, &[0x53, 0x8b, 0xce, 0xe8, 7, 0xb8, 7, 0]),
         (
             0xb9ef30,
@@ -358,7 +452,7 @@ fn verify_contract(address: impl Fn(usize) -> usize) -> Result<()> {
         address(0xb9f57f),
         &[
             0x85, 0xff, 0x74, 0x0d, 0x57, 0x52, 0x8d, 0x8b, 0xe0, 0, 0, 0, 0xe8, 0x50, 0x0d, 0xfd,
-            0xff,
+            0xff, 0x8b, 0x76, 0x20, 0x85, 0xf6, 0x75, 0x05,
         ],
     )
     .verify()?;
@@ -424,7 +518,7 @@ pub(in crate::mods::perf) fn is_live() -> bool {
 }
 
 fn activate() -> Result<()> {
-    let mut storage = Vec::<Index>::new();
+    let mut storage = Vec::<Scratch>::new();
     storage.try_reserve_exact(1)?;
     let buffer = storage.as_mut_ptr();
     // Every field is an integer or array of integers. The installed bridges
@@ -451,10 +545,14 @@ pub(in crate::mods::perf) fn observe_event(event: EngineEvent) {
                     "[LIGHT_MEMBERSHIP] Index unavailable, native search retained ({error})"
                 );
             } else {
-                log::info!("[LIGHT_MEMBERSHIP] Fenced geometry index enabled");
+                log::info!("[LIGHT_MEMBERSHIP] Fenced and unfenced geometry indexes enabled");
             }
         }
-        EngineEvent::WorldUnload => ARMED.store(0, Release),
+        EngineEvent::WorldFrame => FRAME_DIRTY.store(true, Release),
+        EngineEvent::WorldUnload => {
+            ARMED.store(0, Release);
+            FRAME_DIRTY.store(true, Release);
+        }
         _ => {}
     }
 }

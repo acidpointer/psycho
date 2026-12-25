@@ -9441,7 +9441,7 @@ For K distinct old members, each requested once with no other mutation,
 the same order costs 2K comparisons including the marker. Reverse order
 costs K(K+3)/2. M new misses against K untouched old entries cost M(K+1).
 The [light membership index](#fenced-light-membership-index) targets
-the repeated existing-member searches. The engine retains responsibility
+repeated searches for both existing and new members. The engine retains responsibility
 for relinking, insertion, property state and retirement.
 The [movement and dirtying rules](#property-dirtying-does-not-mean-membership-changed)
 prevent treating this as a universal recurring cost.
@@ -9474,30 +9474,40 @@ share are open. Draw submission remains unchanged.
 
 The [core module](../psycho-engine-fixes/src/mods/perf/object_lighting/membership.rs)
 owns `[performance].light_membership_index`. It defaults on independently of
-MT rendering. False bypasses the entire installer on restart. This is an
-unreleased candidate awaiting the owner's live test. The
+MT rendering. False bypasses the entire installer on restart. The owner
+approved the playtest with both indexes active. The
 [native traces and measurements](../analysis/radare2/output/perf/fnv_light_index_20261221.txt)
 use the [supported executable](#executable-identity-and-evidence-interpretation).
 The [initial experiment](../analysis/radare2/output/perf/fnv_fenced_membership_20261221.txt)
-used a different index that read the entire suffix. The release path learns
-only the prefix visited by a long search.
+read the entire suffix. The fenced path now learns only the prefix visited
+by a long search.
+
+In the modded interior recording, 85 of 2,921 main-thread CPU samples in
+the 4-10 second interval landed on the membership bridge's comparison
+loop. Both the fallback walk and the final check of a selected member use
+that loop. The samples give neither the lengths nor the share of each case.
+The [lookup disassembly](../analysis/radare2/output/perf/fnv_light_lookup_20261224.txt)
+shows two distinct paths in ShadowSceneLight::AddGeometry. Calls from
+0x00B5B33D, 0x00B5B39D, 0x00B5B3E3 and 0x00B5B46E can visit different
+lights for one object. A property's marker does not establish a light
+marker. Only light +0x138 decides whether a hit must move a list node.
 
 #### Ownership and validity
 
-The pre-CRT installer verifies the native windows, receiver setup and
-move-before body. It installs seven patches as one transaction with the
-search last. The Ready event checks the installed windows and unchanged
-contract again. Only then does it reserve one process-lifetime table
-(1 MiB of entries and six DWORDs) and publish the owner thread. The
-storage budget covers one full 16-bit child array. A light can span
-multiple arrays, so larger lists still take the native loop.
-Failed checks or allocation leave the index inactive. There is no worker,
-TLS, per-frame maintenance or per-visit allocation.
+The pre-CRT installer verifies the native windows, receiver setup,
+move-before body and nonempty prepend. It installs seven patches in
+one transaction with the search last. Ready verifies the installed
+windows and unchanged contract again. Only then does it reserve one
+process-lifetime buffer and publish the owner thread. The fence table holds 1 MiB of entries.
+The [unfenced index](../psycho-engine-fixes/src/mods/perf/object_lighting/membership/unfenced.rs)
+shares a separate 512 KiB key arena among up to 128 lights, with 3 KiB of
+descriptors. Failed checks or allocation leave both indexes inactive.
+There is no worker, TLS or per-visit allocation.
 
 | Intervention | Contract |
 |---|---|
 | 0x00B9FC99 | After 0x00C1B4A0, ESI is the list at light +0xE0, EDI the light. Replay the head load and +0x138 publication. Tag the aligned marker as fresh even on address reuse. Arm only for 33..65,536 old members, excluding the inserted marker. |
-| 0x00B9F50D..0x00B9F52E | In thiscall 0x00B9F480, EBX is the light, EDI the marker, ESI the geometry. Compare the marker and first remaining member inline. After the table is built, route even ordered hits through the cursor. An unfenced search starts at +0xE0. Return hits in EDX to 0x00B9F57F and misses to 0x00B9F52F. Both paths overwrite EAX and ECX. No FP operand survives the preceding RTTI call. |
+| 0x00B9F50D..0x00B9F52E | In thiscall 0x00B9F480, EBX is the light, EDI the marker, ESI the geometry. Compare the marker and first remaining member inline. After the table is built, route even ordered hits through the cursor. An unfenced search starts at +0xE0. Hits resume at 0x00B9F57F. Only fenced hits consume EDX. Misses resume at 0x00B9F52F. Both paths overwrite EAX and ECX. No FP operand survives the preceding RTTI call. |
 | 0x00BA02B4 and 0x00B9E771 | Revoke before stale-suffix cleanup or the alternate detach walk. Replay the marker load into ESI from EDI or ECX respectively. World unload also revokes admission. |
 | 0x00BA0208 and 0x00BA0249 | Bracket both 0x00BA01A0 unlink routes. Preserve ECX pointing to light +0xE0, hidden result and position/key arguments, RET 8 and the original return value from 0x00B9EFA0 or 0x00B9FCC0. |
 | 0x00B9EF7E | Bracket 0x00E74D40 on the geometry list during bulk removal, including the destructor path via 0x00B9F0F9. The following root-list clear is independent. |
@@ -9507,10 +9517,12 @@ count outstanding writers, including recursive releases. The original
 interior removal returns its node to the shared pool at 0x00E6E87E
 **before** decrementing the list count at 0x00B9F067. Count equality alone
 cannot establish node lifetime. A new fence supersedes the preceding one.
-Index access requires the Ready thread, an exclusive nonblocking buffer
-lease and an armed marker outside retirement. The worker and contention
-paths can decline admission without waiting. There is no attempt to
-serialize the game's own accesses to a list.
+A fenced lookup requires an armed marker. Only the Ready thread can borrow
+the buffer, and only outside retirement. It clears the published pointer
+before borrowing and restores it before native code resumes.
+There are no callbacks in between. Writers invalidate admission without
+touching scratch. Workers and nested requests can fall back without waiting.
+The patch does not serialize the game's own accesses to a list.
 
 An ordered hit avoids table setup. The first search past eight old members
 indexes skipped links by geometry in traversal order. An equal key consumes
@@ -9522,10 +9534,32 @@ half of the active power-of-two table can be occupied. Only that table
 range is cleared. The engine compares the selected payload and moves
 the node through 0x00B702E0, which stores that node at marker +4.
 Taking the head also advances the expected first member. Otherwise
-alternating distant and head visits would cancel reuse after two hits. A count change, unexpected links, unavailable key or failed ownership
-check abandons the index and repeats the ordinary search. Insertions still
-go to the head. The original 0x00B71560 property handling runs on both
-existing and new members.
+alternating distant and head visits would cancel reuse after two hits.
+
+A null next link proves a miss after the indexed prefix has been checked.
+The count is an upper bound because inline hits may already have moved
+before the marker. Exhausting the budget with a non-null next link abandons
+the index. An exact miss keeps the completed table. Property bit 12 can
+suppress insertion at 0x00B9F541. Otherwise the original code updates the
+property and calls 0x00C1B4A0. A single prepend leaves the suffix intact.
+The index checks that the count grew by one, the new head links to the old
+head, the first remaining member stayed in place and the marker has the
+expected predecessor. Only a marker that
+was head gains the new head as its predecessor. Other unexpected changes
+cancel the cursor. Native code owns all property updates and list edits.
+
+Without a marker, 0x00B9F581 skips the use of EDX and goes directly to the
+property update at 0x00B9F590. Only a yes/no answer is needed. The first
+search beyond eight links runs linearly. A second such search on a list
+of 33..65,536 members can build a set, checking backlinks, count, tail
+and null termination. This can cost a full walk even for a near hit.
+Subsequent lookups check light, head, tail and count. A verified single
+prepend adds the live head key up to 75 percent load. Other changes
+require a fresh walk. A full directory or arena falls back to native
+search. Stored identities are never dereferenced or returned as links.
+WorldFrame, world unload, fence changes and writer bridges invalidate
+all sets. The next eligible search clears descriptors before use. This
+also covers immediate reuse where all three header words are identical.
 
 This contract covers the inspected native writer routes. It depends on the
 same live, stable links required by the engine during an individual search
@@ -9548,9 +9582,34 @@ node identity, both link directions, count, head, tail, marker, property
 dirty byte and cache key. Bound flag 0x800 isolates this traversal from
 radius calculations.
 
-Median microseconds for a root visit over 51 alternating pairs include
-index work during traversal. Fixture setup, code installation, fence
-insertion and cleanup are outside the timed interval.
+The mixed visits compare every link, the light and property records,
+geometry reference counts and the pool head against the unmodified image.
+Both removal routes also exercise replacing the head with different
+geometry at its original address before requesting the removed geometry.
+
+The [paired measurements](../analysis/radare2/output/perf/fnv_light_lookup_20261224.txt)
+below give median microseconds per root visit. Each mixed case uses 21
+alternating pairs. The last two use 51. Setup, patch installation, fence
+insertion and cleanup are outside the timed interval. Growth cases start
+half full. Suppressed requests leave property bit 12 set. The previous
+index ran separately on the same workload. Dashes indicate cases with
+only the native comparison.
+
+| Children | Lookup pattern | Native | Previous index | Updated index |
+|---:|---|---:|---:|---:|
+| 64 | Fenced growth, below threshold | 2.6 | 2.9 | 2.8 |
+| 256 | Unfenced growth | 48.6 | 48.9 | 11.9 |
+| 2,048 | Unfenced reverse | 2,187.3 | 2,187.2 | 74.8 |
+| 2,048 | Unfenced growth | 2,748.1 | 2,742.7 | 90.6 |
+| 2,048 | Fenced growth | 1,138.9 | 1,139.6 | 68.7 |
+| 2,048 | Fenced, suppressed misses | 1,117.9 | 1,120.1 | 47.2 |
+| 2,048 | Fenced, new members first | 1,672.6 | - | 68.9 |
+| 2,048 | Fenced, eight ordered hits then new members | 1,655.3 | - | 69.2 |
+| 2,048 | Fenced, ordered | 33.8 | 34.4 | 32.8 |
+| 2,048 | Fenced, reverse | 2,201.3 | 57.1 | 54.1 |
+
+For historical comparison, the original fenced-only experiment measured
+the following root visits in microseconds over 51 alternating pairs.
 
 | Members | Order | Original | Release index |
 |---:|---|---:|---:|
@@ -9575,10 +9634,10 @@ camera direction. Light reassignment need not run for every view. The
 [exterior static path](fnv_runtime_occlusion_plane_implementation_plan.md#21-single-thread-exterior-static-visibility)
 runs during main scene accumulation independently of light assignment.
 To isolate lighting in a future comparison, cold-start with the usual mod list,
-confirm `[LIGHT_MEMBERSHIP] Fenced geometry index enabled` after engine
+confirm `[LIGHT_MEMBERSHIP] Fenced and unfenced geometry indexes enabled` after engine
 ready, then compare the same save and camera path with the setting false
 and true across restarts. Keep MT rendering and other settings fixed.
-Include a stationary view, moving lights, a cell transition and reload.
+Include the stationary interior angle, moving lights, a cell transition and reload.
 Check for missing, stale or flickering lights and compare median and p99
 frame times. Report any crash or visual change with the matching log.
 Restart with the setting false to bypass the seven patches.

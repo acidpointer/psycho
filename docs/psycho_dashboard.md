@@ -753,7 +753,7 @@ worker on at the next launch.
 
 **Light membership index** edits `[performance].light_membership_index`.
 It defaults on and applies on restart. Active means the core admitted the
-[native index](fnv_location_performance_static_audit.md#fenced-light-membership-index)
+[fenced and unfenced indexes](fnv_location_performance_static_audit.md#fenced-light-membership-index)
 at engine ready. Short and unsupported searches can still run linearly.
 
 **Faster WAV loading** and **Faster sound updates** in **Performance** edit

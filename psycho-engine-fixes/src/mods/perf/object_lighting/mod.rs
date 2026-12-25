@@ -1,7 +1,7 @@
 //! Core-owned inverse-world preparation and argument passing for object lighting.
 //! The two optimizations have independent signatures and transactions. Neither
 //! needs a per-frame owner, shared mutable scratch or teardown work.
-//! The independent light membership index is scoped to one native fence.
+//! Light membership uses a fence cursor and frame-local geometry sets.
 
 use crate::config::PerformanceConfig;
 

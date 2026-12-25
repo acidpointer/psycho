@@ -1,0 +1,494 @@
+FalloutNV.exe 1.4.0.525, i386 base 00400000, SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+Static radare2 MCP disassembly cross-check, CLI aar and axt, pD. See fnv_light_index_20261221.txt for unlink, clear, destructor and pool paths.
+(nofunc) 0xb5b33d [CALL:--x] call 0xb9f480
+(nofunc) 0xb5b39d [CALL:--x] call 0xb9f480
+(nofunc) 0xb5b3e3 [CALL:--x] call 0xb9f480
+(nofunc) 0xb5b46e [CALL:--x] call 0xb9f480
+(nofunc) 0xb9f684 [CALL:--x] call 0xb9f480
+(nofunc) 0xb9f76b [CALL:--x] call 0xb9f480
+(nofunc) 0xba0191 [CALL:--x] call 0xb9f480
+(nofunc) 0xb9f529 [CODE:--x] je 0xb9f57f
+(nofunc) 0xb9f581 [CODE:--x] je 0xb9f590
+(nofunc) 0xb9f51b [CODE:--x] je 0xb9f52f
+(nofunc) 0xb5b136 [CALL:--x] call 0xba01a0
+(nofunc) 0xb716e1 [CALL:--x] call 0xba01a0
+(nofunc) 0xba02d1 [CALL:--x] call 0xba01a0
+(nofunc) 0xb5b9ed [CALL:--x] call 0xb9ef30
+(nofunc) 0xb5d921 [CALL:--x] call 0xb9ef30
+(nofunc) 0xb5d971 [CALL:--x] call 0xb9ef30
+(nofunc) 0xb9f0f9 [CALL:--x] call 0xb9ef30
+0x00b9f480      53                         push ebx
+0x00b9f481      b801000000                 mov eax, 1
+0x00b9f486      56                         push esi
+0x00b9f487      8bd9                       mov ebx, ecx
+0x00b9f489      8405e4ff1f01               test byte [0x11fffe4], al
+0x00b9f48f      751d                       jne 0xb9f4ae
+0x00b9f491      0905e4ff1f01               or dword [0x11fffe4], eax
+0x00b9f497      6810cefd00                 push 0xfdce10
+0x00b9f49c      c705e0ff1f0100000000       mov dword [0x11fffe0], 0
+0x00b9f4a6      e8e4703200                 call 0xec658f
+0x00b9f4ab      83c404                     add esp, 4
+0x00b9f4ae      8b74240c                   mov esi, dword [esp + 0xc]
+0x00b9f4b2      8b8ec0000000               mov ecx, dword [esi + 0xc0]
+0x00b9f4b8      85c9                       test ecx, ecx
+0x00b9f4ba      0f84ba000000               je 0xb9f57a
+0x00b9f4c0      6854f52601                 push 0x126f554
+0x00b9f4c5      e8b600fbff                 call 0xb4f580
+0x00b9f4ca      85c0                       test eax, eax
+0x00b9f4cc      0f84a8000000               je 0xb9f57a
+0x00b9f4d2      8d869c000000               lea eax, [esi + 0x9c]
+0x00b9f4d8      85c0                       test eax, eax
+0x00b9f4da      0f849a000000               je 0xb9f57a
+0x00b9f4e0      55                         push ebp
+0x00b9f4e1      8baea8000000               mov ebp, dword [esi + 0xa8]
+0x00b9f4e7      85ed                       test ebp, ebp
+0x00b9f4e9      7409                       je 0xb9f4f4
+0x00b9f4eb      8b4d1c                     mov ecx, dword [ebp + 0x1c]
+0x00b9f4ee      894c2410                   mov dword [esp + 0x10], ecx
+0x00b9f4f2      eb08                       jmp 0xb9f4fc
+0x00b9f4f4      c7442410ffffffff           mov dword [esp + 0x10], 0xffffffff
+0x00b9f4fc      8b542410                   mov edx, dword [esp + 0x10]
+0x00b9f500      4a                         dec edx
+0x00b9f501      83fa0b                     cmp edx, 0xb
+0x00b9f504      7773                       ja 0xb9f579
+0x00b9f506      57                         push edi
+0x00b9f507      8bbb38010000               mov edi, dword [ebx + 0x138]
+0x00b9f50d      8bc7                       mov eax, edi
+0x00b9f50f      85ff                       test edi, edi
+0x00b9f511      7506                       jne 0xb9f519
+0x00b9f513      8b83e0000000               mov eax, dword [ebx + 0xe0]
+0x00b9f519      85c0                       test eax, eax
+0x00b9f51b      7412                       je 0xb9f52f
+0x00b9f51d      8d4900                     lea ecx, [ecx]
+0x00b9f520      8d4808                     lea ecx, [eax + 8]
+0x00b9f523      8bd0                       mov edx, eax
+0x00b9f525      8b00                       mov eax, dword [eax]
+0x00b9f527      3931                       cmp dword [ecx], esi
+0x00b9f529      7454                       je 0xb9f57f
+0x00b9f52b      85c0                       test eax, eax
+0x00b9f52d      75f1                       jne 0xb9f520
+0x00b9f52f      6a0c                       push 0xc
+0x00b9f531      8bcd                       mov ecx, ebp
+0x00b9f533      e8e82a90ff                 call 0x4a2020
+0x00b9f538      84c0                       test al, al
+0x00b9f53a      7407                       je 0xb9f543
+0x00b9f53c      837c241404                 cmp dword [esp + 0x14], 4
+0x00b9f541      7535                       jne 0xb9f578
+0x00b9f543      8935e0ff1f01               mov dword [0x11fffe0], esi
+0x00b9f549      8b7620                     mov esi, dword [esi + 0x20]
+0x00b9f54c      85f6                       test esi, esi
+0x00b9f54e      7505                       jne 0xb9f555
+0x00b9f550      be88421f01                 mov esi, 0x11f4288
+0x00b9f555      56                         push esi
+0x00b9f556      53                         push ebx
+0x00b9f557      8bcd                       mov ecx, ebp
+0x00b9f559      e80220fdff                 call 0xb71560
+0x00b9f55e      68e0ff1f01                 push 0x11fffe0
+0x00b9f563      8d8be0000000               lea ecx, [ebx + 0xe0]
+0x00b9f569      e832bf0700                 call 0xc1b4a0
+0x00b9f56e      c705e0ff1f0100000000       mov dword [0x11fffe0], 0
+0x00b9f578      5f                         pop edi
+0x00b9f579      5d                         pop ebp
+0x00b9f57a      5e                         pop esi
+0x00b9f57b      5b                         pop ebx
+0x00b9f57c      c20400                     ret 4
+0x00b9f57f      85ff                       test edi, edi
+0x00b9f581      740d                       je 0xb9f590
+0x00b9f583      57                         push edi
+0x00b9f584      52                         push edx
+0x00b9f585      8d8be0000000               lea ecx, [ebx + 0xe0]
+0x00b9f58b      e8500dfdff                 call 0xb702e0
+0x00b9f590      8b7620                     mov esi, dword [esi + 0x20]
+0x00b9f593      85f6                       test esi, esi
+0x00b9f595      7505                       jne 0xb9f59c
+0x00b9f597      be88421f01                 mov esi, 0x11f4288
+0x00b9f59c      56                         push esi
+0x00b9f59d      53                         push ebx
+0x00b9f59e      8bcd                       mov ecx, ebp
+0x00b9f5a0      e8bb1ffdff                 call 0xb71560
+0x00b9f5a5      5f                         pop edi
+0x00b9f5a6      5d                         pop ebp
+0x00b9f5a7      5e                         pop esi
+0x00b9f5a8      5b                         pop ebx
+0x00b9f5a9      c20400                     ret 4
+0x00c1b4a0      53                         push ebx
+0x00c1b4a1      55                         push ebp
+0x00c1b4a2      56                         push esi
+0x00c1b4a3      57                         push edi
+0x00c1b4a4      8bf9                       mov edi, ecx
+0x00c1b4a6      8d5f08                     lea ebx, [edi + 8]
+0x00c1b4a9      8bcb                       mov ecx, ebx
+0x00c1b4ab      e860eb81ff                 call 0x43a010
+0x00c1b4b0      8bf0                       mov esi, eax
+0x00c1b4b2      8b6e08                     mov ebp, dword [esi + 8]
+0x00c1b4b5      8b442414                   mov eax, dword [esp + 0x14]
+0x00c1b4b9      3b28                       cmp ebp, dword [eax]
+0x00c1b4bb      7433                       je 0xc1b4f0
+0x00c1b4bd      85ed                       test ebp, ebp
+0x00c1b4bf      7418                       je 0xc1b4d9
+0x00c1b4c1      8d4d04                     lea ecx, [ebp + 4]
+0x00c1b4c4      51                         push ecx
+0x00c1b4c5      ff15c4f1fd00               call dword [sym.imp.KERNEL32.dll_InterlockedDecrement]
+0x00c1b4cb      85c0                       test eax, eax
+0x00c1b4cd      750a                       jne 0xc1b4d9
+0x00c1b4cf      8b5500                     mov edx, dword [ebp]
+0x00c1b4d2      8b4204                     mov eax, dword [edx + 4]
+0x00c1b4d5      8bcd                       mov ecx, ebp
+0x00c1b4d7      ffd0                       call eax
+0x00c1b4d9      8b4c2414                   mov ecx, dword [esp + 0x14]
+0x00c1b4dd      8b01                       mov eax, dword [ecx]
+0x00c1b4df      894608                     mov dword [esi + 8], eax
+0x00c1b4e2      85c0                       test eax, eax
+0x00c1b4e4      740a                       je 0xc1b4f0
+0x00c1b4e6      83c004                     add eax, 4
+0x00c1b4e9      50                         push eax
+0x00c1b4ea      ff15c0f1fd00               call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00c1b4f0      c7460400000000             mov dword [esi + 4], 0
+0x00c1b4f7      8b17                       mov edx, dword [edi]
+0x00c1b4f9      8916                       mov dword [esi], edx
+0x00c1b4fb      8b07                       mov eax, dword [edi]
+0x00c1b4fd      85c0                       test eax, eax
+0x00c1b4ff      740e                       je 0xc1b50f
+0x00c1b501      897004                     mov dword [eax + 4], esi
+0x00c1b504      ff03                       inc dword [ebx]
+0x00c1b506      8937                       mov dword [edi], esi
+0x00c1b508      5f                         pop edi
+0x00c1b509      5e                         pop esi
+0x00c1b50a      5d                         pop ebp
+0x00c1b50b      5b                         pop ebx
+0x00c1b50c      c20400                     ret 4
+0x00c1b50f      ff03                       inc dword [ebx]
+0x00c1b511      897704                     mov dword [edi + 4], esi
+0x00c1b514      8937                       mov dword [edi], esi
+0x00c1b516      5f                         pop edi
+0x00c1b517      5e                         pop esi
+0x00c1b518      5d                         pop ebp
+0x00c1b519      5b                         pop ebx
+0x00c1b51a      c20400                     ret 4
+0x00b9fc91      53                         push ebx
+0x00b9fc92      8bce                       mov ecx, esi
+0x00b9fc94      e807b80700                 call 0xc1b4a0
+0x00b9fc99      8b06                       mov eax, dword [esi]
+0x00b9fc9b      898738010000               mov dword [edi + 0x138], eax
+0x00b9fca1      8b4c2418                   mov ecx, dword [esp + 0x18]
+0x00b9fca5      64890d00000000             mov dword fs:[0], ecx
+0x00b9fcac      59                         pop ecx
+0x00b702e0      8b442404                   mov eax, dword [esp + 4]
+0x00b702e4      8b542408                   mov edx, dword [esp + 8]
+0x00b702e8      3bc2                       cmp eax, edx
+0x00b702ea      7443                       je 0xb7032f
+0x00b702ec      56                         push esi
+0x00b702ed      3901                       cmp dword [ecx], eax
+0x00b702ef      7504                       jne 0xb702f5
+0x00b702f1      8b30                       mov esi, dword [eax]
+0x00b702f3      8931                       mov dword [ecx], esi
+0x00b702f5      3911                       cmp dword [ecx], edx
+0x00b702f7      7502                       jne 0xb702fb
+0x00b702f9      8901                       mov dword [ecx], eax
+0x00b702fb      394104                     cmp dword [ecx + 4], eax
+0x00b702fe      7506                       jne 0xb70306
+0x00b70300      8b7004                     mov esi, dword [eax + 4]
+0x00b70303      897104                     mov dword [ecx + 4], esi
+0x00b70306      8b08                       mov ecx, dword [eax]
+0x00b70308      85c9                       test ecx, ecx
+0x00b7030a      7406                       je 0xb70312
+0x00b7030c      8b7004                     mov esi, dword [eax + 4]
+0x00b7030f      897104                     mov dword [ecx + 4], esi
+0x00b70312      8b4804                     mov ecx, dword [eax + 4]
+0x00b70315      85c9                       test ecx, ecx
+0x00b70317      7404                       je 0xb7031d
+0x00b70319      8b30                       mov esi, dword [eax]
+0x00b7031b      8931                       mov dword [ecx], esi
+0x00b7031d      8b4a04                     mov ecx, dword [edx + 4]
+0x00b70320      894804                     mov dword [eax + 4], ecx
+0x00b70323      8910                       mov dword [eax], edx
+0x00b70325      5e                         pop esi
+0x00b70326      85c9                       test ecx, ecx
+0x00b70328      7402                       je 0xb7032c
+0x00b7032a      8901                       mov dword [ecx], eax
+0x00b7032c      894204                     mov dword [edx + 4], eax
+0x00b7032f      c20800                     ret 8
+0x00b70332      cc                         int3
+0x00b70333      cc                         int3
+0x00b70334      cc                         int3
+0x00b70335      cc                         int3
+0x00ba02b0      56                         push esi
+0x00ba02b1      57                         push edi
+0x00ba02b2      8bf9                       mov edi, ecx
+0x00ba02b4      8bb738010000               mov esi, dword [edi + 0x138]
+0x00ba02ba      85f6                       test esi, esi
+0x00ba02bc      741c                       je 0xba02da
+0x00ba02be      8bff                       mov edi, edi
+0x00ba02c0      8d4608                     lea eax, [esi + 8]
+0x00ba02c3      8b00                       mov eax, dword [eax]
+0x00ba02c5      8bce                       mov ecx, esi
+0x00ba02c7      8b36                       mov esi, dword [esi]
+0x00ba02c9      85c0                       test eax, eax
+0x00ba02cb      7409                       je 0xba02d6
+0x00ba02cd      51                         push ecx
+0x00ba02ce      50                         push eax
+0x00ba02cf      8bcf                       mov ecx, edi
+0x00ba02d1      e8cafeffff                 call 0xba01a0
+0x00ba02d6      85f6                       test esi, esi
+0x00ba02d8      75e6                       jne 0xba02c0
+0x00ba02da      c7873801000000000000       mov dword [edi + 0x138], 0
+0x00b5b410      55                         push ebp
+0x00b5b411      8b6c2408                   mov ebp, dword [esp + 8]
+0x00b5b415      8d859c000000               lea eax, [ebp + 0x9c]
+0x00b5b41b      85c0                       test eax, eax
+0x00b5b41d      7474                       je 0xb5b493
+0x00b5b41f      8b400c                     mov eax, dword [eax + 0xc]
+0x00b5b422      85c0                       test eax, eax
+0x00b5b424      746d                       je 0xb5b493
+0x00b5b426      8b481c                     mov ecx, dword [eax + 0x1c]
+0x00b5b429      41                         inc ecx
+0x00b5b42a      f7d9                       neg ecx
+0x00b5b42c      1bc9                       sbb ecx, ecx
+0x00b5b42e      23c8                       and ecx, eax
+0x00b5b430      53                         push ebx
+0x00b5b431      7418                       je 0xb5b44b
+0x00b5b433      8b411c                     mov eax, dword [ecx + 0x1c]
+0x00b5b436      48                         dec eax
+0x00b5b437      ba0b000000                 mov edx, 0xb
+0x00b5b43c      3bd0                       cmp edx, eax
+0x00b5b43e      1bc0                       sbb eax, eax
+0x00b5b440      40                         inc eax
+0x00b5b441      f7d8                       neg eax
+0x00b5b443      1bc0                       sbb eax, eax
+0x00b5b445      23c1                       and eax, ecx
+0x00b5b447      8bd8                       mov ebx, eax
+0x00b5b449      7505                       jne 0xb5b450
+0x00b5b44b      5b                         pop ebx
+0x00b5b44c      32c0                       xor al, al
+0x00b5b44e      5d                         pop ebp
+0x00b5b44f      c3                         ret
+0x00b5b450      56                         push esi
+0x00b5b451      57                         push edi
+0x00b5b452      8bcb                       mov ecx, ebx
+0x00b5b454      e857640100                 call 0xb718b0
+0x00b5b459      8b7c241c                   mov edi, dword [esp + 0x1c]
+0x00b5b45d      33f6                       xor esi, esi
+0x00b5b45f      3937                       cmp dword [edi], esi
+0x00b5b461      741a                       je 0xb5b47d
+0x00b5b463      8bc7                       mov eax, edi
+0x00b5b465      8b00                       mov eax, dword [eax]
+0x00b5b467      85c0                       test eax, eax
+0x00b5b469      7408                       je 0xb5b473
+0x00b5b46b      55                         push ebp
+0x00b5b46c      8bc8                       mov ecx, eax
+0x00b5b46e      e80d400400                 call 0xb9f480
+0x00b5b473      46                         inc esi
+
+Previous fenced index | i686 release, private PE, root 00B9F6A0, ns
+mixed = median of 21 alternating pairs, members = quartiles of 51 alternating pairs
+mixed NoFence count=64 native=3400 installed=3400 ns
+mixed NoFenceGrowth count=64 native=4000 installed=4000 ns
+mixed FencedGrowth count=64 native=2600 installed=2900 ns
+mixed Suppressed count=64 native=1900 installed=2200 ns
+mixed NoFence count=256 native=38500 installed=38600 ns
+mixed NoFenceGrowth count=256 native=48700 installed=48900 ns
+mixed FencedGrowth count=256 native=23900 installed=24700 ns
+mixed Suppressed count=256 native=21600 installed=22300 ns
+mixed NoFence count=1024 native=561700 installed=561100 ns
+mixed NoFenceGrowth count=1024 native=704200 installed=704800 ns
+mixed FencedGrowth count=1024 native=296200 installed=298700 ns
+mixed Suppressed count=1024 native=286100 installed=288700 ns
+mixed NoFence count=2048 native=2191300 installed=2187200 ns
+mixed NoFenceGrowth count=2048 native=2747100 installed=2742700 ns
+mixed FencedGrowth count=2048 native=1134000 installed=1139600 ns
+mixed Suppressed count=2048 native=1115600 installed=1120100 ns
+members=8 ordered indexed=0 ns p25/50/75=300/300/400
+members=8 ordered indexed=1 ns p25/50/75=300/400/400
+members=8 reverse indexed=0 ns p25/50/75=300/400/400
+members=8 reverse indexed=1 ns p25/50/75=400/400/400
+members=8 half-shift indexed=0 ns p25/50/75=300/300/400
+members=8 half-shift indexed=1 ns p25/50/75=400/400/400
+members=8 one-swap indexed=0 ns p25/50/75=300/300/400
+members=8 one-swap indexed=1 ns p25/50/75=300/400/400
+members=8 interleaved indexed=0 ns p25/50/75=300/300/400
+members=8 interleaved indexed=1 ns p25/50/75=400/400/400
+members=8 alternating indexed=0 ns p25/50/75=300/300/400
+members=8 alternating indexed=1 ns p25/50/75=400/400/400
+members=32 ordered indexed=0 ns p25/50/75=700/700/800
+members=32 ordered indexed=1 ns p25/50/75=700/700/800
+members=32 reverse indexed=0 ns p25/50/75=1100/1200/1200
+members=32 reverse indexed=1 ns p25/50/75=1200/1300/1300
+members=32 half-shift indexed=0 ns p25/50/75=900/900/900
+members=32 half-shift indexed=1 ns p25/50/75=900/1000/1000
+members=32 one-swap indexed=0 ns p25/50/75=700/700/800
+members=32 one-swap indexed=1 ns p25/50/75=700/800/800
+members=32 interleaved indexed=0 ns p25/50/75=900/900/900
+members=32 interleaved indexed=1 ns p25/50/75=900/1000/1000
+members=32 alternating indexed=0 ns p25/50/75=900/900/1000
+members=32 alternating indexed=1 ns p25/50/75=1000/1000/1100
+members=128 ordered indexed=0 ns p25/50/75=2300/2400/2400
+members=128 ordered indexed=1 ns p25/50/75=2300/2300/2300
+members=128 reverse indexed=0 ns p25/50/75=11300/11300/11300
+members=128 reverse indexed=1 ns p25/50/75=3800/3800/3800
+members=128 half-shift indexed=0 ns p25/50/75=7000/7000/7000
+members=128 half-shift indexed=1 ns p25/50/75=3700/3700/3800
+members=128 one-swap indexed=0 ns p25/50/75=2300/2400/2400
+members=128 one-swap indexed=1 ns p25/50/75=2300/2300/2400
+members=128 interleaved indexed=0 ns p25/50/75=7000/7000/7100
+members=128 interleaved indexed=1 ns p25/50/75=3700/3800/3800
+members=128 alternating indexed=0 ns p25/50/75=6900/6900/7000
+members=128 alternating indexed=1 ns p25/50/75=3800/3900/3900
+members=512 ordered indexed=0 ns p25/50/75=8900/8900/9000
+members=512 ordered indexed=1 ns p25/50/75=8600/8700/8800
+members=512 reverse indexed=0 ns p25/50/75=144200/144200/147500
+members=512 reverse indexed=1 ns p25/50/75=14000/14100/14500
+members=512 half-shift indexed=0 ns p25/50/75=76900/76900/76900
+members=512 half-shift indexed=1 ns p25/50/75=13700/13800/13900
+members=512 one-swap indexed=0 ns p25/50/75=8900/8900/9000
+members=512 one-swap indexed=1 ns p25/50/75=8600/8700/8800
+members=512 interleaved indexed=0 ns p25/50/75=76900/76900/76900
+members=512 interleaved indexed=1 ns p25/50/75=13700/13800/13900
+members=512 alternating indexed=0 ns p25/50/75=76700/76800/76800
+members=512 alternating indexed=1 ns p25/50/75=14300/14400/14600
+members=1024 ordered indexed=0 ns p25/50/75=17500/17800/17900
+members=1024 ordered indexed=1 ns p25/50/75=17000/17200/17300
+members=1024 reverse indexed=0 ns p25/50/75=556300/562500/563200
+members=1024 reverse indexed=1 ns p25/50/75=27300/27600/27700
+members=1024 half-shift indexed=0 ns p25/50/75=285400/286600/295800
+members=1024 half-shift indexed=1 ns p25/50/75=26700/27000/27100
+members=1024 one-swap indexed=0 ns p25/50/75=17600/17800/17900
+members=1024 one-swap indexed=1 ns p25/50/75=17100/17300/17300
+members=1024 interleaved indexed=0 ns p25/50/75=285400/285500/295900
+members=1024 interleaved indexed=1 ns p25/50/75=26700/27000/27100
+members=1024 alternating indexed=0 ns p25/50/75=285600/285800/296100
+members=1024 alternating indexed=1 ns p25/50/75=27600/28100/28500
+members=1025 ordered indexed=0 ns p25/50/75=17600/17800/17900
+members=1025 ordered indexed=1 ns p25/50/75=17100/17300/17300
+members=1025 reverse indexed=0 ns p25/50/75=556700/563800/567400
+members=1025 reverse indexed=1 ns p25/50/75=27400/27700/27800
+members=1025 half-shift indexed=0 ns p25/50/75=286000/287800/296300
+members=1025 half-shift indexed=1 ns p25/50/75=27000/27200/27300
+members=1025 one-swap indexed=0 ns p25/50/75=17600/17800/17900
+members=1025 one-swap indexed=1 ns p25/50/75=17100/17300/17400
+members=1025 interleaved indexed=0 ns p25/50/75=286000/289700/296400
+members=1025 interleaved indexed=1 ns p25/50/75=27100/27200/27400
+members=1025 alternating indexed=0 ns p25/50/75=286000/289800/296400
+members=1025 alternating indexed=1 ns p25/50/75=27700/28300/28500
+members=2048 ordered indexed=0 ns p25/50/75=35000/35700/35800
+members=2048 ordered indexed=1 ns p25/50/75=34000/34400/34500
+members=2048 reverse indexed=0 ns p25/50/75=2186600/2189600/2197000
+members=2048 reverse indexed=1 ns p25/50/75=56100/57100/58100
+members=2048 half-shift indexed=0 ns p25/50/75=1112200/1113200/1116400
+members=2048 half-shift indexed=1 ns p25/50/75=54700/55700/56700
+members=2048 one-swap indexed=0 ns p25/50/75=35000/35600/35700
+members=2048 one-swap indexed=1 ns p25/50/75=34000/34500/34600
+members=2048 interleaved indexed=0 ns p25/50/75=1112500/1113600/1118500
+members=2048 interleaved indexed=1 ns p25/50/75=54700/55300/56300
+members=2048 alternating indexed=0 ns p25/50/75=1120000/1120700/1125400
+members=2048 alternating indexed=1 ns p25/50/75=56500/57500/58800
+
+Fenced and unfenced indexes | i686 release, private PE, root 00B9F6A0, ns
+mixed = median of 21 alternating pairs, members = quartiles of 51 alternating pairs
+mixed NoFence count=64 native=3300 installed=2600 ns
+mixed NoFenceGrowth count=64 native=4000 installed=3200 ns
+mixed FencedGrowth count=64 native=2600 installed=2800 ns
+mixed Suppressed count=64 native=1900 installed=2000 ns
+mixed NewFirst count=64 native=3000 installed=3100 ns
+mixed OrderedPrefix count=64 native=2500 installed=2700 ns
+mixed NoFence count=256 native=38300 installed=9400 ns
+mixed NoFenceGrowth count=256 native=48600 installed=11900 ns
+mixed FencedGrowth count=256 native=23800 installed=9300 ns
+mixed Suppressed count=256 native=21400 installed=6400 ns
+mixed NewFirst count=256 native=32200 installed=9000 ns
+mixed OrderedPrefix count=256 native=30200 installed=8900 ns
+mixed NoFence count=1024 native=558900 installed=37100 ns
+mixed NoFenceGrowth count=1024 native=706300 installed=46200 ns
+mixed FencedGrowth count=1024 native=294200 installed=35900 ns
+mixed Suppressed count=1024 native=285500 installed=24700 ns
+mixed NewFirst count=1024 native=438100 installed=35200 ns
+mixed OrderedPrefix count=1024 native=424500 installed=35500 ns
+mixed NoFence count=2048 native=2187300 installed=74800 ns
+mixed NoFenceGrowth count=2048 native=2748100 installed=90600 ns
+mixed FencedGrowth count=2048 native=1138900 installed=68700 ns
+mixed Suppressed count=2048 native=1117900 installed=47200 ns
+mixed NewFirst count=2048 native=1672600 installed=68900 ns
+mixed OrderedPrefix count=2048 native=1655300 installed=69200 ns
+members=8 ordered indexed=0 ns p25/50/75=300/300/400
+members=8 ordered indexed=1 ns p25/50/75=300/400/400
+members=8 reverse indexed=0 ns p25/50/75=300/300/400
+members=8 reverse indexed=1 ns p25/50/75=400/400/400
+members=8 half-shift indexed=0 ns p25/50/75=300/300/400
+members=8 half-shift indexed=1 ns p25/50/75=300/400/400
+members=8 one-swap indexed=0 ns p25/50/75=300/300/400
+members=8 one-swap indexed=1 ns p25/50/75=300/400/400
+members=8 interleaved indexed=0 ns p25/50/75=300/300/400
+members=8 interleaved indexed=1 ns p25/50/75=300/400/400
+members=8 alternating indexed=0 ns p25/50/75=300/300/400
+members=8 alternating indexed=1 ns p25/50/75=400/400/400
+members=32 ordered indexed=0 ns p25/50/75=700/700/700
+members=32 ordered indexed=1 ns p25/50/75=700/700/800
+members=32 reverse indexed=0 ns p25/50/75=1100/1100/1200
+members=32 reverse indexed=1 ns p25/50/75=1200/1200/1200
+members=32 half-shift indexed=0 ns p25/50/75=800/900/900
+members=32 half-shift indexed=1 ns p25/50/75=900/900/1000
+members=32 one-swap indexed=0 ns p25/50/75=700/700/700
+members=32 one-swap indexed=1 ns p25/50/75=700/700/800
+members=32 interleaved indexed=0 ns p25/50/75=800/900/900
+members=32 interleaved indexed=1 ns p25/50/75=900/900/1000
+members=32 alternating indexed=0 ns p25/50/75=900/900/1000
+members=32 alternating indexed=1 ns p25/50/75=900/1000/1000
+members=128 ordered indexed=0 ns p25/50/75=2200/2300/2300
+members=128 ordered indexed=1 ns p25/50/75=2200/2200/2300
+members=128 reverse indexed=0 ns p25/50/75=11200/11200/11300
+members=128 reverse indexed=1 ns p25/50/75=3600/3600/3900
+members=128 half-shift indexed=0 ns p25/50/75=6900/6900/7000
+members=128 half-shift indexed=1 ns p25/50/75=3500/3600/3700
+members=128 one-swap indexed=0 ns p25/50/75=2300/2300/2300
+members=128 one-swap indexed=1 ns p25/50/75=2200/2300/2300
+members=128 interleaved indexed=0 ns p25/50/75=6900/6900/7000
+members=128 interleaved indexed=1 ns p25/50/75=3600/3800/3800
+members=128 alternating indexed=0 ns p25/50/75=6800/6800/6900
+members=128 alternating indexed=1 ns p25/50/75=3800/3900/4100
+members=512 ordered indexed=0 ns p25/50/75=8500/8600/8600
+members=512 ordered indexed=1 ns p25/50/75=8200/8400/8400
+members=512 reverse indexed=0 ns p25/50/75=143900/144000/147500
+members=512 reverse indexed=1 ns p25/50/75=13300/13400/14400
+members=512 half-shift indexed=0 ns p25/50/75=76400/76500/76500
+members=512 half-shift indexed=1 ns p25/50/75=13000/13100/14000
+members=512 one-swap indexed=0 ns p25/50/75=8400/8400/8500
+members=512 one-swap indexed=1 ns p25/50/75=8200/8200/8300
+members=512 interleaved indexed=0 ns p25/50/75=76300/76400/76400
+members=512 interleaved indexed=1 ns p25/50/75=12700/12900/13900
+members=512 alternating indexed=0 ns p25/50/75=76700/76800/76900
+members=512 alternating indexed=1 ns p25/50/75=13500/14300/14800
+members=1024 ordered indexed=0 ns p25/50/75=16900/17100/17200
+members=1024 ordered indexed=1 ns p25/50/75=16400/16600/16700
+members=1024 reverse indexed=0 ns p25/50/75=552600/562600/566300
+members=1024 reverse indexed=1 ns p25/50/75=25300/25600/27600
+members=1024 half-shift indexed=0 ns p25/50/75=284600/284800/295700
+members=1024 half-shift indexed=1 ns p25/50/75=25000/25300/27000
+members=1024 one-swap indexed=0 ns p25/50/75=16900/17100/17200
+members=1024 one-swap indexed=1 ns p25/50/75=16400/16500/16700
+members=1024 interleaved indexed=0 ns p25/50/75=284700/288300/295200
+members=1024 interleaved indexed=1 ns p25/50/75=25100/25300/26000
+members=1024 alternating indexed=0 ns p25/50/75=285600/289700/296000
+members=1024 alternating indexed=1 ns p25/50/75=25600/26100/27800
+members=1025 ordered indexed=0 ns p25/50/75=16900/17100/17200
+members=1025 ordered indexed=1 ns p25/50/75=16400/16600/16700
+members=1025 reverse indexed=0 ns p25/50/75=556200/562800/566400
+members=1025 reverse indexed=1 ns p25/50/75=25800/26000/27700
+members=1025 half-shift indexed=0 ns p25/50/75=285100/285400/295400
+members=1025 half-shift indexed=1 ns p25/50/75=25300/25500/26000
+members=1025 one-swap indexed=0 ns p25/50/75=16900/17100/17200
+members=1025 one-swap indexed=1 ns p25/50/75=16400/16600/16700
+members=1025 interleaved indexed=0 ns p25/50/75=285200/288900/295700
+members=1025 interleaved indexed=1 ns p25/50/75=25400/25900/27500
+members=1025 alternating indexed=0 ns p25/50/75=285300/286300/296300
+members=1025 alternating indexed=1 ns p25/50/75=26100/26800/28600
+members=2048 ordered indexed=0 ns p25/50/75=33300/33800/33900
+members=2048 ordered indexed=1 ns p25/50/75=32300/32800/32900
+members=2048 reverse indexed=0 ns p25/50/75=2196600/2201300/2209000
+members=2048 reverse indexed=1 ns p25/50/75=53400/54100/56200
+members=2048 half-shift indexed=0 ns p25/50/75=1112300/1117300/1125100
+members=2048 half-shift indexed=1 ns p25/50/75=51500/52400/53700
+members=2048 one-swap indexed=0 ns p25/50/75=33800/33900/34400
+members=2048 one-swap indexed=1 ns p25/50/75=32800/33000/33300
+members=2048 interleaved indexed=0 ns p25/50/75=1111400/1114600/1119700
+members=2048 interleaved indexed=1 ns p25/50/75=52000/53100/54900
+members=2048 alternating indexed=0 ns p25/50/75=1113800/1119500/1122400
+members=2048 alternating indexed=1 ns p25/50/75=54100/55200/56400

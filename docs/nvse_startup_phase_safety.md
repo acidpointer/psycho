@@ -312,10 +312,12 @@ for surgical A/B correction.
 The [light membership index](fnv_location_performance_static_audit.md#fenced-light-membership-index)
 adds one default-on performance boolean to the core and helper, a dashboard
 entry and a core probe. The core installs seven checked windows at its
-pre-CRT barrier. Ready allocates the bounded table and admits the main thread.
-There is no new worker, TLS owner, helper callback or export. The offline
-comparison found unchanged imported symbols and TLS section sizes with
-changed image layout.
+pre-CRT barrier. Ready allocates the fence table and about 515 KiB of
+additional frame-local storage in one buffer, then admits its thread.
+A zero-initialized flag invalidates the frame sets from the existing
+writer bridges and lifecycle events. There is no new worker, TLS owner,
+helper callback or export. The offline comparison found unchanged
+imported symbols, TLS size and callback count with changed image layout.
 
 [Exterior static visibility](fnv_runtime_occlusion_plane_implementation_plan.md#21-single-thread-exterior-static-visibility)
 adds three inert pre-CRT call bridges to the core when occlusion is enabled
