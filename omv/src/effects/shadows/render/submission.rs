@@ -73,28 +73,14 @@ impl TraversalScratch {
                 let active = unsafe { read::<i32>(node, NI_SWITCH_ACTIVE_INDEX) };
                 if let Some(active) = switch_active_child_index(active, end) {
                     let child = unsafe { read_unaligned(data.add(active)) };
-                    if !child.is_null()
-                        && traversal_stack_has_room(&self.nodes, 1, self.nodes.capacity())
-                    {
-                        let inserted = push_traversal_node(&mut self.nodes, child as usize);
-                        debug_assert!(inserted);
+                    if !child.is_null() {
+                        push_traversal_node(&mut self.nodes, child as usize);
                     }
                 }
                 continue;
             }
-            let pending_children = (0..end)
-                .filter(|index| !unsafe { read_unaligned(data.add(*index)) }.is_null())
-                .count();
-            if !traversal_stack_has_room(&self.nodes, pending_children, self.nodes.capacity()) {
-                continue;
-            }
-            for index in (0..end).rev() {
-                let child = unsafe { read_unaligned(data.add(index)) };
-                if !child.is_null() {
-                    let inserted = push_traversal_node(&mut self.nodes, child as usize);
-                    debug_assert!(inserted);
-                }
-            }
+            let children = (0..end).map(|i| unsafe { read_unaligned(data.add(i)) } as usize);
+            push_children(&mut self.nodes, children);
         }
         Ok(())
     }
@@ -167,17 +153,9 @@ impl TraversalScratch {
                 }
                 // Only live leaves need skin admission, material classification
                 // and the camera-relative world matrix.
-                let Some((classification, world)) =
-                    (unsafe { prepare_geometry(context, geometry, self)? })
-                else {
-                    continue;
-                };
-                out.push(PointCasterRecord {
-                    geometry: geometry as usize,
-                    classification,
-                    world,
-                    face_mask: mask,
-                });
+                if let Some(caster) = unsafe { prepare_geometry(context, geometry, self, mask)? } {
+                    out.push(caster);
+                }
                 continue;
             }
             let node = unsafe { self.caster_virtual_cast(object, NI_OBJECT_IS_NODE_SLOT) };
@@ -229,20 +207,9 @@ impl TraversalScratch {
                 }
                 continue;
             }
-            let pending_children = (0..end)
-                .filter(|index| !unsafe { read_unaligned(data.add(*index)) }.is_null())
-                .count();
-            if !traversal_stack_has_room(&self.nodes, pending_children, self.nodes.capacity()) {
-                continue;
-            }
-            for index in (0..end).rev() {
-                let child = unsafe { read_unaligned(data.add(index)) };
-                if !child.is_null() {
-                    if !push_traversal_node(&mut self.nodes, child as usize) {
-                        return Ok(());
-                    }
-                    self.collect_masks.push(node_mask);
-                }
+            let children = (0..end).map(|i| unsafe { read_unaligned(data.add(i)) } as usize);
+            if push_children(&mut self.nodes, children) {
+                self.collect_masks.resize(self.nodes.len(), node_mask);
             }
         }
         Ok(())
@@ -253,6 +220,7 @@ impl TraversalScratch {
         context: DrawContext<'_>,
         geometry: *mut u8,
         fallback_world: [[f32; 4]; 4],
+        preparation: Option<usize>,
     ) -> Direct3DResult<()> {
         let skin = unsafe { read::<*mut u8>(geometry, NativeLayout::NI_GEOMETRY_SKIN) };
         let partition = unsafe { read::<*mut u8>(skin, NativeLayout::NI_SKIN_PARTITION) };
@@ -291,7 +259,6 @@ impl TraversalScratch {
             0
         };
 
-        let preparation = self.caster_geometry_index(geometry as usize);
         let partition_is_validated = preparation.is_some_and(|index| {
             self.caster_geometry[index].validated_partition == partition as usize
         });
@@ -504,17 +471,25 @@ impl TraversalScratch {
             } else {
                 self.bone_upload_index(upload_key)
             };
-            let mut upload_rows = [[0.0f32; 4]; MAX_BONES_PER_PARTITION * 3];
             if let Some(rows) = upload.and_then(|index| {
                 self.bone_uploads[index].copied_rows(upload_key, self.skin_lookup_generation)
             }) {
-                upload_rows[..bones * 3].copy_from_slice(rows);
+                // D3D consumes the constants synchronously. Borrow the journal
+                // block until the call returns instead of staging a second copy.
+                upload_skin_bone_rows(context.device, rows)?;
             } else {
                 // A reused result owns copied rows only. Never fall through to
                 // its scalar native-storage key after another skin calculation.
                 if reused {
                     return Err(direct3d_failure());
                 }
+                let mut fallback;
+                let upload_rows = if let Some(index) = upload {
+                    &mut self.bone_uploads[index].rows
+                } else {
+                    fallback = [[0.0; 4]; MAX_BONES_PER_PARTITION * 3];
+                    &mut fallback
+                };
                 let bone_rows = calculation.matrix_storage as *const [f32; 4];
                 let native_camera_translation = calculation.key.native_origin.map(f32::from_bits);
                 for bone in 0..bones {
@@ -541,12 +516,11 @@ impl TraversalScratch {
                     upload_rows[bone * 3..bone * 3 + 3].copy_from_slice(&rows);
                 }
 
+                upload_skin_bone_rows(context.device, &upload_rows[..bones * 3])?;
                 if let Some(index) = upload {
-                    self.bone_uploads[index].rows = upload_rows;
                     self.bone_uploads[index].ready = true;
                 }
             }
-            upload_skin_bone_rows(context.device, &upload_rows[..bones * 3])?;
             if !unsafe { bind_geometry_buffer(context.device, buffer)? } {
                 return Ok(());
             }
@@ -565,4 +539,36 @@ impl TraversalScratch {
         }
         Ok(())
     }
+}
+
+/// Add an ordinary node's live children in reverse DFS order as one unit.
+pub(super) fn push_children(
+    nodes: &mut Vec<usize>,
+    children: impl DoubleEndedIterator<Item = usize>,
+) -> bool {
+    // The current branch cannot consume a sibling's visits on overflow.
+    // Roll back just the new entries, including when the array has holes.
+    let start = nodes.len();
+    for child in children.rev() {
+        if child != 0 && !push_traversal_node(nodes, child) {
+            nodes.truncate(start);
+            return false;
+        }
+    }
+    true
+}
+
+/// Follow the first live child directly. Its stack slot must still fit
+/// under the original limit or the caller folds the truncation sentinel.
+pub(super) fn pose_children(
+    nodes: &mut Vec<usize>,
+    mut children: impl DoubleEndedIterator<Item = usize>,
+) -> Result<Option<usize>, ()> {
+    let Some(first) = children.find(|&child| child != 0) else {
+        return Ok(None);
+    };
+    if !push_children(nodes, children) || nodes.len() == nodes.capacity() {
+        return Err(());
+    }
+    Ok(Some(first))
 }

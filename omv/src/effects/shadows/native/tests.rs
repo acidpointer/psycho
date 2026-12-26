@@ -766,7 +766,7 @@ fn point_static_spatial_masks_match_the_exhaustive_caster_contract() {
 
 #[test]
 fn point_spatial_reuse_tracks_live_identities_bounds_and_membership() {
-    let mut roots: Vec<_> = (0..32)
+    let mut roots: Vec<_> = (0..256)
         .map(|i| DirectionalRoot {
             root: i + 1,
             form_type: Some(0x20),
@@ -779,7 +779,7 @@ fn point_spatial_reuse_tracks_live_identities_bounds_and_membership() {
     let mut index = PointStaticSpatialIndex::with_capacity();
     let mut check = |roots: &[DirectionalRoot]| {
         assert!(index.rebuild(roots));
-        for (source, x) in [0., 128., 3968.].into_iter().enumerate() {
+        for (source, x) in [0., 128., 3968., 32768.].into_iter().enumerate() {
             let position = [x, 0., 0.];
             assert_eq!(
                 index.signatures_for_light(roots, source, position, 64., 0.5),
@@ -789,8 +789,14 @@ fn point_spatial_reuse_tracks_live_identities_bounds_and_membership() {
         index.sort_items
     };
     let initial = check(&roots);
-    roots[0].root += 32;
+    roots[0].root += 256;
     roots[0].world_state += 1;
+    assert_eq!(check(&roots), initial);
+    // The last leaf is in a different dirty word from its ancestors.
+    // A larger radius must reach the far query, then leave it again.
+    roots[255].world_bound = Some([32640., 0., 0., 100.]);
+    assert_eq!(check(&roots), initial);
+    roots[255].world_bound = Some([32640., 0., 0., 2.]);
     assert_eq!(check(&roots), initial);
     roots.swap(0, 31);
     check(&roots);
@@ -844,20 +850,22 @@ fn point_spatial_refit_tracks_both_extremes_and_invalidates_replay() {
                 .unwrap();
             assert_eq!(index.caster_indices(0), fresh.caster_indices(0));
         }
-        index.sort_items
+        let visits = core::mem::take(&mut index.refit_visits);
+        (index.sort_items, visits)
     };
     roots[0].world_bound = Some([-96., 0., 0., 2.]);
     roots[31].world_bound = Some([3968., 0., 0., 100.]);
-    assert_eq!(check(&roots), sorted);
+    assert_eq!(check(&roots).0, sorted);
     roots[31].world_bound = Some([3968., 0., 0., 2.]);
-    assert_eq!(check(&roots), sorted);
+    // Four leaves. One changed leaf only needs its parent and the root.
+    assert_eq!(check(&roots), (sorted, 3));
     roots[0].world_bound = Some([-128., 0., 0., 2.]);
     roots[1].world_bound = None;
     check(&roots);
     roots[1].world_bound = Some([128., 0., 0., 2.]);
-    let before_tie = check(&roots);
+    let before_tie = check(&roots).0;
     roots[7].world_bound = roots[8].world_bound;
-    assert!(check(&roots) > before_tie);
+    assert!(check(&roots).0 > before_tie);
     roots[8].world_bound = Some([1024., 8192., 0., 2.]);
     check(&roots);
     roots[8].world_bound = Some([1024., 0., 0., 2.]);

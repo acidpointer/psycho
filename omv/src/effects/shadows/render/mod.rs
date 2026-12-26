@@ -61,6 +61,7 @@ const MAX_SKIN_PARTITIONS: usize = 64;
 const MAX_BONES_PER_PARTITION: usize = 18;
 const MAX_PARENT_VISITS: usize = 128;
 const MAX_SKIN_STATE_SNAPSHOTS: usize = 2_048;
+const _: () = assert!(MAX_SKIN_STATE_SNAPSHOTS <= u16::MAX as usize);
 const SKIN_LOOKUP_CAPACITY: usize = MAX_SKIN_STATE_SNAPSHOTS * 2;
 const NI_AV_OBJECT_APP_CULLED: u32 = 1 << 0;
 const SHADOW_BONE_REGISTERS: u32 = 3;
@@ -294,14 +295,6 @@ fn push_traversal_node(nodes: &mut Vec<usize>, identity: usize) -> bool {
     true
 }
 
-/// Return whether one node's complete child set fits the fixed DFS stack.
-///
-/// Checking before the first push makes an oversized mod subtree an atomic
-/// local omission instead of traversing a partial sibling prefix.
-fn traversal_stack_has_room(nodes: &[usize], additional: usize, capacity: usize) -> bool {
-    additional <= capacity.saturating_sub(nodes.len())
-}
-
 /// Mutable allocation-free traversal state retained with device resources.
 pub(super) struct TraversalScratch {
     nodes: Vec<usize>,
@@ -316,6 +309,7 @@ pub(super) struct TraversalScratch {
     render_state: Option<RenderStateSnapshot>,
     // Native submissions mutate buffer/skin caches, not hierarchy or material
     // ownership. These borrowed identities are admitted only by this journal.
+    caster_keys: Vec<CasterKey>,
     caster_preparation: Vec<CasterPreparationSlot>,
     caster_preparation_count: usize,
     last_caster: (usize, Option<usize>),
@@ -371,9 +365,15 @@ impl BoneUploadSlot {
 /// Optional transaction-local memoization. Full storage takes the original
 /// uncached path; it never omits geometry or allocates during submission.
 #[derive(Clone, Copy, Default)]
-struct CasterPreparationSlot {
+struct CasterKey {
     generation: u32,
     object: usize,
+}
+
+// Keep the 8-byte probe separate from the payload. A miss or collision
+// never needs to fetch another object's type queries or material index.
+#[derive(Clone, Copy, Default)]
+struct CasterPreparationSlot {
     geometry: Option<usize>,
     node: Option<usize>,
     fade: Option<usize>,
@@ -504,6 +504,7 @@ impl TraversalScratch {
             skin_lookup_generation: 0,
             declarations: Vec::with_capacity(64),
             render_state: None,
+            caster_keys: vec![CasterKey::default(); SKIN_LOOKUP_CAPACITY],
             caster_preparation: vec![CasterPreparationSlot::default(); SKIN_LOOKUP_CAPACITY],
             caster_preparation_count: 0,
             last_caster: (0, None),
@@ -639,8 +640,7 @@ impl TraversalScratch {
             // transactions. Pay one bounded reset instead of allowing stale
             // slots to alias the new generation.
             self.skin_lookup.fill(SkinLookupSlot::default());
-            self.caster_preparation
-                .fill(CasterPreparationSlot::default());
+            self.caster_keys.fill(CasterKey::default());
             self.bone_uploads.fill(BoneUploadSlot::default());
             self.skin_lookup_generation = 1;
         }
@@ -682,15 +682,15 @@ impl TraversalScratch {
         let start = Self::skin_lookup_start(object);
         for probe in 0..SKIN_LOOKUP_CAPACITY {
             let index = (start + probe) & (SKIN_LOOKUP_CAPACITY - 1);
-            let slot = &mut self.caster_preparation[index];
+            let slot = &mut self.caster_keys[index];
             if slot.generation != self.skin_lookup_generation {
                 if self.caster_preparation_count >= MAX_SKIN_STATE_SNAPSHOTS {
                     return None;
                 }
-                *slot = CasterPreparationSlot {
+                self.caster_preparation[index] = CasterPreparationSlot::default();
+                *slot = CasterKey {
                     generation: self.skin_lookup_generation,
                     object,
-                    ..Default::default()
                 };
                 self.caster_preparation_count += 1;
                 return Some(index);
@@ -760,12 +760,8 @@ impl TraversalScratch {
         &mut self,
         context: DrawContext<'_>,
         geometry: *mut u8,
+        index: Option<usize>,
     ) -> Direct3DResult<Option<GeometryClassification>> {
-        // Point collection already applied the same minimum and light sphere
-        // in object_face_mask. Directional traversal still needs its frustum.
-        if context.projection.is_some() && !unsafe { object_bound_within(context, geometry) } {
-            return Ok(None);
-        }
         let policy = ClassificationPolicy {
             cube: context.cube_radius.is_some(),
             land: context.is_land,
@@ -774,7 +770,6 @@ impl TraversalScratch {
             first_person_root: context.first_person_root as usize,
             origin: context.camera_translation.map(f32::to_bits),
         };
-        let index = self.caster_geometry_index(geometry as usize);
         if let Some(index) = index {
             if self.caster_geometry[index].classification_policy == Some(policy)
                 && let Some(value) = self.caster_geometry[index].classification
@@ -1208,12 +1203,13 @@ pub(super) unsafe fn actor_pose_fingerprint(root: *mut u8, nodes: &mut Vec<usize
     if root.is_null() {
         return fold(FNV_OFFSET, 0);
     }
-    if !push_traversal_node(nodes, root as usize) {
+    if nodes.capacity() == 0 {
         return fold(FNV_OFFSET, SENTINEL);
     }
     let mut hash = FNV_OFFSET;
     let mut budget = TraversalBudget::new(MAX_NODE_VISITS);
-    while let Some(identity) = nodes.pop() {
+    let mut direct = Some(root as usize);
+    while let Some(identity) = direct.take().or_else(|| nodes.pop()) {
         if !budget.claim() {
             return fold(hash, SENTINEL);
         }
@@ -1274,28 +1270,26 @@ pub(super) unsafe fn actor_pose_fingerprint(root: *mut u8, nodes: &mut Vec<usize
         if data.is_null() {
             continue;
         }
-        for index in (0..end).rev() {
-            let child = unsafe { read_unaligned(data.add(index)) };
-            if !child.is_null() && !push_traversal_node(nodes, child as usize) {
-                return fold(hash, SENTINEL);
-            }
-        }
+        let children = (0..end).map(|i| unsafe { read_unaligned(data.add(i)) } as usize);
+        let Ok(next) = submission::pose_children(nodes, children) else {
+            return fold(hash, SENTINEL);
+        };
+        direct = next;
     }
     hash
 }
 
-/// One admitted point caster retained for cross-face amortization.
-///
-/// Produced once per light by [`collect_point_casters`] after the hierarchy and
-/// bound checks, so a face submission can skip re-walking the subtree. Fields
-/// are opaque to the caller; it only holds the vector.
-struct PointCasterRecord {
+/// One admitted geometry for immediate directional or repeated cube draws.
+/// The journal owns the dense preparation slot until all maps have finished.
+struct PreparedCaster {
     /// Borrowed geometry identity kept as an integer so the record stays `Send`
     /// beside the device resources; it is only dereferenced on the render thread
     /// during the transaction that produced it.
     geometry: usize,
     classification: GeometryClassification,
     world: [[f32; 4]; 4],
+    // One-based to fit alongside the face mask. None retains uncached submission.
+    preparation: Option<core::num::NonZeroU16>,
     /// Cube faces this exact caster could touch under the same predicate the
     /// per-face traversal applies.
     face_mask: u8,
@@ -1305,7 +1299,7 @@ struct PointCasterRecord {
 /// Each group of 32 records needs six words. Oversized collections retain
 /// the ordinary mask scan for the unindexed suffix without dropping draws.
 pub(super) struct PointCasterBatch {
-    records: Vec<PointCasterRecord>,
+    records: Vec<PreparedCaster>,
     blocks: Vec<[u32; 6]>,
     coverage: u8,
     // Union over all records, including any unindexed suffix.
@@ -1339,7 +1333,7 @@ impl PointCasterBatch {
         self.coverage
     }
 
-    fn push(&mut self, record: PointCasterRecord) {
+    fn push(&mut self, record: PreparedCaster) {
         let index = self.records.len();
         let mut faces = record.face_mask;
         self.coverage |= faces;
@@ -1359,31 +1353,29 @@ impl PointCasterBatch {
         self.records.push(record);
     }
 
-    /// Visit in original traversal order. Every set bit was inserted with
-    /// its record. The last partial block has no bits beyond the slice.
-    fn for_face(&self, face: usize) -> impl Iterator<Item = &PointCasterRecord> {
-        let records = self.records.as_slice();
-        let indexed = self
-            .blocks
-            .iter()
-            .enumerate()
-            .flat_map(move |(group, block)| {
-                let mut bits = block[face];
-                std::iter::from_fn(move || {
-                    if bits == 0 {
-                        return None;
-                    }
-                    let offset = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    Some(&records[group * 32 + offset])
-                })
-            });
-        let tail = (self.blocks.len() * 32).min(records.len());
-        indexed.chain(
-            records[tail..]
-                .iter()
-                .filter(move |record| record.face_mask & (1 << face) != 0),
-        )
+    /// Visit set bits in traversal order. Even a partial final block has
+    /// bits only for inserted records. A failed reservation uses the suffix
+    /// scan alone. Stop on the first failed submission.
+    fn visit_face<E>(
+        &self,
+        face: usize,
+        mut visit: impl FnMut(&PreparedCaster) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (group, block) in self.blocks.iter().enumerate() {
+            let mut bits = block[face];
+            while bits != 0 {
+                let offset = bits.trailing_zeros() as usize;
+                visit(&self.records[group * 32 + offset])?;
+                bits &= bits - 1;
+            }
+        }
+        let tail = (self.blocks.len() * 32).min(self.records.len());
+        for record in &self.records[tail..] {
+            if record.face_mask & (1 << face) != 0 {
+                visit(record)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1396,7 +1388,8 @@ unsafe fn prepare_geometry(
     context: DrawContext<'_>,
     geometry: *mut u8,
     scratch: &mut TraversalScratch,
-) -> Direct3DResult<Option<(GeometryClassification, [[f32; 4]; 4])>> {
+    face_mask: u8,
+) -> Direct3DResult<Option<PreparedCaster>> {
     if geometry.is_null() {
         return Ok(None);
     }
@@ -1407,7 +1400,14 @@ unsafe fn prepare_geometry(
     if !context.subset.admits(skinned) {
         return Ok(None);
     }
-    let Some(classification) = (unsafe { scratch.caster_classification(context, geometry) })?
+    // Point collection already applied the same minimum and light sphere
+    // in object_face_mask. Directional traversal still needs its frustum.
+    if context.projection.is_some() && !unsafe { object_bound_within(context, geometry) } {
+        return Ok(None);
+    }
+    let index = scratch.caster_geometry_index(geometry as usize);
+    let Some(classification) =
+        (unsafe { scratch.caster_classification(context, geometry, index) })?
     else {
         return Ok(None);
     };
@@ -1419,22 +1419,29 @@ unsafe fn prepare_geometry(
         // preventing invalid constants from reaching the device.
         return Ok(None);
     };
-    Ok(Some((classification, world)))
+    Ok(Some(PreparedCaster {
+        geometry: geometry as usize,
+        classification,
+        world,
+        face_mask,
+        preparation: index.and_then(|i| core::num::NonZeroU16::new((i + 1) as u16)),
+    }))
 }
 
-/// Submit one prepared caster into the currently bound point-cube face.
+/// Submit one directional or point caster.
 ///
 /// # Safety
 ///
-/// `geometry`, `classification`, and `world` must come from `prepare_geometry`
-/// (or an equivalent bound/classification check) in this transaction.
+/// The caller must keep the native geometry and preparation journal live
+/// from classification through this draw. Only restoration frees the slots.
 unsafe fn submit_caster_geometry(
     context: DrawContext<'_>,
-    geometry: *mut u8,
-    classification: GeometryClassification,
-    world: [[f32; 4]; 4],
+    caster: &PreparedCaster,
     scratch: &mut TraversalScratch,
 ) -> Direct3DResult<()> {
+    let geometry = caster.geometry as *mut u8;
+    let classification = caster.classification;
+    let world = caster.world;
     let mut geometry_data = [classification.geometry_kind, 0.0, 0.0, 0.0];
     if let Some(radius) = context.cube_radius {
         geometry_data[2] = radius;
@@ -1485,7 +1492,8 @@ unsafe fn submit_caster_geometry(
     }
 
     if classification.skinned {
-        return unsafe { scratch.draw_skinned(context, geometry, world) };
+        let preparation = caster.preparation.map(|i| usize::from(i.get()) - 1);
+        return unsafe { scratch.draw_skinned(context, geometry, world, preparation) };
     }
     if classification.speedtree {
         unsafe { upload_speedtree_constants(context, geometry)? };
@@ -1515,11 +1523,10 @@ unsafe fn draw_geometry(
     geometry: *mut u8,
     scratch: &mut TraversalScratch,
 ) -> Direct3DResult<()> {
-    let Some((classification, world)) = (unsafe { prepare_geometry(context, geometry, scratch)? })
-    else {
+    let Some(caster) = (unsafe { prepare_geometry(context, geometry, scratch, 0)? }) else {
         return Ok(());
     };
-    unsafe { submit_caster_geometry(context, geometry, classification, world, scratch) }
+    unsafe { submit_caster_geometry(context, &caster, scratch) }
 }
 
 /// Return the cube faces one object's bound can touch, intersected with the
@@ -1732,18 +1739,9 @@ pub(super) unsafe fn submit_point_casters(
         subset,
         actor_overlay: false,
     };
-    for record in records.for_face(face) {
-        unsafe {
-            submit_caster_geometry(
-                context,
-                record.geometry as *mut u8,
-                record.classification,
-                record.world,
-                scratch,
-            )?
-        };
-    }
-    Ok(())
+    records.visit_face(face, |record| unsafe {
+        submit_caster_geometry(context, record, scratch)
+    })
 }
 
 #[derive(Clone, Copy)]

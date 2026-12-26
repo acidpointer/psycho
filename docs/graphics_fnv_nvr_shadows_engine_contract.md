@@ -7184,8 +7184,11 @@ growth and shrinkage to their parents. Membership, axis or comparison changes
 discard the partial update and rebuild. Missing snapshot storage also takes
 the full build path. An incomplete tree retains the exhaustive fallback.
 
-Refresh still compares the whole input slice. A refit scans the node flags
-and recomputes bounds only on affected paths. Every refresh clears per-light
+Refresh still compares the whole input slice. A changed tree uses a 1 KiB
+local bitset for up to 8,192 nodes. Construction numbers parents before
+children. Draining the highest pending bit first lets siblings share a
+single parent update, even within one word. A refit reads only marked nodes
+and the child bounds needed to update them. Every refresh clears per-light
 replay ranges, even when the tree is unchanged. Current identities, transforms
 and light inputs still determine signatures and caster admission.
 
@@ -7242,14 +7245,17 @@ stamp: `NiDX9Renderer::CalculateBoneMatrices` at `0x00E6FE30` compares the skin
 `0x00E8BF90` (`[[renderer+0x8BC]+0x3C]`) and the register mode, and callers gate
 recompute on a per-frame flag. `FrameID` is a same-frame cache only.
 
-The producer now derives its own pose identity. `render::actor_pose_fingerprint`
+The producer derives its own pose identity. `render::actor_pose_fingerprint`
 folds each actor geometry's identity and `NiAVObject::m_worldTransform`
 (`+0x68`) plus, for skinned geometry, every `NiSkinInstance::BoneObjects`
 (`+0x14`) entry's world transform, bounded by `Bones` (`+0x1C`). The traversal
 visits every child, a conservative superset of the culled draw set, so a pose
 change can never be missed; a truncated traversal folds a sentinel. Bone world
 transforms are updated by the scene-graph/animation phase and are independent of
-the renderer's per-frame bone-matrix cache.
+the renderer's per-frame bone-matrix cache. The first live child continues
+directly in the loop. The stack holds pending siblings in reverse order.
+Capacity checks still count the direct child, preserving the truncation
+boundary, visit order and fingerprint inputs.
 
 `PointMapCache::plan_with_static_faces_and_delta` separates the complete current
 actor footprint (`dynamic_faces`, which drives which faces submit actor
@@ -8017,6 +8023,16 @@ presentation admission remain live checks. The proven native submissions own
 buffer setup/drawing and skin calculation state; they do not update the actor
 hierarchy or material/partition topology in that interval.
 
+The caster table probes object identity and generation together in a 32 KiB
+key array. Reusing a slot resets its type and geometry payload before
+publishing the key. Each prepared caster carries the optional one-based
+geometry index through all of its face draws. These indices remain stable
+until the journal closes. An uncached caster still performs the complete
+native validation. The draw path reads child arrays once and rolls back
+new siblings together on stack overflow before adding inherited face masks.
+Face submission visits set bits in record order, then scans any unindexed
+suffix. A failed draw stops the transaction immediately.
+
 A copied partition bone block is keyed by its entry, skin, native matrix
 revision and allocation identity, both exact camera origins and row count.
 Changing the skin's world-transform key advances the matrix revision before
@@ -8025,7 +8041,9 @@ because the helper may replace its allocation. The copied rows never retain a
 reference to that allocation. Capacity exhaustion falls back to the existing
 preparation and gathering sequence with identical coverage. Restore closes
 cache admission before the native tail, and a new journal generation rejects
-all former scalar keys.
+all former scalar keys. On a miss the renderer gathers directly into the
+reserved block and marks it ready after a successful upload. A hit uploads
+the exact active row slice directly. Uncached partitions use local scratch.
 
 The c9..c62 window and three-row-per-bone ABI are unchanged. One contiguous
 upload per partition replaces up to eighteen per-bone calls, while each

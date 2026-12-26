@@ -4,7 +4,7 @@ use super::{
     CasterSubset, NI_AV_OBJECT_APP_CULLED, TraversalScratch, cube_face_mask,
     object_is_beneath_root, point_multibound_sphere_within, presentation_object_is_visible,
     push_traversal_node, read, skinned_partition_bones_are_supported, switch_active_child_index,
-    traversal_stack_has_room, write,
+    write,
 };
 use crate::effects::shadows::engine::NativeLayout;
 use crate::effects::shadows::math::Sphere;
@@ -229,10 +229,13 @@ fn traversal_stack_rejects_overflow_without_growing_in_the_render_path() {
 
 #[test]
 fn oversized_mod_subtree_is_omitted_before_a_partial_child_prefix() {
-    let nodes = [1_usize, 2];
-
-    assert!(traversal_stack_has_room(&nodes, 2, 4));
-    assert!(!traversal_stack_has_room(&nodes, 3, 4));
+    use super::submission::push_children;
+    let mut nodes = Vec::with_capacity(4);
+    nodes.extend([1, 2]);
+    assert!(!push_children(&mut nodes, [3, 4, 5].into_iter()));
+    assert_eq!(nodes, [1, 2]);
+    assert!(push_children(&mut nodes, [3, 4].into_iter()));
+    assert_eq!(nodes, [1, 2, 4, 3]);
 }
 
 #[test]
@@ -321,7 +324,7 @@ fn caster_queries_share_one_probe_only_for_the_same_live_object() {
         let key = core::ptr::from_mut(object) as usize;
         let other = scratch.caster_preparation_index(key).unwrap();
         assert_ne!(entry, other);
-        assert_eq!(scratch.caster_preparation[other].object, key);
+        assert_eq!(scratch.caster_keys[other].object, key);
     }
     let last = core::ptr::from_mut(objects.last_mut().unwrap()) as usize;
     assert_eq!(scratch.caster_preparation_index(last), None);
@@ -482,4 +485,144 @@ fn skinned_journal_restores_native_body_state_after_repeated_shadow_submission()
             1
         );
     }
+}
+
+fn point_record(geometry: usize, face_mask: u8) -> super::PreparedCaster {
+    super::PreparedCaster {
+        geometry,
+        preparation: None,
+        classification: super::GeometryClassification {
+            geometry_kind: 0.,
+            alpha: false,
+            skinned: false,
+            speedtree: false,
+            terrain_lod: false,
+        },
+        world: [[0.; 4]; 4],
+        face_mask,
+    }
+}
+
+#[test]
+fn point_faces_keep_order_across_blocks_and_unindexed_tail() {
+    let mut batch = super::PointCasterBatch::new();
+    for end in [super::MAX_NODE_VISITS, 0] {
+        batch.clear();
+        for id in 0..end + 3 {
+            let mask = match id {
+                0 | 31 | 32 => 0b100001,
+                _ if id == end + 2 => 0b100000,
+                _ => 0b10,
+            };
+            batch.push(point_record(id, mask));
+        }
+        let mut seen = Vec::new();
+        batch
+            .visit_face(5, |r| {
+                seen.push(r.geometry);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        if end == 0 {
+            assert_eq!(seen, [0, 2]);
+        } else {
+            assert_eq!(seen, [0, 31, 32, end + 2]);
+        }
+        assert_eq!(batch.visit_face(2, |_| Err(())), Ok(()));
+        assert_eq!(batch.visit_face(0, |r| Err(r.geometry)), Err(0));
+    }
+}
+
+/// Measure the bounded journal and face index independently of native draws.
+/// Use the existing full-journal workload and the six legal cube directions.
+#[test]
+#[ignore = "explicit shadow journal and face selection CPU benchmark"]
+fn benchmark_shadow_caster_work() {
+    use std::{hint::black_box, time::Instant};
+    let mut renderer = vec![0_u8; NativeLayout::NIDX9_RENDERER_RENDER_STATE + size_of::<usize>()];
+    let mut state = vec![0_u8; NativeLayout::NIDX9_RENDER_STATE_INTERNAL_NORMALIZE_NORMALS + 1];
+    let renderer = renderer.as_mut_ptr();
+    unsafe {
+        write(
+            renderer,
+            NativeLayout::NIDX9_RENDERER_RENDER_STATE,
+            state.as_mut_ptr(),
+        )
+    };
+    let objects = vec![0usize; super::MAX_SKIN_STATE_SNAPSHOTS];
+    let mut scratch = TraversalScratch::with_capacity();
+    let mut batch = super::PointCasterBatch::new();
+    for i in 0..super::MAX_NODE_VISITS {
+        batch.push(point_record(i, 1 << (i % 6)));
+    }
+    let mut journal = Vec::new();
+    let mut faces = Vec::new();
+    for round in 0..12 {
+        let start = Instant::now();
+        for _ in 0..128 {
+            unsafe { scratch.begin_native_state_journal(renderer.cast()).unwrap() };
+            for _ in 0..6 {
+                for object in &objects {
+                    let address = core::ptr::from_ref(object) as usize;
+                    black_box(
+                        scratch
+                            .caster_preparation_index(black_box(address))
+                            .unwrap(),
+                    );
+                }
+            }
+            unsafe { scratch.restore_native_state_journal().unwrap() };
+        }
+        let elapsed = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..128 {
+            for face in 0..6 {
+                black_box(&batch)
+                    .visit_face(face, |record| {
+                        black_box(record.geometry);
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+            }
+        }
+        if round >= 2 {
+            journal.push(elapsed.as_secs_f64() * 1e6 / 128.);
+            faces.push(start.elapsed().as_secs_f64() * 1e6 / 128.);
+        }
+    }
+    for (name, times) in [("journal", &mut journal), ("faces", &mut faces)] {
+        times.sort_by(f64::total_cmp);
+        println!("{name} us/round {times:.3?}");
+    }
+}
+
+#[test]
+fn sparse_children_fit_once_or_leave_pending_siblings_untouched() {
+    use super::submission::push_children;
+    let mut stack = Vec::with_capacity(3);
+    stack.push(7);
+    let reads = std::cell::Cell::new(0);
+    let children = [1, 0, 2, 0]
+        .into_iter()
+        .inspect(|_| reads.set(reads.get() + 1));
+    assert!(push_children(&mut stack, children));
+    assert_eq!(stack, [7, 2, 1]);
+    stack.pop();
+    assert!(!push_children(&mut stack, [3, 0, 4].into_iter()));
+    assert_eq!(stack, [7, 2]);
+    assert_eq!(reads.get(), 4);
+}
+
+#[test]
+fn pose_walk_reserves_stack_only_for_pending_siblings() {
+    use super::submission::pose_children;
+    let mut pending = Vec::with_capacity(3);
+    pending.push(7);
+    let direct = pose_children(&mut pending, [0, 1, 0, 2].into_iter()).unwrap();
+    assert_eq!(pending, [7, 2]);
+    assert_eq!(direct, Some(1));
+    assert_eq!(pose_children(&mut pending, [0, 0].into_iter()), Ok(None));
+    assert_eq!(pose_children(&mut pending, [3].into_iter()), Ok(Some(3)));
+    assert_eq!(pending, [7, 2]);
+    assert!(pose_children(&mut pending, [3, 4].into_iter()).is_err());
 }

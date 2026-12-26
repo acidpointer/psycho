@@ -16,6 +16,10 @@ const POINT_SPATIAL_NODE_CAPACITY: usize =
     (DIRECTIONAL_ROOT_CACHE_CAPACITY / POINT_SPATIAL_LEAF_CAPACITY) * 2;
 const POINT_SPATIAL_LEAF_BIT: u16 = 1 << 15;
 
+// Parents precede their children. Drain high bits first to merge dirty
+// paths without reading unrelated nodes or allocating a work queue.
+type DirtyNodes = [u32; POINT_SPATIAL_NODE_CAPACITY.div_ceil(32)];
+
 const NO_LEAF: u16 = u16::MAX;
 
 /// Exact ordered inputs to tree construction. Identity, material and pose
@@ -58,6 +62,8 @@ pub(in crate::effects::shadows) struct PointStaticSpatialIndex {
     inputs: Vec<SpatialInput>,
     #[cfg(test)]
     pub(super) sort_items: usize,
+    #[cfg(test)]
+    pub(super) refit_visits: usize,
     // Ordered root indices shared by the signature scan and the caster walk.
     // A missing range means the source must use the full spatial query.
     candidates: Vec<u16>,
@@ -71,7 +77,6 @@ struct PointSpatialNode {
     first: u16,
     second: u16,
     parent: u16,
-    dirty: bool,
 }
 
 impl PointSpatialNode {
@@ -98,6 +103,8 @@ impl PointStaticSpatialIndex {
             inputs,
             #[cfg(test)]
             sort_items: 0,
+            #[cfg(test)]
+            refit_visits: 0,
             candidates,
             ranges: std::array::from_fn(|_| None),
         }
@@ -208,11 +215,14 @@ impl PointStaticSpatialIndex {
     /// Check exact ordered membership and mark only the leaves that moved.
     /// Unchanged invalid bounds keep their conservative tail position.
     fn refit(&mut self, roots: &[DirectionalRoot]) -> bool {
-        let mut start = 0;
+        let Some(mut index) = self.first_change(roots, 0) else {
+            return true;
+        };
+        let mut dirty = [0; POINT_SPATIAL_NODE_CAPACITY.div_ceil(32)];
         let axis = self.centers.widest_axis();
         let mut centers = self.centers;
         let mut shrank = false;
-        while let Some(index) = self.first_change(roots, start) {
+        loop {
             let SpatialInput::Bound { bits, leaf } = self.inputs[index] else {
                 return false;
             };
@@ -230,11 +240,11 @@ impl PointStaticSpatialIndex {
             }
             shrank |= self.centers.lost_extreme(previous, bound);
             centers.include(bound);
-            self.nodes[leaf].dirty = true;
-            start = index + 1;
-        }
-        if start == 0 {
-            return true;
+            dirty[leaf / 32] |= 1 << (leaf % 32);
+            let Some(next) = self.first_change(roots, index + 1) else {
+                break;
+            };
+            index = next;
         }
         // The old extremum may have been unique. Only then do we need a
         // second pass over centers to prove the full build's axis choice.
@@ -248,7 +258,7 @@ impl PointStaticSpatialIndex {
             return false;
         }
         self.centers = centers;
-        self.refit_nodes(roots)
+        self.refit_nodes(roots, &mut dirty)
     }
 
     // Preserve every adjacent comparison, including ties, so an unstable
@@ -287,34 +297,40 @@ impl PointStaticSpatialIndex {
             })
     }
 
-    fn refit_nodes(&mut self, roots: &[DirectionalRoot]) -> bool {
-        // Parents precede both children. One reverse pass coalesces paths
-        // even when several leaves move or a previously maximal bound shrinks.
-        for i in (0..self.nodes.len()).rev() {
-            let node = self.nodes[i];
-            if !node.dirty {
-                continue;
-            }
-            let (minimum, maximum) = if node.second & POINT_SPATIAL_LEAF_BIT != 0 {
-                let indices = &self.indices[node.leaf_range()];
-                let Some(bounds) = spatial_range_bounds(roots, indices) else {
-                    return false;
-                };
-                for &index in indices {
-                    let SpatialInput::Bound { bits, .. } = &mut self.inputs[index as usize] else {
+    fn refit_nodes(&mut self, roots: &[DirectionalRoot], dirty: &mut DirtyNodes) -> bool {
+        for word in (0..self.nodes.len().div_ceil(32)).rev() {
+            // A parent can share this word, so reload after each update.
+            while dirty[word] != 0 {
+                let bit = 31 - dirty[word].leading_zeros();
+                dirty[word] &= !(1 << bit);
+                let i = word * 32 + bit as usize;
+                #[cfg(test)]
+                {
+                    self.refit_visits += 1;
+                }
+                let node = self.nodes[i];
+                let (minimum, maximum) = if node.second & POINT_SPATIAL_LEAF_BIT != 0 {
+                    let indices = &self.indices[node.leaf_range()];
+                    let Some(bounds) = spatial_range_bounds(roots, indices) else {
                         return false;
                     };
-                    *bits = bounded_root(roots, index).map(f32::to_bits);
+                    for &index in indices {
+                        let SpatialInput::Bound { bits, .. } = &mut self.inputs[index as usize]
+                        else {
+                            return false;
+                        };
+                        *bits = bounded_root(roots, index).map(f32::to_bits);
+                    }
+                    bounds
+                } else {
+                    self.child_bounds(node.first, node.second)
+                };
+                self.nodes[i].minimum = minimum;
+                self.nodes[i].maximum = maximum;
+                if i != 0 {
+                    let parent = node.parent as usize;
+                    dirty[parent / 32] |= 1 << (parent % 32);
                 }
-                bounds
-            } else {
-                self.child_bounds(node.first, node.second)
-            };
-            self.nodes[i].minimum = minimum;
-            self.nodes[i].maximum = maximum;
-            self.nodes[i].dirty = false;
-            if i != 0 {
-                self.nodes[node.parent as usize].dirty = true;
             }
         }
         true
@@ -356,7 +372,6 @@ impl PointStaticSpatialIndex {
                 minimum,
                 maximum,
                 parent,
-                dirty: false,
                 first: start as u16,
                 second: POINT_SPATIAL_LEAF_BIT | count as u16,
             }
@@ -369,7 +384,6 @@ impl PointStaticSpatialIndex {
                 minimum,
                 maximum,
                 parent,
-                dirty: false,
                 first: left,
                 second: right,
             }
