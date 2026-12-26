@@ -16,11 +16,11 @@ use std::sync::OnceLock;
 use anyhow::{Result, bail, ensure};
 use libpsycho::os::windows::patch::CodeSignature;
 
-/// One exact native range with an owned overlay or a verified pure alternative.
+/// One exact native range with an owned overlay or verified pure alternatives.
 pub(super) struct NativeRange {
     signature: CodeSignature,
     installed: OnceLock<Box<[u8]>>,
-    alternative: Option<&'static [u8]>,
+    alternatives: &'static [&'static [u8]],
 }
 
 impl NativeRange {
@@ -29,17 +29,15 @@ impl NativeRange {
         Self {
             signature: CodeSignature::new(name, address, bytes),
             installed: OnceLock::new(),
-            alternative: None,
+            alternatives: &[],
         }
     }
 
-    /// Admit one independently verified, complete pure range as well as vanilla.
-    /// A shorter body must include all reachable instructions and exits.
-    /// Both forms must fit the original mapping. Neither may own overlays.
-    /// Both immutable alternatives remain available after preparation; no live
-    /// bytes are learned and the caller's installed arithmetic is never replaced.
-    pub(super) const fn with_alternative(mut self, bytes: &'static [u8]) -> Self {
-        self.alternative = Some(bytes);
+    /// Admit only complete, independently verified bodies at this address.
+    /// Each shorter body includes every reachable exit. Never learn live
+    /// bytes or combine parts of different encodings.
+    pub(super) const fn with_alternatives(mut self, bodies: &'static [&'static [u8]]) -> Self {
+        self.alternatives = bodies;
         self
     }
 
@@ -54,16 +52,18 @@ impl NativeRange {
     #[cfg(test)]
     pub(super) fn relocated(&self, address: usize) -> Self {
         let mut range = Self::new(self.signature.name(), address, self.signature.expected());
-        range.alternative = self.alternative;
+        range.alternatives = self.alternatives;
         range
     }
 
     /// Validate mapped supported bytes and prepare only explicitly owned overlays.
     /// Failure precedes executable-memory mutation; storage lives until exit.
     pub(super) fn prepare(&self, overlays: &[(usize, &[u8])]) -> Result<()> {
-        if let Some(alternative) = self.alternative {
+        if !self.alternatives.is_empty() {
             ensure!(
-                !alternative.is_empty() && alternative.len() <= self.signature.expected().len(),
+                self.alternatives
+                    .iter()
+                    .all(|body| !body.is_empty() && body.len() <= self.signature.expected().len()),
                 "pure alternative outside native range"
             );
             ensure!(overlays.is_empty(), "pure alternative cannot own overlays");
@@ -106,8 +106,9 @@ impl NativeRange {
             .map_or(self.signature.expected(), |bytes| bytes.as_ref());
         if observed == expected
             || self
-                .alternative
-                .is_some_and(|bytes| observed.starts_with(bytes))
+                .alternatives
+                .iter()
+                .any(|bytes| observed.starts_with(bytes))
         {
             return Ok(());
         }
@@ -115,8 +116,10 @@ impl NativeRange {
         // body so a tail or later instruction mismatch is reported directly.
         // This selection affects diagnostics only; admission compares all bytes.
         let expected = self
-            .alternative
-            .filter(|bytes| bytes.first() == observed.first())
+            .alternatives
+            .iter()
+            .copied()
+            .find(|bytes| bytes.first() == observed.first())
             .unwrap_or(expected);
         if let Some((offset, (&expected, &observed))) = expected
             .iter()
@@ -152,12 +155,13 @@ impl NativeRange {
         // the sole expectation or erase a traversal's existing rejection.
         (unsafe { self.matches_expected(expected) })
             || self
-                .alternative
-                .is_some_and(|bytes| unsafe { self.matches_expected(bytes) })
+                .alternatives
+                .iter()
+                .any(|bytes| unsafe { self.matches_expected(bytes) })
     }
 
     // Safety: matches' mapped-lifetime contract applies to the entire expected
-    // slice. Preparation bounds both possible bodies by the original mapping.
+    // slice. Preparation bounds all admitted bodies by the original mapping.
     #[inline]
     unsafe fn matches_expected(&self, expected: &[u8]) -> bool {
         let address = self.signature.address();

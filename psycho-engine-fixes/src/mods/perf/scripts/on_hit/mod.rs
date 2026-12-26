@@ -13,10 +13,11 @@ use libpsycho::os::windows::{
     hook::{callsite::Rel32CallHookContainer, transaction::ModificationTransaction},
     winapi::get_current_thread_id,
 };
+use parking_lot::Mutex;
 use std::{
     arch::naked_asm,
     sync::{
-        Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering::*},
     },
 };
@@ -31,27 +32,28 @@ static SKIPPED: AtomicU64 = AtomicU64::new(0);
 // entry. In particular, lookup includes BOTH RET 8 exits. Bytes beyond
 // the last reachable instruction are not part of the operation.
 const PREDICATE: usize = 0x8d0360;
-const ACCESSORS: [(usize, &[u8], &[u8]); 5] = [
-    (PREDICATE, include_bytes!("true.bin"), &[0xb0, 1, 0xc3]),
+const ACCESSORS: [(usize, &[u8], &[&[u8]]); 5] = [
+    (PREDICATE, include_bytes!("true.bin"), &[&[0xb0, 1, 0xc3]]),
     (
         0x5a90b0,
         include_bytes!("lookup.bin"),
-        include_bytes!("lookup_leaf.bin"),
+        &[include_bytes!("lookup_leaf.bin")],
     ),
     (
         0x8256d0,
         include_bytes!("empty.bin"),
-        include_bytes!("empty_leaf.bin"),
+        &[include_bytes!("empty_leaf.bin")],
     ),
     (
         0x6815c0,
         include_bytes!("item.bin"),
-        include_bytes!("item_leaf.bin"),
+        // 8B C1 and 89 C8 both copy ECX into EAX. Require the plain RET.
+        &[include_bytes!("item_leaf.bin"), &[0x89, 0xc8, 0xc3]],
     ),
     (
         0x726070,
         include_bytes!("next.bin"),
-        include_bytes!("next_leaf.bin"),
+        &[include_bytes!("next_leaf.bin")],
     ),
 ];
 
@@ -107,8 +109,8 @@ fn prepare(address: impl Fn(usize) -> usize) -> Result<()> {
         address(0x5a8ef0),
         include_bytes!("check_action.bin"),
     );
-    let accessors = ACCESSORS.map(|(va, original, leaf)| {
-        NativeRange::new("OnHitWith list accessor", address(va), original).with_alternative(leaf)
+    let accessors = ACCESSORS.map(|(va, original, leaves)| {
+        NativeRange::new("OnHitWith list accessor", address(va), original).with_alternatives(leaves)
     });
     for range in [&frame, &flag, &action].into_iter().chain(&accessors) {
         range.prepare(&[])?;
@@ -186,7 +188,7 @@ unsafe extern "thiscall" fn bridge(_list: usize) -> usize {
 // activation. Only the exact direct call can borrow this EBP frame.
 unsafe extern "C" fn select(head: usize, frame: usize, pc: usize) -> usize {
     let Ok(get) = GET_ITEM.original() else {
-        // Both verified GetItem bodies return the node itself.
+        // All verified GetItem bodies return the node itself.
         return head;
     };
     let item = unsafe { get(head) };
@@ -239,7 +241,7 @@ struct Entry {
     hit: bool,
 }
 
-// Ready admits only the owner thread. Never wait on reentry or poison.
+// Ready admits only the owner thread. Never wait on reentry.
 // The system allocator grows this buffer only at new high-water marks.
 static SCRATCH: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
@@ -310,7 +312,7 @@ impl Actions<'_> {
 // engine allocator, virtual call or event dispatch runs while borrowing.
 #[inline(never)]
 unsafe fn prefix(mut cursor: usize, actions: usize, predicate: usize) -> (usize, u64) {
-    let Ok(mut entries) = SCRATCH.try_lock() else {
+    let Some(mut entries) = SCRATCH.try_lock() else {
         return (cursor, 0);
     };
     let mut index = Actions {

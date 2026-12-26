@@ -9733,7 +9733,7 @@ verified code returns. The owner thread alone cannot authorize a skip.
 The [startup rejection and disassembly](../analysis/radare2/output/perf/fnv_profile_script_path_20261222.txt)
 locate the first GetItem difference at 0x006815C3. The alternative matched
 `8B C1 C3` through its return at 0x006815C2. The following NOP replaced
-an unreachable 0x51. The five shorter alternatives cover the complete
+an unreachable 0x51. The shorter alternatives cover the complete
 predicate (3 bytes), lookup (59, including both exits), IsEmpty (9),
 GetItem (3) and GetNext (4). Only bytes after all exits are excluded.
 Stock forms still require their full signatures. There is no dynamic
@@ -9742,6 +9742,17 @@ The shorter lookup compares at 0x005A90C8 and tests the next link at
 0x005A90D4, consistent with the sampled offsets. This does not identify the
 live implementation. The bridge leaves shared functions, plugins and
 engine lists unchanged. Unsupported code keeps the native search.
+
+With `[Inlines] bMisc = 0`, the [Ready rejection and static comparison](../analysis/radare2/output/perf/on_hit_get_item_20261226.txt)
+show a different first byte at GetItem itself. The log records only
+`89`. The installed code includes a four-byte write of `89 C8 C3 90`
+at that address. Both `89 C8 C3` and `8B C1 C3` copy ECX to EAX and
+return without changing flags, touching the list or consuming arguments.
+The last NOP is unreachable. The live writer order is unknown. Preparation,
+Ready, the dashboard and the loop compare whole bodies from the same fixed
+set. Only GetItem admits this second short encoding. No option, module
+identity or provider order enters the decision. The lighting checks keep
+their existing exact alternatives, including their native tails.
 
 The main thread borrows both lists only inside one read-only run.
 A nonblocking try-lock guards scratch capacity. Unavailable storage,
@@ -9779,10 +9790,10 @@ bridge skips 512, 511 and 30 respectively. The loop also checks hits on
 both sides of a batch boundary and native fallback with busy scratch.
 
 This isolates the native branch. It cannot establish FPS or the mix of live
-inputs. The offline loop reproduced both startup failures. It exercises
-all 32 combinations of stock and shortened bodies with NOP padding for
+inputs. The offline loop reproduced the startup rejections. It exercises
+all 48 combinations of stock and shortened bodies with NOP padding for
 both a clear list and a hit. Preparation and live checks reject a single-bit
-change at every byte position in the ten bodies. An unsupported but callable
+change at every byte position in the eleven bodies. An unsupported but callable
 GetItem at Ready uses native searches and recovers after restoration without
 a second event. Both a false return and a sequence that changes AL after
 loading one leave the engine in charge of the null action. The test also
@@ -9800,8 +9811,9 @@ path fell from 1,804 to 132 samples, including 102 in the core in the
 second capture. These are CPU sample shares. Frame times were not recorded.
 See the [capture evidence](../analysis/radare2/output/perf/fnv_fairfax_cpu_20261222.txt).
 
-For regression checks, cold-start with the representative mod list,
-check for `[ON_HIT_WITH] Form-list action index enabled` after engine ready
+For regression checks, cold-start with the representative mod list and
+`[Inlines] bMisc = 0`. Check for
+`[ON_HIT_WITH] Form-list action index enabled` after engine ready
 and confirm the dashboard count advances in Fairfax. Compare median and p99
 frame times at the same save, view and settings across off/on restarts.
 Check the first hit after loading, matching and nonmatching weapons, gas

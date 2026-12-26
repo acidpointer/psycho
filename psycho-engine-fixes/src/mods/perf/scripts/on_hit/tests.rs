@@ -150,6 +150,22 @@ fn on_hit_with_native_evaluation() {
     assert!(super::evidence().live);
     assert_eq!(e.run(&image), 0.0);
     assert_eq!(count(), 214);
+    // The other MOV EAX,ECX encoding also returns before the NOP. Exercise
+    // the exact body both in the native loop and after the Ready check.
+    super::GET_ITEM.disable().unwrap();
+    write(0x6815c0, &[0x89, 0xc8, 0xc3, 0x90]);
+    assert_eq!(e.run(&image), 0.0);
+    e.actions[110][1] = 0x100;
+    assert_eq!(e.run(&image), 1.0);
+    super::GET_ITEM.enable().unwrap();
+    super::OWNER.store(0, super::Release);
+    super::observe_event(super::EngineEvent::Ready);
+    assert!(super::evidence().live, "GetItem 89 C8 C3 rejected at Ready");
+    let before = count();
+    assert_eq!(e.run(&image), 1.0);
+    e.actions[110][1] = 0;
+    assert_eq!(e.run(&image), 0.0);
+    assert_eq!(count() - before, 110 + 214);
     write(predicate, include_bytes!("true.bin"));
     write(0x6815c0, include_bytes!("item.bin"));
     let indexed = e.median(&image);
@@ -273,8 +289,8 @@ fn on_hit_with_native_evaluation() {
     // Switch the private engine to the independently verified shorter
     // accessors. Run both the complete native and the accelerated loops.
     super::GET_ITEM.disable().unwrap();
-    for (va, _, leaf) in super::ACCESSORS {
-        write(va, leaf);
+    for (va, _, leaves) in super::ACCESSORS {
+        write(va, leaves[0]);
     }
     let mut e = Evaluation::new(&image, 215);
     let native_leaf = e.median(&image);
@@ -307,16 +323,24 @@ fn on_hit_with_native_evaluation() {
     // Exercise every stock/short combination through the installed bridge.
     // Replace the entire unreachable remainder with padding. The native loop
     // still executes its last check, including the real accessors and predicate.
-    for mask in 0..(1 << super::ACCESSORS.len()) {
-        for (i, (va, stock, leaf)) in super::ACCESSORS.into_iter().enumerate() {
-            if mask & (1 << i) == 0 {
-                write(va, stock);
+    let combinations = super::ACCESSORS
+        .iter()
+        .map(|(_, _, leaves)| 1 + leaves.len())
+        .product::<usize>();
+    for mut selection in 0..combinations {
+        for (va, stock, leaves) in super::ACCESSORS {
+            let choice = selection % (1 + leaves.len());
+            selection /= 1 + leaves.len();
+            let body = if choice == 0 {
+                stock
             } else {
-                let mut code = vec![0x90; stock.len()];
-                code[..leaf.len()].copy_from_slice(leaf);
-                write(va, &code);
-            }
+                leaves[choice - 1]
+            };
+            let mut code = vec![0x90; stock.len()];
+            code[..body.len()].copy_from_slice(body);
+            write(va, &code);
         }
+        assert!(super::evidence().live);
         let before = count();
         assert_eq!(e.run(&image), 0.0);
         e.actions[110][1] = 0x100;
@@ -328,11 +352,11 @@ fn on_hit_with_native_evaluation() {
     // Mutate one byte at a time without executing corrupt code. This includes
     // the stock lookup's final RET operand at 5A9136 and the shorter lookup's
     // second exit. Both preparation and live admission must reject each edit.
-    for (va, stock, leaf) in super::ACCESSORS {
-        for body in [stock, leaf] {
+    for (va, stock, leaves) in super::ACCESSORS {
+        for body in std::iter::once(stock).chain(leaves.iter().copied()) {
             write(va, body);
             let range = super::NativeRange::new("script accessor", address(va), stock)
-                .with_alternative(leaf);
+                .with_alternatives(leaves);
             range.prepare(&[]).unwrap();
             assert!(super::evidence().live);
             for (offset, byte) in body.iter().enumerate() {

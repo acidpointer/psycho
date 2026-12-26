@@ -1,0 +1,94 @@
+FalloutNV.exe 1.4.0.525 PE32 x86 0x00400000
+
+SHA256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+
+Ready log (first mismatch only)
+2026-12-25T23:57:36.919Z WARN  [psycho_engine_fixes::mods::perf::scripts::on_hit] [ON_HIT_WITH] Retaining native searches (OnHitWith list accessor at 0x006815C0: expected 55, observed 89)
+
+radare2 MCP, engine caller and original GetItem
+
+disassemble address=0x005ca764 num_instructions=6
+0x005ca764      mov ecx, dword [ebp - 0xc]
+   ; 0x6815c0(0xffffff00, 0x0, -1, -1)
+0x005ca767      call 0x6815c0
+0x005ca76c      mov edx, dword [eax]
+0x005ca76e      mov dword [ebp - 0x10], edx
+0x005ca771      mov ecx, dword [ebp - 0xc]
+   ; 0x726070(0xffffff00, 0x0, -1, -1)
+0x005ca774      call 0x726070
+
+disassemble address=0x006815c0 num_instructions=8
+0x006815c0      push ebp
+0x006815c1      mov ebp, esp
+0x006815c3      push ecx
+0x006815c4      mov dword [ebp - 4], ecx
+0x006815c7      mov eax, dword [ebp - 4]
+0x006815ca      mov esp, ebp
+0x006815cc      pop ebp
+0x006815cd      ret
+
+Static comparison only, local jip_nvse.dll PE32 image base 0x10000000.
+This shows a complete replacement for the reported address. The Ready
+warning alone does not establish the full live body or writer order.
+
+disassemble address=0x100121ad num_instructions=3
+0x100121ad      push 0x90c3c889
+0x100121b2      push 0x6815c0
+   ; 0x10006950(0xffffff00, 0x0, -1, -1)
+0x100121b7      call 0x10006950
+
+disassemble address=0x10006950 num_instructions=27
+0x10006950      push ecx
+0x10006951      push esp
+; '@'
+; 64
+0x10006952      push 0x40
+; 4
+0x10006954      push 4
+0x10006956      push dword [esp + 0x14]
+; 0x1005c020
+; "D\x8b\x06"
+   ; reloc.KERNEL32.dll_VirtualProtect
+   ; sym.imp.KERNEL32.dll_VirtualProtect(0xffffff00, 0x0, -1, -1)
+0x1000695a      call dword [sym.imp.KERNEL32.dll_VirtualProtect]
+0x10006960      mov eax, dword [esp + 8]
+0x10006964      mov edx, dword [esp + 0xc]
+0x10006968      mov dword [eax], edx
+0x1000696a      mov edx, dword [esp]
+0x1000696d      push esp
+0x1000696e      push edx
+; 4
+0x1000696f      push 4
+0x10006971      push eax
+; 0x1005c020
+; "D\x8b\x06"
+   ; reloc.KERNEL32.dll_VirtualProtect
+   ; sym.imp.KERNEL32.dll_VirtualProtect(-1, 0x0, -1, -1)
+0x10006972      call dword [sym.imp.KERNEL32.dll_VirtualProtect]
+; 4
+0x10006978      push 4
+0x1000697a      push dword [esp + 0xc]
+0x1000697e      push 0xffffffffffffffff
+; 0x1005c028
+; "^\x8b\x06"
+   ; reloc.KERNEL32.dll_FlushInstructionCache
+   ; sym.imp.KERNEL32.dll_FlushInstructionCache(-1, 0x0, -1, -1)
+0x10006980      call dword [sym.imp.KERNEL32.dll_FlushInstructionCache]
+0x10006986      pop ecx
+0x10006987      ret 8
+0x1000698a      int3
+0x1000698b      int3
+0x1000698c      int3
+0x1000698d      int3
+0x1000698e      int3
+0x1000698f      int3
+
+rasm2 -a x86 -b 32 -d 8bc1c390
+mov eax, ecx
+ret
+nop
+
+rasm2 -a x86 -b 32 -d 89c8c390
+mov eax, ecx
+ret
+nop

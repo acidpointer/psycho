@@ -65,25 +65,25 @@ static NORMALIZE: NativeRange = NativeRange::new(
     0x4A0C10,
     include_bytes!("../lighting_signatures/normalize.bin"),
 )
-.with_alternative(include_bytes!(
+.with_alternatives(&[include_bytes!(
     "../lighting_signatures/normalize_inlined.bin"
-));
+)]);
 static VECTOR_LENGTH: NativeRange = NativeRange::new(
     "VECTOR_LENGTH",
     0x457990,
     include_bytes!("../lighting_signatures/vector_length.bin"),
 )
-.with_alternative(include_bytes!(
+.with_alternatives(&[include_bytes!(
     "../lighting_signatures/vector_length_inlined.bin"
-));
+)]);
 static VECTOR_SQRT: NativeRange = NativeRange::new(
     "VECTOR_SQRT",
     0x4579E0,
     include_bytes!("../lighting_signatures/vector_sqrt.bin"),
 )
-.with_alternative(include_bytes!(
+.with_alternatives(&[include_bytes!(
     "../lighting_signatures/vector_sqrt_inlined.bin"
-));
+)]);
 native_range!(SCALAR_SQRT, 0x4019B0, "scalar_sqrt");
 const CALLEES: [&NativeRange; 7] = [
     &GETTER,
