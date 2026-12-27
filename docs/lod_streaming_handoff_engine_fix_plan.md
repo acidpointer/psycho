@@ -1523,9 +1523,10 @@ The following exterior stress crash exposed the remaining generic-worker
 contract. `ExteriorCellLoaderTask` publishes its active cell through the
 process-global pointer at `0x011C3F30`. Two instances could overlap on the two
 workers, allowing one task to clear that pointer after another task's null
-check but before its reload at `0x004686F4`. Psycho now serializes only the
-per-form publication/clear transaction at `0x00550500`. Terrain, object, tree,
-file, and other safe IO work still use both workers.
+check but before its reload at `0x004686F4`. Psycho serializes temporary
+child loading at `0x00550500` and keeps the checked destination local to
+[reference insertion](parallel_io_engine_contract.md#exterior-cell-loading).
+Terrain, object, tree, file, and other safe IO work still use both workers.
 
 The 2026-07-27 Capital Wasteland stress crash then exposed an independent
 AutoWater owner. The worker faulted at `0x0049F24C` while copying a point
@@ -1580,7 +1581,7 @@ The implemented contract is now:
    its native priority. Collision/capacity failure deliberately fails
    visible-safe.
 6. Exterior-owner serialization moved from complete task `0x00527CB0` to the
-   exact per-form publication/clear transaction `0x00550500`.
+   temporary child group for one file at `0x00550500`.
 7. AutoWater teardown, construction, and publication are serialized across
    the exact outer transaction `0x0049C860`, covering all three native callers
    without locking the complete exterior-cell task.
@@ -2430,7 +2431,7 @@ reused live clone.
 - The same caller checks `0x011C3F30` for null at `0x004686D3`, but reloads it
   later. This is a concrete check/reload race, not a corrupt task pointer or
   allocator failure.
-- Per-form loader `0x00550500` writes the current cell to `0x011C3F30` at
+- Temporary child loader `0x00550500` writes the current cell to `0x011C3F30` at
   `0x0055065D`, performs form construction, then clears the global at
   `0x00550862`. The owner is process-global, not TLS or task-local, and the
   audited call path has no enclosing lock.
@@ -2443,7 +2444,10 @@ reused live clone.
   restores the native ordering without changing task creation, queue
   ownership, completion, or destruction.
 
-### Implemented fix
+### Original July fix
+
+The [current IO contract](parallel_io_engine_contract.md#exterior-cell-loading)
+supersedes this task-wide lock and its diagnostics.
 
 1. Hook `ExteriorCellLoaderTask::execute` at `0x00527CB0` and hold one blocking
    worker mutex across the complete original method.

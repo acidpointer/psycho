@@ -152,11 +152,10 @@ pub type IoWorkerConstructorFn =
 /// their only stack argument.
 pub type IoTaskPhaseFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void);
 
-/// Per-form cell insertion transaction at `0x00550500`.
+/// TESObjectCELL::LoadTempDataFromFile at `0x00550500`.
 ///
-/// The destination cell is in `ECX`, the form is the sole stack argument, and
-/// `AL` reports whether the insertion and its nested form construction
-/// succeeded.
+/// The destination cell is in `ECX`, the TESFile is the sole stack argument,
+/// and `AL` reports success for the temporary child records.
 pub type CellFormInsertFn = unsafe extern "thiscall" fn(*mut c_void, *mut c_void) -> u8;
 
 /// BGSAutoWater cell-build transaction at `0x0049C860`.

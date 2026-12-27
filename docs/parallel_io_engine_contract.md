@@ -52,7 +52,7 @@ implementation is likewise owned by
 | File | Responsibility |
 |---|---|
 | `io/mod.rs` | Installs shared-state safety before enabling parallel scheduling and publishes subsystem status. |
-| `io/scheduler.rs` | Owns worker construction, bounded admission and quantum, priority, per-thread map capacity, BSFile recovery, region-list publication, per-form cell-owner serialization, and the AutoWater build transaction. |
+| `io/scheduler.rs` | Owns worker construction, bounded admission and quantum, priority, per-thread map capacity, BSFile recovery, region-list publication, temporary cell loading, reference destination stability, and the AutoWater build transaction. |
 | `io/speedtree_lifetime.rs` | Serializes the two slow BSTree materializers, SpeedTree clone lifetime, and process-global Compute state while leaving published-tree lookup concurrent. |
 | `io/vertex_buffers.rs` | Owns static vertex-buffer allocation, retirement, and publication safety. |
 | `../model_postprocess.rs` | Independently serializes process-global EditorMarker traversal for vanilla and parallel I/O. |
@@ -87,7 +87,7 @@ deterministic amplification mechanisms that existed for every workload:
   speculative terrain, object, and tree bursts to compete with visible work;
 - safety locks were necessarily process-global, and the former exterior-cell
   boundary covered file reads and an entire cell rather than the exact
-  conflicting per-form transaction;
+  temporary child group for one file;
 - successful operations, lock contention, and wait duration were counted on
   heavily exercised paths.
 
@@ -160,7 +160,8 @@ The worker-count patch is committed only with all scheduler prerequisites:
 | `0x00665CB0` | BSTree private LockFreeMap constructor | Expand capacity from two participating threads to three: main thread plus two workers. |
 | `0x00AFF490` | BSFile open/cache initialization | Preserve an open stream and use native direct reads if optional whole-file cache allocation fails. |
 | `0x00542A33`, `0x0055B6FE` | Cell and reference extra-data loads | Serialize XCLR through synchronous region publication at both callers. |
-| `0x00550500` | Per-form cell construction | Serialize the exact transaction that publishes and clears the process-global current-cell owner. |
+| `0x00550500` | TESObjectCELL::LoadTempDataFromFile | Serialize the child loop that publishes and clears the current cell. |
+| `0x004686D3`, `0x004686E9`, `0x004686F4`, `0x0046873B` | TESDataHandler::ConstructObject | Use the checked cell throughout reference insertion and persistent placement. |
 | `0x0049C860` | BGSAutoWater cell build | Serialize teardown, initialization, geometry construction, and publication of both process-global AutoWater scratch owners. |
 | `0x00C3EE70` | Worker construction | Capture native identity and establish supplemental priority before resume. |
 | `0x00C3FC5F` | Accepted-submission wake | Preserve the primary wake and optionally wake the supplemental worker. |
@@ -214,17 +215,44 @@ not a missing task or process termination.
 
 ### Exterior-cell loading
 
-The exterior loader reaches a process-global form owner at `0x011C3F30`.
-`0x00550500` publishes the current cell there, performs construction, then
-clears it. A consumer checks the global for null and reloads it later, so two
-workers can interleave a clear between the check and use.
+The 2026-12-28 Mojave crash occurred after 16:34 with two workers active.
+The player was in `000DADC7`. The stack contained cell `000E19B5` and
+reference `00104FC5`. The worker ran `ExteriorCellLoaderTask::Run`
+(`0x00527CB0`), `LoadCellData` (`0x00528620`), `TESWorldSpace::LoadCell`
+(`0x00585B30`) and `TESObjectCELL::LoadTempDataFromFile` (`0x00550500`).
+The deployed core return at RVA `0x1A10FC` is inside the cell lock.
 
-Psycho holds one reentrant lock only across original per-form transaction
-`0x00550500`. Both known exterior-cell caller paths reach this function, and
-the conflicting global is published and cleared inside it. File reads, task
-setup, iteration between forms, task release, queue ownership, and completion
-remain native and no longer occupy the lock. Reentrancy preserves nested
-same-thread form construction.
+Both calls at `0x00550438` and `0x00585D26` pass the cell in ECX and a
+TESFile on the stack. The loader returns success in AL and pops four bytes.
+It publishes the cell to `0x011C3F30` at `0x0055065D`, calls
+`TESDataHandler::ConstructObject` at `0x005507BD` inside the temporary
+child loop, then clears the slot at `0x00550862`. The reentrant lock
+serializes competing loads for this whole group. The worldspace retains
+the cell across the synchronous call and uses it again after the loop.
+
+In `ConstructObject` (`0x00467BD0`), the check at `0x004686D3` passed and
+`AddReference` returned. The reload at `0x004686F4` supplied a null ECX
+to `IsCellPersistent` (`0x005516C0`). Its flags getter faulted reading
+`[eax+8]` at `0x0044DDCA` with EAX zero. The slot can change independently
+of the checked value. The lock allows same-thread nesting and other native
+writers include file initialization and save reconstruction. The trace
+does not identify the writer or establish plugin corruption.
+
+The insertion branch now reads the slot once into EAX and tests that value.
+Null still branches to `0x00468792`. Otherwise the branch saves the cell in
+ESI and passes it in ECX to `AddReference(ref, false)`, `IsCellPersistent`
+and, when needed, `GetParentWorldSpace`. The reference's parent can differ
+from the persistent cell, so it cannot supply the destination. The native
+function saves ESI at `0x00467BF1`, leaves it unused in this case and
+restores it at `0x004693EA`. The x86 callees preserve ESI. Each invocation
+keeps its own borrowed pointer with no extension of cell lifetime.
+
+The existing pre-CRT parallel IO transaction checks the register save and
+restore, argument setup and four instruction windows before enabling the
+second worker. Failure rolls back the transaction. The patch affects this
+branch for all callers, preserves native calls and adds no runtime lock,
+allocation or TLS. It does not repair an invalid owner before the check.
+See the [native instructions and caller evidence](../analysis/radare2/output/mojave_reference_cell_20261228.txt).
 
 ### Region-list publication during exterior travel
 
@@ -333,7 +361,7 @@ replace the globals before or after that leaf. Hooking the complete
 file IO, form iteration, and unrelated cell work.
 
 The AutoWater hook is enabled in the same all-or-nothing scheduler transaction
-as the per-form owner guard, capacity hooks, selector, quantum, and two-worker
+as the temporary cell load guard, capacity hooks, selector, quantum, and two-worker
 patch. The lock is non-reentrant because a nested build would destroy its
 caller's live globals; the audited call graph contains no recursive owner
 path. It is static and allocation-free. The supplemental worker is temporarily
@@ -1100,6 +1128,13 @@ mutual exclusion. They do not prove that the complete game workload is fixed.
     loading fresh cells beyond the original 47:41 session. Require both
     workers active, normal region transitions and continued streaming
     without a hang or recurrence of the region-map fault.
+11. The owner approved the Mojave reference insertion fix after playtesting.
+    For regression checks, enable parallel IO and verify
+    `reference cell snapshot` on the two-worker startup line. Repeat
+    cold starts and the route near (-62602, 3905, 8561) in WastelandNV.
+    Cross the grid boundary repeatedly, leave and return, and reload the
+    save. Check road and persistent reference placement, continued streaming
+    and absence of the `0x004686FF -> 0x005516CF -> 0x0044DDCA` signature.
 
 ## Evidence and reuse index
 

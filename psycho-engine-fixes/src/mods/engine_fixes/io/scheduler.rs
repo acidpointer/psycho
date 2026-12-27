@@ -92,6 +92,41 @@ static IO_WORKER_PATCH: OwnedCodePatch = OwnedCodePatch::new(
     &PARALLEL_WORKER_INSTRUCTION,
 );
 
+// TESDataHandler::ConstructObject saves ESI at 0x467BF1 and restores it at
+// 0x4693EA. It is dead throughout the reference case. Keep the exact cell
+// tested by the native null branch across AddReference and the subsequent
+// thiscalls, even if nested work clears or replaces the process-wide owner.
+const LOAD_CELL_ECX: &[u8] = &[0x8B, 0x0D, 0x30, 0x3F, 0x1C, 0x01];
+const REUSE_CELL_ECX: &[u8] = &[0x8B, 0xCE, 0x90, 0x90, 0x90, 0x90]; // mov ecx, esi
+static REFERENCE_CELL: [OwnedCodePatch; 4] = [
+    OwnedCodePatch::new(
+        "reference_cell_check",
+        0x0046_86D3,
+        &[0x83, 0x3D, 0x30, 0x3F, 0x1C, 0x01, 0x00],
+        // mov eax, [0x011C3F30] / test eax, eax
+        &[0xA1, 0x30, 0x3F, 0x1C, 0x01, 0x85, 0xC0],
+    ),
+    OwnedCodePatch::new(
+        "reference_cell_add",
+        0x0046_86E9,
+        LOAD_CELL_ECX,
+        // mov esi, eax / mov ecx, eax
+        &[0x8B, 0xF0, 0x8B, 0xC8, 0x90, 0x90],
+    ),
+    OwnedCodePatch::new(
+        "reference_cell_persistent",
+        0x0046_86F4,
+        LOAD_CELL_ECX,
+        REUSE_CELL_ECX,
+    ),
+    OwnedCodePatch::new(
+        "reference_cell_worldspace",
+        0x0046_873B,
+        LOAD_CELL_ECX,
+        REUSE_CELL_ECX,
+    ),
+];
+
 static WAKE_REPLACEMENT: LazyLock<[u8; 5]> = LazyLock::new(|| {
     relative_branch(
         0xE8,
@@ -252,6 +287,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     transaction.enable_inline(&statics::BSTREE_LOCK_FREE_MAP_CONSTRUCTOR_HOOK)?;
     transaction.enable_inline(&statics::BSFILE_OPEN_STATE_HOOK)?;
     transaction.enable_inline(&statics::CELL_FORM_INSERT_HOOK)?;
+    install_reference_cell(&mut transaction).context("preserve reference destination cell")?;
     transaction.enable_inline(&statics::AUTO_WATER_BUILD_HOOK)?;
     transaction.enable_inline(&statics::IO_WORKER_CONSTRUCTOR_HOOK)?;
     transaction.enable_inline(&statics::IO_TASK_PHASE_ONE_HOOK)?;
@@ -268,8 +304,28 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     CACHE_FALLBACK_INSTALLED.store(true, Ordering::Release);
     CELL_LOADER_SERIALIZATION_INSTALLED.store(true, Ordering::Release);
     log::info!(
-        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, region lists, cell-owner, AutoWater, BSTree TLS and BSFile cache fallback guarded"
+        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, region lists, cell-owner, reference cell snapshot, AutoWater, BSTree TLS and BSFile cache fallback guarded"
     );
+    Ok(())
+}
+
+/// Keep one destination through the native reference insertion branch.
+fn install_reference_cell(transaction: &mut ModificationTransaction) -> anyhow::Result<()> {
+    // SAFETY: Fixed text of the supported executable. Verify the saved
+    // register and that the null branch and argument setup preserve EAX.
+    unsafe {
+        verify_bytes(0x0046_7BF1, &[0x56, 0x50, 0x8D, 0x45, 0xF4])?;
+        verify_bytes(0x0046_93E9, &[0x59, 0x5E, 0x8B, 0x4D, 0xE0])?;
+        verify_bytes(
+            0x0046_86DA,
+            &[
+                0x0F, 0x84, 0xB2, 0, 0, 0, 0x6A, 0, 0x8B, 0x95, 0x94, 0xFE, 0xFF, 0xFF, 0x52,
+            ],
+        )?;
+    }
+    for patch in &REFERENCE_CELL {
+        transaction.apply_patch(patch)?;
+    }
     Ok(())
 }
 
@@ -362,7 +418,7 @@ fn with_extra_data_load<T>(chunk: u32, load: impl FnOnce() -> T) -> T {
     load()
 }
 
-unsafe extern "thiscall" fn hook_cell_form_insert(cell: *mut c_void, form: *mut c_void) -> u8 {
+unsafe extern "thiscall" fn hook_cell_form_insert(cell: *mut c_void, file: *mut c_void) -> u8 {
     let original = match statics::CELL_FORM_INSERT_HOOK.original() {
         Ok(original) => original,
         Err(error) => {
@@ -371,13 +427,11 @@ unsafe extern "thiscall" fn hook_cell_form_insert(cell: *mut c_void, form: *mut 
         }
     };
 
-    // The former task-wide lock included file reads and every form in an
-    // exterior cell. The conflicting global 0x011C3F30 is published and
-    // cleared inside this exact per-form transaction, so this is the smallest
-    // boundary that preserves the crash fix for both known direct callers.
+    // LoadTempDataFromFile publishes 0x011C3F30 once around its child loop.
+    // Serialize competing loads while allowing nested calls on this thread.
     let _priority = supplemental_priority_guard();
     let _guard = CELL_FORM_LOCK.lock();
-    unsafe { original(cell, form) }
+    unsafe { original(cell, file) }
 }
 
 unsafe extern "C" fn hook_auto_water_build(cell: *mut c_void) {
