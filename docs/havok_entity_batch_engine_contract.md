@@ -212,7 +212,80 @@ Startup compatibility follows
 [the owning safety contract](nvse_startup_phase_safety.md); static import/TLS
 agreement does not itself prove a new Proton startup artifact accepted.
 
-## Qualification and limits
+## Collision agents during an island split
+
+On 2026-12-28, AI Linear Task Thread 2 faulted at `0x00CB6CF3` in
+`hkpWorldOperationUtil::splitSimulationIsland` after 2:44 in the Mojave.
+The [registers and retail disassembly](../analysis/radare2/output/havok_split_island_20261228.txt)
+apply to the same executable identified above. ESI pointed at the third
+128-byte agent in a 512-byte sector. The first collidable was readable,
+its signed owner offset was -16 and the entity's island at +0xCC was
+NULL. The comparison of the island storage index at +0x20 faulted.
+EBP held the end of the sector. The apparent caller chain through EBP
+is unreliable. The stack identifies a Deathclaw in cell 000DAD9C, but
+does not establish that the creature owned either collision participant.
+
+Normal removal (`0xCB4740` -> `0xD071B0`) clears the island field at
+`0xD071E4`. The report does not identify the writer, the other body's
+island, or any overlapping operation. The path search was active. No
+evidence ties that hook, parallel IO or the allocator to this write.
+
+### Ownership and intervention
+
+The maintenance route is `0xD0B2C4` -> `0xCB6F30` -> `0xCB6E70`.
+The latter and the split job at `0xD94324` call `0xCB6060` with the
+source island, world, new island list and optional old entity list on
+the stack. Havok partitions the entities before redistributing agents.
+Calls at `0xCB6B4D` and `0xCB6D7C` bracket redistribution with the world's
+optional +0xB8 critical section. The guard reads the same borrowed objects
+at consumption, retains no pointers and leaves this synchronization intact.
+
+The [Havok guard](../psycho-engine-fixes/src/mods/engine_fixes/havok.rs)
+checks the frame, both input loads, the selectors and their continuations
+before installing both sites in one pre-CRT transaction. Each selector
+receives the agent in ESI and the first island in EAX. The normal dynamic
+case stays inline. A fixed or missing first island uses a local x86 call.
+The source island argument moves from ESP+0x13C to ESP+0x140 across that
+call. The bridge returns the destination in EAX, preserves the callee-saved
+registers and returns EDX = 0xFFFF. Both continuations overwrite flags.
+
+The native selectors use A unless its index is 0xFFFF, in which case
+they use B. The patch preserves those choices for non-NULL inputs.
+When A is missing and B is dynamic, B supplies the destination. When
+there is no usable destination, the guard keeps the agent with the
+source island. This retention policy avoids transferring to a fixed
+island or inventing an entity assignment. It never writes entity +0xCC.
+
+- At `0xCB6BAE` the in-place walk leaves source-owned entries in place.
+  Transferred entries are copied, relinked and removed from the old track.
+- At `0xCB6CEE` the rebuild has already transferred the old sectors into
+  temporary storage. It must still copy every agent, even one staying on
+  the source island. `0xCFECA0` copies the entry and rewrites both indexed
+  back-links before the old sector is freed. Skipping an entry here would
+  leave references to released storage.
+
+This is a defensive fix for a missing island. Both collidables and their
+collision tables still require native lifetimes. A dangling non-NULL
+pointer or an already corrupt contact table remains outside this guard.
+
+### Verification
+
+The offline `split_agent_tracks` test runs the two retail loops in a
+private mapping. Before the guard the rebuild read address 0x20 at the
+reported instruction. The test verifies both back-links, record contents
+and sector sizes with dynamic, fixed and detached participants. It also
+exercises rejection of a changed second selector. It stops before the
+game's sector allocator frees the privately owned storage.
+
+The owner approved the 2026-12-28 playtest with the island split guard
+active. For regression checks, restart with the default
+`engine_fixes.havok_split_island_guard = true` and confirm
+`[HAVOK] Island split guard active`. Repeat the same Mojave route with the
+same settings, including creature encounters, moving bodies and travel
+out of and back into the area. Check for normal contacts, no stuck bodies
+and no recurring access violation.
+
+## Sparse batch qualification and limits
 
 The supporting fail-first regression executes the actual previous Rust
 compaction and observes caller-slot mutation. Its repaired counterpart

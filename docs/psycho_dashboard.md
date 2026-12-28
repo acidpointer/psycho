@@ -137,6 +137,11 @@ A live row with no increase means no checks have been skipped in that
 interval. Hits, new registrations and the last check still run in the game.
 See the [engine contract](fnv_location_performance_static_audit.md#onhitwith-action-index).
 
+**Path request search** in Speed sets `performance.pathing_search` for the
+next restart. Live means that the [native path iterator and comparison code](fnv_location_performance_static_audit.md#pending-path-requests)
+match after engine readiness. The engine still handles marked nodes and
+all other maps. This setting is independent of parallel IO.
+
 ## Contextual help contract
 
 The dashboard must be usable by a player who has not read the TOML comments or

@@ -9698,7 +9698,7 @@ record's form at +0 and flags at +4 determine the result. A missing form
 can register a new zero-flag record through 0x005A8F17 and the head insertion
 at 0x005AE3D0. Even a negative check can therefore change future behavior.
 
-The [core implementation](../psycho-engine-fixes/src/mods/perf/scripts/on_hit/mod.rs)
+The [core implementation](../psycho-engine-fixes/src/mods/perf/gameplay/on_hit/mod.rs)
 indexes the first occurrence of each non-null form encountered while advancing
 one action cursor. It skips only present entries with bit 0x100 clear. The
 first hit, miss, unexpected predicate, capacity limit or final real form
@@ -9772,7 +9772,7 @@ survives a return, load, cell transition or script reentry.
 
 ### Qualification and acceptance
 
-The [offline test](../psycho-engine-fixes/src/mods/perf/scripts/on_hit/tests.rs)
+The [offline test](../psycho-engine-fixes/src/mods/perf/gameplay/on_hit/tests.rs)
 runs the relocated native loop from 0x005CA73E through its actual return.
 The table reports median nanoseconds per evaluation over 31 batches of 32.
 Inputs use distinct weapons with populated actions in reverse order and
@@ -9819,6 +9819,112 @@ frame times at the same save, view and settings across off/on restarts.
 Check the first hit after loading, matching and nonmatching weapons, gas
 ignition, cell exit and return, save and reload. Restore the same pre-hit save
 for comparisons. Set the switch false and restart to omit the hook.
+
+## Pending path requests
+
+In the 2026-12-27 23:58:41 UTC capture, 2,382 of 3,931 main-thread CPU
+samples included the return from `PathManagerImpl::Update` at `0x6EBC61`.
+The request iterator return at `0x6EAF3F` occurred in 2,096 samples, including
+1,939 in the bucket search at `0x6662A0`. The raycast routine at `0x6EA350`
+accounted for another 233. The iterator was expensive in all eight seconds
+with main-thread samples. These are inclusive counts. They do not measure
+frame time, the number of actors or the length of any bucket.
+
+The profiled core (`59fcfed2`) differs from v2.1.6 (`877e322a`) in the
+[reference insertion branch](parallel_io_engine_contract.md#exterior-cell-loading).
+It preserves the checked cell across native calls. The worker scheduling,
+path request map and tasklet dispatch are unchanged. No captured stack
+entered the changed branch. Earlier captures had at most three main-thread
+samples in the update, but the workloads were different. The origin of the
+requests and any indirect effect of previous streaming remain unknown.
+
+### Native contract
+
+[Recorded instructions and cross-references](../analysis/radare2/output/perf/path_request_search_20261228.txt)
+are for FalloutNV.exe 1.4.0.525, SHA-256
+`42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c`.
+
+- The path manager constructs its request map at `+0x1480` via `0x6EAAE0`.
+  The constructor at `0x6EC660` installs table `0x106D72C`, 37 buckets at
+  map `+8` and the bucket array at `+0xC`. Keys hash by unsigned pointer
+  remainder. The table's `+0x34` and `+0x38` methods compare unsigned
+  greater-or-equal and equality respectively.
+- Submission at `0x6EAD35` uses slot `+0x10`. Insert and remove at
+  `0x449580` and `0x4495D0`, clear at `0x44C480` and iteration at
+  `0x44C640` use the map's reentrant lock at `+0x20`. Update holds the
+  manager lock at `+0xC38` and calls the iterator at `0x6EAF3A`. The map
+  lock is released between iterator calls. Reusing an unprotected node
+  across those calls would require a separate lifetime guarantee.
+- The iterator selects the thread interface at `0x449F80`. It runs
+  `0x44EA60` for the first entry and `0x44EB80` for subsequent entries.
+  The latter calls `0x6662A0` at `0x44EBA7` with ECX pointing to the
+  interface, bucket index and previous key on the stack, AL result and
+  `ret 8`. Each continuation searches from the bucket head. A stable
+  bucket of n requests incurs n(n+1)/2 node inspections in the searches.
+  Exact matches select the successor. A removed key selects the first
+  greater key. End of chain returns no entry.
+- The interface contains the map, three hazard slot pointers for next,
+  current and previous nodes, then the incoming link address, current
+  and next words at `+0x10/14/18`. Nodes contain key, value and tagged
+  next link. Bit zero marks logical removal. Native code owns unlink
+  (`0x66649F`), retirement (`0x666510`) and hazard cleanup (`0x529000`).
+
+### Optimization and acceptance
+
+The [search implementation](../psycho-engine-fixes/src/mods/perf/gameplay/pathing/mod.rs)
+redirects only `0x44EBA7` at the pre-CRT barrier. The default-on
+`performance.pathing_search` switch takes effect at restart. After Ready,
+each call checks the table, comparison slots, installed call window and
+complete bypassed bodies. Other maps and mismatches use the original
+target. The specialized walk inlines pointer access and comparisons,
+publishes the same aligned hazard words and rechecks links before use.
+Marked or changing chains restart in native code. There is no persistent
+cursor, new lock or per-request allocation. The search retains quadratic
+worst-case work. Update still checks readiness, computes raycasts, breaks
+when the cumulative count exceeds ten and dispatches completed work.
+
+The Ready rejection in the user's log did not identify which bytes had
+changed. The earlier profile includes 43 samples inside the word getter
+on this path, 36 at `0x559458`. That offset lies inside an instruction
+in the original getter and at the return in the nine-byte guarded form.
+The [recorded static implementations](../analysis/radare2/output/perf/path_request_search_20261228.txt)
+show that this form checks ECX for null before reading the word. The
+search supplies a valid link or local word address even when its contents
+are zero. Both implementations therefore perform the same read here.
+Installing the guarded form after preparation reproduced the rejection
+offline. The exact runtime writer and any other changes remain unknown.
+
+The same admission check at preparation, Ready, dashboard query and each
+search accepts the complete guarded getter and six independently verified
+short operations. They compute the bucket address, mask or test the link
+tag, set the tag on an existing or incoming word and compare keys. The
+caller ignores the setters' EAX and consumes only AL for flag and equality
+results. All exits and argument pops are checked. Unrecognized changes
+retain native execution and Ready reports failing addresses. No live code
+is copied into the accepted set.
+
+The [offline release test](../psycho-engine-fixes/src/mods/perf/gameplay/pathing/tests.rs)
+alternates the original and redirected calls in the same mapped retail
+iterator. It checks returned keys and values, exhaustion, removed keys,
+native retirement, cleared hazards and rejection and recovery on a
+changed final byte. Times below are median nanoseconds per scan across
+21 paired runs with one deliberately colliding bucket. Each pair is
+native / optimized. Checking the signatures costs extra on singletons.
+
+| Requests | Stock | Guarded getter | Guarded getter and short helpers |
+| ---: | ---: | ---: | ---: |
+| 1 | 136 / 180 | 137 / 162 | 91 / 126 |
+| 8 | 2,471 / 1,445 | 2,910 / 1,476 | 1,213 / 1,014 |
+| 64 | 100,560 / 14,780 | 146,960 / 15,140 | 54,060 / 11,020 |
+| 256 | 1,446,800 / 98,000 | 2,111,600 / 99,300 | 825,900 / 82,900 |
+
+The owner approved the 2026-12-28 playtest with path request search active.
+For a controlled timing comparison, repeat the same save, settings and route
+with the switch off and on, restarting each time and keeping the reference
+fix enabled. Verify normal AI navigation, pause/resume, save reload and
+exterior travel. Compare frame times and the same inclusive update stack,
+including time in the redirected call. An existing matched v2.1.6 capture
+would help separate the reported onset from the cost of the iterator.
 
 ## Render pass processing
 

@@ -1,8 +1,8 @@
-//! Exact native-code admission for lighting and script optimizations.
+//! Exact native-code admission for performance optimizations.
 //!
 //! Signatures are bounded extracts of FNV 1.4.0.525 or explicitly verified pure
 //! alternatives. Each signature covers the complete operation it admits.
-//! Lighting includes the original tails. A shorter script leaf ends only
+//! Lighting includes the original tails. A shorter leaf ends only
 //! after every reachable exit has been independently verified.
 //! Preparation runs only at the pre-CRT barrier;
 //! replacement expectations are published before any bridge is enabled and

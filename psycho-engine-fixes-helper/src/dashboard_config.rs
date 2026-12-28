@@ -59,6 +59,8 @@ pub(crate) struct EditableConfig {
     pub havok_narrowphase_invalid_pair_guard: bool,
     pub havok_post_add_null_entity_guard: bool,
     pub havok_remove_agent_null_reread_guard: bool,
+    /// Preserve collision records during a split with a detached entity.
+    pub havok_split_island_guard: bool,
     pub memset_null_dst_guard: bool,
     pub lowprocess_generic_locations_fix: bool,
     /// Restart-only model EditorMarker transaction serialization preference.
@@ -150,6 +152,8 @@ pub(crate) struct EditableConfig {
     pub render_passes: bool,
     /// Streamline native shader constant scans and per-light preparation.
     pub shader_setup: bool,
+    /// Accelerate bucket searches while iterating pending path requests.
+    pub pathing_search: bool,
 }
 
 impl Default for EditableConfig {
@@ -181,6 +185,7 @@ impl Default for EditableConfig {
             havok_narrowphase_invalid_pair_guard: true,
             havok_post_add_null_entity_guard: true,
             havok_remove_agent_null_reread_guard: true,
+            havok_split_island_guard: true,
             memset_null_dst_guard: true,
             lowprocess_generic_locations_fix: true,
             model_postprocess_serialization_fix: true,
@@ -237,6 +242,7 @@ impl Default for EditableConfig {
             on_hit_with_index: true,
             render_passes: true,
             shader_setup: true,
+            pathing_search: true,
         }
     }
 }
@@ -397,6 +403,12 @@ impl EditableConfig {
                 "engine_fixes",
                 "havok_remove_agent_null_reread_guard",
                 defaults.havok_remove_agent_null_reread_guard,
+            ),
+            havok_split_island_guard: bool_or(
+                doc,
+                "engine_fixes",
+                "havok_split_island_guard",
+                defaults.havok_split_island_guard,
             ),
             memset_null_dst_guard: bool_or(
                 doc,
@@ -691,6 +703,12 @@ impl EditableConfig {
             ),
             render_passes: bool_or(doc, "performance", "render_passes", defaults.render_passes),
             shader_setup: bool_or(doc, "performance", "shader_setup", defaults.shader_setup),
+            pathing_search: bool_or(
+                doc,
+                "performance",
+                "pathing_search",
+                defaults.pathing_search,
+            ),
         }
         .sanitized()
     }
@@ -963,6 +981,7 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
     engine!(havok_narrowphase_invalid_pair_guard);
     engine!(havok_post_add_null_entity_guard);
     engine!(havok_remove_agent_null_reread_guard);
+    engine!(havok_split_island_guard);
     engine!(memset_null_dst_guard);
     engine!(lowprocess_generic_locations_fix);
     engine!(model_postprocess_serialization_fix);
@@ -1069,6 +1088,7 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
     setting!("performance", "scene_root_admission", scene_root_admission);
     setting!("performance", "render_passes", render_passes);
     setting!("performance", "shader_setup", shader_setup);
+    setting!("performance", "pathing_search", pathing_search);
     setting!(
         "performance",
         "inverse_world_index_setup",
@@ -1333,6 +1353,7 @@ mod_owned_key = "untouched"
         config.havok_narrowphase_invalid_pair_guard = !config.havok_narrowphase_invalid_pair_guard;
         config.havok_post_add_null_entity_guard = !config.havok_post_add_null_entity_guard;
         config.havok_remove_agent_null_reread_guard = !config.havok_remove_agent_null_reread_guard;
+        config.havok_split_island_guard = !config.havok_split_island_guard;
         config.memset_null_dst_guard = !config.memset_null_dst_guard;
         config.lowprocess_generic_locations_fix = !config.lowprocess_generic_locations_fix;
         config.model_postprocess_serialization_fix = !config.model_postprocess_serialization_fix;
@@ -1367,6 +1388,7 @@ mod_owned_key = "untouched"
         config.scene_root_admission = !config.scene_root_admission;
         config.render_passes = !config.render_passes;
         config.shader_setup = !config.shader_setup;
+        config.pathing_search = !config.pathing_search;
         config.inverse_world_index_setup = !config.inverse_world_index_setup;
         config.lighting_matrix_copies = !config.lighting_matrix_copies;
         config.light_membership_index = !config.light_membership_index;

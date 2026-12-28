@@ -178,6 +178,9 @@ havok_post_add_null_entity_guard = true
 # is preserved.
 havok_remove_agent_null_reread_guard = true
 
+# Preserve collision records when an entity loses its physics island during a split.
+havok_split_island_guard = true
+
 # --- Memory and background tasks -------------------------------------------
 
 # Stop two out-of-memory paths from writing through a null pointer, and abort an
@@ -277,6 +280,9 @@ post_load_reconciliation_prepass = true
 # Speed up OnHitWith scripts that check long weapon lists, such as gas traps.
 # The game still registers new actions and handles hits. Restart to apply.
 on_hit_with_index = true
+
+# Speed up pending AI path searches. Keep request order and raycast limits.
+pathing_search = true
 
 # Multithreaded rendering (experimental, off by default).
 # Set to true to split visibility checks across two CPU threads.

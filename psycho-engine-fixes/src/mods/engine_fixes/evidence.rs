@@ -75,6 +75,7 @@ pub(crate) static PROBES: &[Probe] = &[
         havok::narrowphase_evidence
     ),
     fix!(havok_post_add_null_entity_guard, havok::post_add_evidence),
+    fix!(havok_split_island_guard, havok::split_evidence),
     fix!(
         havok_remove_agent_null_reread_guard,
         havok::remove_agent_evidence

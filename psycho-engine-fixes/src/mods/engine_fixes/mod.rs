@@ -1534,6 +1534,13 @@ fn install_ragdoll_detached_phantom(config: &EngineFixesConfig) -> anyhow::Resul
 fn install_havok_guards(config: &EngineFixesConfig) {
     use libpsycho::os::windows::hook::transaction::ModificationTransaction;
 
+    if config.havok_split_island_guard {
+        match havok::install_split_guard() {
+            Ok(()) => log::info!("[HAVOK] Island split guard active"),
+            Err(error) => log::error!("[HAVOK] Island split guard unavailable ({error:#})"),
+        }
+    }
+
     // Sparse flow is one dependent unit. The other Havok protections and the
     // later IO/LOD installers are independent: rejecting a changed native site
     // must not abort their setup or leave core initialization marked failed.

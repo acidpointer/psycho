@@ -12,13 +12,18 @@
 //! belongs to quiescent core startup; captured providers live for process
 //! lifetime. Valid batches acquire no new owner, allocate nothing, and perform
 //! no per-slot scan or log. Readability is admission, not an object-lifetime proof.
+//! Island splits retain the native agent copy, relink and sector release.
+//! Only destination selection changes when an entity has lost its island.
 
 use crate::mods::feature_probe::Evidence;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::statics;
 use anyhow::{Context, Result};
 use libc::c_void;
+use libpsycho::os::windows::hook::transaction::ModificationTransaction;
+use libpsycho::os::windows::patch::{CodeSignature, OwnedCodePatch};
 use libpsycho::os::windows::winapi::{patch_bytes, virtual_query};
 
 /// Counts how many times we skipped a NULL entity. Referenced by the log
@@ -511,6 +516,114 @@ pub(super) fn remove_agent_evidence() -> Evidence {
     )
 }
 
+// Both redistribution loops use the same selection block after loading
+// entity A's island. The in-place loop compares the result to the source.
+// The rebuilding loop always copies before it releases the old sector.
+const SELECTORS: [usize; 2] = [0xcb6bae, 0xcb6cee];
+const SELECT: &[u8; 25] = &[
+    0xba, 0xff, 0xff, 0, 0, 0x66, 0x39, 0x50, 0x20, 0x75, 0x0e, 0x8b, 0x46, 0x14, 0x0f, 0xbe, 0x48,
+    0x10, 0x8b, 0x84, 0x01, 0xcc, 0, 0, 0,
+];
+static SPLIT_CODE: OnceLock<[[u8; SELECT.len()]; 2]> = OnceLock::new();
+static SPLIT_PATCHES: OnceLock<[OwnedCodePatch; 2]> = OnceLock::new();
+
+/// Install both agent selectors in one quiescent pre-CRT transaction.
+pub(super) fn install_split_guard() -> Result<()> {
+    install_split_at(|va| va)
+}
+
+fn install_split_at(address: impl Fn(usize) -> usize) -> Result<()> {
+    // Verify the frame, ESI input, source argument and both native consumers.
+    const LOAD: &[u8] = &[
+        0x8b, 0x46, 0x10, 0x0f, 0xbe, 0x48, 0x10, 0x8b, 0x84, 1, 0xcc, 0, 0, 0,
+    ];
+    for (va, bytes) in [
+        (
+            0xcb6060,
+            &[
+                0x81, 0xec, 0x28, 1, 0, 0, 0x56, 0x8b, 0xb4, 0x24, 0x30, 1, 0, 0, 0x57,
+            ][..],
+        ),
+        (0xcb60c5, &[0x53, 0x55]),
+        (0xcb6ba0, LOAD),
+        (0xcb6ce0, LOAD),
+        (0xcb6bc7, &[0x3b, 0x84, 0x24, 0x3c, 1, 0, 0, 0x75, 8]),
+        (
+            0xcb6d07,
+            &[0x83, 0xc0, 0x58, 0x56, 0x50, 0xe8, 0x8f, 0x7f, 4, 0],
+        ),
+        (0xcb6d6d, &[0x8b, 0xac, 0x24, 0x3c, 1, 0, 0]),
+    ] {
+        CodeSignature::new("Havok island split", address(va), bytes).verify()?;
+    }
+    let sites = SELECTORS.map(address);
+    let code = SPLIT_CODE.get_or_init(|| {
+        sites.map(|site| {
+            // Keep a non-fixed primary entirely inline. Only a missing or
+            // fixed primary reaches the CALL at +20. Both exits resume at +25.
+            let mut bytes = [
+                0xba, 0xff, 0xff, 0, 0, // mov edx, 0xffff
+                0x85, 0xc0, 0x74, 11, // test eax, eax / jz secondary
+                0x66, 0x39, 0x50, 0x20, // cmp [eax+0x20], dx
+                0x75, 10, // jne done
+                0x0f, 0x1f, 0x44, 0, 0, // nop
+                0xe8, 0, 0, 0, 0,
+            ];
+            let target = secondary_island as *const () as usize;
+            bytes[21..].copy_from_slice(&target.wrapping_sub(site + SELECT.len()).to_le_bytes());
+            bytes
+        })
+    });
+    let patches = SPLIT_PATCHES.get_or_init(|| {
+        std::array::from_fn(|i| {
+            OwnedCodePatch::new("Havok split agent owner", sites[i], SELECT, &code[i])
+        })
+    });
+    for patch in patches {
+        patch.verify()?;
+    }
+    let mut tx = ModificationTransaction::new();
+    for patch in patches {
+        tx.apply_patch(patch)?;
+    }
+    tx.commit();
+    Ok(())
+}
+
+// SAFETY: only called at the verified split sites. ESI is a live agent
+// in the borrowed sector. Reproduce the signed collidable-to-entity load.
+// EAX is A's fixed island or NULL. Keep the native B choice for fixed A.
+// With no dynamic owner to transfer to, retain the source track. The CALL
+// shifts currentIsland from [esp+0x13c] to [esp+0x140]. Neither continuation
+// consumes flags. Do not write an island back to either entity.
+#[unsafe(naked)]
+unsafe extern "C" fn secondary_island() {
+    core::arch::naked_asm!(
+        "mov edx, eax",
+        "mov eax, [esi + 0x14]",
+        "movsx ecx, byte ptr [eax + 0x10]",
+        "mov eax, [eax + ecx + 0xcc]",
+        "test eax, eax",
+        "jz 2f",
+        "test edx, edx",
+        "jnz 3f",
+        "cmp word ptr [eax + 0x20], -1",
+        "jne 3f",
+        "2: mov eax, [esp + 0x140]",
+        "3: mov edx, 0xffff",
+        "ret",
+    );
+}
+
+/// Both native split loops must have the installed selector.
+pub(super) fn split_evidence() -> Evidence {
+    Evidence::live(
+        SPLIT_PATCHES
+            .get()
+            .is_some_and(|patches| patches.iter().all(|patch| patch.is_applied())),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,5 +671,124 @@ mod tests {
             None
         );
         assert_eq!(admitted_entity_count(1usize as *mut *mut c_void, 1), None);
+    }
+}
+
+#[cfg(test)]
+mod island_tests {
+    use crate::mods::heap_replacer::allocation_state::native_fixture::NativeImage;
+    use libpsycho::os::windows::winapi::patch_bytes;
+    use std::ffi::c_void;
+
+    // Enter the retail redistribution loop with splitSimulationIsland's
+    // actual frame size, saved registers, source island and sector index.
+    #[unsafe(naked)]
+    unsafe extern "C" fn redistribute(
+        source: usize,
+        agent: usize,
+        sector_bound: usize,
+        entry: *mut c_void,
+    ) {
+        core::arch::naked_asm!(
+            "push esi",
+            "push edi",
+            "push ebx",
+            "push ebp",
+            "sub esp, 0x128",
+            "mov edi, [esp + 0x13c]",
+            "add edi, 0x58",
+            "mov esi, [esp + 0x140]",
+            "mov ebp, [esp + 0x144]",
+            "xor ebx, ebx",
+            "mov [esp + 0x10], ebx",
+            "jmp dword ptr [esp + 0x148]",
+        );
+    }
+
+    // One occupied slot in each destination sector keeps allocation inside
+    // Havok's real bump path. The second source slot is the last live agent.
+    fn check(image: &NativeImage, rebuild: bool, a: usize, b: usize, destination: usize) {
+        let mut islands = [[0usize; 28]; 3];
+        let mut sectors = [[[0usize; 32]; 4]; 3];
+        let mut old = [[0usize; 32]; 4];
+        for (island, sector) in islands.iter_mut().zip(&mut sectors) {
+            island[0x58 / 4] = 128;
+            island[0x5c / 4] = island.as_mut_ptr().wrapping_add(0x68 / 4) as usize;
+            island[0x60 / 4] = 1;
+            island[0x64 / 4] = 0x80000001;
+            island[0x68 / 4] = sector.as_mut_ptr() as usize;
+        }
+        islands[2][0x20 / 4] = 0xffff;
+        let source = islands[0].as_mut_ptr() as usize;
+        let (agent, bound, entry) = if rebuild {
+            (old[1].as_mut_ptr(), old[2].as_ptr(), 0xcb6ce0)
+        } else {
+            islands[0][0x58 / 4] = 256;
+            (sectors[0][1].as_mut_ptr(), sectors[0][0].as_ptr(), 0xcb6ba0)
+        };
+        let mut entities = [[0usize; 52]; 2];
+        let mut links = [[0usize; 2]; 2];
+        let mut record = [0usize; 32];
+        record[0] = 128 << 24;
+        for (i, owner) in [a, b].into_iter().enumerate() {
+            entities[i][0x20 / 4] = 0xf0; // collidable + 0x10 holds signed -16
+            entities[i][0xcc / 4] = islands
+                .get_mut(owner)
+                .map_or(0, |v| v.as_mut_ptr() as usize);
+            entities[i][0x60 / 4] = links[i].as_mut_ptr() as usize;
+            links[i][0] = agent as usize;
+            record[4 + i] = entities[i].as_mut_ptr().wrapping_add(4) as usize;
+        }
+        // SAFETY: private PE, both exits return after one native iteration.
+        // All backing stores and both collision links stay live throughout.
+        unsafe {
+            agent.copy_from_nonoverlapping(record.as_ptr(), 32);
+            redistribute(source, agent as usize, bound as usize, image.address(entry));
+        }
+        let target = sectors[destination][1].as_ptr() as usize;
+        assert_eq!(links[0][0], target);
+        assert_eq!(links[1][0], target);
+        assert_eq!(sectors[destination][1], record);
+        assert_eq!(islands[destination][0x58 / 4], 256);
+        if destination != 0 {
+            assert_eq!(islands[0][0x58 / 4], 128);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires supported FalloutNV.exe"]
+    fn split_agent_tracks() {
+        let image = NativeImage::load();
+        // Stop at the loop tails before processing another sector or
+        // releasing the private sector through the game's memory router.
+        let exit = [0x81, 0xc4, 0x28, 1, 0, 0, 0x5d, 0x5b, 0x5f, 0x5e, 0xc3];
+        for va in [0xcb6d1e, 0xcb6c06] {
+            unsafe { patch_bytes(image.address(va), &exit) }.unwrap();
+        }
+        for rebuild in [true, false] {
+            check(&image, rebuild, 0, 0, 0);
+            check(&image, rebuild, 1, 2, 1);
+            check(&image, rebuild, 2, 1, 1);
+        }
+        // A conflicting second selector must leave the first one native.
+        let second = image.address(0xcb6cee);
+        unsafe { patch_bytes(second, &[0xcc]) }.unwrap();
+        assert!(super::install_split_at(|va| image.address(va) as usize).is_err());
+        assert!(!super::split_evidence().live);
+        unsafe { patch_bytes(second, &[0xba]) }.unwrap();
+        super::install_split_at(|va| image.address(va) as usize).unwrap();
+        assert!(super::split_evidence().live);
+        let detached = usize::MAX;
+        for rebuild in [true, false] {
+            check(&image, rebuild, 0, 0, 0);
+            check(&image, rebuild, 1, 2, 1);
+            check(&image, rebuild, 2, 1, 1);
+            check(&image, rebuild, detached, 1, 1);
+            check(&image, rebuild, 1, detached, 1);
+            check(&image, rebuild, detached, 0, 0);
+            check(&image, rebuild, detached, 2, 0);
+            check(&image, rebuild, 2, detached, 0);
+            check(&image, rebuild, detached, detached, 0);
+        }
     }
 }

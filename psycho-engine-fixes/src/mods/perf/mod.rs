@@ -8,6 +8,7 @@
 
 use crate::mods::feature_probe::{Evidence, Probe};
 
+mod gameplay;
 mod light_property_scores;
 mod lighting_contract;
 mod mt_rendering;
@@ -19,7 +20,6 @@ mod render_passes;
 mod rng;
 mod scene_light_scan;
 mod scene_root_admission;
-mod scripts;
 mod textures;
 
 pub(crate) use light_property_scores::install as install_light_property_score_reuse;
@@ -37,10 +37,10 @@ pub(crate) use textures::{
     TextureCacheSettings, install_parallel_texture_creation, install_texture_cache,
 };
 
+pub(crate) use gameplay::install as install_gameplay_patches;
 pub use radio::install_radio_scan_fix;
 pub(crate) use render_passes::install as install_render_passes;
 pub use rng::install_rng_hook;
-pub(crate) use scripts::install as install_script_patches;
 
 /// Routes native lifecycle events to performance subsystems.
 ///
@@ -53,7 +53,7 @@ pub(crate) fn observe_event(event: crate::events::EngineEvent) {
     scene_light_scan::observe_event(event);
     object_lighting::membership::observe_event(event);
     occlusion_planes::observe_event(event);
-    scripts::observe_event(event);
+    gameplay::observe_event(event);
 }
 
 // Dashboard evidence for every performance switch. Patch features report
@@ -83,7 +83,7 @@ pub(crate) static PROBES: &[Probe] = &[
     perf!(texture_cache, textures::cache_is_live),
     perf!(audio_wav_loading, crate::mods::audio::wav_is_live),
     perf!(audio_voice_updates, crate::mods::audio::voice_is_live),
-    perf!(post_load_reconciliation_prepass, scripts::prepass_is_live),
+    perf!(post_load_reconciliation_prepass, gameplay::prepass_is_live),
     perf!(light_property_score_reuse, light_property_scores::is_live),
     perf!(scene_light_sequential_scan, scene_light_scan::is_live),
     perf!(multibound_frustum_tests, multibound::frustum_is_live),
@@ -110,7 +110,7 @@ pub(crate) static PROBES: &[Probe] = &[
     Probe {
         key: "performance.on_hit_with_index",
         configured: |config| config.performance.on_hit_with_index,
-        evidence: scripts::index_evidence,
+        evidence: gameplay::index_evidence,
     },
     Probe {
         key: "engine_fixes.radio_fix",
@@ -119,4 +119,5 @@ pub(crate) static PROBES: &[Probe] = &[
     },
     perf!(render_passes, render_passes::is_live),
     perf!(shader_setup, render_passes::shaders_live),
+    perf!(pathing_search, gameplay::pathing_is_live),
 ];

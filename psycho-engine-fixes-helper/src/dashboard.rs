@@ -1973,41 +1973,22 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         &mut config.list_cleanup_guard,
     );
     ui.spacing();
+    macro_rules! switches {
+        ($section:ident, $($field:ident),+ $(,)?) => {
+            $(feature_checkbox(ui, concat!(stringify!($section), ".", stringify!($field)), &mut config.$field);)+
+        };
+    }
     ui.separator_text(c"Physics");
-    feature_checkbox(
-        ui,
-        "engine_fixes.ragdoll_null_bone_guard",
-        &mut config.ragdoll_null_bone_guard,
-    );
-    feature_checkbox(
-        ui,
-        "engine_fixes.ragdoll_detached_phantom_guard",
-        &mut config.ragdoll_detached_phantom_guard,
-    );
-    feature_checkbox(
-        ui,
-        "engine_fixes.havok_add_entity_batch_null_guard",
-        &mut config.havok_add_entity_batch_null_guard,
-    );
-    feature_checkbox(
-        ui,
-        "engine_fixes.havok_pending_add_null_guard",
-        &mut config.havok_pending_add_null_guard,
-    );
-    feature_checkbox(
-        ui,
-        "engine_fixes.havok_narrowphase_invalid_pair_guard",
-        &mut config.havok_narrowphase_invalid_pair_guard,
-    );
-    feature_checkbox(
-        ui,
-        "engine_fixes.havok_post_add_null_entity_guard",
-        &mut config.havok_post_add_null_entity_guard,
-    );
-    feature_checkbox(
-        ui,
-        "engine_fixes.havok_remove_agent_null_reread_guard",
-        &mut config.havok_remove_agent_null_reread_guard,
+    switches!(
+        engine_fixes,
+        ragdoll_null_bone_guard,
+        ragdoll_detached_phantom_guard,
+        havok_add_entity_batch_null_guard,
+        havok_pending_add_null_guard,
+        havok_narrowphase_invalid_pair_guard,
+        havok_post_add_null_entity_guard,
+        havok_remove_agent_null_reread_guard,
+        havok_split_island_guard,
     );
     ui.spacing();
     ui.separator_text(c"Memory and tasks");
@@ -2115,75 +2096,27 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
 
     ui.spacing();
     ui.separator_text(&cstring("Performance"));
-    feature_checkbox(ui, "performance.rng", &mut config.rng);
-    feature_checkbox(ui, "performance.zlib", &mut config.zlib);
-    feature_checkbox(
-        ui,
-        "performance.audio_wav_loading",
-        &mut config.audio_wav_loading,
-    );
-    feature_checkbox(
-        ui,
-        "performance.audio_voice_updates",
-        &mut config.audio_voice_updates,
-    );
-    feature_checkbox(
-        ui,
-        "performance.post_load_reconciliation_prepass",
-        &mut config.post_load_reconciliation_prepass,
-    );
-    feature_checkbox(
-        ui,
-        "performance.on_hit_with_index",
-        &mut config.on_hit_with_index,
-    );
-    feature_checkbox(ui, "performance.mt_rendering", &mut config.mt_rendering);
-    feature_checkbox(
-        ui,
-        "performance.light_property_score_reuse",
-        &mut config.light_property_score_reuse,
-    );
-    feature_checkbox(
-        ui,
-        "performance.scene_light_sequential_scan",
-        &mut config.scene_light_sequential_scan,
-    );
-    feature_checkbox(
-        ui,
-        "performance.multibound_frustum_tests",
-        &mut config.multibound_frustum_tests,
-    );
-    feature_checkbox(
-        ui,
-        "performance.multibound_vertex_setup",
-        &mut config.multibound_vertex_setup,
-    );
-    feature_checkbox(
-        ui,
-        "performance.multibound_loop_bookkeeping",
-        &mut config.multibound_loop_bookkeeping,
-    );
-    feature_checkbox(
-        ui,
-        "performance.scene_root_admission",
-        &mut config.scene_root_admission,
-    );
-    feature_checkbox(ui, "performance.render_passes", &mut config.render_passes);
-    feature_checkbox(ui, "performance.shader_setup", &mut config.shader_setup);
-    feature_checkbox(
-        ui,
-        "performance.inverse_world_index_setup",
-        &mut config.inverse_world_index_setup,
-    );
-    feature_checkbox(
-        ui,
-        "performance.lighting_matrix_copies",
-        &mut config.lighting_matrix_copies,
-    );
-    feature_checkbox(
-        ui,
-        "performance.light_membership_index",
-        &mut config.light_membership_index,
+    switches!(
+        performance,
+        rng,
+        zlib,
+        audio_wav_loading,
+        audio_voice_updates,
+        post_load_reconciliation_prepass,
+        on_hit_with_index,
+        pathing_search,
+        mt_rendering,
+        light_property_score_reuse,
+        scene_light_sequential_scan,
+        multibound_frustum_tests,
+        multibound_vertex_setup,
+        multibound_loop_bookkeeping,
+        scene_root_admission,
+        render_passes,
+        shader_setup,
+        inverse_world_index_setup,
+        lighting_matrix_copies,
+        light_membership_index,
     );
 
     ui.spacing();

@@ -280,6 +280,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Removes an unsafe second read during physics-agent removal. The required unlock is preserved.",
     ),
     feature(
+        "engine_fixes.havok_split_island_guard",
+        "Physics split guard",
+        Physics,
+        "Keeps collision records linked if a body loses its physics group during a split.",
+    ),
+    feature(
         "engine_fixes.memset_null_dst_guard",
         "Out-of-memory write guard",
         Tasks,
@@ -470,6 +476,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "OnHitWith script index",
         Speed,
         "Speeds up scripts that check long weapon lists, including gas traps. The counter shows repeated action searches avoided. Disable if scripted hits behave differently.",
+    ),
+    feature(
+        "performance.pathing_search",
+        "Path request search",
+        Speed,
+        "Speeds up searches through pending AI path requests. Keeps request order and the number of raycasts allowed per update.",
     ),
     feature(
         "engine_fixes.radio_fix",

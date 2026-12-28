@@ -332,6 +332,8 @@ pub struct PerformanceConfig {
     pub render_passes: bool,
     /// Streamline native shader constant scans and per-light preparation.
     pub shader_setup: bool,
+    /// Accelerate bucket searches while iterating pending path requests.
+    pub pathing_search: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -365,6 +367,7 @@ impl Default for PerformanceConfig {
             on_hit_with_index: true,
             render_passes: true,
             shader_setup: true,
+            pathing_search: true,
         }
     }
 }
@@ -448,6 +451,7 @@ impl PerformanceConfig {
             on_hit_with_index: raw.on_hit_with_index.unwrap_or(default.on_hit_with_index),
             render_passes: raw.render_passes.unwrap_or(default.render_passes),
             shader_setup: raw.shader_setup.unwrap_or(default.shader_setup),
+            pathing_search: raw.pathing_search.unwrap_or(default.pathing_search),
         }
     }
 }
@@ -518,6 +522,8 @@ pub struct EngineFixesConfig {
     pub havok_post_add_null_entity_guard: bool,
     /// Replace unsafe Havok remove-agent unlock dead-argument rereads.
     pub havok_remove_agent_null_reread_guard: bool,
+    /// Preserve collision records during a split with a detached entity.
+    pub havok_split_island_guard: bool,
     /// Contain proven zero-allocation and NiPixelData backing-allocation failures.
     pub memset_null_dst_guard: bool,
     /// Enforce LowProcess generic-location ownership in live scans and saves.
@@ -579,6 +585,7 @@ impl Default for EngineFixesConfig {
             havok_narrowphase_invalid_pair_guard: true,
             havok_post_add_null_entity_guard: true,
             havok_remove_agent_null_reread_guard: true,
+            havok_split_island_guard: true,
             memset_null_dst_guard: true,
             lowprocess_generic_locations_fix: true,
             model_postprocess_serialization_fix: true,
@@ -681,6 +688,9 @@ impl EngineFixesConfig {
             havok_remove_agent_null_reread_guard: raw
                 .havok_remove_agent_null_reread_guard
                 .unwrap_or(default.havok_remove_agent_null_reread_guard),
+            havok_split_island_guard: raw
+                .havok_split_island_guard
+                .unwrap_or(default.havok_split_island_guard),
             memset_null_dst_guard: raw
                 .memset_null_dst_guard
                 .unwrap_or(default.memset_null_dst_guard),
@@ -832,6 +842,7 @@ struct RawPerformanceConfig {
     on_hit_with_index: Option<bool>,
     render_passes: Option<bool>,
     shader_setup: Option<bool>,
+    pathing_search: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -861,6 +872,7 @@ struct RawEngineFixesConfig {
     havok_narrowphase_invalid_pair_guard: Option<bool>,
     havok_post_add_null_entity_guard: Option<bool>,
     havok_remove_agent_null_reread_guard: Option<bool>,
+    havok_split_island_guard: Option<bool>,
     memset_null_dst_guard: Option<bool>,
     lowprocess_generic_locations_fix: Option<bool>,
     model_postprocess_serialization_fix: Option<bool>,

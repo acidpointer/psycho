@@ -24,12 +24,12 @@ use crate::{
             set_active_mode,
         },
         perf::{
-            TextureCacheSettings, install_light_property_score_reuse, install_mt_rendering,
-            install_multibound_frustum_tests, install_multibound_loop_bookkeeping,
-            install_multibound_vertex_setup, install_object_lighting, install_occlusion_planes,
-            install_parallel_texture_creation, install_radio_scan_fix, install_rng_hook,
-            install_scene_light_sequential_scan, install_scene_root_admission,
-            install_script_patches, install_texture_cache,
+            TextureCacheSettings, install_gameplay_patches, install_light_property_score_reuse,
+            install_mt_rendering, install_multibound_frustum_tests,
+            install_multibound_loop_bookkeeping, install_multibound_vertex_setup,
+            install_object_lighting, install_occlusion_planes, install_parallel_texture_creation,
+            install_radio_scan_fix, install_rng_hook, install_scene_light_sequential_scan,
+            install_scene_root_admission, install_texture_cache,
         },
         zlib::install_zlib_hooks,
     },
@@ -222,7 +222,7 @@ fn install_runtime_hooks(
         log::info!("[RADIO] Radio fixes disabled by config");
     }
 
-    install_script_patches(performance);
+    install_gameplay_patches(performance);
 
     if performance.light_property_score_reuse {
         if let Err(error) = install_light_property_score_reuse() {
