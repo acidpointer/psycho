@@ -1,61 +1,26 @@
-//! High-throughput zlib replacement for Fallout: New Vegas.
-//!
-//! The engine exposes two different decompression contracts through the same
-//! zlib ABI. `TESFile` provides a complete compressed record and destination in
-//! one call, so it uses a reusable thread-local libdeflate decoder. Archive
-//! reads retain one `z_stream` across bounded output and compressed-input
-//! refills. They first try libdeflate without changing public stream state; a
-//! miss materializes a fallible zlib-rs decoder directly in that `z_stream`.
-//! Continuation state therefore follows the archive object across interleaved
-//! streams and sequential worker handoffs.
-//!
-//! The low-level zlib-rs API is intentional. Its initializer reports allocation
-//! failure as `Z_MEM_ERROR`, updates all public zlib cursor/checksum fields, and
-//! avoids the extra allocation and wrapper calls required by a boxed flate2
-//! decoder. The archive constructor preloads `state` with vanilla's 0x1BA8-byte
-//! inline state area while leaving `zalloc` and `zfree` null. That storage does
-//! not match zlib-rs's layout or capacity, so the fallback clears the borrowed
-//! pointer and lets zlib-rs install its checked Rust allocator.
-//!
-//! Callsite installation verifies every original zlib target before writing and
-//! applies the connected init/inflate/end set transactionally. The native 128
-//! KiB archive output cap remains in place because an unbounded complete-entry
-//! allocation is unsafe in FNV's 32-bit address space. See
-//! `docs/zlib_stream_ownership.md` for executable evidence and performance
-//! boundaries.
+//! FNV's 32-bit z_stream adapter and transactional callsite installation.
+//! TES owns one complete operation. The BSA reader refills compressed input
+//! and repeatedly overwrites a bounded output buffer. Its z_stream alone
+//! owns continuation state. Never free the engine's borrowed inline storage.
+//! See docs/zlib_stream_ownership.md for the audited callers and lifetimes.
 
-use std::{
-    cell::RefCell,
-    ffi::{CStr, c_void},
-    ptr::NonNull,
-};
+use std::{ffi::c_void, mem::MaybeUninit};
 
 use anyhow::{Context, ensure};
-use libc::c_void as libc_void;
-use libdeflate_sys::{
-    libdeflate_alloc_decompressor, libdeflate_decompressor, libdeflate_free_decompressor,
-    libdeflate_zlib_decompress_ex,
-};
 use libpsycho::os::windows::{memory::read_bytes, winapi::patch_bytes};
-use zlib_rs::{
-    InflateConfig, InflateFlush, ReturnCode,
-    c_api::z_stream as BackendZStream,
-    inflate::{self, InflateStream},
-};
 
-const LIBDEFLATE_SUCCESS: u32 = libdeflate_sys::libdeflate_result_LIBDEFLATE_SUCCESS;
-const LIBDEFLATE_BAD_DATA: u32 = libdeflate_sys::libdeflate_result_LIBDEFLATE_BAD_DATA;
-const LIBDEFLATE_SHORT_OUTPUT: u32 = libdeflate_sys::libdeflate_result_LIBDEFLATE_SHORT_OUTPUT;
-const LIBDEFLATE_INSUFFICIENT_SPACE: u32 =
-    libdeflate_sys::libdeflate_result_LIBDEFLATE_INSUFFICIENT_SPACE;
+use super::decoder::{self, Archive, Failure, Progress};
 
-const Z_OK: i32 = ReturnCode::Ok as i32;
-const Z_STREAM_END: i32 = ReturnCode::StreamEnd as i32;
-const Z_STREAM_ERROR: i32 = ReturnCode::StreamError as i32;
-const Z_DATA_ERROR: i32 = ReturnCode::DataError as i32;
-const Z_MEM_ERROR: i32 = ReturnCode::MemError as i32;
-const Z_BUF_ERROR: i32 = ReturnCode::BufError as i32;
-const Z_VERSION_ERROR: i32 = ReturnCode::VersionError as i32;
+// zlib 1.x return codes and flush modes used by the audited engine callers.
+const Z_OK: i32 = 0;
+const Z_STREAM_END: i32 = 1;
+const Z_STREAM_ERROR: i32 = -2;
+const Z_DATA_ERROR: i32 = -3;
+const Z_MEM_ERROR: i32 = -4;
+const Z_BUF_ERROR: i32 = -5;
+const Z_VERSION_ERROR: i32 = -6;
+const Z_SYNC_FLUSH: i32 = 2;
+const Z_FINISH: i32 = 4;
 
 /// Whether TES and BSA inflate calls reach the replacement decoders.
 pub(crate) fn hooks_are_live() -> bool {
@@ -66,28 +31,22 @@ pub(crate) fn hooks_are_live() -> bool {
         )
 }
 
-#[cfg(test)]
-const Z_SYNC_FLUSH: i32 = InflateFlush::SyncFlush as i32;
-#[cfg(test)]
-const Z_FINISH: i32 = InflateFlush::Finish as i32;
-
 /// Identifies a TES stream initialized by the complete-buffer hooks.
 const TES_STREAM_MAGIC: u32 = u32::from_le_bytes(*b"PSTZ");
 
-/// Identifies an archive stream initialized by the hybrid hooks.
+/// Identifies a stream initialized by the BSA hooks.
 const ARCHIVE_STREAM_MAGIC: u32 = u32::from_le_bytes(*b"PSAZ");
 
 /// Non-null marker used until an archive actually needs streaming state.
 ///
-/// libdeflate hits never allocate a zlib-rs decoder. A real zlib-rs state is at
-/// least allocator-aligned and can therefore never equal this value.
+/// An aligned archive allocation cannot alias this value.
 const PENDING_STREAM_STATE: usize = 1;
+const _: () = assert!(std::mem::align_of::<Archive>() > PENDING_STREAM_STATE);
 
 /// Default and preserved FNV archive output capacity.
 ///
 /// When the first `avail_out` equals this value, the entry may be larger than
-/// the buffer and libdeflate cannot prove completion. Skipping the speculative
-/// pass avoids decoding the first 128 KiB twice on every capped large entry.
+/// the buffer. Skip speculation to avoid decoding the first 128 KiB twice.
 const NATIVE_ARCHIVE_OUTPUT_CAP: u32 = 0x20000;
 
 // ============================================================================
@@ -112,42 +71,12 @@ struct ZStream {
     reserved: u32,
 }
 
-// The direct backend cast below is valid only for the supported 32-bit Windows
-// ABI. Keep this as a compile-time contract instead of relying solely on a test.
+// Keep the engine ABI independent of decoder implementation details.
 const _: () = {
     assert!(std::mem::size_of::<ZStream>() == 56);
-    assert!(std::mem::size_of::<ZStream>() == std::mem::size_of::<BackendZStream>());
-    assert!(std::mem::align_of::<ZStream>() == std::mem::align_of::<BackendZStream>());
-    assert!(
-        std::mem::offset_of!(ZStream, next_in) == std::mem::offset_of!(BackendZStream, next_in)
-    );
-    assert!(
-        std::mem::offset_of!(ZStream, avail_in) == std::mem::offset_of!(BackendZStream, avail_in)
-    );
-    assert!(
-        std::mem::offset_of!(ZStream, total_in) == std::mem::offset_of!(BackendZStream, total_in)
-    );
-    assert!(
-        std::mem::offset_of!(ZStream, next_out) == std::mem::offset_of!(BackendZStream, next_out)
-    );
-    assert!(
-        std::mem::offset_of!(ZStream, avail_out) == std::mem::offset_of!(BackendZStream, avail_out)
-    );
-    assert!(
-        std::mem::offset_of!(ZStream, total_out) == std::mem::offset_of!(BackendZStream, total_out)
-    );
-    assert!(std::mem::offset_of!(ZStream, msg) == std::mem::offset_of!(BackendZStream, msg));
-    assert!(std::mem::offset_of!(ZStream, state) == std::mem::offset_of!(BackendZStream, state));
-    assert!(std::mem::offset_of!(ZStream, zalloc) == std::mem::offset_of!(BackendZStream, zalloc));
-    assert!(std::mem::offset_of!(ZStream, zfree) == std::mem::offset_of!(BackendZStream, zfree));
-    assert!(std::mem::offset_of!(ZStream, opaque) == std::mem::offset_of!(BackendZStream, opaque));
-    assert!(
-        std::mem::offset_of!(ZStream, data_type) == std::mem::offset_of!(BackendZStream, data_type)
-    );
-    assert!(std::mem::offset_of!(ZStream, adler) == std::mem::offset_of!(BackendZStream, adler));
-    assert!(
-        std::mem::offset_of!(ZStream, reserved) == std::mem::offset_of!(BackendZStream, reserved)
-    );
+    assert!(std::mem::align_of::<ZStream>() == 4);
+    assert!(std::mem::offset_of!(ZStream, state) == 0x1C);
+    assert!(std::mem::offset_of!(ZStream, reserved) == 0x34);
 };
 
 // ============================================================================
@@ -163,113 +92,6 @@ const GAME_TES_INFLATE_END: [usize; 4] = [0x4742CA, 0x474388, 0x4743D5, 0x474419
 const GAME_BSA_INFLATE_INIT: usize = 0xAFC537;
 const GAME_BSA_INFLATE: usize = 0xAFC1F4;
 const GAME_BSA_INFLATE_END: [usize; 3] = [0xAFC00E, 0xAFC21B, 0xAFC552];
-
-/// Owns one fallibly allocated libdeflate decoder.
-struct LibdeflateDecoder(NonNull<libdeflate_decompressor>);
-
-impl LibdeflateDecoder {
-    /// Allocate a decoder, preserving libdeflate's null-on-OOM contract.
-    #[inline]
-    fn new() -> Option<Self> {
-        NonNull::new(unsafe { libdeflate_alloc_decompressor() }).map(Self)
-    }
-
-    /// Decode one complete zlib member and report exact cursor movement.
-    #[inline]
-    fn decompress_zlib(
-        &mut self,
-        input: &[u8],
-        output: &mut [u8],
-    ) -> Result<OneShotProgress, OneShotError> {
-        let mut consumed = 0usize;
-        let mut produced = 0usize;
-        let result = unsafe {
-            libdeflate_zlib_decompress_ex(
-                self.0.as_ptr(),
-                input.as_ptr().cast::<libc_void>(),
-                input.len(),
-                output.as_mut_ptr().cast::<libc_void>(),
-                output.len(),
-                &mut consumed,
-                &mut produced,
-            )
-        };
-
-        match result {
-            LIBDEFLATE_SUCCESS if consumed <= input.len() && produced <= output.len() => {
-                Ok(OneShotProgress {
-                    consumed: consumed as u32,
-                    produced: produced as u32,
-                })
-            }
-            // Both sizes originate from u32 z_stream fields on the supported
-            // target. Reject impossible library progress defensively before it
-            // can underflow an engine-visible cursor.
-            LIBDEFLATE_SUCCESS => Err(OneShotError::BadData),
-            LIBDEFLATE_INSUFFICIENT_SPACE => Err(OneShotError::InsufficientSpace),
-            LIBDEFLATE_SHORT_OUTPUT => Err(OneShotError::ShortOutput),
-            LIBDEFLATE_BAD_DATA => Err(OneShotError::BadData),
-            _ => Err(OneShotError::BadData),
-        }
-    }
-}
-
-impl Drop for LibdeflateDecoder {
-    fn drop(&mut self) {
-        unsafe { libdeflate_free_decompressor(self.0.as_ptr()) };
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct OneShotProgress {
-    consumed: u32,
-    produced: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum OneShotError {
-    OutOfMemory,
-    BadData,
-    ShortOutput,
-    InsufficientSpace,
-}
-
-thread_local! {
-    // RefCell::try_borrow_mut makes same-thread recursive entry explicit. A
-    // recursive call receives a temporary decoder rather than aliasing the
-    // decoder already active in the outer hook.
-    static ONESHOT_DECODER: RefCell<Option<LibdeflateDecoder>> = const { RefCell::new(None) };
-}
-
-/// Run a complete-buffer decode with thread-local reuse and fallible recursion.
-#[inline]
-fn decompress_one_shot(input: &[u8], output: &mut [u8]) -> Result<OneShotProgress, OneShotError> {
-    let result = ONESHOT_DECODER.try_with(|slot| {
-        let Ok(mut slot) = slot.try_borrow_mut() else {
-            return decompress_with_temporary_decoder(input, output);
-        };
-        if slot.is_none() {
-            *slot = LibdeflateDecoder::new();
-        }
-        slot.as_mut()
-            .ok_or(OneShotError::OutOfMemory)?
-            .decompress_zlib(input, output)
-    });
-
-    // A hook reached during TLS destruction cannot reuse that TLS slot. A
-    // temporary checked allocation preserves behavior without panicking across
-    // the C ABI.
-    result.unwrap_or_else(|_| decompress_with_temporary_decoder(input, output))
-}
-
-fn decompress_with_temporary_decoder(
-    input: &[u8],
-    output: &mut [u8],
-) -> Result<OneShotProgress, OneShotError> {
-    LibdeflateDecoder::new()
-        .ok_or(OneShotError::OutOfMemory)?
-        .decompress_zlib(input, output)
-}
 
 /// Validate the ABI values supplied to zlib's `inflateInit_` entrypoint.
 unsafe fn validate_init_args(version: *const u8, stream_size: i32) -> i32 {
@@ -294,158 +116,116 @@ fn initialize_public_stream(s: &mut ZStream, magic: u32) {
     s.reserved = magic;
 }
 
-/// Return complete input/output slices only when their pointers are valid.
-#[inline]
-unsafe fn complete_buffers<'a>(s: &'a mut ZStream) -> Result<(&'a [u8], &'a mut [u8]), i32> {
-    if s.next_in.is_null() || s.next_out.is_null() || s.avail_in == 0 || s.avail_out == 0 {
+/// Borrow the disjoint buffers supplied by TESFile or CompressedArchiveFile.
+/// The engine guarantees readable input and writable output for these lengths,
+/// but its freshly allocated output may be uninitialized.
+unsafe fn buffers(s: &mut ZStream) -> Result<(&[u8], &mut [MaybeUninit<u8>]), i32> {
+    if s.next_in.is_null()
+        || s.next_out.is_null()
+        || s.avail_in > isize::MAX as u32
+        || s.avail_out > isize::MAX as u32
+    {
         return Err(Z_STREAM_ERROR);
     }
-
-    Ok((
-        unsafe { std::slice::from_raw_parts(s.next_in, s.avail_in as usize) },
-        unsafe { std::slice::from_raw_parts_mut(s.next_out, s.avail_out as usize) },
-    ))
+    Ok(unsafe {
+        (
+            std::slice::from_raw_parts(s.next_in, s.avail_in as usize),
+            std::slice::from_raw_parts_mut(s.next_out.cast(), s.avail_out as usize),
+        )
+    })
 }
 
-/// Apply libdeflate's exact progress to the engine-visible zlib cursor.
-#[inline]
-unsafe fn apply_one_shot_progress(s: &mut ZStream, progress: OneShotProgress) {
-    if progress.consumed != 0 {
-        s.next_in = unsafe { s.next_in.add(progress.consumed as usize) };
+/// Publish only verified deltas. The engine advances its compressed-file
+/// cursor by the change in avail_in, including across split headers/trailers.
+fn publish(s: &mut ZStream, progress: Progress) -> i32 {
+    if progress.consumed > s.avail_in as usize || progress.produced > s.avail_out as usize {
+        return Z_DATA_ERROR;
     }
-    s.avail_in -= progress.consumed;
-    s.total_in = s.total_in.wrapping_add(progress.consumed);
-
-    if progress.produced != 0 {
-        s.next_out = unsafe { s.next_out.add(progress.produced as usize) };
-    }
-    s.avail_out -= progress.produced;
-    s.total_out = s.total_out.wrapping_add(progress.produced);
-}
-
-/// Read the verified Adler-32 trailer without rescanning decompressed output.
-#[inline]
-fn zlib_trailer_adler(input: &[u8], consumed: u32) -> Option<u32> {
-    let end = consumed as usize;
-    let trailer = input.get(end.checked_sub(4)?..end)?;
-    Some(u32::from_be_bytes(trailer.try_into().ok()?))
-}
-
-/// Reinterpret the engine's proven 56-byte ABI as zlib-rs's public stream.
-#[inline]
-unsafe fn backend_stream(s: &mut ZStream) -> &mut BackendZStream {
-    unsafe { &mut *(s as *mut ZStream).cast::<BackendZStream>() }
-}
-
-/// Materialize a fallible zlib-rs decoder after a libdeflate miss.
-unsafe fn initialize_streaming_decoder(s: &mut ZStream) -> ReturnCode {
-    unsafe {
-        initialize_streaming_decoder_with(s, |backend| {
-            inflate::init(backend, InflateConfig { window_bits: 15 })
-        })
-    }
-}
-
-/// Dependency-injected initializer used to prove allocation-failure behavior.
-unsafe fn initialize_streaming_decoder_with(
-    s: &mut ZStream,
-    initialize: impl FnOnce(&mut BackendZStream) -> ReturnCode,
-) -> ReturnCode {
-    // FNV passes a preinitialized pointer to the 0x1BA8-byte inline tail of the
-    // archive's outer block. Stock inflate treats that state as borrowed and
-    // records the ownership decision in reserved. zlib-rs instead allocates a
-    // single differently aligned state/window block, so retaining the vanilla
-    // pointer would reinterpret unrelated storage and corrupt the archive.
-    s.state = std::ptr::null_mut();
-    s.zalloc = std::ptr::null_mut();
-    s.zfree = std::ptr::null_mut();
-    s.opaque = std::ptr::null_mut();
-
-    let backend = unsafe { backend_stream(s) };
-    initialize(backend)
-}
-
-/// Prevent the native archive loop from spinning on an impossible no-progress return.
-#[inline]
-fn normalize_archive_result(
-    result: ReturnCode,
-    before_in: u32,
-    before_out: u32,
-    after_in: u32,
-    after_out: u32,
-) -> ReturnCode {
-    if result == ReturnCode::BufError
-        && before_in != 0
-        && before_out != 0
-        && after_in == before_in
-        && after_out == before_out
-    {
-        ReturnCode::DataError
+    s.next_in = s.next_in.wrapping_add(progress.consumed);
+    s.next_out = s.next_out.wrapping_add(progress.produced);
+    s.avail_in -= progress.consumed as u32;
+    s.avail_out -= progress.produced as u32;
+    s.total_in = s.total_in.wrapping_add(progress.consumed as u32);
+    s.total_out = s.total_out.wrapping_add(progress.produced as u32);
+    s.adler = progress.adler;
+    if progress.done {
+        Z_STREAM_END
+    } else if progress.consumed != 0 || progress.produced != 0 {
+        Z_OK
+    } else if s.avail_in == 0 || s.avail_out == 0 {
+        Z_BUF_ERROR
     } else {
-        result
+        // The native archive loop does not treat Z_BUF_ERROR as fatal.
+        Z_DATA_ERROR
     }
 }
 
-/// Run one streaming step using state stored directly in this `z_stream`.
-unsafe fn decompress_owned_stream(strm: *mut ZStream, flush: i32) -> i32 {
-    let Some(s) = (unsafe { strm.as_mut() }) else {
-        return Z_STREAM_ERROR;
-    };
-    if s.reserved != ARCHIVE_STREAM_MAGIC {
+/// A failed speculative decode never advances the engine's cursors.
+unsafe fn complete_member(s: &mut ZStream) -> i32 {
+    if s.avail_in == 0 || s.avail_out == 0 {
         return Z_STREAM_ERROR;
     }
-    if s.state as usize == PENDING_STREAM_STATE {
-        let initialized = unsafe { initialize_streaming_decoder(s) };
-        if initialized != ReturnCode::Ok {
-            return initialized as i32;
+    let (input, output) = match unsafe { buffers(s) } {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
+    // Sirocco takes initialized bytes even when starting at position zero.
+    output.fill(MaybeUninit::new(0));
+    // SAFETY: the entire destination was initialized above.
+    let output = unsafe { output.assume_init_mut() };
+    match decoder::complete(input, output) {
+        Ok(progress) => publish(s, progress),
+        Err(Failure::Memory) => Z_MEM_ERROR,
+        Err(Failure::Full) => Z_BUF_ERROR,
+        Err(Failure::Data) => Z_DATA_ERROR,
+    }
+}
+
+/// Take ownership only of storage allocated by Archive::allocate.
+fn install_archive(s: &mut ZStream, allocation: Result<Box<Archive>, Failure>) -> i32 {
+    match allocation {
+        Ok(owner) => {
+            s.state = Box::into_raw(owner).cast();
+            Z_OK
+        }
+        Err(_) => {
+            s.state = std::ptr::null_mut();
+            s.msg = c"Psycho archive allocation failed"
+                .as_ptr()
+                .cast_mut()
+                .cast();
+            Z_MEM_ERROR
         }
     }
+}
+
+unsafe fn decompress_owned_stream(s: &mut ZStream) -> i32 {
     if s.state.is_null() {
         return Z_STREAM_ERROR;
     }
-
-    let Ok(flush) = InflateFlush::try_from(flush) else {
-        return Z_STREAM_ERROR;
-    };
-    let before_in = s.avail_in;
-    let before_out = s.avail_out;
-    let backend = unsafe { backend_stream(s) };
-    let backend_ptr = backend as *mut BackendZStream;
-    let Some(stream) = (unsafe { InflateStream::from_stream_mut(backend) }) else {
-        return Z_STREAM_ERROR;
-    };
-    let mut result = unsafe { inflate::inflate(stream, flush) };
-    let backend = unsafe { &mut *backend_ptr };
-
-    // FNV's archive loop does not treat Z_BUF_ERROR as fatal. Returning it when
-    // both buffers remain usable and no cursor moved would spin forever, so an
-    // impossible valid-stream state is promoted to a data error.
-    let normalized = normalize_archive_result(
-        result,
-        before_in,
-        before_out,
-        backend.avail_in,
-        backend.avail_out,
-    );
-    if normalized != result {
-        backend.msg = c"Psycho zlib decoder made no progress".as_ptr().cast_mut();
+    if s.state as usize == PENDING_STREAM_STATE {
+        let code = install_archive(s, Archive::allocate());
+        if code != Z_OK {
+            return code;
+        }
     }
-    result = normalized;
-
-    if matches!(result, ReturnCode::DataError | ReturnCode::MemError) {
-        let message = if backend.msg.is_null() {
-            result.error_message().cast_mut()
-        } else {
-            backend.msg
-        };
-        let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
-        log::error!("[ZLIB] BSA decompress failed: {message}");
+    // SAFETY: only install_archive can replace the pending sentinel with a
+    // live pointer. Calls for this archive are serialized through inflateEnd.
+    let archive = unsafe { &mut *s.state.cast::<Archive>() };
+    let adler = s.adler;
+    let (input, output) = match unsafe { buffers(s) } {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
+    match archive.read(input, output, adler) {
+        Ok(progress) => publish(s, progress),
+        Err(_) => {
+            s.msg = c"Invalid archive zlib member".as_ptr().cast_mut().cast();
+            Z_DATA_ERROR
+        }
     }
-
-    result as i32
 }
 
-/// End a pending, completed-one-shot, failed-init, or active archive stream.
 unsafe fn release_stream_decoder(strm: *mut ZStream) -> i32 {
     let Some(s) = (unsafe { strm.as_mut() }) else {
         return Z_STREAM_ERROR;
@@ -453,17 +233,13 @@ unsafe fn release_stream_decoder(strm: *mut ZStream) -> i32 {
     if s.reserved != ARCHIVE_STREAM_MAGIC {
         return Z_STREAM_ERROR;
     }
-
-    if !s.state.is_null() && s.state as usize != PENDING_STREAM_STATE {
-        let backend = unsafe { backend_stream(s) };
-        let Some(stream) = (unsafe { InflateStream::from_stream_mut(backend) }) else {
-            return Z_STREAM_ERROR;
-        };
-        inflate::end(stream);
-    }
-
-    s.state = std::ptr::null_mut();
+    let state = std::mem::replace(&mut s.state, std::ptr::null_mut());
     s.reserved = 0;
+    if !state.is_null() && state as usize != PENDING_STREAM_STATE {
+        // SAFETY: paired with Box::into_raw in install_archive. Clearing the
+        // tag first makes a repeated end fail without a second drop.
+        unsafe { drop(Box::from_raw(state.cast::<Archive>())) };
+    }
     Z_OK
 }
 
@@ -496,30 +272,7 @@ unsafe extern "C" fn hook_tesfile_inflate(strm: *mut ZStream, _flush: i32) -> i3
         return Z_STREAM_ERROR;
     }
 
-    let (result, adler) = {
-        let (input, output) = match unsafe { complete_buffers(s) } {
-            Ok(buffers) => buffers,
-            Err(code) => return code,
-        };
-        let result = decompress_one_shot(input, output);
-        let adler = result
-            .ok()
-            .and_then(|progress| zlib_trailer_adler(input, progress.consumed));
-        (result, adler)
-    };
-
-    match result {
-        Ok(progress) => {
-            unsafe { apply_one_shot_progress(s, progress) };
-            if let Some(adler) = adler {
-                s.adler = adler;
-            }
-            Z_STREAM_END
-        }
-        Err(OneShotError::OutOfMemory) => Z_MEM_ERROR,
-        Err(OneShotError::InsufficientSpace) => Z_BUF_ERROR,
-        Err(OneShotError::BadData | OneShotError::ShortOutput) => Z_DATA_ERROR,
-    }
+    unsafe { complete_member(s) }
 }
 
 unsafe extern "C" fn hook_tesfile_inflate_end(strm: *mut ZStream) -> i32 {
@@ -562,35 +315,35 @@ unsafe extern "C" fn hook_bsa_inflate(strm: *mut ZStream, flush: i32) -> i32 {
         return Z_STREAM_ERROR;
     }
 
-    // Only a pristine pending stream may use libdeflate. A failed attempt does
-    // not move public cursors; zlib-rs then overwrites any undefined output from
-    // the failed complete-buffer operation while decoding from byte zero.
+    // The BSA reader uses Z_SYNC_FLUSH. Sirocco cannot stop at a DEFLATE
+    // block or tree boundary, so never claim support for those modes.
+    if !matches!(flush, 0 | Z_SYNC_FLUSH | Z_FINISH) {
+        return Z_STREAM_ERROR;
+    }
+    if s.avail_in == 0 || s.avail_out == 0 {
+        return Z_BUF_ERROR;
+    }
+    // When the initial window is capped, skip a speculative attempt. A
+    // fragmented smaller member restarts with a private decoder at byte zero.
     if s.state as usize == PENDING_STREAM_STATE
         && s.total_in == 0
         && s.total_out == 0
         && s.avail_out < NATIVE_ARCHIVE_OUTPUT_CAP
     {
-        let (result, adler) = {
-            let (input, output) = match unsafe { complete_buffers(s) } {
-                Ok(buffers) => buffers,
-                Err(code) => return code,
-            };
-            let result = decompress_one_shot(input, output);
-            let adler = result
-                .ok()
-                .and_then(|progress| zlib_trailer_adler(input, progress.consumed));
-            (result, adler)
-        };
-        if let Ok(progress) = result {
-            unsafe { apply_one_shot_progress(s, progress) };
-            if let Some(adler) = adler {
-                s.adler = adler;
-            }
-            return Z_STREAM_END;
+        let code = unsafe { complete_member(s) };
+        if matches!(code, Z_STREAM_END | Z_STREAM_ERROR) {
+            return code;
         }
     }
-
-    unsafe { decompress_owned_stream(strm, flush) }
+    let code = unsafe { decompress_owned_stream(s) };
+    if matches!(code, Z_DATA_ERROR | Z_MEM_ERROR) {
+        log::error!("[ZLIB] BSA decompression failed ({code}), aborting member");
+    }
+    if code == Z_OK && flush == Z_FINISH {
+        Z_BUF_ERROR
+    } else {
+        code
+    }
 }
 
 unsafe extern "C" fn hook_bsa_inflate_end(strm: *mut ZStream) -> i32 {
@@ -710,7 +463,7 @@ fn replace_calls_transactionally_with(
 }
 
 fn install_game_hooks() -> anyhow::Result<()> {
-    log::info!("[ZLIB] Installing decompression hooks (libdeflate one-shot + zlib-rs per-stream)");
+    log::info!("[ZLIB] Installing decompression hooks (Sirocco)");
 
     let mut patches = Vec::with_capacity(11);
     patches.push(CallPatch {
@@ -752,13 +505,7 @@ fn install_game_hooks() -> anyhow::Result<()> {
 
     replace_calls_transactionally(&patches)?;
 
-    // Do not alter the engine's 0x1BE0 outer allocation or 128 KiB output cap.
-    // zlib-rs state uses its own fallible allocation only after a libdeflate
-    // miss, while the cap prevents a single archive entry from demanding an
-    // unbounded contiguous buffer in FNV's 32-bit address space.
-    log::info!(
-        "[ZLIB] Decompression hooks active (libdeflate one-shot + zlib-rs per-stream fallback)"
-    );
+    log::info!("[ZLIB] Decompression hooks active (Sirocco)");
     Ok(())
 }
 
@@ -784,10 +531,7 @@ mod tests {
     use std::{
         cell::{Cell, RefCell as TestRefCell},
         collections::BTreeMap,
-        io::Write,
     };
-
-    use flate2::{Compression, write::ZlibEncoder};
 
     use super::*;
 
@@ -916,9 +660,7 @@ mod tests {
     }
 
     fn compress(payload: &[u8]) -> Vec<u8> {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(payload).unwrap();
-        encoder.finish().unwrap()
+        miniz_oxide::deflate::compress_to_vec_zlib(payload, 6)
     }
 
     fn payload(seed: u32, length: usize) -> Vec<u8> {
@@ -933,24 +675,10 @@ mod tests {
             .collect()
     }
 
-    /// Exercise zlib-rs's real null-on-allocation-failure branch.
-    unsafe extern "C" fn fail_zalloc(_opaque: *mut c_void, _items: u32, _size: u32) -> *mut c_void {
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C" fn fail_zfree(_opaque: *mut c_void, _allocation: *mut c_void) {}
-
     #[test]
     fn zstream_layout_matches_32_bit_game_abi() {
         assert_eq!(std::mem::size_of::<ZStream>(), 56);
-        assert_eq!(
-            std::mem::size_of::<ZStream>(),
-            std::mem::size_of::<BackendZStream>()
-        );
-        assert_eq!(
-            std::mem::align_of::<ZStream>(),
-            std::mem::align_of::<BackendZStream>()
-        );
+        assert_eq!(std::mem::align_of::<ZStream>(), 4);
         assert_eq!(std::mem::offset_of!(ZStream, state), 0x1C);
         assert_eq!(std::mem::offset_of!(ZStream, reserved), 0x34);
     }
@@ -977,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_external_zlib_member_uses_libdeflate_complete_path() {
+    fn fixed_external_zlib_member_decodes_with_exact_cursors() {
         // Standard zlib member for "hello". Keeping fixed bytes avoids testing
         // a decoder only against streams emitted by the same Rust backend.
         let compressed = [
@@ -986,10 +714,12 @@ mod tests {
         let mut output = [0u8; 5];
 
         assert_eq!(
-            decompress_one_shot(&compressed, &mut output),
-            Ok(OneShotProgress {
-                consumed: compressed.len() as u32,
-                produced: output.len() as u32,
+            decoder::complete(&compressed, &mut output),
+            Ok(Progress {
+                consumed: compressed.len(),
+                produced: output.len(),
+                adler: 0x062c0215,
+                done: true,
             })
         );
         assert_eq!(&output, b"hello");
@@ -1035,15 +765,10 @@ mod tests {
         let mut stream = empty_stream();
         initialize_public_stream(&mut stream, ARCHIVE_STREAM_MAGIC);
 
-        let result = unsafe {
-            initialize_streaming_decoder_with(&mut stream, |backend| {
-                backend.zalloc = Some(fail_zalloc);
-                backend.zfree = Some(fail_zfree);
-                inflate::init(backend, InflateConfig { window_bits: 15 })
-            })
-        };
-
-        assert_eq!(result, ReturnCode::MemError);
+        // SAFETY: null is the documented allocation failure input.
+        let allocation = unsafe { Archive::initialize(std::ptr::null_mut()) };
+        let result = install_archive(&mut stream, allocation);
+        assert_eq!(result, Z_MEM_ERROR);
         assert!(stream.state.is_null());
         assert_eq!(stream.reserved, ARCHIVE_STREAM_MAGIC);
         assert_eq!(unsafe { hook_bsa_inflate_end(&mut stream) }, Z_OK);
@@ -1063,18 +788,149 @@ mod tests {
 
     #[test]
     fn native_archive_no_progress_case_is_promoted_to_data_error() {
+        let mut stream = empty_stream();
+        let stalled = || Progress {
+            consumed: 0,
+            produced: 0,
+            adler: 1,
+            done: false,
+        };
+        stream.avail_in = 12;
+        stream.avail_out = 34;
+        assert_eq!(publish(&mut stream, stalled()), Z_DATA_ERROR);
+        stream.avail_in = 0;
+        assert_eq!(publish(&mut stream, stalled()), Z_BUF_ERROR);
+        stream.avail_in = 12;
+        stream.avail_out = 0;
+        assert_eq!(publish(&mut stream, stalled()), Z_BUF_ERROR);
+    }
+
+    #[test]
+    fn archive_reuses_native_output_across_matches_refills_and_split_trailer() {
+        let cap = NATIVE_ARCHIVE_OUTPUT_CAP as usize;
+        // A repeating, incompressible prefix forces long-distance matches
+        // across both the native buffer and the DEFLATE history window.
+        let expected = payload(0x7321_abcd, 29_123).repeat(15);
+        let mut archive = TestStream::new_bsa(&expected);
+        let mut window = vec![0; cap];
+        let mut actual = Vec::new();
+        let input_len = archive.compressed.len();
+        assert!(input_len < expected.len() / 2);
+        archive.compressed.extend_from_slice(b"next");
+        let stream = &mut archive.stream;
+        stream.next_in = archive.compressed.as_ptr();
+        stream.avail_in = 1;
+        for _ in 0..1000 {
+            let before = stream.total_in as usize;
+            if stream.avail_in == 0 {
+                let remaining = input_len - before;
+                stream.avail_in = if remaining > 4 {
+                    (remaining - 4).min(997) as u32
+                } else if remaining > 1 {
+                    1
+                } else {
+                    (remaining + 4) as u32
+                };
+            }
+            window.fill(0xdb);
+            stream.next_out = window.as_mut_ptr();
+            stream.avail_out = cap as u32;
+            let code = unsafe { hook_bsa_inflate(stream, Z_SYNC_FLUSH) };
+            let produced = cap - stream.avail_out as usize;
+            actual.extend_from_slice(&window[..produced]);
+            assert_eq!(stream.total_out as usize, actual.len());
+            assert_eq!(stream.next_out, window.as_mut_ptr().wrapping_add(produced));
+            if code == Z_STREAM_END {
+                assert_eq!(stream.total_in as usize, input_len);
+                assert_eq!(
+                    stream.next_in,
+                    archive.compressed.as_ptr().wrapping_add(input_len)
+                );
+                assert_eq!(stream.avail_in, 4);
+                assert_eq!(actual, expected);
+                assert_eq!(
+                    stream.adler.to_be_bytes(),
+                    archive.compressed[input_len - 4..input_len]
+                );
+                return;
+            }
+            assert_eq!(code, Z_OK);
+            assert!(stream.total_in as usize > before || produced > 0);
+        }
+        panic!("archive did not finish");
+    }
+
+    #[test]
+    fn exact_window_waits_for_split_trailer_and_reports_partial_adler() {
+        let cap = NATIVE_ARCHIVE_OUTPUT_CAP as usize;
+        let expected = payload(0x0921_5146, cap);
+        let mut archive = TestStream::new_bsa(&expected);
+        let len = archive.compressed.len();
+        archive.stream.avail_in = (len - 2) as u32;
+        archive.input_limit = 1;
+
+        assert_eq!(archive.step(cap), Z_OK);
+        assert_eq!(archive.produced(), expected);
         assert_eq!(
-            normalize_archive_result(ReturnCode::BufError, 12, 34, 12, 34),
-            ReturnCode::DataError
+            archive.stream.adler.to_be_bytes(),
+            archive.compressed[len - 4..]
         );
-        assert_eq!(
-            normalize_archive_result(ReturnCode::BufError, 12, 34, 0, 34),
-            ReturnCode::BufError
-        );
-        assert_eq!(
-            normalize_archive_result(ReturnCode::BufError, 0, 34, 0, 34),
-            ReturnCode::BufError
-        );
+        archive.complete(cap);
+        assert_eq!(archive.produced(), expected);
+        assert_eq!(archive.stream.total_in as usize, len);
+    }
+
+    #[test]
+    fn tes_rejects_short_buffers_then_decodes_one_member_with_trailing_bytes() {
+        let expected = b"nontrivial payload".repeat(4_000);
+        let mut compressed = compress(&expected);
+        let member_len = compressed.len();
+        compressed.extend_from_slice(b"next");
+        let mut output = vec![0; expected.len()];
+        for (input_len, output_len, status) in [
+            (member_len, 31, Z_BUF_ERROR),
+            (member_len - 1, expected.len(), Z_DATA_ERROR),
+            (compressed.len(), expected.len(), Z_STREAM_END),
+        ] {
+            let mut stream = empty_stream();
+            assert_eq!(
+                unsafe { hook_tesfile_inflate_init(&mut stream, ZLIB_VERSION.as_ptr(), 56) },
+                Z_OK
+            );
+            stream.next_in = compressed.as_ptr();
+            stream.avail_in = input_len as u32;
+            stream.next_out = output.as_mut_ptr();
+            stream.avail_out = output_len as u32;
+            assert_eq!(unsafe { hook_tesfile_inflate(&mut stream, 0) }, status);
+            if status == Z_STREAM_END {
+                assert_eq!(output, expected);
+                assert_eq!(stream.total_in as usize, member_len);
+                assert_eq!(stream.avail_in, 4);
+                assert_eq!(stream.total_out as usize, expected.len());
+                assert_eq!(stream.avail_out, 0);
+                assert_eq!(
+                    stream.adler.to_be_bytes(),
+                    compressed[member_len - 4..member_len]
+                );
+            } else {
+                assert_eq!((stream.total_in, stream.total_out, stream.adler), (0, 0, 1));
+                assert_eq!(stream.next_in, compressed.as_ptr());
+                assert_eq!(stream.next_out, output.as_mut_ptr());
+            }
+            assert_eq!(unsafe { hook_tesfile_inflate_end(&mut stream) }, Z_OK);
+        }
+    }
+
+    #[test]
+    fn streaming_checksum_failure_is_fatal_after_multiple_windows() {
+        let mut archive = TestStream::new_bsa(&b"archive record ".repeat(25_000));
+        *archive.compressed.last_mut().unwrap() ^= 1;
+        let cap = NATIVE_ARCHIVE_OUTPUT_CAP as usize;
+        assert_eq!(archive.step(cap), Z_OK);
+        assert_eq!(archive.step(cap), Z_OK);
+        assert_eq!(archive.step(cap), Z_DATA_ERROR);
+        assert_eq!(archive.end(), Z_OK);
+        assert_eq!(archive.end(), Z_STREAM_ERROR);
     }
 
     #[test]

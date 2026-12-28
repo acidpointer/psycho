@@ -2,19 +2,16 @@
 
 ## Purpose and current status
 
-Psycho replaces the two audited Fallout: New Vegas inflate consumers with a
-hybrid decoder:
-
-- complete TES records and provably complete small BSA members use libdeflate
-  1.25.2;
-- BSA members which need compressed-input refills or bounded output use a
-  persistent zlib-rs 0.6.3 decoder.
+Psycho uses the pure Rust Sirocco decoder for both audited Fallout: New Vegas
+inflate consumers. TES records and complete small BSA members decode directly
+into the engine destination. Continuing BSA members use a private decoder and
+bounded history per archive.
 
 The implementation is owned by `psycho-engine-fixes/src/mods/zlib/` and is
 enabled by `[performance].zlib = true`. Core startup installs it before engine
 streams are created. The helper DLL does not load, initialize, or own it.
 
-The user-visible contract is faster decompression with byte-identical output.
+The contract requires byte-identical output.
 Psycho does not transform textures, meshes, face geometry, plugin records, or
 save data. Zlib framing and Adler-32 validation remain enabled on every path.
 
@@ -50,17 +47,19 @@ null, and then follows two ownership paths:
 - if `state` is already non-null, `0x00B43F2F` writes `reserved = 0` and uses
   the caller-provided storage without taking ownership.
 
-The archive constructor takes the second path. This distinction is why the
-replacement must clear the vanilla state pointer before asking zlib-rs to
-initialize its incompatible private layout.
+The archive constructor takes the second path. Psycho replaces the public
+pointer with its own pending marker and never frees or reuses the borrowed
+storage for a Rust object.
 
 The comparison source is read-only under
 `.research/FastDecompress-main/FalloutNewVegas/`. Relevant files are
 `src/DecompressHooks.cpp`, `src/main.cpp`, and `CMakeLists.txt`.
 
-Upstream backend references are the
-[libdeflate repository](https://github.com/ebiggers/libdeflate) and the
-[zlib-rs repository](https://github.com/trifectatechfoundation/zlib-rs).
+The [Sirocco decoder contract](https://docs.rs/sirocco/0.4.3/sirocco/inflate/struct.Decoder.html)
+defines input consumption, output history, reset and checksum completion.
+The engine call patterns are also visible in the read-only decompilation at
+`.research/fnv_decomp/src/bssystem/archive.cpp` and
+`.research/fnv_decomp/src/fallout_shared/tesfile.cpp`.
 
 ## Proven engine contract
 
@@ -143,11 +142,11 @@ does not place persistent state in TLS.
 There are important differences:
 
 - FastDecompress eagerly initializes Chromium zlib before its first
-  libdeflate attempt. Psycho defers zlib-rs initialization, so a complete-path
+  libdeflate attempt. Psycho defers archive allocation, so a complete-path
   hit avoids the fallback allocation and initialization entirely.
 - FastDecompress uses `libdeflate_zlib_decompress`, then advances by all
-  available input. Psycho uses the `_ex` entrypoint and publishes exact consumed
-  and produced counts.
+  available input. Psycho publishes Sirocco's exact consumed and produced
+  counts, leaving trailing bytes available.
 - FastDecompress's TLS libdeflate allocation is unchecked. Psycho reports a
   null decoder or streaming allocation as `Z_MEM_ERROR`; no Rust allocation
   failure is allowed to unwind or abort through the engine ABI.
@@ -163,61 +162,58 @@ FastDecompress's reported 93 percent complete-path rate is an observation of
 its own cap-removing implementation and test workload. It is not evidence that
 the same hit rate applies while FNV's native cap is preserved.
 
-## Corrected architecture and lifetime
+## Decoder ownership and lifetime
 
-### Complete-buffer path
+### Complete buffers
 
-TES `inflateInit_` installs a private tag and a pending sentinel without
-allocating a streaming decoder. `inflate` borrows a thread-local libdeflate
-decoder, allocating it fallibly only on first use. A same-thread recursive hook
-or a call during TLS destruction receives an independently checked temporary
-decoder instead of aliasing or panicking on the TLS borrow.
+The adapter in `impl.rs` preserves the 56-byte game ABI, including the state
+and reserved offsets. Init validates the version and size before mutation,
+sets the appropriate private tag and marks the stream pending. The engine's
+allocator callbacks are never called. No decoder is allocated at hook install
+or stream init.
 
-libdeflate validates the complete zlib member and Adler-32 checksum. The `_ex`
-API supplies exact input and output progress. Psycho validates those counts
-against both slices before updating `next_in`, `avail_in`, `total_in`,
-`next_out`, `avail_out`, and `total_out`. The already verified trailer supplies
-the public `adler` field without an extra scan over decompressed bytes.
+The complete path in `decoder.rs` keeps one fallibly allocated Sirocco decoder
+per thread. Recursive entry or TLS teardown uses a separate temporary decoder.
+Reset before each operation discards any partial state left by a short
+destination. The adapter initializes the writable destination before borrowing
+it as a Rust byte slice. Only a completed, checksum-verified member publishes
+cursor deltas. The four trailer bytes ending at the exact consumed offset
+supply the public Adler-32 without another output scan.
 
-An archive can use this path only while it is pristine and its first
-`avail_out` is less than `0x20000`. Under the proven constructor contract, that
-strict inequality establishes that the staging buffer is the member's complete
-uncompressed size rather than the native cap. libdeflate itself establishes
-whether the compressed input is also complete. A miss leaves all public
-cursors untouched; the fallback restarts from byte zero and overwrites any
-unspecified scratch bytes left in the output buffer.
+TES requires completion in a single call. A short output returns
+`Z_BUF_ERROR` and bad or truncated data returns `Z_DATA_ERROR`. A pristine
+BSA stream tries this path only when its first output capacity is strictly
+below 128 KiB. If compressed input is partial, the stream starts again from
+byte zero with private state and unchanged public cursors. At the cap, the
+member may be larger than the staging buffer, so streaming starts immediately.
 
-When `avail_out` equals the cap, the implementation cannot distinguish a member
-of exactly 128 KiB from a larger capped member. It conservatively uses the
-streaming path. This avoids decoding the first 128 KiB twice on every known
-large member.
+### Continuing archives
 
-### Persistent BSA path
+Sirocco expects its next destination to begin with the previous output.
+FNV overwrites its staging buffer and can switch IO workers between reads.
+One checked heap allocation therefore holds the decoder and a 64 KiB
+workspace per continuing archive. The public state pointer owns that
+allocation. The native staging buffer and borrowed inline storage remain
+engine-owned. No pointer into engine input or output survives a decoder call.
 
-BSA `inflateInit_` writes an archive tag and a pending sentinel but does not
-allocate. On the first streaming need, initialization clears the constructor's
-borrowed vanilla `state`, `zalloc`, `zfree`, and `opaque` fields. zlib-rs then
-installs its Rust allocator and allocates its aligned state plus 32 KiB window.
-The state pointer and allocator callbacks remain directly in the engine's
-`z_stream`; there is no outer Rust `Box` or proxy cursor.
+Each step limits new output to the smaller of the remaining caller capacity
+and the free workspace. Only newly produced bytes are copied to the caller.
+When the workspace fills, `make_room` retains the last 32 KiB of DEFLATE
+history. The adapter continues across internal windows until the caller's
+buffer fills, the input runs out, or the member ends. A trailer split across
+refills can complete with zero new output. Sirocco checks the trailer and
+stops at the member boundary. Its internal checksum is private, so the adapter
+also updates `z_stream.adler` incrementally with `adler32furious`.
 
-Compile-time size and alignment assertions bind Psycho's `ZStream` to
-zlib-rs's `c_api::z_stream` on the supported target. Unit tests additionally
-check the critical `state` and `reserved` offsets. The low-level backend updates
-all public fields, including `msg`, `data_type`, `adler`, input cursors, and
-output cursors.
+These hooks cover the engine's TES no-flush and BSA sync-flush calls.
+They do not implement a general zlib API. Block and tree stopping modes are
+unsupported and `data_type` remains unknown. Neither audited caller uses
+those modes or reads decoder bit positions. A stall with both buffers usable
+is a fatal data error because the native reader retries nonfatal results.
 
-zlib-rs returns `Z_BUF_ERROR` when it cannot progress. The native BSA loop does
-not treat that status as fatal. If both buffers are usable and neither cursor
-moves, Psycho promotes the impossible valid-stream state to `Z_DATA_ERROR` so
-the engine cannot spin forever. Ordinary refill and full-output `Z_BUF_ERROR`
-cases are preserved.
-
-`inflateEnd` handles four states: pending, complete libdeflate hit, failed
-streaming initialization, or active zlib-rs stream. It releases an active
-backend allocation once, then clears both state and tag. A repeated end fails
-closed with `Z_STREAM_ERROR` and cannot double-free replacement state. The
-engine remains the owner of its unchanged `0x1BE0` outer block.
+`inflateEnd` clears the state pointer and tag before dropping an owned
+allocation. Pending, completed direct and failed allocation states require
+no drop. A repeated end returns `Z_STREAM_ERROR`.
 
 ## Installation and compatibility boundary
 
@@ -252,41 +248,31 @@ other misc inlines.
 
 ## Performance and memory review
 
-The hot paths contain no locks, file IO, statistics atomics, or routine logs.
-Complete operations perform one TLS lookup and one libdeflate call. One
-libdeflate decoder is retained per thread after first use; recursive entry alone
-uses a temporary decoder. A complete BSA hit performs no zlib-rs allocation.
+Complete calls reuse the existing thread-local cache slot. Continuing
+archives perform one allocation and no per-step heap allocation. The costs
+include destination initialization for direct decoding, bounded copies for
+streaming, and maintaining the public running checksum. No decoder is shared
+between live archives. There is no new startup phase, worker, configuration,
+loader callback or hook. The Rust dependencies and linked code change, so
+the startup playtest still applies.
 
-Streaming allocates one combined zlib-rs state/window block per live fallback
-stream and no memory per inflate step. Direct use of the low-level backend
-removes the prior flate2 wrapper and a separate boxed state allocation. Capped
-large members also skip a libdeflate attempt which cannot fit, eliminating
-duplicate decompression of their first output window.
-
-libdeflate provides runtime x86 CPU dispatch for the complete path. zlib-rs
-0.6.3 dispatches its fast decoder to AVX2/BMI1/BMI2 on 32-bit x86 when
-available, but some match-copy and Adler-32 SIMD implementations are currently
-x86-64-only. The streaming fallback is therefore not claimed to beat
-FastDecompress's Chromium zlib on every CPU. Real FNV BSA corpus measurements
-are still required before making a fastest-backend claim.
-
-Preserving the 128 KiB cap is an intentional memory/performance tradeoff. It
-reduces libdeflate coverage compared with FastDecompress but bounds each engine
-staging allocation in the 32-bit address space. Raising or removing it without
-a measured archive-size distribution and concurrent-lifetime bound would trade
-decompression time for unbounded virtual-address pressure. Such a policy change
-is outside this correctness fix.
+The 128 KiB cap limits the engine staging allocation independently of the
+private workspace. A performance comparison must use the supported 32-bit
+target and real TES and BSA inputs. Published 64-bit results do not predict
+the cost of these copies, checksum updates or x86 code paths.
 
 ## Invariants and failure behavior
 
 - Persistent decoder state is owned by one BSA `z_stream`, never by TLS.
-- Calls for one stream are serialized; different streams share no mutable
+- Calls for one stream are serialized. Different streams share no mutable
   continuation state and can run concurrently.
 - Complete TLS state never represents a continuation between hook calls.
 - Zlib headers and Adler-32 trailers are always processed. Raw-deflate bypass
   is unsupported.
-- All allocator failures become `Z_MEM_ERROR`; invalid ownership or ABI use
-  becomes `Z_STREAM_ERROR`; corrupt data becomes `Z_DATA_ERROR`.
+- If a speculative BSA attempt lacks memory, the private decoder can still
+  succeed. A required allocation failure returns `Z_MEM_ERROR`. Invalid
+  ownership or ABI use returns `Z_STREAM_ERROR`. Corrupt data returns
+  `Z_DATA_ERROR`.
 - Native compressed-input refill and bounded-output behavior remain unchanged.
 - Hook installation is all-or-nothing for the audited callsite set.
 - GECK and other FalloutNV.exe builds are unsupported until independently
@@ -298,10 +284,13 @@ The in-crate regression suite covers:
 
 - 32-bit ABI size, alignment, and critical offsets;
 - zlib version and stream-size rejection before mutation;
-- a fixed externally encoded member on the libdeflate path;
+- a fixed externally encoded member with exact cursor counts;
 - a complete BSA member with no streaming allocation;
-- a large capped member which skips the guaranteed libdeflate miss;
+- a capped member that starts with private state;
 - incremental compressed-input refills and bounded output;
+- cross-window matches while reusing the engine buffer, split trailers,
+  partial checksums, trailing input and corruption after multiple windows;
+- TES short buffers, truncation and subsequent decoder reuse;
 - injected streaming allocation failure;
 - no-progress normalization;
 - two BSA streams interleaved on one thread;
@@ -313,26 +302,10 @@ The in-crate regression suite covers:
 - preflight mismatch with zero writes;
 - write failure followed by complete rollback.
 
-Required repository validation is:
-
-```bash
-cargo test --target i686-pc-windows-gnu -p psycho-engine-fixes
-cargo build --release --target i686-pc-windows-gnu -p psycho-engine-fixes
-git diff --check
-```
-
-Validation completed on 2026-08-03 for `i686-pc-windows-gnu`:
-
-- the focused zlib run passed 16 tests;
-- the complete `psycho-engine-fixes` library suite passed 153 tests;
-- the optimized `psycho-engine-fixes` release DLL built successfully;
-- `git diff --check` passed;
-- the release DLL contains libdeflate's `_ex` decoder and x86 dispatch plus
-  zlib-rs's AVX2/BMI fast inflate implementation, and has no external zlib DLL
-  dependency.
-
-The build emitted the repository's existing mimalloc C warnings and MinGW
-stdcall-fixup linker warnings; neither originated in the zlib module.
+Run the zlib tests and the engine-fixes suite on `i686-pc-windows-gnu`.
+The independent Rust encoder `miniz_oxide` is test-only. Changes to decoder
+linkage also require the release and startup checks in
+[`nvse_startup_phase_safety.md`](nvse_startup_phase_safety.md).
 
 An in-game playtest remains mandatory because unit tests cannot prove asset
 integration inside FalloutNV.exe. Acceptance is a representative save and cell
@@ -357,6 +330,7 @@ Reasoned inference: the reported NPC faces and other visual anomalies came from
 an affected archive payload. The ownership defect can violate the decompression
 contract, but no supplied runtime trace identifies the exact asset.
 
-Awaiting runtime observation: the corrected DLL removes the visual symptoms
-under the user's full mod list and Proton/Wine environment, and the selected
-backend/cap policy is fastest on a representative FNV archive corpus.
+The owner approved the Sirocco migration after playtesting on 2026-12-28.
+The core log (`psycho-engine-fixes-latest.log`) showed the Sirocco hooks
+active before `[LIFECYCLE] Game engine ready`. No speedup has been measured
+on a representative FNV archive corpus.
