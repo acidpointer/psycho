@@ -1433,7 +1433,8 @@ impl ColorGradeSettings {
             color_grading_enabled: source_option_bool(source, "color_grading_enabled", false),
             exposure: source_option_float(source, "exposure", 0.0).clamp(-1.5, 1.5),
             contrast: source_option_float(source, "contrast", 0.0).clamp(-0.5, 0.5),
-            saturation: source_option_float(source, "saturation", 1.0).clamp(0.0, 2.0),
+            saturation: source_option_float(source, "saturation", 1.0)
+                .clamp(0.0, crate::config::ColorGradeConfig::MAX_SATURATION),
             vibrance: source_option_float(source, "vibrance", 0.0).clamp(-1.0, 1.0),
             temperature: source_option_float(source, "temperature", 0.0).clamp(-1.0, 1.0),
             tint: source_option_float(source, "tint", 0.0).clamp(-1.0, 1.0),

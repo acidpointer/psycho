@@ -1,0 +1,343 @@
+FalloutNV.exe 1.4.0.525 - object fog constant map and pass setup
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2 MCP static read, selected show_info fields, disassembly and hexdump.
+Branch predictions and generated call arguments are annotations only.
+file     /data/storage1/Workspace/psycho/fnv_reverse/FalloutNV.exe
+mode     r-x
+arch     x86
+baddr    0x400000
+bits     32
+class    PE32
+machine  i386
+relocs   false
+
+--- Vertex map register and source bindings ---
+0x00b7e633      mov ecx, dword [esi + 0x34]
+0x00b7e636      mov eax, dword [ecx]
+0x00b7e638      mov edx, dword [eax + 8]
+0x00b7e63b      push 0
+0x00b7e63d      push 0x11fa280
+; 4
+0x00b7e642      push 4
+; 16
+0x00b7e644      push 0x10
+0x00b7e646      push 0x1011584
+; 1
+0x00b7e64b      push 1
+; 14
+0x00b7e64d      push 0xe
+0x00b7e64f      push 0
+0x00b7e651      push 0x10000007
+; 0x10af60c
+; "FogParam | ShadowVolumeFatness"
+0x00b7e656      push str.FogParam__ShadowVolumeFatness
+   ; 0xffffffff(-1, -1, -1, -1)
+0x00b7e65b      call edx
+0x00b7e65d      mov ecx, dword [esi + 0x34]
+0x00b7e660      mov eax, dword [ecx]
+0x00b7e662      mov edx, dword [eax + 8]
+0x00b7e665      push 0
+0x00b7e667      push 0x11fa290
+; 4
+0x00b7e66c      push 4
+; 16
+0x00b7e66e      push 0x10
+0x00b7e670      push 0x1011584
+; 1
+0x00b7e675      push 1
+; 15
+0x00b7e677      push 0xf
+0x00b7e679      push 0
+0x00b7e67b      push 0x10000007
+; 0x10af5e4
+; "FogColor | ShadowVolumeExtrudeDistance"
+0x00b7e680      push str.FogColor__ShadowVolumeExtrudeDistance
+   ; 0xffffffff(-1, -1, -1, -1)
+0x00b7e685      call edx
+
+--- Fog constant map entry slots ---
+0x00b7eac6      mov ecx, dword [esi + 0x34]
+0x00b7eac9      mov eax, dword [ecx]
+0x00b7eacb      mov edx, dword [eax + 0x70]
+; 0x10af60c
+; "FogParam | ShadowVolumeFatness"
+0x00b7eace      push str.FogParam__ShadowVolumeFatness
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00b7ead3      call edx
+0x00b7ead5      mov edi, eax
+; [0x11febf4:4]=0
+0x00b7ead7      mov eax, dword [0x11febf4]
+0x00b7eadc      cmp eax, edi
+   ; unlikely
+0x00b7eade      je 0xb7eb0d
+0x00b7eae0      test eax, eax
+   ; likely
+0x00b7eae2      je 0xb7eaf9
+0x00b7eae4      mov ebx, eax
+0x00b7eae6      add eax, 4
+0x00b7eae9      push eax
+   ; pe_dos_header(0x4, 0x0, -1, -1)
+0x00b7eaea      call ebp
+0x00b7eaec      test eax, eax
+   ; likely
+0x00b7eaee      jne 0xb7eaf9
+0x00b7eaf0      mov eax, dword [ebx]
+0x00b7eaf2      mov edx, dword [eax + 4]
+0x00b7eaf5      mov ecx, ebx
+   ; 0xffffffff(-1, 0x0, 0x0, -1)
+0x00b7eaf7      call edx
+; [0x11febf4:4]=0
+0x00b7eaf9      mov dword [0x11febf4], edi
+0x00b7eaff      test edi, edi
+   ; unlikely
+0x00b7eb01      je 0xb7eb0d
+0x00b7eb03      add edi, 4
+0x00b7eb06      push edi
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, 0x0, -1)
+0x00b7eb07      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+0x00b7eb0d      mov ecx, dword [esi + 0x34]
+0x00b7eb10      mov eax, dword [ecx]
+0x00b7eb12      mov edx, dword [eax + 0x70]
+; 0x10af5e4
+; "FogColor | ShadowVolumeExtrudeDistance"
+0x00b7eb15      push str.FogColor__ShadowVolumeExtrudeDistance
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00b7eb1a      call edx
+0x00b7eb1c      mov edi, eax
+; [0x11febf8:4]=0
+0x00b7eb1e      mov eax, dword [0x11febf8]
+0x00b7eb23      cmp eax, edi
+   ; unlikely
+0x00b7eb25      je 0xb7eb54
+0x00b7eb27      test eax, eax
+   ; likely
+0x00b7eb29      je 0xb7eb40
+0x00b7eb2b      mov ebx, eax
+0x00b7eb2d      add eax, 4
+0x00b7eb30      push eax
+   ; pe_dos_header(0x4, 0x0, -1, -1)
+0x00b7eb31      call ebp
+0x00b7eb33      test eax, eax
+   ; likely
+0x00b7eb35      jne 0xb7eb40
+0x00b7eb37      mov eax, dword [ebx]
+0x00b7eb39      mov edx, dword [eax + 4]
+0x00b7eb3c      mov ecx, ebx
+   ; 0xffffffff(-1, 0x0, 0x0, -1)
+0x00b7eb3e      call edx
+; [0x11febf8:4]=0
+0x00b7eb40      mov dword [0x11febf8], edi
+0x00b7eb46      test edi, edi
+   ; unlikely
+0x00b7eb48      je 0xb7eb54
+0x00b7eb4a      add edi, 4
+0x00b7eb4d      push edi
+; 0xfdf1c0
+   ; reloc.KERNEL32.dll_InterlockedIncrement
+   ; sym.imp.KERNEL32.dll_InterlockedIncrement(-1, 0x0, 0x0, -1)
+0x00b7eb4e      call dword [sym.imp.KERNEL32.dll_InterlockedIncrement]
+
+--- Pass flags and fog staging ---
+0x00b7b450      push ebp
+0x00b7b451      mov ebp, esp
+0x00b7b453      and esp, 0xfffffff0
+0x00b7b456      sub esp, 0x74
+0x00b7b459      push ebx
+0x00b7b45a      push esi
+0x00b7b45b      push edi
+0x00b7b45c      mov edi, dword [ebp + 8]
+0x00b7b45f      mov ebx, ecx
+; 592
+0x00b7b461      cmp edi, 0x250
+   ; unlikely
+0x00b7b467      je 0xb7b725
+; 593
+0x00b7b46d      cmp edi, 0x251
+   ; unlikely
+0x00b7b473      je 0xb7b725
+0x00b7b479      mov eax, 1
+0x00b7b47e      mov ecx, 0x11febdc
+0x00b7b483      mov esi, dword [ecx - 4]
+0x00b7b486      test esi, esi
+   ; likely
+0x00b7b488      je 0xb7b49b
+0x00b7b48a      mov edx, eax
+0x00b7b48c      rol edx, 1
+0x00b7b48e      test dword [edi*4 + 0x11fcc80], edx
+0x00b7b495      setne dl
+0x00b7b498      mov byte [esi + 8], dl
+0x00b7b49b      mov esi, dword [ecx]
+0x00b7b49d      rol eax, 1
+0x00b7b49f      test esi, esi
+   ; likely
+0x00b7b4a1      je 0xb7b4b4
+0x00b7b4a3      mov edx, eax
+0x00b7b4a5      rol edx, 1
+0x00b7b4a7      test dword [edi*4 + 0x11fcc80], edx
+0x00b7b4ae      setne dl
+0x00b7b4b1      mov byte [esi + 8], dl
+0x00b7b4b4      add ecx, 8
+0x00b7b4b7      rol eax, 1
+0x00b7b4b9      cmp ecx, 0x11fec34
+   ; likely
+0x00b7b4bf      jl 0xb7b483
+0x00b7b4c1      mov eax, 1
+0x00b7b4c6      mov ecx, 0x11fec34
+0x00b7b4cb      jmp 0xb7b4d0
+0x00b7b4cd      lea ecx, [ecx]
+0x00b7b4d0      mov esi, dword [ecx - 4]
+0x00b7b4d3      test esi, esi
+   ; likely
+0x00b7b4d5      je 0xb7b4e8
+0x00b7b4d7      mov edx, eax
+0x00b7b4d9      rol edx, 1
+0x00b7b4db      test dword [edi*4 + 0x11fc0a0], edx
+0x00b7b4e2      setne dl
+0x00b7b4e5      mov byte [esi + 8], dl
+0x00b7b4e8      mov esi, dword [ecx]
+0x00b7b4ea      rol eax, 1
+0x00b7b4ec      test esi, esi
+   ; likely
+0x00b7b4ee      je 0xb7b501
+0x00b7b4f0      mov edx, eax
+0x00b7b4f2      rol edx, 1
+0x00b7b4f4      test dword [edi*4 + 0x11fc0a0], edx
+0x00b7b4fb      setne dl
+0x00b7b4fe      mov byte [esi + 8], dl
+0x00b7b501      add ecx, 8
+0x00b7b504      rol eax, 1
+0x00b7b506      cmp ecx, 0x11fec8c
+   ; likely
+0x00b7b50c      jl 0xb7b4d0
+0x00b7b50e      mov ecx, dword [ebx + 0x34]
+0x00b7b511      mov eax, dword [ecx]
+0x00b7b513      mov edx, dword [eax + 0x24]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00b7b516      call edx
+0x00b7b518      mov ecx, dword [ebx + 0x30]
+0x00b7b51b      mov eax, dword [ecx]
+0x00b7b51d      mov edx, dword [eax + 0x24]
+   ; 0xffffffff(-1, 0x0, -1, -1)
+0x00b7b520      call edx
+; [0x11febf8:4]=0
+0x00b7b522      mov eax, dword [0x11febf8]
+0x00b7b527      cmp byte [eax + 8], 0
+   ; unlikely
+0x00b7b52b      je 0xb7b679
+; [0x11f91c4:1]=0
+0x00b7b531      movzx ecx, byte [0x11f91c4]
+0x00b7b538      push ecx
+   ; 0xb55520(0x0, 0x0, 0x0, -1)
+0x00b7b539      call 0xb55520
+0x00b7b53e      mov ecx, eax
+0x00b7b540      add esp, 4
+0x00b7b543      test ecx, ecx
+   ; likely
+0x00b7b545      je 0xb7b679
+0x00b7b54b      fld dword [ecx + 0x2c]
+0x00b7b54e      fstp dword [esp + 0x18]
+0x00b7b552      fld dword [ecx + 0x30]
+0x00b7b555      fstp dword [esp + 0x14]
+0x00b7b559      fld dword [ecx + 0x60]
+0x00b7b55c      fstp dword [esp + 0x1c]
+0x00b7b560      fldz
+0x00b7b562      fld st(0)
+0x00b7b564      fld dword [esp + 0x14]
+0x00b7b568      fucom st(1)
+0x00b7b56a      fnstsw ax
+0x00b7b56c      fstp st(1)
+0x00b7b56e      fld dword [esp + 0x18]
+; 68
+0x00b7b572      test ah, 0x44
+   ; likely
+0x00b7b575      jp 0xb7b5e3
+0x00b7b577      fld st(2)
+0x00b7b579      fucomp st(1)
+0x00b7b57b      fnstsw ax
+; 68
+0x00b7b57d      test ah, 0x44
+   ; likely
+0x00b7b580      jp 0xb7b5e3
+0x00b7b582      fstp st(1)
+0x00b7b584      fstp st(0)
+0x00b7b586      fld dword [0x10ad6e0]
+0x00b7b58c      fstp dword [esp + 0x20]
+0x00b7b590      mov edx, dword [esp + 0x20]
+; [0x11fa280:4]=0
+0x00b7b594      mov dword [0x11fa280], edx
+0x00b7b59a      fst dword [esp + 0x24]
+0x00b7b59e      mov eax, dword [esp + 0x24]
+0x00b7b5a2      fst dword [esp + 0x28]
+0x00b7b5a6      mov ecx, dword [esp + 0x28]
+; [0x11fa284:4]=0
+0x00b7b5aa      mov dword [0x11fa284], eax
+0x00b7b5af      fstp dword [esp + 0x2c]
+0x00b7b5b3      mov edx, dword [esp + 0x2c]
+; [0x11a9bd0:4]=0
+0x00b7b5b7      mov eax, dword [0x11a9bd0]
+; [0x11fa288:4]=0
+0x00b7b5bc      mov dword [0x11fa288], ecx
+; [0x11a9bd4:4]=0
+0x00b7b5c2      mov ecx, dword [0x11a9bd4]
+; [0x11fa28c:4]=0
+0x00b7b5c8      mov dword [0x11fa28c], edx
+; [0x11a9bd8:4]=0
+0x00b7b5ce      mov edx, dword [0x11a9bd8]
+; [0x11fa290:4]=0
+0x00b7b5d4      mov dword [0x11fa290], eax
+; [0x11a9bdc:4]=0x3f800000
+0x00b7b5d9      mov eax, dword [0x11a9bdc]
+0x00b7b5de      jmp 0xb7b668
+0x00b7b5e3      mov edx, dword [ecx + 0x20]
+0x00b7b5e6      fxch st(1)
+0x00b7b5e8      mov eax, dword [ecx + 0x24]
+0x00b7b5eb      fst dword [esp + 0x30]
+0x00b7b5ef      mov ecx, dword [ecx + 0x28]
+0x00b7b5f2      fsubrp st(1)
+0x00b7b5f4      mov dword [esp + 0x20], edx
+0x00b7b5f8      mov edx, dword [esp + 0x30]
+0x00b7b5fc      fstp dword [esp + 0x34]
+0x00b7b600      mov dword [esp + 0x24], eax
+0x00b7b604      fld dword [esp + 0x1c]
+0x00b7b608      mov eax, dword [esp + 0x34]
+0x00b7b60c      fstp dword [esp + 0x38]
+0x00b7b610      mov dword [esp + 0x28], ecx
+0x00b7b614      mov ecx, dword [esp + 0x38]
+0x00b7b618      fst dword [esp + 0x3c]
+; [0x11fa280:4]=0
+0x00b7b61c      mov dword [0x11fa280], edx
+0x00b7b622      fld dword [esp + 0x20]
+0x00b7b626      mov edx, dword [esp + 0x3c]
+0x00b7b62a      fstp dword [esp + 0x30]
+; [0x11fa284:4]=0
+0x00b7b62e      mov dword [0x11fa284], eax
+0x00b7b633      fld dword [esp + 0x24]
+0x00b7b637      mov eax, dword [esp + 0x30]
+0x00b7b63b      fstp dword [esp + 0x34]
+; [0x11fa288:4]=0
+0x00b7b63f      mov dword [0x11fa288], ecx
+0x00b7b645      fld dword [esp + 0x28]
+0x00b7b649      mov ecx, dword [esp + 0x34]
+0x00b7b64d      fstp dword [esp + 0x38]
+; [0x11fa28c:4]=0
+0x00b7b651      mov dword [0x11fa28c], edx
+0x00b7b657      mov edx, dword [esp + 0x38]
+0x00b7b65b      fstp dword [esp + 0x3c]
+; [0x11fa290:4]=0
+0x00b7b65f      mov dword [0x11fa290], eax
+0x00b7b664      mov eax, dword [esp + 0x3c]
+; [0x11fa29c:4]=0
+0x00b7b668      mov dword [0x11fa29c], eax
+; [0x11fa298:4]=0
+0x00b7b66d      mov dword [0x11fa298], edx
+; [0x11fa294:4]=0
+0x00b7b673      mov dword [0x11fa294], ecx
+; [0x11f91e0:4]=0
+0x00b7b679      mov ecx, dword [0x11f91e0]
+0x00b7b67f      mov edx, dword [ecx]
+
+--- Zero-endpoint branch constant ---
+- offset -  E0E1 E2E3 E4E5 E6E7 E8E9 EAEB ECED EEEF  0123456789ABCDEF
+0x010ad6e0  0024 f448                                .$.H

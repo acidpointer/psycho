@@ -2,6 +2,76 @@
 
 use super::*;
 
+/// Only transmitting or luminous parts of the fixture can be its light shell.
+/// Ordinary cutout supports and opaque cages retain their projected shadows.
+pub(super) fn source_surface(flags: u16, emission: [f32; 3], multiplier: f32) -> bool {
+    flags & ALPHA_BLEND != 0
+        || (multiplier.is_finite()
+            && multiplier > 0.0
+            && emission.into_iter().all(f32::is_finite)
+            && emission.into_iter().any(|value| value > 0.0))
+}
+
+/// Read only the source reference's properties. This decision cannot enter
+/// the classification cache shared by other lights.
+///
+/// # Safety
+/// The live geometry, its properties and any external emission color must
+/// belong to the current serialized scene traversal.
+unsafe fn fixture_surface(geometry: *mut u8) -> bool {
+    let flags = unsafe { alpha_flags(geometry) };
+    let material = unsafe { read::<*mut u8>(geometry, NativeLayout::NI_PROPERTY_MATERIAL) };
+    if material.is_null() {
+        return flags & ALPHA_BLEND != 0;
+    }
+    let external =
+        unsafe { read::<*mut u8>(material, NativeLayout::NI_MATERIAL_EXTERNAL_EMISSION) };
+    let emission = if external.is_null() {
+        unsafe { read(material, NativeLayout::NI_MATERIAL_EMISSION) }
+    } else {
+        unsafe { read(external, 0) }
+    };
+    let multiplier = unsafe { read(material, NativeLayout::NI_MATERIAL_EMIT_MULT) };
+    source_surface(flags, emission, multiplier)
+}
+
+enum PointObject {
+    Node,
+    Geometry { source_surface: bool },
+}
+
+/// Return the cube faces one object's bound can touch, intersected with the
+/// inherited admissible mask.
+///
+/// Preserve admission for missing bounds and the light-volume gate.
+/// Only leaves can refine a conservative mask without changing traversal.
+fn object_face_mask(
+    context: DrawContext<'_>,
+    bound: Option<Sphere>,
+    inherited: u8,
+    object: PointObject,
+) -> u8 {
+    let Some(bound) = bound else {
+        return inherited;
+    };
+    if !context.is_land && bound.radius < context.minimum_radius {
+        return 0;
+    }
+    let (Some(center), Some(radius)) = (context.cube_center, context.cube_radius) else {
+        return inherited;
+    };
+    if !sphere_intersects_point_light(bound.center, bound.radius, center, radius) {
+        return 0;
+    }
+    if let PointObject::Geometry { source_surface } = object {
+        point_leaf_faces(bound, center, inherited, source_surface)
+    } else {
+        // Ancestor masks own traversal budget, even for invisible siblings.
+        let offset = std::array::from_fn(|axis| bound.center[axis] - center[axis]);
+        cube_face_mask(offset, bound.radius) & inherited
+    }
+}
+
 impl TraversalScratch {
     pub(super) unsafe fn traverse_root(
         &mut self,
@@ -101,6 +171,7 @@ impl TraversalScratch {
         &mut self,
         context: DrawContext<'_>,
         root: *mut u8,
+        owns_source: bool,
         out: &mut PointCasterBatch,
         requested_faces: u8,
         scissors: Option<&[Option<PointFaceScissor>; 6]>,
@@ -134,7 +205,14 @@ impl TraversalScratch {
                     continue;
                 }
                 let bound = unsafe { object_bound(geometry, context.camera_translation) };
-                let mut mask = object_face_mask(context, bound, inherited & requested_faces, true);
+                let mut mask = object_face_mask(
+                    context,
+                    bound,
+                    inherited & requested_faces,
+                    PointObject::Geometry {
+                        source_surface: owns_source && unsafe { fixture_surface(geometry) },
+                    },
+                );
                 if mask == 0 {
                     continue;
                 }
@@ -163,7 +241,7 @@ impl TraversalScratch {
                 continue;
             }
             let bound = unsafe { object_bound(node, context.camera_translation) };
-            let node_mask = object_face_mask(context, bound, inherited, false)
+            let node_mask = object_face_mask(context, bound, inherited, PointObject::Node)
                 & multibound_face_mask(
                     self,
                     node,

@@ -1276,6 +1276,7 @@ fn cascade_selection_follows_the_current_camera_slice_not_a_cached_map_center() 
 fn animated_point_casters_do_not_force_six_faces_per_light_per_frame() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1234,
         position: [0.0, 0.0, 0.0],
         radius: 256.0,

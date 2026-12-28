@@ -111,7 +111,22 @@ fn native_shadows_are_one_machine_level_effect_with_location_and_quality_control
     assert!(!embedded.contains("sun_shadows"));
     let shipped = parse_native_shadows_config(include_str!("../../config/omv.toml"))
         .expect("shipped shadow config");
-    assert_eq!(shipped, defaults);
+    assert_eq!(
+        shipped,
+        NativeShadowsConfig {
+            dynamic_shadow_quality: DynamicShadowQuality::Performance,
+            interior_shadowed_lights: 16,
+            interior_darkness: 0.902_829_1,
+            interior_light_draw_distance: 12_907.76,
+            interior_receiver_bias: 0.024_600_25,
+            exterior_darkness: 0.788_437_9,
+            exterior_distance: 3_430.504,
+            cascade_split_lambda: 1.0,
+            contact_distance: 166_524.0,
+            contact_ray_distance: 2_015.498,
+            ..defaults
+        }
+    );
 
     // The released detached table had fourteen fields. Schema one uses
     // struct defaults for appended optional controls, so existing working
@@ -284,7 +299,12 @@ fn adaptive_tone_disk_table_round_trips_every_field() {
         toml::from_str(include_str!("../../config/omv.toml")).expect("shipped OMV config");
     assert_eq!(
         shipped.graphics.adaptive_tone,
-        AdaptiveToneConfig::default()
+        AdaptiveToneConfig {
+            exposure_range_ev: 0.484_071_7,
+            adaptation_speed: 0.481_951_1,
+            tone_mapper_strength: 0.676_126_1,
+            ..AdaptiveToneConfig::default()
+        }
     );
 }
 
@@ -542,10 +562,17 @@ fn color_grade_disk_document_persists_every_field() {
 }
 
 #[test]
-fn shipped_color_grade_values_match_rust_defaults() {
+fn shipped_color_grade_uses_emission_warning_with_neutral_white_balance() {
     let shipped: PsychoGraphicsConfig =
         toml::from_str(include_str!("../../config/omv.toml")).expect("shipped OMV config");
-    let expected = ColorGradeConfig::default();
+    let expected = ColorGradeConfig {
+        saturation: 1.0,
+        temperature: 0.0,
+        tint: 0.0,
+        lut_file_id: 1_506_338_733,
+        lut_strength: 0.6,
+        ..ColorGradeConfig::default()
+    };
     assert_eq!(
         toml::to_string(&shipped.graphics.embedded_effects.color_grade)
             .expect("serialize shipped grade"),
@@ -604,12 +631,14 @@ fn shipped_bloom_profile_and_legacy_fallback_are_distinct() {
     let actual = shipped.graphics.embedded_effects.blooming_hdr;
     let fallback = BloomingHdrConfig::default();
     let expected = BloomingHdrConfig {
-        bloom_intensity: 0.60,
-        bright_threshold: 0.64,
+        bloom_intensity: 0.766_051_6,
+        bright_threshold: 0.66,
         radius_pixels: 3.4,
         soft_knee: 0.18,
         exposure_bias: 0.08,
-        atmosphere: 0.36,
+        atmosphere: 0.12,
+        warmth: 0.0,
+        saturation: 1.0,
         multiscale: true,
         ..fallback
     };
@@ -728,7 +757,13 @@ fn motion_blur_controls_are_sanitized_defaulted_and_saved_exactly() {
     assert_eq!(tuned_default.first_person_strength, 0.2);
     let shipped: PsychoGraphicsConfig =
         toml::from_str(include_str!("../../config/omv.toml")).expect("shipped OMV config");
-    assert_eq!(shipped.graphics.embedded_effects.motion_blur, tuned_default);
+    assert_eq!(
+        shipped.graphics.embedded_effects.motion_blur,
+        MotionBlurConfig {
+            enabled: false,
+            ..tuned_default
+        }
+    );
 
     let sanitized = MotionBlurConfig {
         enabled: true,

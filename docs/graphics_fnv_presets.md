@@ -19,7 +19,7 @@ whether its visual settings have been edited. **Update Preset** and
   preset is needed. An edited user preset can publish a strictly newer semantic
   version while preserving its UUID, name, author, description, and exact path.
   The replacement is atomic; the filename stays unchanged.
-- On OMV Default, **Update Preset** explains the read-only family and opens
+- On included looks, **Update Preset** explains the read-only family and opens
   the user-copy form. A custom look without preset provenance also opens the
   new-preset form. Neither route can overwrite the default family.
 - **Create a New Preset** captures the live look under a newly generated UUID,
@@ -28,7 +28,7 @@ whether its visual settings have been edited. **Update Preset** and
   Native input preserves non-BMP codepoints, and render-owned buffers allow
   the complete UTF-8 representation of these character limits.
 
-The built-in OMV Default family is read-only. An edited built-in preset can be
+All included preset families are read-only. An edited built-in preset can be
 saved only as a new user preset. These rules prevent publishing a user-owned
 version under OMV's built-in identity.
 
@@ -87,10 +87,31 @@ creates `omv.toml` only when it is missing. Release archives contain
 `omv.default.toml`, not an update-overwritable working configuration.
 The built-in preset version and payload revision are test-locked; changing its
 values requires publishing a new default-preset version deliberately.
-The current built-in version is `1.8.0`, with format and config schema 1.
-It calibrates Bloom for a defined highlight core and a softer wide band. The
-distribution working configuration enables multiscale, and applying a preset
-preserves that local mode choice. Version `1.7.0` adopted the gameplay-tested
+The current built-in version is `1.9.0`, with format and config schema 1.
+OMV Default starts from the owner's saved DEFAULT 1.0.1. It uses object
+roughness 0.2712182, light scale 1.619926 and ambient scale 1.108241.
+Directional intensity is 0.76 with the same shared medium and zero disk
+boost. Local intensity is 0.1469865. Motion blur starts off. Fast FXAA,
+NFAA and SMAA are enabled alongside TAA. Their spatial passes add work
+and can soften fine edges. See the [grade and glow settings](graphics_fnv_color_grading.md).
+The default's external shader list remains empty. Explicit activation
+therefore disables loose shaders including CAS, whose own distribution
+sidecar starts enabled.
+
+The existing catalog worker captures and validates three schema-one
+documents. Rich Blue Shadows selects Mojave Blue Hour and 1.25 saturation.
+Soft Western uses Dusty Western and Soft DOF with softness 0.9517241.
+Each family has a distinct UUID and pins its LUT revision. Changing an
+asset requires updating the dependency and version together. Catalog
+construction uses metadata only. Missing or edited LUTs reject activation
+before publication. Only OMV Default resets diagnostics.
+
+Fresh working files use the owner's automatic exposure range 0.4840717 EV,
+speed 0.4819511 and tone strength 0.6761261. Dynamic shadows start at
+Performance with 16 interior lights and the longer 0.75-second reveal.
+These controls and the multiscale bloom switch stay local on activation.
+
+Version `1.7.0` adopted the gameplay-tested
 DOF settings, including High quality Round blur and a `15.59164`-pixel
 reference far radius. Version `1.6.0` introduced the following values:
 CA `0.4`, grain `0.12` with particle size `1.743985`, Fast AO strength/floor

@@ -771,7 +771,13 @@ fn unreadable_catalog_root_keeps_the_builtin_available() {
             .unwrap()
             .refresh_pending
     });
-    assert_eq!(runtime.preset_ui.catalog.entries.len(), 1);
+    let entries = &runtime.preset_ui.catalog.entries;
+    assert_eq!(entries.len(), 3);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.built_in && entry.document.is_some())
+    );
 }
 
 #[test]

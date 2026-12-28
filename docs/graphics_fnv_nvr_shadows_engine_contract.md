@@ -8261,3 +8261,92 @@ stationary zero/unrelated-work budgets. These boundary cases prove the schedulin
 defect and correction; they are not captured inputs from the owner's reported
 gameplay incident. Its exact frame composition and end-to-end performance
 remain unexecuted under the OMV no-game-runtime exception.
+
+### Local light inside a static fixture
+
+An attached light can project the inside of its own glass into the point
+cube. Test plus blend normally selects cutout depth. Test-only luminous
+surfaces can write depth too. Both cases survive the blend-only rejection.
+Neither the reported brief flashes nor a single image identifies a displaced
+light transform. The native position, animation, radius and receiver equations
+remain unchanged.
+
+On FalloutNV.exe 1.4.0.525 x86, `TESObjectLIGH::GenDynamic` at `0x0050D810`
+selects the optional attachment node or the model root. It calls the recursive
+`FindLightInNode` at `0x0050D6D0` and attaches a new light if necessary.
+`NiAVObject` parent access at `0x009611E0` reads `this + 0x18`. The material
+constructor at `0x00A75650` initializes emission RGB at `+0x28`, the optional
+external RGB pointer at `+0x34` and its multiplier at `+0x40`. See
+[retail disassembly and executable identity](../analysis/radare2/output/omv_point_fixture_20261228.txt)
+and the matching decompilation in `fallout_shared/teslight.cpp` and
+`gamebryo2.2/corelibs/nimain/nimaterialproperty_decls.h`. These are read-only
+layout facts. No engine entry point, calling convention or hook changes.
+
+Two installed model layouts illustrate the decision. In one, root 0 owns
+anchor 1 and mesh branch 8. Light 2 at (0, 0, 10) lies inside the bound of
+glass 33 (flags 0x12ED, zero emission), and also inside the broad bounds of
+opaque base 29 and cutout supports 24. In the other, light 12 under anchor 11
+lies inside emissive glass 16 under nodes 14 and 15 (flags 0x12EC, emission
+RGB 1, multiplier 3). These are asset observations, independent of which
+model supplied the reported frame. An immediate-parent check misses both
+layouts. Containment alone would remove the metal cage.
+
+During the serialized common-shadow call, only the fresh manager lease
+supplies live lights. The producer walks up to 128 parents per selected light
+before the native tail. It sorts the borrowed ancestor keys in preallocated
+device scratch and joins them to the nearest reference in the existing
+static signature pass. Missing, cyclic, over-budget, actor, terrain and LOD
+owners give no exemption. Published identities are never dereferenced.
+The scalar owner key accompanies each physical cube. A change forces all
+six faces to rebuild, including when the light stays at the same position.
+
+Only a static leaf on that reference whose world sphere contains the light
+and whose material blends or emits positive light loses its caster mask for
+that source. This happens before shared caster preparation. Other lights,
+directional maps, opaque frames and unrelated walls keep their ordinary
+coverage. The extra material reads are confined to the owning reference.
+There is no additional scene scan, shader work, draw pass or steady allocation.
+
+The bound is conservative. A blended or luminous part sharing the reference
+can contain the light in its sphere without actually surrounding it. Detached
+lights retain ordinary occlusion. Material-only edits on a stationary static
+root still follow normal cube invalidation. The owner accepted the result
+in gameplay. The supplied view shows both lamps lighting their tables
+while the metal frames still project shadows.
+
+### Point shadows across colored HDR surfaces
+
+The owner reported static patches interrupting a projected shadow on several
+indoor surfaces. The installed configuration uses local shadows with the
+experimental sun maps off. At the opaque pre-alpha boundary, both point-only
+compositors receive scene RGB, depth and the matching point deficit and total.
+They have no material ID or emission mask. An over-white channel in this
+already-lit image can come from ordinary surface lighting.
+
+Previously the brightest channel alone restored the entire unshadowed pixel
+between 1 and 1.15 linear, even with full cube occlusion. A fixed change of
+surface color could therefore remove the silhouette. The compiled D3D9
+regression reproduced that failure with a blocked warm HDR input and the
+same depth and cube coverage as its shadowed neighbors. The owner's screenshot
+does not establish the pre-composition RGB or the exact draw producing the
+patch. The dedicated [native geometry decal passes](../analysis/radare2/output/omv_geometry_decal_blend_20261228.txt)
+scale existing destination color through DESTCOLOR and INVSRCALPHA. Neither
+pass independently restores the original scene color.
+
+For point-only composition, the shadowable part of linear RGB is now RGB
+divided by the larger of one and its peak channel. The residual retains the
+source hue. The existing 1 to 1.15 protection ramp applies to the minimum
+linear channel, preserving the established all-channel HDR lamp cores. Each
+channel still uses its own occluded fraction and the user's darkness. This
+supersedes peak-only protection for interiors and dynamic-only exteriors.
+Ordinary in-range pixels, unoccluded pixels, sky, source alpha, sunlight
+competition, directional composition and native draw order are unchanged.
+The change adds arithmetic to shadowed pixels without adding texture reads,
+constants, targets, passes or CPU work during rendering.
+
+This is a bounded color policy. A strongly colored emitter can lose up to
+one linear white of light under full occlusion. A surface exceeding the
+protection range in all three channels still receives full protection.
+Layers drawn after the opaque boundary do not participate. The owner
+accepted the correction after playtesting. The supplied view shows cage
+shadows extending across the bright tabletop with the lamp core still visible.

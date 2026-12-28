@@ -509,14 +509,15 @@ impl ShadowPipeline {
     /// # Safety
     ///
     /// `scene` and every object reachable from it must remain owned by the
-    /// serialized engine common-shadow call until this method returns.
+    /// serialized engine common-shadow call until this method returns. The light
+    /// lease must be captured in this same invocation, before the native tail.
     pub(super) unsafe fn produce(
         &mut self,
         identity: ShadowPublicationIdentity,
         scene: NativeScene,
         bytecode: &ShadowBytecode,
         settings: NativeShadowsSettings,
-        scene_lights: Option<&crate::fnv_local_lights::SceneLightFrame>,
+        scene_lights: Option<&crate::fnv_local_lights::SceneLightFrameLease>,
         temporal_camera_for: fn(CameraFrame) -> Option<CameraFrame>,
     ) -> ReplacementResult {
         let Some(device_ptr) = backend::d3d_device_ptr() else {
@@ -1481,6 +1482,8 @@ struct ShadowResources {
     point_actor_face_masks: Vec<[u8; POINT_LIGHT_CAPACITY]>,
     /// Bounded spatial index and source-ordered candidate lists for this call.
     point_static_spatial: native::PointStaticSpatialIndex,
+    /// Reusable ancestry for the current pre-tail selection only.
+    point_fixtures: native::PointFixtures,
     /// Face-local static identities allocated only with post-Deferred device
     /// resources, outside the frozen loader-visible pipeline owner.
     point_static_faces: PointStaticFaceCache,
@@ -1801,6 +1804,7 @@ impl ShadowResources {
             point_actor_roots: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),
             point_actor_face_masks: Vec::with_capacity(POINT_ACTOR_BOUND_CACHE_CAPACITY),
             point_static_spatial: native::PointStaticSpatialIndex::with_capacity(),
+            point_fixtures: native::PointFixtures::new(),
             point_static_faces: PointStaticFaceCache::default(),
             point_static_root_signature: None,
             root_signature_all: None,

@@ -195,6 +195,24 @@ fn render(
     blocker: bool,
     lighting_enabled: bool,
 ) -> (AtmosphereDrawOutcome, Vec<[f32; 4]>) {
+    render_settings(
+        effect,
+        device,
+        world_color,
+        sun_direction,
+        blocker,
+        settings(lighting_enabled),
+    )
+}
+
+fn render_settings(
+    effect: &mut AtmosphereEffect,
+    device: &Device9Ref<'_>,
+    world_color: &Texture9,
+    sun_direction: [f32; 3],
+    blocker: bool,
+    config: AtmosphereSettings,
+) -> (AtmosphereDrawOutcome, Vec<[f32; 4]>) {
     let depth = raw_depth(device, blocker);
     let output = device
         .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
@@ -212,7 +230,7 @@ fn render(
             &desc,
             frame(&depth, sun_direction),
             Some(world_color),
-            settings(lighting_enabled),
+            config,
             false,
             false,
             None,
@@ -1312,6 +1330,39 @@ fn screen_space_atmosphere_integrates_both_layers_in_one_draw() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn shipped_sun_reduces_forward_glare_and_preserves_off_axis_haze() {
+    let config: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../../config/omv.toml")).unwrap();
+    let effects = config.graphics.embedded_effects;
+    let tuned =
+        AtmosphereSettings::from_config(effects.volumetric_fog, effects.volumetric_lighting);
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let bytecode = AtmosphereBytecode::compile().unwrap();
+    let mut effect = AtmosphereEffect::create_from_bytecode(&device, &bytecode).unwrap();
+    let scene = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    clear_target(&device, &scene);
+    let previous = AtmosphereSettings {
+        lighting_intensity: 0.95,
+        ..tuned
+    };
+    for direction in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]] {
+        let [before, after] = [previous, tuned].map(|settings| {
+            let (_, pixels) =
+                render_settings(&mut effect, &device, &scene, direction, false, settings);
+            assert!(pixels.iter().flatten().all(|x| x.is_finite()));
+            mean_luminance(&pixels)
+        });
+        assert!(
+            after > 0.75 * before && after < before,
+            "{direction:?}: {before} -> {after}"
+        );
     }
 }
 

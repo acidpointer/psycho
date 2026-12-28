@@ -208,15 +208,6 @@ pub(super) fn try_prepare_object_replacement_for_selector(
         return None;
     };
 
-    if matches!(
-        contract.state,
-        ObjectContractState::ImplementedOnlyLight
-            | ObjectContractState::ImplementedDiffusePoint
-            | ObjectContractState::ImplementedOnlySpecular
-    ) {
-        engine_contracts::enable_fog_for_pass(pass_index);
-    }
-
     Some(PreparedObjectReplacement {
         pair: ShaderPairSelection {
             vertex_wrapper: vertex_record.shader,

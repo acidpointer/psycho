@@ -424,8 +424,8 @@ impl SunCompetition {
 /// Fallout's material shaders, but its deficit and total use the same analytic
 /// scale. Their per-channel ratio is therefore the stable quantity transferred
 /// to native scene radiance. Darkness zero is exact identity; darkness one and
-/// complete occlusion may reach black. HDR source energy transitions back to
-/// identity because emissive ownership is outside this post-process.
+/// complete occlusion may reach black. The surface share is bounded to one
+/// linear white so a saturated highlight retains its excess radiance.
 pub(in crate::effects::shadows) fn point_only_shadow_radiance(
     source_linear: [f32; 3],
     receiver: bool,
@@ -456,7 +456,7 @@ pub(in crate::effects::shadows) fn point_only_shadow_radiance(
         };
         source_linear[axis] * (1.0 - darkness * occluded_fraction).clamp(0.0, 1.0)
     });
-    Some(preserve_hdr_source(source_linear, shadowed))
+    Some(preserve_point_highlights(source_linear, shadowed))
 }
 
 /// Apply exterior dynamic occlusion while preserving competing native sunlight.
@@ -506,14 +506,27 @@ pub(in crate::effects::shadows) fn exterior_point_shadow_radiance(
         };
         source_linear[axis] * (1.0 - darkness * occluded_fraction).clamp(0.0, 1.0)
     });
-    Some(preserve_hdr_source(source_linear, shadowed))
+    Some(preserve_point_highlights(source_linear, shadowed))
 }
 
-/// Restore source-owned HDR emission after ordinary surface attenuation.
+/// Keep the over-white residual at the source hue. Only the common RGB
+/// component can transition a point-light receiver to full HDR protection.
+fn preserve_point_highlights(source: [f32; 3], shadowed: [f32; 3]) -> [f32; 3] {
+    let peak = source.into_iter().fold(1.0_f32, f32::max);
+    let common = source.into_iter().fold(f32::INFINITY, f32::min);
+    let share = (1.0 - hdr_protection(common)) / peak;
+    std::array::from_fn(|axis| shadowed[axis] + (source[axis] - shadowed[axis]) * (1.0 - share))
+}
+
+fn hdr_protection(energy: f32) -> f32 {
+    let t = ((energy - 1.0) / 0.15).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Directional composition retains the peak-based HDR safeguard.
 fn preserve_hdr_source(source_linear: [f32; 3], shadowed: [f32; 3]) -> [f32; 3] {
     let peak = source_linear.into_iter().fold(0.0_f32, f32::max);
-    let transition = ((peak - 1.0) / 0.15).clamp(0.0, 1.0);
-    let emitter = transition * transition * (3.0 - 2.0 * transition);
+    let emitter = hdr_protection(peak);
     std::array::from_fn(|axis| shadowed[axis] + (source_linear[axis] - shadowed[axis]) * emitter)
 }
 
@@ -524,7 +537,7 @@ fn preserve_hdr_source(source_linear: [f32; 3], shadowed: [f32; 3]) -> [f32; 3] 
 /// local-light model, and `point_deficit` is the subset proven occluded by a
 /// cube. Interiors transfer only the dimensionless deficit/total fraction to
 /// native radiance. At maximum darkness a fully occluded ordinary receiver may
-/// reach zero; HDR emitters still transition back to the untouched source.
+/// reach zero. Common over-white RGB energy protects bright lamp cores.
 /// Exteriors retain source-owned local energy after directional attenuation so
 /// a Pip-Boy or lamp cannot be shadowed by the sun. HDR energy transitions to
 /// full source preservation between one and 1.15, avoiding a hard temporal

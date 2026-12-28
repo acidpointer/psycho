@@ -193,8 +193,6 @@ float4 Main(PixelInput input) : COLOR0 {
     // An accepted zero deficit is the exact identity, including source alpha
     // and HDR color. Avoid a second receiver normal and gamma round trip.
     if (!any(pointDeficit > 0.0f)) return source;
-    float peak = max(0.0f, max(source.r, max(source.g, source.b)));
-    float emitter = smoothstep(1.0f, 1.15f, pow(peak, 2.2f));
     // Total and deficit share one analytic attenuation scale. Only their
     // cube-proven occluded fraction is portable to Fallout's already-lit
     // framebuffer; subtracting the absolute estimate dims every selected
@@ -211,12 +209,16 @@ float4 Main(PixelInput input) : COLOR0 {
 #else
     float3 occludedFraction = saturate(pointDeficit / max(pointTotal, 0.00001f)) * validTotal;
 #endif
-    // Darkness is user-owned attenuation, not an ambient-light estimate.
-    // Full cube-proven occlusion at darkness one must be allowed to reach
-    // black; HDR emitter preservation below remains the independent safeguard
-    // for source energy this post-process does not own.
-    float3 attenuation = saturate(1.0f - saturate(PointControl.y) * occludedFraction);
-    return float4(max(source.rgb, 0.0f) * pow(lerp(attenuation, 1.0f, emitter), 1.0f / 2.2f), source.a);
+    // A single over-white texture channel cannot exempt the whole surface.
+    // Scale RGB together to fit one linear white and leave the excess intact.
+    // Only energy above white in every channel gets the full lamp safeguard.
+    float3 color = max(source.rgb, 0.0f);
+    float peak = max(color.r, max(color.g, color.b));
+    float common = min(color.r, min(color.g, color.b));
+    float emitter = smoothstep(1.0f, 1.15f, pow(common, 2.2f));
+    float surfaceShare = (1.0f - emitter) * pow(max(peak, 1.0f), -2.2f);
+    float3 attenuation = saturate(1.0f - saturate(PointControl.y) * surfaceShare * occludedFraction);
+    return float4(color * pow(attenuation, 1.0f / 2.2f), source.a);
 #else
     float3 linearSource = pow(max(source.rgb, 0.0f), 2.2f);
     float emitter = smoothstep(1.0f, 1.15f, max(linearSource.r, max(linearSource.g, linearSource.b)));

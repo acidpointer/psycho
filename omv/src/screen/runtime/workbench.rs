@@ -292,7 +292,7 @@ impl ScreenShaderRuntime {
         );
         match result {
             Ok(()) => {
-                if activation.active.built_in {
+                if activation.document.is_default_family() {
                     // Explicit default activation also ends local debugging.
                     // Shared presets keep these machine/session preferences.
                     self.settings.menu_config.debug_log = false;

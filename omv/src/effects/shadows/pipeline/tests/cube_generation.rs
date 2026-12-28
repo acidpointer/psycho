@@ -117,7 +117,7 @@ fn draw_cube(
                     center: std::array::from_fn(|i| light[i] + 96. * (right[i] + view.up[i])),
                     radius: if layer < 2 { 72. } else { 86. },
                 };
-                if render::point_leaf_faces(sphere, light, 1 << face) == 0 {
+                if render::point_leaf_faces(sphere, light, 1 << face, false) == 0 {
                     continue;
                 }
             }
@@ -285,6 +285,7 @@ fn benchmark_point_actor_backups() {
     draw_cube(&device, &resources, Pass::Opaque, &shaders[1], false);
     device.end_scene().unwrap();
     let lights = [PointMapSignature {
+        fixture_root: 0,
         identity: 1,
         position: [0.; 3],
         radius: 512.,
@@ -431,7 +432,8 @@ fn point_work_leaf_corner_mask_keeps_seams_and_rejects_misses() {
         for (face, view) in point_cube_views(light, 512.).unwrap().iter().enumerate() {
             let center =
                 std::array::from_fn(|i| light[i] + if view.direction[i] == 0. { 96. } else { 0. });
-            let faces = |radius| render::point_leaf_faces(Sphere { center, radius }, light, 63);
+            let faces =
+                |radius| render::point_leaf_faces(Sphere { center, radius }, light, 63, false);
             assert_ne!(faces(79.) & (1 << face), 0);
             assert_eq!(faces(72.).count_ones(), 2);
             assert_eq!(faces(72.) & (1 << face), 0);

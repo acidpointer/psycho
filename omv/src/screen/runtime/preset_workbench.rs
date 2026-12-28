@@ -1065,7 +1065,9 @@ impl PresetUiState {
             return Some("This is a custom look. Create a new preset to keep it.");
         };
         if active.built_in {
-            return Some("OMV Default is read-only. Create a user copy to keep your changes.");
+            return Some(
+                "Included presets are read-only. Create a user copy to keep your changes.",
+            );
         }
         if !self.catalog.entries.iter().any(|entry| {
             entry.key().as_ref() == Some(&active.key)

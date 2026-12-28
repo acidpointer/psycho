@@ -899,6 +899,94 @@ fn point_static_root_identity(root: DirectionalRoot) -> u64 {
     mixed ^ (mixed >> 33)
 }
 
+struct LightAncestor {
+    node: usize,
+    source: usize,
+    depth: usize,
+}
+
+/// Scratch for joining selected lights to canonical references during the
+/// existing static signature pass. No native object survives the transaction.
+pub(super) struct PointFixtures {
+    ancestors: Vec<LightAncestor>,
+}
+
+impl PointFixtures {
+    /// Reserve the full traversal budget once with the device resources.
+    pub(super) fn new() -> Self {
+        Self {
+            ancestors: Vec::with_capacity(POINT_LIGHT_CAPACITY * NativeLayout::MAX_PARENT_VISITS),
+        }
+    }
+
+    /// Resolve attachments and hash the inventory in one pass.
+    ///
+    /// # Safety
+    /// The selected lights must come from this call's fresh manager lease.
+    /// The engine owns their parent chains until the common tail resumes.
+    pub(super) unsafe fn resolve(
+        &mut self,
+        points: &PointLightSet,
+        roots: &[DirectionalRoot],
+    ) -> ((u64, u64), [usize; POINT_LIGHT_CAPACITY]) {
+        self.ancestors.clear();
+        for (source, point) in points.iter().enumerate() {
+            let start = self.ancestors.len();
+            // capture_scene_light_record exposed this NiPointLight address.
+            // Never walk an identity from a retained cube or published frame.
+            let mut node = core::ptr::with_exposed_provenance_mut::<u8>(point.identity);
+            for depth in 0..NativeLayout::MAX_PARENT_VISITS {
+                node = unsafe { read::<*mut u8>(node, NativeLayout::NI_AV_OBJECT_PARENT) };
+                if node.is_null() {
+                    break;
+                }
+                self.ancestors.push(LightAncestor {
+                    node: node as usize,
+                    source,
+                    depth,
+                });
+            }
+            if !node.is_null() {
+                // A cyclic or over-budget chain cannot establish ownership.
+                self.ancestors.truncate(start);
+            }
+        }
+        let result = self.match_roots(roots);
+        self.ancestors.clear();
+        result
+    }
+
+    fn match_roots(
+        &mut self,
+        roots: &[DirectionalRoot],
+    ) -> ((u64, u64), [usize; POINT_LIGHT_CAPACITY]) {
+        self.ancestors.sort_unstable_by_key(|entry| entry.node);
+        let mut owners = [0; POINT_LIGHT_CAPACITY];
+        let mut nearest = [usize::MAX; POINT_LIGHT_CAPACITY];
+        let signatures = point_static_root_set_signature_pair(roots, |root| {
+            let first = self
+                .ancestors
+                .partition_point(|entry| entry.node < root.root);
+            for entry in &self.ancestors[first..] {
+                if entry.node != root.root {
+                    break;
+                }
+                // Several lights can share a model. A closer actor root
+                // shields its branch from an outer static reference.
+                if entry.depth < nearest[entry.source] {
+                    nearest[entry.source] = entry.depth;
+                    owners[entry.source] = if root.is_point_static_candidate() {
+                        root.root
+                    } else {
+                        0
+                    };
+                }
+            }
+        });
+        (signatures, owners)
+    }
+}
+
 /// Hash the complete immutable point-caster root set once per transaction.
 ///
 /// This uses the same order-independent root identity as the regional cache.
@@ -907,7 +995,7 @@ fn point_static_root_identity(root: DirectionalRoot) -> u64 {
 /// every root for every light.
 #[cfg(test)]
 pub(super) fn point_static_root_set_signature(roots: &[DirectionalRoot]) -> u64 {
-    point_static_root_set_signature_pair(roots).0
+    point_static_root_set_signature_pair(roots, |_| {}).0
 }
 
 /// Return the scene-wide static root signature both including and excluding
@@ -917,14 +1005,17 @@ pub(super) fn point_static_root_set_signature(roots: &[DirectionalRoot]) -> u64 
 /// churning object-LOD root (a single huge-bound root whose transform may follow
 /// the camera) from generic movable statics: if the all-roots hash changes every
 /// transaction while the non-LOD hash is stable, the LOD root owns the churn.
-pub(super) fn point_static_root_set_signature_pair(roots: &[DirectionalRoot]) -> (u64, u64) {
+fn point_static_root_set_signature_pair(
+    roots: &[DirectionalRoot],
+    mut visit: impl FnMut(DirectionalRoot),
+) -> (u64, u64) {
     let mut all = StaticSignatureAccumulator::default();
     let mut non_lod = StaticSignatureAccumulator::default();
-    for root in roots
-        .iter()
-        .copied()
-        .filter(|root| !root.is_land && !root.is_dynamic_actor())
-    {
+    for &root in roots {
+        visit(root);
+        if root.is_land || root.is_dynamic_actor() {
+            continue;
+        }
         let mixed = point_static_root_identity(root);
         all.include(mixed);
         if !root.is_lod {

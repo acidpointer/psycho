@@ -3,6 +3,7 @@ sampler2D SourceTexture : register(s0);
 sampler2D NearMask : register(s1);
 #endif
 
+float4 FocusTiming : register(c4);
 float4 FilterData : register(c9);
 
 struct PixelInput {
@@ -37,19 +38,20 @@ float4 Main(PixelInput input) : COLOR0 {
     if (center.a <= 0.001f) {
         return center;
     }
-    // Local blur was already reconstructed by the prefilter. Limit the soft
-    // passes to the larger footprints that can benefit from aperture shaping.
+    // c4.w is one for Manual, which uses the authored full spacing.
+    // Auto scales by the local circle of confusion. Keep the fraction
+    // directly instead of multiplying and then dividing by the radius.
 #if DOF_NEAR_LAYER
-    float radius = tex2Dlod(NearMask, float4(input.uv, 0.0f, 0.0f)).r * FilterData.z;
+    float coc = tex2Dlod(NearMask, float4(input.uv, 0.0f, 0.0f)).r;
 #else
-    float radius = center.a * FilterData.z;
+    float coc = center.a;
 #endif
-    float filterMix = smoothstep(2.0f, 4.0f, radius);
+    float filterMix = max(FocusTiming.w, smoothstep(2.0f, 4.0f, coc * FilterData.z));
     [branch]
     if (filterMix <= 0.0f) {
         return center;
     }
-    offset *= saturate(radius / max(FilterData.z, 0.001f));
+    offset *= saturate(max(FocusTiming.w, coc));
     float4 valueSum = center * 4.0f;
     float weightSum = 4.0f;
     Accumulate(input.uv + float2( offset.x, 0.0f), 1.0f, center.a, valueSum, weightSum);

@@ -1018,7 +1018,8 @@ fn length3(value: [f32; 3]) -> f32 {
     length_squared3(value).sqrt()
 }
 
-fn length_squared3(value: [f32; 3]) -> f32 {
+/// Squared distance for a world-space displacement.
+pub(super) fn length_squared3(value: [f32; 3]) -> f32 {
     dot3(value, value)
 }
 

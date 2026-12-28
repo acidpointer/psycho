@@ -10,6 +10,49 @@ use crate::effects::shadows::engine::NativeLayout;
 use crate::effects::shadows::math::Sphere;
 
 #[test]
+fn attached_light_exits_its_shell_but_other_sources_still_cast_it() {
+    // World-space spheres from two branches of an installed fixture. The light
+    // anchor and the caster branches are siblings under the reference.
+    let shell = Sphere {
+        center: [0.5254102, 0.17107588, 11.39365],
+        radius: 5.494428,
+    };
+    let cap = Sphere {
+        center: [0.5254111, 0.17107612, 18.639877],
+        radius: 5.1573353,
+    };
+    // The non-emissive metal base and cutout supports have broad bounds
+    // enclosing the same light. Both must keep casting into this cube.
+    let base = Sphere {
+        center: [0.5044435, 0.12107317, 10.064851],
+        radius: 11.194454,
+    };
+    let supports = Sphere {
+        center: [0.5254113, 0.17107642, 14.487275],
+        radius: 9.401295,
+    };
+    let source = [0., 0., 10.];
+    use super::{point_leaf_faces, submission::source_surface};
+    let glass = source_surface(0x12ed, [0.; 3], 1.);
+    let cutout = source_surface(0x12ec, [0.; 3], 1.);
+    let opaque = source_surface(0, [0.; 3], 1.);
+    assert_eq!(point_leaf_faces(shell, source, 63, glass), 0);
+    assert_ne!(point_leaf_faces(cap, source, 63, cutout), 0);
+    assert_eq!(point_leaf_faces(base, source, 63, opaque), 63);
+    assert_eq!(point_leaf_faces(supports, source, 63, cutout), 63);
+    assert_eq!(point_leaf_faces(shell, source, 63, false), 63);
+
+    // Another installed fixture uses emissive, test-only glass.
+    let luminous = Sphere {
+        center: [0., -3.8022665e-7, 11.66152],
+        radius: 7.722891,
+    };
+    let emitting = source_surface(0x12ec, [1.; 3], 3.);
+    assert_eq!(point_leaf_faces(luminous, [0., 0., 8.], 63, emitting), 0);
+    assert_ne!(point_leaf_faces(cap, source, 63, emitting), 0);
+}
+
+#[test]
 fn cube_face_mask_is_the_disjunction_of_the_six_per_face_tests() {
     use super::sphere_intersects_cube_face;
     // A +X-only caster admits exactly the +X face.
@@ -241,14 +284,14 @@ fn oversized_mod_subtree_is_omitted_before_a_partial_child_prefix() {
 #[test]
 fn unfamiliar_first_person_ancestry_excludes_only_that_caster() {
     let node_bytes = NativeLayout::NI_AV_OBJECT_PARENT + size_of::<usize>();
-    let mut nodes = (0..=super::MAX_PARENT_VISITS)
+    let mut nodes = (0..=NativeLayout::MAX_PARENT_VISITS)
         .map(|_| vec![0_u8; node_bytes])
         .collect::<Vec<_>>();
     let pointers = nodes
         .iter_mut()
         .map(|node| node.as_mut_ptr())
         .collect::<Vec<_>>();
-    for index in 0..super::MAX_PARENT_VISITS - 1 {
+    for index in 0..NativeLayout::MAX_PARENT_VISITS - 1 {
         unsafe {
             write(
                 pointers[index],
@@ -259,20 +302,22 @@ fn unfamiliar_first_person_ancestry_excludes_only_that_caster() {
     }
 
     assert!(
-        unsafe { object_is_beneath_root(pointers[0], pointers[super::MAX_PARENT_VISITS - 1]) }
-            .expect("root at the final admitted parent")
+        unsafe {
+            object_is_beneath_root(pointers[0], pointers[NativeLayout::MAX_PARENT_VISITS - 1])
+        }
+        .expect("root at the final admitted parent")
     );
 
     unsafe {
         write(
-            pointers[super::MAX_PARENT_VISITS - 1],
+            pointers[NativeLayout::MAX_PARENT_VISITS - 1],
             NativeLayout::NI_AV_OBJECT_PARENT,
             pointers[0],
         );
     }
     assert!(
         unsafe {
-            object_is_beneath_root(pointers[0], pointers[super::MAX_PARENT_VISITS])
+            object_is_beneath_root(pointers[0], pointers[NativeLayout::MAX_PARENT_VISITS])
                 .expect("unknown ancestry must remain a local caster decision")
         },
         "unknown cyclic ancestry was admitted as ordinary world ownership"

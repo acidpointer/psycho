@@ -379,11 +379,12 @@ pub(crate) struct LocalLightValues {
 #[derive(Clone, Copy, Debug, Default)]
 /// One engine-owned local light copied into the canonical render-epoch frame.
 ///
-/// No pointer is retained: `native_light_identity` is an opaque join key only.
+/// Only the capturing common-shadow call may borrow the live light before
+/// its native tail. Published identities are opaque scalar keys.
 /// Every consumer applies its own range, budget, ranking, and resource policy
 /// to this source-owned scalar record.
 pub(crate) struct SceneLight {
-    /// Stable native-light identity used only for deduplication and joins.
+    /// Native-light identity for deduplication and scene ownership joins.
     pub(crate) native_light_identity: usize,
     /// Source-owned `NiDynamicEffect` classification.
     pub(crate) effect_type: u8,

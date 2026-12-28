@@ -15,8 +15,11 @@ provider is a separate machine-local option and is never captured by a preset.
 
 OMV Default `1.7.0` uses the gameplay-tested Current Look DOF settings.
 It uses automatic focus, High quality, and Round blur with reference radii of
-`4.238622` near and `15.59164` far. The saved distant blur end precedes its
-start. Rendering applies the existing minimum interval of 0.1 game units.
+`4.238622` near and `15.59164` far. In 1.7.0 and 1.8.0 the saved end
+preceded the start, so rendering used the minimum interval of 0.1 game
+units. OMV Default 1.9.0 uses the owner's alternate distant interval of
+21551.82 to 55172.29. Saved profiles retain their own settings. Soft
+Western selects the existing Soft filter without changing focus ownership.
 
 The RTX 5060 tester measured approximately 4-5 FPS of incremental DOF cost at
 3440x1440. That is a runtime observation on one machine, not a universal
@@ -229,8 +232,14 @@ rotation required by the soft contract. Soft-layer filters are specialized as
 near or far, so compatibility selection is not repeated inside every tap.
 
 Round gathers use a unit rotation, including when the screen hash degenerates.
-Balanced, High, and Ultra share the outer aperture radius and retain separate
-tap density and reconstruction kernels.
+Auto uses the same outer aperture radius across Balanced, High and Ultra.
+Manual keeps the original 0.68 outer ring for Balanced's twelve taps.
+The soft passes read the existing Manual flag at c4.w. Manual uses the
+full spacing prepared by the CPU. Auto scales spacing by the local CoC
+and blends in the soft filter between two and four pixels. Carrying the
+CoC directly avoids dividing the radius back out. Applying Auto's
+rescaling to Manual changed the near, focus and far probes in the
+shipped image regression. The distinction adds no pass or sample.
 
 High/ultra near composition retains the exact separable
 `[1 2 1]^2 / 16` reconstruction kernel. The shader derives the fractional

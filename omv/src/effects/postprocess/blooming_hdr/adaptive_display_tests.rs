@@ -456,6 +456,51 @@ fn bloom_contract_multiscale_is_normalized_on_an_odd_image() {
 }
 
 #[test]
+fn graded_colors_keep_hue_and_luminance_at_triple_saturation() {
+    let mut h = Harness::new(64, 32, AdaptiveToneConfig::legacy_disabled());
+    h.option("color_grading_enabled", ShaderOptionValue::Bool(true));
+    for key in [
+        "exposure",
+        "contrast",
+        "vibrance",
+        "temperature",
+        "tint",
+        "black_fade",
+        "highlight_rolloff",
+    ] {
+        h.option(key, ShaderOptionValue::Float(0.0));
+    }
+    h.option("strength", ShaderOptionValue::Float(1.0));
+    let swatches = [0x7F807870, 0x7FC08040, 0x7F204080, 0x7F808080];
+    h.image(&swatches.repeat(64 * 32 / 4));
+    h.option("saturation", ShaderOptionValue::Float(1.0));
+    h.frame(false, 1.0 / 60.0);
+    let baseline = h.pixels();
+    h.option("saturation", ShaderOptionValue::Float(3.0));
+    h.frame(false, 1.0 / 60.0);
+    let boosted = h.pixels();
+    for (i, (&a, &b)) in baseline.iter().zip(&boosted).enumerate() {
+        let chroma = |p: [f32; 4]| p[0] - p[2];
+        assert!((luma(a) - luma(b)).abs() < 0.002, "{a:?} -> {b:?}");
+        assert_eq!(a[3], b[3]);
+        if i % 4 == 0 {
+            assert!(
+                (chroma(b) - 3.0 * chroma(a)).abs() < 0.002,
+                "{a:?} -> {b:?}"
+            );
+        } else if i % 4 == 3 {
+            assert_eq!(a, b);
+        } else {
+            assert!(chroma(b).abs() > chroma(a).abs());
+            assert!(
+                ((b[0] - b[1]) * chroma(a) - (a[0] - a[1]) * chroma(b)).abs() < 0.002,
+                "{a:?} -> {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn shipped_bloom_profile_adds_a_warm_halo_without_lifting_ambient_midtone() {
     let mut h = Harness::new(96, 64, AdaptiveToneConfig::legacy_disabled());
     let shipped: crate::config::PsychoGraphicsConfig =
@@ -473,6 +518,13 @@ fn shipped_bloom_profile_adds_a_warm_halo_without_lifting_ambient_midtone() {
     let midtone = 98.0 / 255.0;
     let colors = |x: usize| output[32 * 96 + x];
     let halo = colors(38);
+    // The previous distributed look is the minimum local halo. Its
+    // broad spill is the upper bound, even with the owner's stronger core.
+    assert!(
+        halo[0] > 0.4722 && colors(32)[0] < 0.397,
+        "{halo:?}, {:?}",
+        colors(32)
+    );
     assert!(
         halo[0] > midtone + 0.015,
         "warm light produced no halo: {halo:?}"

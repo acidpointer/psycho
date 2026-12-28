@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn reattaching_a_light_rebuilds_only_its_own_cube() {
+    let mut lights = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
+    for (index, light) in lights[..2].iter_mut().enumerate() {
+        light.identity = index + 1;
+        light.radius = 512.;
+        light.fixture_root = 11 + index;
+    }
+    let faces = [[1; 6]; NVR_POINT_LIGHT_COUNT];
+    let mut cache = PointMapCache::default();
+    let mut backing = PointStaticFaceCache::default();
+    for (owner, expected) in [(11, 63), (11, 0), (12, 63), (0, 63), (0, 0)] {
+        lights[0].fixture_root = owner;
+        let plan =
+            cache.plan_with_static_faces(backing, lights, faces, [0; NVR_POINT_LIGHT_COUNT], 2);
+        assert_eq!(plan.render_faces[0], expected, "owner {owner}");
+        assert_eq!(plan.published_map(0).fixture_root, owner);
+        if cache.identities()[1] != 0 {
+            assert_eq!(plan.render_faces[1], 0);
+        }
+        cache = plan.next;
+        backing = plan.next_static_faces;
+    }
+}
+
+#[test]
 fn equal_distance_point_lights_are_retained_with_a_stable_total_order() {
     let mut candidates = [PointLightCandidate::EMPTY; 16];
     for (index, candidate) in candidates.iter_mut().enumerate() {
@@ -209,6 +234,7 @@ fn point_cube_cache_pairs_metadata_and_refreshes_only_changed_lights() {
     let mut current = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     for (index, light) in current.iter_mut().enumerate() {
         *light = PointMapSignature {
+            fixture_root: 0,
             identity: index + 1,
             position: [index as f32 * 32.0, 0.0, 0.0],
             radius: 512.0,
@@ -304,6 +330,7 @@ fn point_cube_cache_pairs_metadata_and_refreshes_only_changed_lights() {
 fn moving_point_source_does_not_copy_an_old_static_projection() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1234,
         position: [0.0; 3],
         radius: 512.0,
@@ -340,6 +367,7 @@ fn moving_point_source_does_not_copy_an_old_static_projection() {
 fn stationary_actor_keeps_retained_faces_and_only_changes_refresh() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x77,
         position: [0.0; 3],
         radius: 512.0,
@@ -414,6 +442,7 @@ fn stationary_actor_keeps_retained_faces_and_only_changes_refresh() {
 #[test]
 fn static_only_point_faces_publish_without_copying_and_restore_departing_actors() {
     let light = [PointMapSignature {
+        fixture_root: 0,
         identity: 1,
         position: [0.0; 3],
         radius: 512.0,
@@ -494,6 +523,7 @@ fn static_only_point_faces_publish_without_copying_and_restore_departing_actors(
     // Two sources can exchange nearest-order indices with the same coverage
     // at each input index. The physical slot must still erase its old actor.
     let other = PointMapSignature {
+        fixture_root: 0,
         identity: 2,
         ..light[0]
     };
@@ -557,6 +587,7 @@ fn static_only_point_faces_publish_without_copying_and_restore_departing_actors(
 fn every_dirty_point_face_seeds_the_published_cube_from_static_depth() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1234,
         position: [0.0; 3],
         radius: 512.0,
@@ -605,6 +636,7 @@ fn every_dirty_point_face_seeds_the_published_cube_from_static_depth() {
 fn point_cube_cache_invalidates_changed_static_caster_geometry() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1234,
         position: [0.0; 3],
         radius: 512.0,
@@ -626,6 +658,7 @@ fn point_cube_cache_invalidates_changed_static_caster_geometry() {
 fn point_cube_cache_localizes_static_changes_only_with_an_exact_projection() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1234,
         position: [0.0; 3],
         radius: 512.0,
@@ -685,6 +718,7 @@ fn point_cube_cache_localizes_static_changes_only_with_an_exact_projection() {
 fn unchanged_static_root_set_reuses_retained_per_light_signatures() {
     let mut signatures = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     signatures[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1234,
         position: [0.0; 3],
         radius: 512.0,
@@ -722,12 +756,14 @@ fn unchanged_static_root_set_reuses_retained_per_light_signatures() {
 fn point_static_face_cache_follows_physical_light_identity_across_reordering() {
     let mut current = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     current[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1000,
         position: [0.0; 3],
         radius: 128.0,
         caster_signature: 10,
     };
     current[1] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x2000,
         position: [64.0, 0.0, 0.0],
         radius: 128.0,
@@ -767,6 +803,7 @@ fn point_static_face_cache_follows_physical_light_identity_across_reordering() {
 fn point_cube_deferral_retains_physical_epochs_and_rebuilds_before_reveal() {
     let mut sources = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     sources[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 1,
         position: [0.0; 3],
         radius: 128.0,
@@ -856,6 +893,7 @@ fn point_work_empty_actor_bounds_avoid_static_transfers() {
     // The root covers four faces. Collection leaves two occupied faces,
     // as in point_work_leaf_corner_mask_keeps_seams_and_rejects_misses.
     let light = [PointMapSignature {
+        fixture_root: 0,
         identity: 1,
         position: [0.; 3],
         radius: 512.,
@@ -932,6 +970,7 @@ fn point_work_empty_actor_bounds_avoid_static_transfers() {
 #[test]
 fn point_work_stopped_light_rebuilds_only_overwritten_scenery() {
     let mut light = [PointMapSignature {
+        fixture_root: 0,
         identity: 1,
         position: [0.; 3],
         radius: 512.,

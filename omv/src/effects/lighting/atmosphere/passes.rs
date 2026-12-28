@@ -646,11 +646,8 @@ pub(super) fn local_light_scissor(
 
 /// Schedule spatially neighboring lights without increasing compiled shader work.
 ///
-/// The constants are the exact instruction decomposition of the shipped
-/// `ps_3_0` variants: `shared + light_count * per_light`. They are asserted
-/// against compiler output below. Comparing the union against separate
-/// scissors therefore keeps batching from turning empty screen space into a
-/// larger static fragment-instruction workload.
+/// Compare pixel area times compiled instructions for the union against
+/// separate scissors so empty screen space cannot cancel the batching gain.
 fn local_light_batch_plan(
     lights: &[Option<UsableLocalLight>; LOCAL_LIGHT_RENDER_CAPACITY],
     count: usize,
@@ -766,16 +763,13 @@ pub(super) fn local_light_shader_instruction_work(
     cube_shadowed: bool,
     light_count: usize,
 ) -> u64 {
-    // Exact compiled instruction counts. The optimizer's common-subexpression
-    // and constant folding are not perfectly linear across batch widths, so a
-    // per-width table keeps the scissor planner identical to the bytecode
-    // instead of approximating it.
-    let counts = match (quality_index.min(2), cube_shadowed) {
-        (0, false) => [393, 657, 921, 1185],
-        (1 | 2, false) => [427, 723, 1020, 1317],
-        (0, true) => [477, 823, 1169, 1515],
-        (1 | 2, true) => [507, 880, 1253, 1626],
-        _ => [507, 880, 1253, 1626],
+    // Measured with the native x86 D3DCompiler 47. Constant folding varies
+    // by batch width. High and Ultra share counts for the same loop body.
+    let counts = match (quality_index, cube_shadowed) {
+        (0, false) => [222, 377, 532, 687],
+        (_, false) => [238, 409, 578, 749],
+        (0, true) => [261, 455, 648, 842],
+        (_, true) => [283, 496, 709, 922],
     };
     counts[light_count.clamp(1, 4) - 1]
 }

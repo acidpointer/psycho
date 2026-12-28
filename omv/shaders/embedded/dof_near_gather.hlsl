@@ -56,7 +56,8 @@ void AccumulateNear(
     inout float nearWeightSum,
     inout float spatialWeightSum
 ) {
-#if DOF_TAP_COUNT == 12
+// Manual 12-tap gathers retain their original 0.68 outer ring.
+#if DOF_TAP_COUNT == 12 && DOF_LAYER_AWARE
     tap *= 1.0f / 0.68f;
 #endif
     float2 sampleUv = saturate(uv + Rotate(tap, rotation) * radiusUv);

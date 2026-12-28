@@ -118,7 +118,7 @@ impl FinishingPanel {
                 "Photographic display mapping with smooth automatic scene modulation."
             }
             Self::ColorGrading => {
-                "Exposure, contrast, color balance, saturation, and highlight shaping."
+                "Brightness in EV, contrast, color balance, saturation and highlights."
             }
             Self::Lut => "Creative color transform with bundled or installed LUT assets.",
             Self::Debanding => "Subtle dithering that smooths visible gradients and color bands.",

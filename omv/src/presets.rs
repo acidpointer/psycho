@@ -46,7 +46,9 @@ const MAX_PRESET_BYTES: u64 = 1024 * 1024;
 const MAX_PRESET_SCAN_DEPTH: usize = 4;
 const MAX_PRESET_NAME_ATTEMPTS: u32 = 10_000;
 const DEFAULT_PRESET_ID: &str = "00000000-0000-4000-8000-000000000001";
-const DEFAULT_PRESET_VERSION: &str = "1.8.0";
+const DEFAULT_PRESET_VERSION: &str = "1.9.0";
+const BLUE_SHADOWS_ID: &str = "00000000-0000-4000-8000-000000000002";
+const SOFT_WESTERN_ID: &str = "00000000-0000-4000-8000-000000000003";
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PresetKey {
@@ -462,9 +464,16 @@ impl PresetDocument {
         payload_revision(&self.settings, &self.dependencies)
     }
 
-    /// The compiled default family remains read-only even in loose documents.
-    pub(crate) fn is_read_only(&self) -> bool {
+    /// Only explicit activation of the default family resets local diagnostics.
+    pub(crate) fn is_default_family(&self) -> bool {
         self.metadata.id.eq_ignore_ascii_case(DEFAULT_PRESET_ID)
+    }
+
+    /// Bundled families remain read-only even in loose documents.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.is_default_family()
+            || self.metadata.id.eq_ignore_ascii_case(BLUE_SHADOWS_ID)
+            || self.metadata.id.eq_ignore_ascii_case(SOFT_WESTERN_ID)
     }
 
     pub(crate) fn matches_current(
@@ -606,7 +615,7 @@ impl PresetPublishRequest {
     ) -> Result<Self> {
         let version = version.trim();
         if source.is_read_only() {
-            bail!("the OMV Default family is read-only; create a user preset instead");
+            bail!("included presets are read-only; create a user preset instead");
         }
         validate_newer_version(&source.metadata.version, version)?;
         let metadata = PresetMetadata {
@@ -893,14 +902,11 @@ fn publish_catalog(sender: &SyncSender<PresetEvent>) {
 }
 
 fn scan_catalog() -> Result<PresetCatalog> {
-    let built_in = builtin_default_preset()?;
-    let built_in_text = built_in.canonical_text()?;
-    let mut entries = vec![valid_catalog_entry(
-        built_in,
-        None,
-        true,
-        fingerprint(built_in_text.as_bytes()),
-    )];
+    let mut entries = Vec::new();
+    for preset in builtin_presets()? {
+        let hash = fingerprint(preset.canonical_text()?.as_bytes());
+        entries.push(valid_catalog_entry(preset, None, true, hash));
+    }
 
     let mut paths = Vec::new();
     let mut issues = Vec::new();
@@ -1705,35 +1711,72 @@ fn shader_identity(shader: &ExternalShaderPresetV1) -> String {
         })
 }
 
-fn builtin_default_preset() -> Result<PresetDocument> {
+fn builtin_presets() -> Result<[PresetDocument; 3]> {
     let shipped: PsychoGraphicsConfig = toml::from_str(include_str!("../config/omv.toml"))
         .context("shipped OMV configuration is invalid")?;
-    let settings = PresetVisualSettingsV1::capture(&GraphicsMenuConfig::from(&shipped));
-    settings
-        .validate()
-        .context("shipped OMV preset settings are invalid")?;
-    let lut_file_name = "01_mojave_natural.cube";
-    let lut_revision = fingerprint(include_str!("../luts/01_mojave_natural.cube").as_bytes());
-    let dependencies = if settings.embedded_effects.color_grade.lut_enabled {
-        Some(LutDependencyV1 {
-            file_name: lut_file_name.to_owned(),
-            revision: format!("{lut_revision:016x}"),
-        })
-    } else {
-        None
-    };
+    let default = GraphicsMenuConfig::from(&shipped);
+    let mut blue = default;
+    blue.embedded_effects.color_grade.saturation = 1.25;
+    let mut western = default;
+    western.embedded_effects.depth_of_field.blur_style = crate::config::DofBlurStyle::Soft;
+    western.embedded_effects.depth_of_field.softness = 0.951_724_1;
+
+    // Pin the same file revisions as a saved preset. The catalog worker
+    // needs only metadata, not the complete LUTs or their pixel data.
+    Ok([
+        builtin_preset(
+            default,
+            DEFAULT_PRESET_ID,
+            "OMV Default",
+            "Vivid materials, compact glow and restrained sunlight.",
+            "39_emission_warning.cube",
+            "b84da7fc5755a253",
+        )?,
+        builtin_preset(
+            blue,
+            BLUE_SHADOWS_ID,
+            "Rich Blue Shadows",
+            "Richer color with cool blue shade.",
+            "20_mojave_blue_hour.cube",
+            "e3ec3aa1c70c5122",
+        )?,
+        builtin_preset(
+            western,
+            SOFT_WESTERN_ID,
+            "Soft Western",
+            "Dusty warm tones with soft focus.",
+            "02_dusty_western.cube",
+            "433ca39f727e6418",
+        )?,
+    ])
+}
+
+fn builtin_preset(
+    mut menu: GraphicsMenuConfig,
+    id: &str,
+    name: &str,
+    description: &str,
+    file: &str,
+    revision: &str,
+) -> Result<PresetDocument> {
+    menu.embedded_effects.color_grade.lut_file_id = crate::luts::stable_file_id(file);
+    let settings = PresetVisualSettingsV1::capture(&menu);
+    settings.validate().context("invalid built-in preset")?;
     Ok(PresetDocument {
         metadata: PresetMetadata {
-            id: DEFAULT_PRESET_ID.to_owned(),
-            name: "OMV Default".to_owned(),
+            id: id.to_owned(),
+            name: name.to_owned(),
             version: DEFAULT_PRESET_VERSION.to_owned(),
             author: "OMV".to_owned(),
-            description: "The immutable visual configuration shipped with OMV.".to_owned(),
+            description: description.to_owned(),
             created_with: PresetBuildProvenance::current(),
         },
         settings,
         dependencies: PresetDependenciesV1 {
-            lut: dependencies,
+            lut: Some(LutDependencyV1 {
+                file_name: file.to_owned(),
+                revision: revision.to_owned(),
+            }),
             external_shaders: Vec::new(),
         },
     })
@@ -1745,7 +1788,7 @@ fn publish_user_preset(request: PresetPublishRequest) -> Result<PresetKey> {
     document.settings.validate()?;
     validate_dependencies(&document.dependencies)?;
     if document.is_read_only() {
-        bail!("the OMV Default family is read-only; create a user preset instead");
+        bail!("included presets are read-only; create a user preset instead");
     }
     let text = document.canonical_text()?;
     if text.len() as u64 > MAX_PRESET_BYTES {

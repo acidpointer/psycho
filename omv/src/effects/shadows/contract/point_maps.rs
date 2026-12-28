@@ -7,6 +7,9 @@ use super::*;
 pub(in crate::effects::shadows) struct PointMapSignature {
     /// Stable native `NiPointLight*` identity.
     pub(in crate::effects::shadows) identity: usize,
+    /// Canonical static reference carrying the light, or zero for a detached source.
+    /// This is an equality key only, never a retained engine pointer.
+    pub(in crate::effects::shadows) fixture_root: usize,
     /// Absolute world position used when the six faces were rendered.
     pub(in crate::effects::shadows) position: [f32; 3],
     /// Effective finite influence radius used by generation and sampling.
@@ -19,6 +22,7 @@ impl PointMapSignature {
     /// Empty signature used for an unowned cube slot.
     pub(in crate::effects::shadows) const EMPTY: Self = Self {
         identity: 0,
+        fixture_root: 0,
         position: [0.0; 3],
         radius: 0.0,
         caster_signature: 0,
@@ -27,6 +31,7 @@ impl PointMapSignature {
     fn projection_matches(self, current: Self) -> bool {
         if self.identity == 0
             || self.identity != current.identity
+            || self.fixture_root != current.fixture_root
             || !self.position.into_iter().all(f32::is_finite)
             || !current.position.into_iter().all(f32::is_finite)
             || !self.radius.is_finite()
@@ -593,7 +598,8 @@ impl PointMapCache {
                 retained.materially_matches(current[source])
             };
             if same_identity && !projection_matches {
-                // Translating a point source changes every ray origin. Reusing
+                // Movement changes every ray. Reattachment can also change
+                // source-shell admission on every face. Reusing
                 // or copying any old backing face would pair current native
                 // light energy with a previous shadow. Rebuild the sampled
                 // cube directly. Actor-free faces then have current static

@@ -67,6 +67,93 @@ a code- and binary-proven state correction; attribution of the user's exact
 pixels remains a reasoned inference until the tester repeats the affected
 camera path.
 
+## Object color loss with disabled fog and split lighting
+
+For FalloutNV.exe 1.4.0.525 the [constant map and setup disassembly](../analysis/radare2/output/omv_object_fog_flags_20261228.txt)
+identifies the c14/c15 sources at 0x011FA280/0x011FA290. The mapping at
+0x00B7E633 and setup at 0x00B7B450 agree with the local decompilation in
+`.research/fnv_decomp/src/bsshader/shadowlightshader.cpp` and
+`src/staging/blk_00b60000_od_o2_nood_variant.cpp` (SetupPassConstants).
+The pass word at 0x011FCC80 gates map entries 0x011FEBF4 and 0x011FEBF8
+through bits 8 and 9. The branch at 0x00B7B522 stages
+`(500000, 0, 0, 0)` when both fog planes are zero.
+
+The ordinary and high-light object vertex shaders divided by the zero
+width and multiplied log2(0) by the zero exponent. With fog enabled in
+the pixel shader, [production D3D9 draws](../omv/src/effects/pbr/shader_registry/shader_compile_tests/object_shader_behavior.rs)
+returned NaN in all RGB channels for ordinary, gloss, hair and high-light
+materials. Both vertex paths now evaluate the same material fog function.
+The disabled value gives zero coverage. A collapsed interval with
+nonzero density uses a hard edge. The regular ramp still uses projected
+distance, including the reversed-depth correction.
+
+Additional-light draws do not own material fog. Native VS2028-2049 do
+not read c14 or supply a fog color, and PS2037-2056 do not consume one.
+See [VS2028](../analysis/shaders_disasm/shaderpackage019/SLS2028.vso.dis),
+[PS2037](../analysis/shaders_disasm/shaderpackage019/SLS2037.pso.dis)
+and [PS2048](../analysis/shaders_disasm/shaderpackage019/SLS2048.pso.dis).
+OMV previously multiplied these contributions by fog visibility and
+requested fog flags for only ten of the twenty pixel rows. Neither helper
+stage now depends on fog, and object preparation no longer writes the
+flags. Terrain retains its own setup.
+
+Hair highlights in PS2019, 2022, 2048, 2050, 2052, 2054 and 2056 use a
+shifted normal, the difference between light and halfway projections,
+exponent 30 and 0.7 times normal alpha. They have no c27.z gloss input.
+Compare [PS2019](../analysis/shaders_disasm/shaderpackage019/SLS2019.pso.dis)
+and [PS2052](../analysis/shaders_disasm/shaderpackage019/SLS2052.pso.dis).
+OMV computes the lobe per pixel using the stable view frame and a
+continuous grazing ramp. Combined draws apply native fade. Separate draws
+bound RGB after summation and derive alpha from the unbounded sum. Keep
+tint, base alpha, projected shadows and light range independent.
+
+These are replacements at the existing draw boundary. No engine call,
+thread, lifetime, vertex declaration, sampler or draw is added. Eye input,
+skin transforms, material admission and native fallback are unchanged.
+The [owner checks](graphics_fnv_omv_material_and_glare_plan.md) describe
+how to isolate the active draws if the issue recurs.
+
+### Hair lighting at grazing angles and point-light range
+
+The owner still observed specular flicker on Doc Mitchell after the fog
+and gloss corrections. A separate report of brief distant-object flicker
+is tentative. The object LOD shader is distinct from LandLOD and terrain.
+
+Keep two distance effects separate. In the read-only FNV decompilation,
+`src/bsshader/shadowlightshader.cpp` (`UpdateLightPass`, 0x00B78A90)
+transforms a point position and radius into the draw's coordinate system.
+The w component of its vertex light register is the radius. In
+`src/bsshader/bsshaderlightingproperty.cpp` (`SetLight1x2x`, 0x00B70820)
+the separate specular passes 0x154 through 0x177 receive light RGB with
+the property fade already applied. The directional combined material
+instead receives fade in c25.w. The 2x pass builder in
+`src/staging/blk_00bc0000_o2.cpp` groups active point lights into
+one-, two- and three-light specular draws. Avoid applying fade twice.
+
+At grazing incidence an emitter crossing the line opposite the eye made
+both projections in the shifted hair lobe zero. Raising one minus their
+difference to the power 30 produced a peak at the very point where no
+reflection half-vector exists. OMV bounds the response by the positive
+projection of the light onto the half-vector. This goes to zero at
+opposition and preserves the aligned peak. The bound applies per light,
+before color, attenuation and the existing pass-specific fade.
+
+The dielectric Fresnel term also darkened diffuse hair and object LOD as
+the eye moved. Native [PS2009](../analysis/shaders_disasm/shaderpackage019/SLS2009.pso.dis),
+[PS2013](../analysis/shaders_disasm/shaderpackage019/SLS2013.pso.dis)
+and [PS2002](../analysis/shaders_disasm/shaderpackage019/SLS2002.pso.dis)
+use view-independent diffuse incidence. Preserve that response alongside
+OMV's material controls and incident-light ceiling. The split highlights
+add 3 to 7 compiled instructions per pixel on the reference compiler.
+Combined and diffuse rows cost less and sample counts are unchanged.
+
+The [D3D9 regressions](../omv/src/effects/pbr/shader_registry/shader_compile_tests/object_shader_behavior.rs)
+isolate the grazing flash inside the radius, compare backlit diffuse
+color across eye positions and sweep every point highlight slot through
+the radius. Range alone faded smoothly even before this correction.
+The owner accepted the corrected behavior after playtesting. The exact
+draws active during the original flicker were not captured.
+
 ## Ground Truth
 
 For the current black-terrain report and input-ownership correction plan, see
@@ -2324,8 +2411,10 @@ earlier successful admission cached.
 Dedicated native GDECAL uses sampler s1, atlas PS c15, and VS c31 fade; it is
 outside the live PPLighting table contract. Its native shaders remain unchanged
 (`analysis/shaders_disasm/shaderpackage007/GDECAL.pso.dis`, `GDECAL.vso.dis`,
-and `GDECALS.vso.dis`). Pixel output multiplies sampled alpha by squared fade;
-native pass construction at `0x00BCB4D0` selects DESTCOLOR/INVSRCALPHA blending,
+and `GDECALS.vso.dis`). Pixel output multiplies sampled alpha by squared fade.
+Shader loading at `0x00BCB4D0` precedes [pass setup at
+`0x00BCB7F0`](../analysis/radare2/output/omv_geometry_decal_blend_20261228.txt).
+Both passes select DESTCOLOR/INVSRCALPHA blending,
 alpha test GREATER with reference zero, and no depth write. Constant setup at
 `0x00BCBCE0` selects one of four atlas quadrants from property byte `+0xC0`;
 values above three skip updating c15. No OMV writer to that property byte was

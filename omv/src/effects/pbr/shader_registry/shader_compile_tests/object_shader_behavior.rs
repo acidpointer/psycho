@@ -516,8 +516,7 @@ fn object_point_lighting_stays_on_axis_across_the_distance_handoff() {
     }
 }
 
-#[test]
-fn separate_point_highlights_respect_the_same_radius_as_combined_lighting() {
+fn specular_draw() -> ObjectDraw {
     let mut draw = ObjectDraw::new();
     let device = draw.owner.as_ref();
     let normal = device
@@ -526,6 +525,231 @@ fn separate_point_highlights_respect_the_same_radius_as_combined_lighting() {
     normal.write_level0_argb_pixel(0xFF8080FF).unwrap();
     device.set_texture(0, &normal).unwrap();
     draw.vs[16] = [0.0, 0.0, 100.0, 0.0];
+    draw
+}
+
+fn bind_clear_hair_layer(draw: &ObjectDraw) {
+    let device = draw.owner.as_ref();
+    let layer = device
+        .create_texture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+        .unwrap();
+    layer.write_level0_argb_pixel(0x00000000).unwrap();
+    device.set_texture(4, &layer).unwrap();
+}
+
+#[test]
+fn object_materials_preserve_color_with_engine_no_fog_constants() {
+    let mut draw = ObjectDraw::new();
+    draw.ps[1] = [0.2, 0.1, 0.3, 1.0];
+    draw.ps[2][..3].fill(0.5);
+    bind_clear_hair_layer(&draw);
+    for pair in [(2000, 2000), (2012, 2017), (2012, 2019), (2025, 2034)] {
+        let (v, p) = object_pair(pair);
+        draw.vs[14] = [100.0, 1.0, 1.0, 0.0];
+        let reference = draw.render(&v, &p);
+        draw.vs[14] = [500000.0, 0.0, 0.0, 0.0];
+        let actual = draw.render(&v, &p);
+        let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+        assert!(reference == actual, "{pair:?} lost color with no fog");
+        assert!(reference[1][center][0] > 0.01);
+        draw.vs[14] = [1.0; 4];
+        assert_eq!(draw.render(&v, &p)[1][center][0], 0.0, "{pair:?} full fog");
+    }
+}
+
+#[test]
+fn object_helpers_ignore_material_fog() {
+    let mut draw = specular_draw();
+    draw.vs[25] = [0.0, 0.0, 1.0, 1.0];
+    for pair in [(2040, 2047), (2040, 2048)] {
+        let (v, p) = object_pair(pair);
+        // Native helper rows have no fog interpolator. c14 can still hold
+        // either the previous material's fog or the engine's no-fog value.
+        draw.vs[14] = [100.0, 1.0, 1.0, 0.0];
+        let reference = draw.render(&v, &p);
+        assert!(reference.iter().flatten().any(|pixel| pixel[0] > 0.01));
+        for fog in [[1.0, 1.0, 1.0, 0.0], [500000.0, 0.0, 0.0, 0.0]] {
+            draw.vs[14] = fog;
+            assert!(
+                reference == draw.render(&v, &p),
+                "{pair:?} changed with {fog:?}"
+            );
+        }
+    }
+}
+
+fn flat_hair_frame(draw: &mut ObjectDraw) {
+    bind_clear_hair_layer(draw);
+    for vertex in &mut draw.vertices {
+        vertex.normal = [0.0, 0.0, 1.0, 0.0];
+        vertex.tangent = [1.0, 0.0, 0.0, 0.0];
+    }
+}
+
+#[test]
+fn hair_point_highlights_fade_to_the_radius_in_every_slot() {
+    let mut draw = specular_draw();
+    flat_hair_frame(&mut draw);
+    let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+    for (last, pair) in [(2044, 2052), (2046, 2054), (2048, 2056)]
+        .into_iter()
+        .enumerate()
+    {
+        let (v, p) = object_pair(pair);
+        for slot in 0..=last {
+            draw.ps[3..6].fill([0.0; 4]);
+            draw.ps[3 + slot] = [1.0, 0.5, 0.25, 0.0];
+            // Same radius and normal as the separate ordinary specular case.
+            // Keep the eye and light direction fixed across the boundary.
+            let samples = [1.0, 2.5, 4.0, 4.999, 5.0, 5.001, 6.0].map(|distance| {
+                draw.vs[25..28].fill([0.0, 0.0, 0.5 + distance, 5.0]);
+                draw.render(&v, &p)[1][center][0]
+            });
+            assert!(
+                samples.windows(2).all(|s| s[0] >= s[1])
+                    && (samples[2] - 0.252).abs() < 0.002
+                    && samples[3] < 0.001
+                    && samples[4] == 0.0,
+                "{pair:?} slot {slot}: {samples:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hair_highlights_stay_dark_through_light_view_opposition() {
+    let mut draw = specular_draw();
+    flat_hair_frame(&mut draw);
+    let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+    // Pass the emitter through the grazing eye ray, well inside its radius.
+    // The reflection half-vector vanishes here. Its projection cannot
+    // produce a flash. Black tint isolates the combined specular term.
+    draw.vs[16] = [-100.0, 0.0, 0.5, 0.0];
+    let mut peak = 0.0_f32;
+    for (pair, point) in [
+        ((2044, 2052), true),
+        ((2040, 2048), false),
+        ((2012, 2019), false),
+    ] {
+        let (v, p) = object_pair(pair);
+        let samples = [-0.001, -0.0001, 0.0, 0.0001, 0.001].map(|slope| {
+            draw.vs[25] = if point {
+                [4.0, 0.0, 0.5 + 4.0 * slope, 5.0]
+            } else {
+                [1.0, 0.0, slope, 1.0]
+            };
+            draw.render(&v, &p)[1][center][0]
+        });
+        for sample in samples {
+            assert!(sample.is_finite());
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak < 0.002, "peak at opposition: {peak}");
+}
+
+#[test]
+fn hair_point_range_is_independent_of_the_eye() {
+    let mut draw = ObjectDraw::new();
+    flat_hair_frame(&mut draw);
+    draw.ps[2] = [0.5; 4];
+    draw.ps[32] = [0.0, 0.2712182, 1.619926, 1.108241];
+    draw.ps[3] = [0.0; 4];
+    draw.ps[4] = [1.0, 0.5, 0.25, 0.0];
+    let (v, p) = object_pair((2008, 2013));
+    let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+    for distance in [1.0, 2.5, 4.0, 4.999, 5.0, 5.001] {
+        draw.vs[26] = [distance * 0.96_f32.sqrt(), 0.0, 0.5 + distance * 0.2, 5.0];
+        let [front, back] = [100.0, -100.0].map(|x| {
+            draw.vs[16] = [x, 0.0, 1.5, 0.0];
+            draw.render(&v, &p)[1][center]
+        });
+        assert_eq!(front[0] > 0.0, distance < 5.0);
+        for c in 0..4 {
+            assert!(
+                (front[c] - back[c]).abs() < 0.002,
+                "distance {distance}: {front:?} vs {back:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn object_lod_retains_diffuse_color_under_backlighting() {
+    check_diffuse_backlighting(&[(2000, 2002), (2001, 2002)]);
+}
+
+#[test]
+fn hair_retains_diffuse_color_under_backlighting() {
+    check_diffuse_backlighting(&[(2000, 2009), (2012, 2019)]);
+}
+
+fn check_diffuse_backlighting(pairs: &[(u16, u16)]) {
+    let mut draw = ObjectDraw::new();
+    flat_hair_frame(&mut draw);
+    draw.ps[2] = [0.5; 4];
+    draw.ps[32] = [0.0, 0.2712182, 1.619926, 1.108241];
+    draw.vs[25] = [0.96_f32.sqrt(), 0.0, 0.2, 0.0];
+    // With neutral tint, no ambient and zero specular fade, the native hair
+    // and LOD rows both return the same vertex-colored Lambert response.
+    let native = draw.render(NATIVE_SUN_VERTEX, NATIVE_SUN_LOD_PIXEL);
+    for &pair in pairs {
+        let (v, p) = object_pair(pair);
+        for x in [-100.0, 0.0, 100.0] {
+            draw.vs[16] = [x, 0.0, 1.5, 0.0];
+            let output = draw.render(&v, &p);
+            for (actual, expected) in output.iter().flatten().zip(native.iter().flatten()) {
+                for c in 0..4 {
+                    assert!(
+                        (actual[c] - expected[c]).abs() < 0.002,
+                        "{pair:?} eye {x}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn combined_and_separate_hair_highlights_keep_the_same_energy() {
+    let mut draw = specular_draw();
+    flat_hair_frame(&mut draw);
+    // Zero tint isolates the combined highlight. Native SLS2019 and
+    // SLS2048 both return 0.7 for aligned axes and opaque normal alpha.
+    let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+    draw.vs[25] = [0.0, 0.0, 1.0, 1.0];
+    for pair in [(2012, 2019), (2040, 2048)] {
+        let (v, p) = object_pair(pair);
+        let value = draw.render(&v, &p)[1][center];
+        assert!((value[0] - 0.7).abs() < 0.002, "{pair:?}: {value:?}");
+    }
+}
+
+#[test]
+fn object_hair_highlights_ignore_material_gloss() {
+    let mut draw = specular_draw();
+    bind_clear_hair_layer(&draw);
+    draw.ps[2] = [0.5; 4];
+    draw.vs[25] = [0.6, 0.0, 0.8, 1.0];
+    for pair in [(2040, 2048), (2012, 2019), (2044, 2052)] {
+        if pair.1 == 2052 {
+            draw.vs[25] = [3.0, 0.0, 4.5, 10.0];
+        }
+        let (v, p) = object_pair(pair);
+        draw.ps[27][2] = 1.0;
+        let reference = draw.render(&v, &p);
+        assert!(
+            reference.iter().flatten().any(|pixel| pixel[0] > 0.001),
+            "{pair:?} dark"
+        );
+        draw.ps[27][2] = 128.0;
+        assert!(reference == draw.render(&v, &p), "{pair:?} read c27.z");
+    }
+}
+
+#[test]
+fn separate_point_highlights_respect_the_same_radius_as_combined_lighting() {
+    let mut draw = specular_draw();
     // The plane is four units from each light. Rotate the active slot to
     // exercise every offset in the separate point-specular passes.
     for (index, pair) in [(2044, 2051), (2046, 2053), (2048, 2055)]

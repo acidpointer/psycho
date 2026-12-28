@@ -98,13 +98,13 @@ depth_provider = "fallout_new_vegas"
 # shareable creative presets. Exposure is measured before OMV grading so LUT,
 # grain, vignette, and the tone mapper cannot feed back into their own meter.
 auto_exposure_enabled = true
-exposure_range_ev = 0.75
-adaptation_speed = 1.0
+exposure_range_ev = 0.4840717
+adaptation_speed = 0.4819511
 # "off" preserves the legacy equation, "neutral" uses a fixed highlight
 # shoulder, and "automatic" adapts that same shoulder without changing hue,
 # white balance, LUT selection, or curve family.
 tone_mapper_mode = "automatic"
-tone_mapper_strength = 0.65
+tone_mapper_strength = 0.6761261
 
 [graphics.embedded_effects.fast_ao]
 # Engine-owned ambient occlusion pass. Fixed phase: scene_pre_image_space.
@@ -161,7 +161,7 @@ debug_view = 0
 
 [graphics.embedded_effects.volumetric_lighting]
 enabled = true
-intensity = 0.95
+intensity = 0.76
 # Shared uniform aerosol minimum, also used by local volumetric lights.
 medium_density = 0.000002
 max_distance = 120000.0
@@ -176,7 +176,7 @@ shaft_quality = "high"
 # keeps base in-scattering only. Only cascades sets the cascade requirement.
 directional_occlusion = "screen_space"
 local_lights_enabled = true
-local_lights_intensity = 1.5
+local_lights_intensity = 0.1469865
 local_lights_quality = "high"
 temporal_stability = 0.9
 # Reserved for a future motion-aware atmosphere history. It is not exposed as
@@ -192,18 +192,19 @@ local_lights_fade_seconds = 0.75
 [graphics.embedded_effects.blooming_hdr]
 # Engine-owned bloom/HDR pass. Fixed phase: final_image_space.
 enabled = true
-bloom_intensity = 0.60
-bright_threshold = 0.64
+# Concentrate glow around highlights and limit wide spill on bright terrain.
+bloom_intensity = 0.7660516
+bright_threshold = 0.66
 radius_pixels = 3.4
 soft_knee = 0.18
 exposure_bias = 0.08
 highlight_shoulder = 0.58
-saturation = 0.92
-warmth = 0.18
+saturation = 1.0
+warmth = 0.0
 shadow_lift = 0.10
 dither = 0.32
 debug_bloom = false
-atmosphere = 0.36
+atmosphere = 0.12
 # Highlight-preserving pyramid. Atmosphere controls the wide band.
 multiscale = true
 
@@ -215,17 +216,18 @@ strength = 0.68
 color_grading_enabled = true
 exposure = 0.0
 contrast = 0.045
-saturation = 0.98
+# Chroma multiplier, 0 to 3. Neutral is 1.
+saturation = 1.0
 vibrance = 0.075
-temperature = 0.015
-tint = 0.006
+temperature = 0.0
+tint = 0.0
 black_fade = 0.012
 highlight_rolloff = 0.16
-# Stable ID of 01_mojave_natural.cube. The menu resolves this to the dynamic
+# Stable ID of 39_emission_warning.cube. The menu resolves this to the dynamic
 # LUT-file selector; adding other .cube files does not change the saved look.
 lut_enabled = true
-lut_file_id = 97154384
-lut_strength = 0.42
+lut_file_id = 1506338733
+lut_strength = 0.6
 environment_response = 0.45
 deband_enabled = true
 deband = 0.55
@@ -286,7 +288,7 @@ far_radius_pixels = 15.59164
 first_person_strength = 0.3130381
 distant_blur_strength = 0.3148831
 distant_blur_start = 21551.82
-distant_blur_end = 6291.923
+distant_blur_end = 55172.29
 sky_blur_strength = 0.1385609
 softness = 0.0
 
@@ -296,10 +298,10 @@ softness = 0.0
 # scene_post_image_space route after OMV DOF. It uses current world depth plus
 # consecutive world cameras and allocates no velocity or color-history texture.
 #
-# The tuned profile is enabled by default. Disabling it or selecting a
+# Motion blur is off by default. Disabling it or selecting a
 # zero-shutter configuration skips preparation, resource work, copies, and
 # draws for this effect.
-enabled = true
+enabled = false
 # performance = 5 taps, high = 7 taps, ultra = 9 taps. All tiers retain depth
 # edge rejection, camera-cut handling, and sky rotation.
 quality = "high"
@@ -327,17 +329,17 @@ sharpness = 0.10
 jitter_scale = 1.0
 
 # Embedded spatial AA runs before final finishing and loose final-image shaders.
-# Keep these disabled until chosen in the in-game menu. Enabling more than one
-# is useful for comparison but compounds blur and GPU cost.
+# The default layers Fast FXAA, NFAA and SMAA. Each adds work and softens
+# edges independently of temporal AA.
 [graphics.embedded_effects.fast_fxaa]
-enabled = false
+enabled = true
 edge_threshold = 0.08
 reduce = 0.25
 span = 3.0
 blend = 0.75
 
 [graphics.embedded_effects.nfaa]
-enabled = false
+enabled = true
 aa_power = 16.0
 mask_adjust = 1.0
 # 0 = off, 1 = edge mask, 2 = normals
@@ -352,7 +354,7 @@ enabled = false
 debug_view = 0
 
 [graphics.embedded_effects.smaa]
-enabled = false
+enabled = true
 # 0 = luma, 1 = color
 edge_detection = 1
 threshold = 0.10
@@ -372,25 +374,25 @@ interior_enabled = true
 # Dynamic darkness is full-range: 0 is identity and 1 can reach black under
 # complete cube-proven occlusion. Experimental sun shadows share the exterior
 # value when enabled.
-exterior_darkness = 0.75
-exterior_distance = 6000.0
-cascade_split_lambda = 0.90
+exterior_darkness = 0.7884379
+exterior_distance = 3430.504
+cascade_split_lambda = 1.0
 contact_shadows = true
-contact_distance = 180000.0
-contact_ray_distance = 2000.0
-interior_darkness = 0.65
-interior_shadowed_lights = 12
+contact_distance = 166524.0
+contact_ray_distance = 2015.498
+interior_darkness = 0.9028291
+interior_shadowed_lights = 16
 # Deprecated schema-one compatibility value; active rendering ignores it.
 interior_light_radius_multiplier = 1.50
-interior_light_draw_distance = 8000.0
-interior_receiver_bias = 0.018
+interior_light_draw_distance = 12907.76
+interior_receiver_bias = 0.02460025
 # Experimental four-cascade directional sun shadows. Dynamic point-light
 # shadows remain active through the exterior/interior controls above.
 sun_shadows = false
 # Shared exterior/interior dynamic-shadow cube resolution. "performance" uses
 # 256-square faces, "high" uses the released 512-square profile, and "ultra"
 # uses 1024-square faces.
-dynamic_shadow_quality = "high"
+dynamic_shadow_quality = "performance"
 # Shared exterior/interior reveal time for newly admitted or replaced point
 # shadows. A longer transition hides distance/slot changes without delaying
 # cube generation or changing native light intensity.
@@ -421,9 +423,9 @@ enabled = true
 #   c89.z light scale, c89.w ambient scale,
 #   c90.x use PBR, c90.y saturation, c90.z LOD noise scale,
 #   c90.w LOD noise tile.
-object_roughness_scale = 1.0
-object_light_scale = 1.0
-object_ambient_scale = 1.0
+object_roughness_scale = 0.2712182
+object_light_scale = 1.619926
+object_ambient_scale = 1.108241
 object_albedo_saturation = 1.0
 terrain_metallicness = 0.0
 terrain_roughness_scale = 1.276213

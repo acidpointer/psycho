@@ -538,7 +538,7 @@ pub(crate) unsafe fn handle_common_entry(
                     scene,
                     &bytecode,
                     settings,
-                    scene_lights.as_deref(),
+                    scene_lights.as_ref(),
                     temporal_camera,
                 )
             } {

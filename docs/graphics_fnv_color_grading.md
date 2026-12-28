@@ -71,11 +71,11 @@ preserved by every production path.
 
 ## Calibrated default look
 
-The default is intended as restrained Mojave photography rather than a heavy
-ReShade preset. Analytic grading uses `strength 0.68`, `contrast 0.045`,
-`saturation 0.98`, `vibrance 0.075`, `temperature 0.015`, `tint 0.006`,
-`black_fade 0.012`, and `highlight_rolloff 0.16`. `Mojave Natural` is selected
-at `lut_strength 0.42`; environment response is `0.45`. Debanding is `0.55`,
+OMV Default 1.9.0 uses master strength 0.68, contrast 0.045, saturation
+1.0, vibrance 0.075, neutral temperature and tint, black fade 0.012 and
+highlight rolloff 0.16. Emission Warning blends at strength 0.60 with
+environment response 0.45. The full daylight LUT weight is 0.408. The
+legacy missing-field defaults remain separate. Debanding is `0.55`,
 grain strength `0.12` at particle size `1.743985`, vignette `0.035`, and
 halation `0.2092626`. Preset `1.5.0` reduces CA to `0.4` pixels with a clear
 central radius; master strength limits peripheral channel displacement to
@@ -101,12 +101,12 @@ speckle. With CA enabled, sampler `s8` retains the pre-grade scene input for
 the original deband flatness classifier; no mask is packed into source alpha.
 Bloom's debug bypass suppresses noise in both writers and skips the companion.
 
-OMV Default 1.8.0 sets Bloom intensity to `0.60`, threshold to `0.64`, spread
-to `3.4`, knee to `0.18`, exposure to `0.08`, shoulder to `0.58`, saturation to
-`0.92`, warmth to `0.18`, lift to `0.10`, dither to `0.32`, and Atmosphere to
-`0.36`. The profile gives small bright sources a defined core and a broad
-soft halo while leaving unrelated ambient midtones alone. Artistic acceptance
-still requires playtesting.
+Bloom uses intensity 0.7660516, threshold 0.66, spread 3.4, knee 0.18,
+exposure 0.08, shoulder 0.58, saturation 1, warmth 0, lift 0.10, dither
+0.32 and Atmosphere 0.12. The shipped lamp regression requires a brighter
+nearby halo and lower wide spill than 1.8.0. This preserves the source hue
+of the glow. The separate halation pass still supplies a warm rim.
+Exposure in this panel affects glow alone.
 
 `Bloom and HDR` exposes **Multiscale bloom** for visual comparison. The
 working look saves this choice, and applying schema-one presets preserves it.
@@ -212,11 +212,16 @@ up to `8.16` effective edge pixels at the shipped `0.68` master strength instead
 of the former `2.72`; the accepted default uses about `2.07` effective edge
 pixels and pays the separate pass's full-resolution cost.
 
-The other grading ranges were audited but not widened: exposure already spans
-`-1.5..1.5` stops, contrast `-0.5..0.5`, saturation `0..2`, and the remaining
-signed or normalized controls already reach their complete authored response
-at `-1` or `1`. Increasing those numeric ceilings without redesigning their
-curves would only create clipping or redundant slider travel.
+**Brightness (EV)** in Color Grading edits the existing exposure field
+from -1.5 to +1.5 stops. Contrast remains -0.5 to +0.5. Saturation is
+a multiplier from 0 through 3 with 1 neutral. After white balance and
+contrast, saturation and vibrance use a single scale about Rec.709 luma.
+Limit it at the first channel to reach black. In legacy display mode also
+limit increases at white. With tone mapping, preserve positive headroom for
+the existing shared peak response. This avoids changing hue by clipping
+individual boosted channels. Master strength, LUT, halation and display
+mapping remain independent and can still change the final color.
+The extra arithmetic has no new sampler or draw.
 
 Adaptive display is intentionally outside that creative-range policy. Its
 existing schema-one fields now expose `0..3 EV`, `0.10..4.0` adaptation speed,

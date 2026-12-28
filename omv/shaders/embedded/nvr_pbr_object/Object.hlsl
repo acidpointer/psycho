@@ -73,10 +73,36 @@ float3 getVanillaLightingAtt(float3 lightDir, float att, float3 lightColor, floa
     return lighting;
 }
 
-// PBR
+#if defined(HAIR) && (defined(SPECULAR) || defined(ONLY_SPECULAR))
+// SLS2019/2022 and the separate hair passes use a fixed shifted lobe.
+// Ordinary material gloss (c27.z) is not a hair input. Keep the continuous
+// grazing ramp used by OMV instead of the native jump at N.L = 0.2.
+float hairHighlight(float3 normal, float3 viewDir, float3 lightDir, float gloss) {
+    float3 shifted = normalize(0.5 * normal + float3(0, 0, 1));
+    lightDir = StableNormalize(lightDir);
+    float3 halfway = StableHalfway(viewDir, lightDir);
+    float delta = dot(shifted, lightDir - halfway);
+    float response = pow(1.0 - saturate(abs(delta)), 30.0)
+        * saturate(dot(normal, lightDir) + 0.5);
+    // An opposed eye and light have no reflection half-vector. The
+    // shifted lobe can still peak there because both projections are
+    // zero. Limit it by the light projected onto the half-vector.
+    return 0.7 * gloss * min(response, shades(lightDir, halfway));
+}
+#endif
+
 #if defined(ONLY_SPECULAR)
+float3 separateHighlight(PbrObjectSurface surface, float att, float3 normal, float3 viewDir,
+                         float3 lightDir, float3 color) {
+    #ifdef HAIR
+        return hairHighlight(normal, viewDir, lightDir, surface.specularStrength) * color * att;
+    #else
+        return PBRBoundedSpecular(surface, att, normal, viewDir, lightDir, color * TESR_PBRData.z);
+    #endif
+}
+
 float3 getPointLightLighting(float3x3 tbn, float3 offset, float radius, float3 lightColor, float3 viewDir, float3 normal, PbrObjectSurface surface) {
-    return PBRBoundedSpecular(surface, vanillaAtt(offset, radius), normal, viewDir, mul(tbn, offset), lightColor * TESR_PBRData.z);
+    return separateHighlight(surface, vanillaAtt(offset, radius), normal, viewDir, mul(tbn, offset), lightColor);
 }
 #endif
 
@@ -85,7 +111,18 @@ float3 getPointLightLighting(float3x3 tbn, float3 offset, float radius, float3 l
 float3 getMaterialLighting(float3 lightDir, float att, float3 color, float3 viewDir,
                            float3 normal, PbrObjectSurface surface, inout float3 incident,
                            inout float3 specularSum, bool directional = false) {
-    #ifdef SPECULAR
+    #if defined(HAIR) || defined(LOD)
+        // SLS2002 and the hair material passes keep diffuse independent
+        // of the eye. Only the hair highlight follows the camera.
+        #ifdef SPECULAR
+            float highlight = hairHighlight(normal, viewDir, lightDir, surface.specularStrength);
+            specularSum += saturate(highlight * color * surface.specularFade);
+        #endif
+        float3 direction = directional ? lightDir : StableNormalize(lightDir);
+        float3 radiance = shades(normal, direction) * att * color;
+        incident += radiance;
+        return radiance;
+    #elif defined(SPECULAR)
         return PBRBounded(surface, normal, viewDir, lightDir, color, att, TESR_PBRData.z,
                           incident, specularSum, directional);
     #else

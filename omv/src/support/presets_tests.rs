@@ -24,6 +24,11 @@ pub(super) fn pause_after_publication() {
     }
 }
 
+fn builtin_default_preset() -> Result<PresetDocument> {
+    let [default, ..] = builtin_presets()?;
+    Ok(default)
+}
+
 fn builtin_text() -> String {
     builtin_default_preset().unwrap().canonical_text().unwrap()
 }
@@ -79,7 +84,7 @@ fn built_in_preset_round_trips_through_strict_schema_one() {
     let text = builtin_text();
     let parsed = parse_preset(&text).expect("parse built-in preset");
     assert_eq!(parsed.metadata.id, DEFAULT_PRESET_ID);
-    assert_eq!(parsed.metadata.version, "1.8.0");
+    assert_eq!(parsed.metadata.version, "1.9.0");
     assert!(parsed.dependencies.lut.is_some());
     assert_eq!(
         parsed.payload_revision().unwrap(),
@@ -294,6 +299,45 @@ fn identical_duplicate_is_not_activated_twice() {
 }
 
 #[test]
+fn included_palettes_apply_with_shipped_luts_and_round_trip_full_saturation() {
+    let mut luts = LutCatalog::default();
+    luts.assets = crate::luts::shipped_luts_for_test()
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+    let catalog = scan_catalog().unwrap();
+    for (name, lut, soft) in [
+        ("Rich Blue Shadows", "20_mojave_blue_hour.cube", false),
+        ("Soft Western", "02_dusty_western.cube", true),
+    ] {
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.built_in && entry.display_name == name)
+            .unwrap();
+        let preset = entry.document.as_ref().unwrap();
+        let mut menu = GraphicsMenuConfig::default();
+        preset.apply(&mut menu, &mut [], &luts).unwrap();
+        let effects = menu.embedded_effects;
+        assert_eq!(
+            effects.color_grade.lut_file_id,
+            crate::luts::stable_file_id(lut)
+        );
+        assert_eq!(
+            effects.depth_of_field.blur_style == crate::config::DofBlurStyle::Soft,
+            soft
+        );
+        assert_eq!(effects.depth_of_field.softness > 0.0, soft);
+        assert!(preset.matches_current(&menu, &[], &luts).unwrap());
+        let mut copy = preset.clone();
+        copy.settings.embedded_effects.color_grade.saturation = 3.0;
+        let saved = parse_preset(&copy.canonical_text().unwrap()).unwrap();
+        saved.apply(&mut menu, &mut [], &luts).unwrap();
+        assert_eq!(menu.embedded_effects.color_grade.saturation, 3.0);
+    }
+}
+
+#[test]
 fn local_controls_survive_visual_preset_application() {
     let preset = builtin_default_preset().unwrap();
     let mut menu = GraphicsMenuConfig::default();
@@ -311,11 +355,19 @@ fn local_controls_survive_visual_preset_application() {
         .local_lights_enabled = false;
     menu.embedded_effects.volumetric_lighting.medium_density = 0.0;
     let mut sources = Vec::new();
-    let lut_text = include_str!("../../luts/01_mojave_natural.cube");
+    let lut_text = include_str!("../../luts/39_emission_warning.cube");
     let mut catalog = LutCatalog::default();
     let shipped = crate::luts::shipped_luts_for_test();
     catalog.assets = shipped.into_iter().map(std::sync::Arc::new).collect();
     preset.apply(&mut menu, &mut sources, &catalog).unwrap();
+    assert_eq!(menu.native_pbr.object_roughness_scale, 0.271_218_2);
+    assert_eq!(menu.native_pbr.object_light_scale, 1.619_926);
+    assert_eq!(menu.native_pbr.object_ambient_scale, 1.108_241);
+    let effects = menu.embedded_effects;
+    assert!(effects.fast_fxaa.enabled && effects.nfaa.enabled && effects.smaa.enabled);
+    assert!(!effects.motion_blur.enabled);
+    let dof = effects.depth_of_field;
+    assert!(dof.distant_blur_end > dof.distant_blur_start);
     let shafts = menu.embedded_effects.sunshafts;
     assert!(shafts.enabled);
     assert_eq!(shafts.intensity, 0.34);

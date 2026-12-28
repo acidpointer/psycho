@@ -59,7 +59,6 @@ const MAX_NODE_VISITS: usize = 32_768;
 const MAX_NODE_CHILDREN: usize = 16_384;
 const MAX_SKIN_PARTITIONS: usize = 64;
 const MAX_BONES_PER_PARTITION: usize = 18;
-const MAX_PARENT_VISITS: usize = 128;
 const MAX_SKIN_STATE_SNAPSHOTS: usize = 2_048;
 const _: () = assert!(MAX_SKIN_STATE_SNAPSHOTS <= u16::MAX as usize);
 const SKIN_LOOKUP_CAPACITY: usize = MAX_SKIN_STATE_SNAPSHOTS * 2;
@@ -1529,44 +1528,22 @@ unsafe fn draw_geometry(
     unsafe { submit_caster_geometry(context, &caster, scratch) }
 }
 
-/// Return the cube faces one object's bound can touch, intersected with the
-/// inherited admissible mask.
-///
-/// Preserve admission for missing bounds and the light-volume gate.
-/// Only leaves can refine a conservative mask without changing traversal.
-fn object_face_mask(
-    context: DrawContext<'_>,
-    bound: Option<Sphere>,
-    inherited: u8,
-    leaf: bool,
-) -> u8 {
-    let Some(bound) = bound else {
-        return inherited;
-    };
-    if !context.is_land && bound.radius < context.minimum_radius {
-        return 0;
-    }
-    let (Some(center), Some(radius)) = (context.cube_center, context.cube_radius) else {
-        return inherited;
-    };
-    if !sphere_intersects_point_light(bound.center, bound.radius, center, radius) {
-        return 0;
-    }
-    if leaf {
-        point_leaf_faces(bound, center, inherited)
-    } else {
-        // Ancestor masks own traversal budget, even for invisible siblings.
-        let offset = std::array::from_fn(|axis| bound.center[axis] - center[axis]);
-        cube_face_mask(offset, bound.radius) & inherited
-    }
-}
-
 /// Trim diagonal misses from geometry crossing several cube face planes.
 /// A visible point satisfies |a| + |b| <= 2 * forward. Each of the four
 /// signed sums has normal length sqrt(6). Their sphere support therefore
 /// rejects corner misses that pass both independent side-plane tests.
-pub(super) fn point_leaf_faces(bound: Sphere, light: [f32; 3], inherited: u8) -> u8 {
+pub(super) fn point_leaf_faces(
+    bound: Sphere,
+    light: [f32; 3],
+    inherited: u8,
+    source_surface: bool,
+) -> u8 {
     let offset = std::array::from_fn(|i| bound.center[i] - light[i]);
+    // A lamp can place the light and its shell in separate child branches.
+    // Neither a shared root nor containment alone identifies the shell.
+    if source_surface && super::math::length_squared3(offset) <= bound.radius * bound.radius {
+        return 0;
+    }
     let faces = cube_face_mask(offset, bound.radius);
     let requested = faces & inherited;
     if requested == 0 || faces.is_power_of_two() {
@@ -1665,6 +1642,7 @@ pub(super) unsafe fn collect_point_casters(
     radius: f32,
     minimum_radius: f32,
     root: *mut u8,
+    owns_source: bool,
     is_land: bool,
     is_lod: bool,
     subset: CasterSubset,
@@ -1689,7 +1667,9 @@ pub(super) unsafe fn collect_point_casters(
         subset,
         actor_overlay: false,
     };
-    unsafe { scratch.collect_point_subtree(context, root, out, requested_faces, scissors) }
+    unsafe {
+        scratch.collect_point_subtree(context, root, owns_source, out, requested_faces, scissors)
+    }
 }
 
 /// Submit the collected records whose mask covers `face`.
@@ -1846,13 +1826,8 @@ unsafe fn classify_geometry(
     if !skinned && !speedtree && !lighting {
         return Ok(None);
     }
-    let alpha_property = unsafe { read::<*mut u8>(geometry, NativeLayout::NI_PROPERTY_ALPHA) };
-    let alpha_mode = if alpha_property.is_null() {
-        AlphaCasterMode::Opaque
-    } else {
-        let flags = unsafe { read::<u16>(alpha_property, ALPHA_FLAGS) };
-        alpha_caster_mode(flags & ALPHA_BLEND != 0, flags & ALPHA_TEST != 0)
-    };
+    let flags = unsafe { alpha_flags(geometry) };
+    let alpha_mode = alpha_caster_mode(flags & ALPHA_BLEND != 0, flags & ALPHA_TEST != 0);
     // Skinned and terrain passes precede NVR's alpha pass. SpeedTree leaves
     // always use their tree-model diffuse alpha, independent of NiAlphaProperty.
     // Ordinary blend-only geometry is a translucent color contribution, not
@@ -1880,6 +1855,16 @@ unsafe fn classify_geometry(
     }))
 }
 
+/// Read the alpha state of a live geometry in the current traversal.
+unsafe fn alpha_flags(geometry: *mut u8) -> u16 {
+    let property = unsafe { read::<*mut u8>(geometry, NativeLayout::NI_PROPERTY_ALPHA) };
+    if property.is_null() {
+        0
+    } else {
+        unsafe { read(property, ALPHA_FLAGS) }
+    }
+}
+
 /// Check explicit scene-graph ownership without retaining or mutating engine
 /// flags. The bound prevents a corrupt parent cycle from stalling the render
 /// thread; a valid FNV view-model hierarchy is far shallower than this limit.
@@ -1887,7 +1872,7 @@ unsafe fn object_is_beneath_root(mut object: *mut u8, root: *mut u8) -> Direct3D
     if root.is_null() {
         return Ok(false);
     }
-    let mut budget = TraversalBudget::new(MAX_PARENT_VISITS);
+    let mut budget = TraversalBudget::new(NativeLayout::MAX_PARENT_VISITS);
     while budget.claim() {
         if object.is_null() {
             return Ok(false);

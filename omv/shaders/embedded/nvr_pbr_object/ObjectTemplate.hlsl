@@ -168,6 +168,20 @@
 #define glossPower Toggles.z
 #define alphaTestRef Toggles.w
 
+// ShadowLightShader publishes (500000, 0, 0, 0) when both fog planes
+// are disabled. Neither division by zero nor log2(0) * 0 is defined.
+float materialFog(float4 position, float4 params) {
+    #ifdef REVERSED_DEPTH
+        position.z = position.w - position.z;
+    #endif
+    float distanceToEnd = params.x - length(position.xyz);
+    if (params.y == 0.0)
+        return params.z == 0.0 ? 0.0 : step(distanceToEnd, 0.0);
+
+    float amount = 1.0 - saturate(distanceToEnd / params.y);
+    return amount > 0.0 ? pow(amount, params.z) : 0.0;
+}
+
 float4 objectAttenuationCoords(float3 lightVector, float radius) {
     float inverseRadius = rsqrt(max(radius * radius, 1e-8));
     return float4(lightVector * inverseRadius * 0.5 + 0.5, 0.5);
@@ -194,7 +208,7 @@ struct VS_OUTPUT {
 #ifndef NO_VERTEX_COLOR
     float4 vertexColor : COLOR0;
 #endif
-#ifndef NO_FOG
+#ifndef ONLY_LIGHT
     float4 fogColor : COLOR1;
 #endif
     float4 sPosition : POSITION;
@@ -236,7 +250,7 @@ struct VS_OUTPUT {
 #endif
 };
 
-#ifndef NO_FOG
+#ifndef ONLY_LIGHT
     float3 FogColor : register(c15);
     float4 FogParam : register(c14);
 #endif
@@ -345,16 +359,8 @@ VS_OUTPUT main(VS_INPUT IN) {
         OUT.vertexColor = clamp(IN.vertexColor, 0.0f, 1.0f);
     #endif
 
-    #ifndef NO_FOG
-        float3 fogPos = OUT.sPosition.xyz;
-    
-        #ifdef REVERSED_DEPTH
-            fogPos.z = OUT.sPosition.w - fogPos.z;
-        #endif
-    
-        float fogStrength = 1 - saturate((FogParam.x - length(fogPos)) / FogParam.y);
-        fogStrength = log2(fogStrength);
-        OUT.fogColor.a = exp2(fogStrength * FogParam.z);
+    #ifndef ONLY_LIGHT
+        OUT.fogColor.a = materialFog(OUT.sPosition, FogParam);
         OUT.fogColor.rgb = FogColor.rgb;
     #endif
     
@@ -466,13 +472,7 @@ VS_OUTPUT main(VS_INPUT IN) {
 
     OUT.vertexColor = clamp(IN.vertexColor, 0.0f, 1.0f);
 
-    float3 fogPos = OUT.sPosition.xyz;
-    #ifdef REVERSED_DEPTH
-        fogPos.z = OUT.sPosition.w - fogPos.z;
-    #endif
-    float fogStrength = 1 - saturate((FogParam.x - length(fogPos)) / FogParam.y);
-    fogStrength = log2(fogStrength);
-    OUT.fogColor.a = exp2(fogStrength * FogParam.z);
+    OUT.fogColor.a = materialFog(OUT.sPosition, FogParam);
     OUT.fogColor.rgb = FogColor.rgb;
 
     return OUT;
@@ -485,7 +485,7 @@ struct PS_INPUT {
 #ifndef NO_VERTEX_COLOR
     float3 vertexColor : COLOR0;
 #endif
-#ifndef NO_FOG
+#ifndef ONLY_LIGHT
     float4 fogColor : COLOR1;
 #endif
     float2 uv : TEXCOORD0;
@@ -580,8 +580,6 @@ float4 PSLightColor[10] : register(c3);
     float4 Toggles : register(c27);
 #endif
 
-float4 TESR_DebugVar : register(c40);
-
 PS_OUTPUT main(PS_INPUT IN) {
     PS_OUTPUT OUT;
     
@@ -598,7 +596,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     float4 normal = tex2D(NormalMap, IN.uv.xy);
     normal.xyz = SafeNormalize(expand(normal.xyz), float3(0, 0, 1));
     
-    #if defined(SPECULAR)
+    #if defined(SPECULAR) && !defined(HAIR)
         float materialResponse = getSpecularGlossPower(glossPower);
     #else
         float materialResponse = getRoughness(normal.a);
@@ -609,15 +607,6 @@ PS_OUTPUT main(PS_INPUT IN) {
     #else
         float nativeSpecularFade = 1.0;
     #endif
-    
-    //if (TESR_DebugVar.y > 0.0) {
-    //    OUT.color.a = 1;
-    //    if (TESR_DebugVar.y > 0.1)
-    //        OUT.color.rgb = materialResponse.xxx;
-    //    else
-    //        OUT.color.rgb = normal.aaa;
-    //    return OUT;
-    //}
     
     #ifndef NO_VERTEX_COLOR
         #if defined(HAIR)
@@ -692,8 +681,8 @@ PS_OUTPUT main(PS_INPUT IN) {
             lighting += getPointLightLighting(tbn, IN.light3Dir.xyz, IN.light3Dir.w, PSLightColor[2].rgb, viewDir, normal.xyz, pbrSurface);
         #endif
     #elif defined(ONLY_SPECULAR)
-        float3 lighting = PBRBoundedSpecular(pbrSurface, 1.0, normal.xyz, viewDir, IN.lightDir.xyz,
-                                              PSLightColor[0].rgb * shadowMultiplier * TESR_PBRData.z);
+        float3 lighting = separateHighlight(pbrSurface, 1.0, normal.xyz, viewDir, IN.lightDir.xyz,
+                                             PSLightColor[0].rgb * shadowMultiplier);
     #else
         float3 incident = 0.0;
         float3 specularSum = 0.0;
@@ -714,21 +703,20 @@ PS_OUTPUT main(PS_INPUT IN) {
 
     float3 finalColor = lighting.rgb;
     
-    // Fog.
-    #ifndef NO_FOG
-        #ifdef ONLY_LIGHT
-            finalColor.rgb *= 1.0 - saturate(IN.fogColor.a);
+    // Native additional-light passes have no material fog input.
+    #ifndef ONLY_LIGHT
+        #ifndef OPT
+            finalColor = useFog <= 0.0 ? finalColor : lerp(finalColor, IN.fogColor.rgb, IN.fogColor.a);
         #else
-            #ifndef OPT
-                finalColor.rgb = (useFog <= 0.0 ? finalColor.rgb : lerp(finalColor.rgb, IN.fogColor.rgb, IN.fogColor.a));
-            #else
-                finalColor.rgb = lerp(finalColor.rgb, IN.fogColor.rgb, IN.fogColor.a);
-            #endif
+            finalColor = lerp(finalColor, IN.fogColor.rgb, IN.fogColor.a);
         #endif
     #endif
-    
-    OUT.color.rgb = finalColor.rgb;
-    
+
+    #if defined(HAIR) && defined(ONLY_SPECULAR)
+        OUT.color.rgb = saturate(finalColor);
+    #else
+        OUT.color.rgb = finalColor;
+    #endif
     #if defined(DIFFUSE)
         OUT.color.a = 1;
     #elif defined(ONLY_SPECULAR)

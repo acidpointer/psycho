@@ -6,6 +6,7 @@ impl ShadowResources {
     /// Prepare one borrowed caster snapshot and point-map plan before D3D work.
     ///
     /// Native owners remain live only for this serialized common-shadow call.
+    /// `points` must be selected from its fresh pre-tail scene light lease.
     /// All vectors retain their existing reserved capacity
     /// and must be returned with `restore` before the native tail resumes.
     pub(super) unsafe fn prepare_shadow_inputs(
@@ -146,9 +147,12 @@ impl ShadowResources {
         self.point_demanded_last = demanded;
         self.point_source_identities_last = source_identities;
         let previous_root_signature = self.root_signature_non_lod;
+        let mut fixture_roots = [0; POINT_LIGHT_CAPACITY];
         let current_static_root_signature = has_points.then(|| {
-            let (all, non_lod) =
-                native::point_static_root_set_signature_pair(prepared.roots.as_slice());
+            // SAFETY: selection and root capture belong to this live pre-tail call.
+            let ((all, non_lod), owners) =
+                unsafe { self.point_fixtures.resolve(&points, &prepared.roots) };
+            fixture_roots = owners;
             // Opt-in churn attribution: how often the scene-wide static root set
             // changed, with and without object-LOD roots. A stable non-LOD hash
             // beside a churning all-roots hash implicates the LOD root.
@@ -270,6 +274,7 @@ impl ShadowResources {
                 .map_or(super::super::contract::ALL_CUBE_FACES, |faces| faces[index]);
             let mut signature = PointMapSignature {
                 identity: point.identity,
+                fixture_root: fixture_roots[index],
                 position: point.position,
                 radius: point.cube_radius,
                 caster_signature: 0,
@@ -1251,6 +1256,7 @@ mod tests {
 
     fn point_light(identity: usize) -> PointMapSignature {
         PointMapSignature {
+            fixture_root: 0,
             identity,
             position: [0.0; 3],
             radius: 512.0,

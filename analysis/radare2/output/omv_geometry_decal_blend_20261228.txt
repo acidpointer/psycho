@@ -1,0 +1,82 @@
+FalloutNV.exe 1.4.0.525, PE32 x86, image base 0x00400000
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2 MCP disassembly excerpts, 2026-12-28
+
+GeometryDecalShader::LoadShaders (0x00BCB4D0), selected shader names
+; "GDECAL.vso"
+0x00bcb565      push str.GDECAL.vso
+; "GDECALS.vso"
+0x00bcb64d      push str.GDECALS.vso
+; "GDECAL.pso"
+0x00bcb72a      push str.GDECAL.pso
+
+GeometryDecalShader::PresetPasses (0x00BCB7F0)
+State-group setter argument and call excerpts for both passes, other instructions omitted.
+0x00bcb920      push 1
+0x00bcb922      push 0xf
+0x00bcb924      push 0xa8
+0x00bcb929      call 0xe7f430
+0x00bcb93f      push 1
+0x00bcb941      push 1
+0x00bcb943      push 0x1b
+0x00bcb945      call 0xe7f430
+0x00bcb95b      push 1
+0x00bcb95d      push 9
+0x00bcb95f      push 0x13
+0x00bcb961      call 0xe7f430
+0x00bcb977      push 1
+0x00bcb979      push 6
+0x00bcb97b      push 0x14
+0x00bcb97d      call 0xe7f430
+0x00bcb993      push 1
+0x00bcb995      push 1
+0x00bcb997      push 0xf
+0x00bcb999      call 0xe7f430
+0x00bcb9af      push 1
+0x00bcb9b1      push 5
+0x00bcb9b3      push 0x19
+0x00bcb9b5      call 0xe7f430
+0x00bcb9cb      push 1
+0x00bcb9cd      push 0
+0x00bcb9cf      push 0x18
+0x00bcb9d1      call 0xe7f430
+0x00bcb9e7      push 1
+0x00bcb9e9      push 0
+0x00bcb9eb      push 0xe
+0x00bcb9ed      call 0xe7f430
+0x00bcbb22      push 1
+0x00bcbb24      push 0xf
+0x00bcbb26      push 0xa8
+0x00bcbb2b      call 0xe7f430
+0x00bcbb41      push 1
+0x00bcbb43      push 1
+0x00bcbb45      push 0x1b
+0x00bcbb47      call 0xe7f430
+0x00bcbb5d      push 1
+0x00bcbb5f      push 9
+0x00bcbb61      push 0x13
+0x00bcbb63      call 0xe7f430
+0x00bcbb79      push 1
+0x00bcbb7b      push 6
+0x00bcbb7d      push 0x14
+0x00bcbb7f      call 0xe7f430
+0x00bcbb95      push 1
+0x00bcbb97      push 1
+0x00bcbb99      push 0xf
+0x00bcbb9b      call 0xe7f430
+0x00bcbbb1      push 1
+0x00bcbbb3      push 5
+0x00bcbbb5      push 0x19
+0x00bcbbb7      call 0xe7f430
+0x00bcbbcd      push 1
+0x00bcbbcf      push 0
+0x00bcbbd1      push 0x18
+0x00bcbbd3      call 0xe7f430
+0x00bcbbf4      push 1
+0x00bcbbf6      push ecx
+0x00bcbbfa      push 0xc3
+0x00bcbbff      call 0xe7f430
+0x00bcbc15      push 1
+0x00bcbc17      push 0
+0x00bcbc19      push 0xe
+0x00bcbc1b      call 0xe7f430

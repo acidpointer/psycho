@@ -104,9 +104,18 @@ float3 ApplyAnalyticGrade(float3 inputColor) {
     float3 contrastWeight = GradeData0.z > 0.0f ? saturate(color * 2.0f) : 1.0f;
     color += (color - 0.5f.xxx) * GradeData0.z * contrastWeight;
     float luma = Luma(color);
-    float chromaRange = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
+    float peak = max(color.r, max(color.g, color.b));
+    float low = min(color.r, min(color.g, color.b));
+    float chromaRange = peak - low;
     float adaptiveVibrance = 1.0f + GradeData1.x * (1.0f - saturate(chromaRange));
     float saturation = GradeData0.w * adaptiveVibrance;
+    // Stop all channels together at the first gamut boundary. A neutral
+    // pixel has zero chroma on both sides. Keep its divisor finite.
+    saturation = min(saturation, luma / max(luma - low, 1e-6f));
+#if OMV_TONE_VARIANT == 0
+    // With a display shoulder, positive headroom survives until tone mapping.
+    saturation = min(saturation, max(1.0f, (1.0f - luma) / max(peak - luma, 1e-6f)));
+#endif
     color = luma.xxx + (color - luma.xxx) * saturation;
 
     float blackFade = GradeData1.w * 0.06f;

@@ -1366,12 +1366,14 @@ fn point_cube_generation_never_exceeds_native_receiver_coverage() {
 fn point_cube_slots_survive_distance_order_changes_without_redrawing() {
     let mut first_order = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     first_order[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x1000,
         position: [-32.0, 0.0, 0.0],
         radius: 512.0,
         caster_signature: 1,
     };
     first_order[1] = PointMapSignature {
+        fixture_root: 0,
         identity: 0x2000,
         position: [32.0, 0.0, 0.0],
         radius: 512.0,
@@ -1400,6 +1402,7 @@ fn pip_boy_light_insertion_preserves_cube_and_metadata_ownership() {
     let mut initial = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     for (index, signature) in initial.iter_mut().enumerate() {
         *signature = PointMapSignature {
+            fixture_root: 0,
             identity: 0x1000 + index,
             position: [index as f32 * 10.0, 1.0, 2.0],
             radius: 300.0 + index as f32,
@@ -1414,6 +1417,7 @@ fn pip_boy_light_insertion_preserves_cube_and_metadata_ownership() {
     // source index assigned to that same slot.
     let mut with_pip_boy = [PointMapSignature::EMPTY; NVR_POINT_LIGHT_COUNT];
     with_pip_boy[0] = PointMapSignature {
+        fixture_root: 0,
         identity: 0xBEEF,
         position: [3.0, 4.0, 5.0],
         radius: 640.0,

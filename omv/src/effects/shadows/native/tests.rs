@@ -40,6 +40,48 @@ fn point(identity: usize, distance_squared: f32) -> PointLight {
 }
 
 #[test]
+fn fixture_join_follows_the_anchor_to_the_reference_and_respects_actor_ownership() {
+    use super::{LightAncestor, PointFixtures};
+
+    // Installed light block 2 is under anchor 1, a sibling of mesh node 8.
+    // Block IDs are offset by one to reserve zero for detached sources.
+    let fixture = DirectionalRoot {
+        root: 1,
+        form_type: None,
+        is_land: false,
+        is_lod: false,
+        world_state: 0,
+        world_bound: None,
+    };
+    let mut fixtures = PointFixtures::new();
+    for source in 0..2 {
+        fixtures.ancestors.push(LightAncestor {
+            node: 2,
+            source,
+            depth: 0,
+        });
+        fixtures.ancestors.push(LightAncestor {
+            node: 1,
+            source,
+            depth: 1,
+        });
+    }
+    let (_, owners) = fixtures.match_roots(&[fixture]);
+    assert_eq!(&owners[..3], &[1, 1, 0]);
+    let actor = DirectionalRoot {
+        root: 2,
+        form_type: Some(0x2A),
+        ..fixture
+    };
+    for roots in [[actor, fixture], [fixture, actor]] {
+        assert_eq!(
+            fixtures.match_roots(&roots).1,
+            [0; super::POINT_LIGHT_CAPACITY]
+        );
+    }
+}
+
+#[test]
 fn visible_far_lights_win_cube_slots_from_nearer_offscreen_lights() {
     // Twelve nearer lamps sit behind the camera; two farther lamps are in
     // view. Distance-only ranking gave every cube to the hidden lamps.

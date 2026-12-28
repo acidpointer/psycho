@@ -67,6 +67,7 @@ For task routing and authority chains, see
 | Document | Title | Type |
 |---|---|---|
 | [`graphics_fnv_pbr_errata.md`](graphics_fnv_pbr_errata.md) | FNV PBR Errata | errata |
+| [`graphics_fnv_omv_material_and_glare_plan.md`](graphics_fnv_omv_material_and_glare_plan.md) | OMV material stability, glare and color controls | implementation/acceptance |
 | [`graphics_fnv_pbr_contract_map.md`](graphics_fnv_pbr_contract_map.md) | FNV OMV Native PBR Contract Map | contract |
 | [`graphics_fnv_omv_real_pbr_port_plan.md`](graphics_fnv_omv_real_pbr_port_plan.md) | OMV Native PBR Recovery Plan | plan/research |
 | [`omv_pbr_nvr_contract_gap_report.md`](omv_pbr_nvr_contract_gap_report.md) | OMV PBR vs NVR Contract Gap Report | contract |

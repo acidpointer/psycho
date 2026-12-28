@@ -1096,11 +1096,14 @@ impl Default for ColorGradeConfig {
 }
 
 impl ColorGradeConfig {
+    /// Chroma multiplier before vibrance and the display gamut limit.
+    pub(crate) const MAX_SATURATION: f32 = 3.0;
+
     fn sanitized(mut self) -> Self {
         self.strength = finite_clamp(self.strength, 0.68, 0.0, 1.0);
         self.exposure = finite_clamp(self.exposure, 0.0, -1.5, 1.5);
         self.contrast = finite_clamp(self.contrast, 0.045, -0.5, 0.5);
-        self.saturation = finite_clamp(self.saturation, 0.98, 0.0, 2.0);
+        self.saturation = finite_clamp(self.saturation, 0.98, 0.0, Self::MAX_SATURATION);
         self.vibrance = finite_clamp(self.vibrance, 0.075, -1.0, 1.0);
         self.temperature = finite_clamp(self.temperature, 0.015, -1.0, 1.0);
         self.tint = finite_clamp(self.tint, 0.006, -1.0, 1.0);

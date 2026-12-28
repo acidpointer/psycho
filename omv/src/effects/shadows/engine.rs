@@ -126,6 +126,8 @@ impl NativeLayout {
     pub(super) const TES_FORM_TYPE: usize = 0x04;
     /// Size of `NiAVObject`.
     pub(super) const NI_AV_OBJECT_SIZE: usize = 0x9C;
+    /// Bound both caster and light ancestry walks in the live scene graph.
+    pub(super) const MAX_PARENT_VISITS: usize = 128;
     /// `NiAVObject::m_parent`.
     pub(super) const NI_AV_OBJECT_PARENT: usize = 0x18;
     /// Optional pointer to `NiAVObject::m_kWorldBound`.
@@ -148,7 +150,13 @@ impl NativeLayout {
     pub(super) const NI_GEOMETRY_SKIN: usize = 0xBC;
     /// `NiGeometry::shader`.
     pub(super) const NI_GEOMETRY_SHADER: usize = 0xC0;
-    /// `NiMaterialProperty::fAlpha` (`+0x40` is emission multiplier).
+    /// Inline `NiMaterialProperty` emission RGB.
+    pub(super) const NI_MATERIAL_EMISSION: usize = 0x28;
+    /// Optional external RGB override for the material.
+    pub(super) const NI_MATERIAL_EXTERNAL_EMISSION: usize = 0x34;
+    /// Scale applied to the effective emission color.
+    pub(super) const NI_MATERIAL_EMIT_MULT: usize = 0x40;
+    /// `NiMaterialProperty::fAlpha`.
     pub(super) const NI_MATERIAL_ALPHA: usize = 0x3C;
     /// `BSDismemberSkinInstance::partitionNumber`.
     pub(super) const DISMEMBER_PARTITION_COUNT: usize = 0x34;
