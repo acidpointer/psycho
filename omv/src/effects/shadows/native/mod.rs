@@ -1401,11 +1401,37 @@ unsafe fn collect_cell_directional_roots(cell: *mut u8, roots: &mut Vec<Directio
         entry = unsafe { read::<*mut u8>(entry, LIST_NEXT) };
     }
 
-    // The linked list is walked only once. Read bounds and transforms from
-    // the resulting contiguous slice, without chasing each reference chain
-    // first. The caller discards the entire vector on any traversal failure.
-    // Earlier cells and the land child already have complete snapshots.
-    for root in &mut roots[first_reference..] {
+    // The node owns a pointer to a separate bound. Overlap both dependent
+    // reads with earlier hashes, keeping all lookahead inside this cell.
+    // The same serialized scene owns every entry until the native tail.
+    use core::arch::x86::{_MM_HINT_T0, _mm_prefetch};
+    const PREFETCH_DISTANCE: usize = 12;
+    let pending = &mut roots[first_reference..];
+    for i in 0..pending.len() {
+        if let Some(ahead) = pending.get(i + PREFETCH_DISTANCE) {
+            let node = ahead.node();
+            unsafe {
+                _mm_prefetch(
+                    node.wrapping_add(NativeLayout::NI_AV_OBJECT_WORLD_BOUND)
+                        .cast(),
+                    _MM_HINT_T0,
+                );
+                _mm_prefetch(
+                    node.wrapping_add(NativeLayout::NI_AV_OBJECT_WORLD_TRANSFORM)
+                        .cast(),
+                    _MM_HINT_T0,
+                );
+            }
+        }
+        if let Some(ahead) = pending.get(i + PREFETCH_DISTANCE / 2) {
+            let bound = unsafe {
+                read::<*const NativeBound>(ahead.node(), NativeLayout::NI_AV_OBJECT_WORLD_BOUND)
+            };
+            if !bound.is_null() {
+                unsafe { _mm_prefetch(bound.cast(), _MM_HINT_T0) };
+            }
+        }
+        let root = &mut pending[i];
         let snapshot =
             unsafe { retained_object_world_snapshot(root.node(), root.is_dynamic_actor()) };
         root.world_state = snapshot.state;

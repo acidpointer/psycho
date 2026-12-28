@@ -227,6 +227,7 @@ struct DirectionalLight {
 #[derive(Clone, Copy, Debug)]
 struct AtmosphereContributions {
     medium_color: [f32; 3],
+    zenith_delta: [f32; 3],
     fog: bool,
     light: Option<DirectionalLight>,
 }
@@ -610,6 +611,7 @@ impl AtmosphereEffect {
     ) -> [Option<UsableLocalLight>; LOCAL_LIGHT_RENDER_CAPACITY] {
         let mut usable = [None; LOCAL_LIGHT_RENDER_CAPACITY];
         let mut usable_count = 0usize;
+        let night = medium::night_weight(&frame);
         for light in epoch.lights() {
             if usable_count == LOCAL_LIGHT_RENDER_CAPACITY {
                 break;
@@ -626,8 +628,15 @@ impl AtmosphereEffect {
             {
                 continue;
             }
+            // Warm only the neutral part of the airborne glow. Strongly
+            // colored sources and the shared surface-light epoch keep their hue.
+            let mut values = light.values;
+            let [r, g, b] = values.color;
+            let neutral = (3.0 * r.min(g).min(b) - 2.0 * r.max(g).max(b)).max(0.0);
+            let warmth = night * neutral;
+            values.color = [r + 0.6 * warmth, g - 0.12 * warmth, b - 0.6 * warmth];
             usable[usable_count] = Some(UsableLocalLight {
-                values: light.values,
+                values,
                 // The volumetric pass is screen-space only. Surface shadows
                 // keep their own resources; this path never samples them.
                 #[cfg(test)]
@@ -954,6 +963,14 @@ impl AtmosphereEffect {
             let Some(world_color) = world_color else {
                 return Ok(AtmosphereDrawOutcome::Skipped);
             };
+            // Only an active exterior medium owns this adjustment. Local
+            // lights entering or leaving the view must never switch it on.
+            let night_response = if contributions.fog && !local_debug {
+                let t = (2.0 * medium::night_weight(&frame) - 1.0).max(0.0);
+                t * t * (3.0 - 2.0 * t)
+            } else {
+                0.0
+            };
             draw_composition(
                 device,
                 &self.compose_shader,
@@ -963,6 +980,7 @@ impl AtmosphereEffect {
                 world_color,
                 depth,
                 frame,
+                night_response,
                 false,
             )?;
             self.composition_draws = self.composition_draws.saturating_add(1);
@@ -1003,6 +1021,7 @@ impl AtmosphereEffect {
                 world_color,
                 depth,
                 frame,
+                0.0,
                 true,
             )?;
         } else {
@@ -1496,7 +1515,7 @@ fn draw_quad(device: &Device9Ref<'_>, width: u32, height: u32) -> Direct3DResult
 pub(crate) mod local_light_shader_behavior;
 
 #[cfg(test)]
-mod directional_shader_behavior;
+pub(super) mod directional_shader_behavior;
 
 fn finite(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }

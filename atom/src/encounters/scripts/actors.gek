@@ -10,6 +10,7 @@ begin Function { int atomCellMod, int atomCellLocal, int atomActorLimit }
     ref actorCell
     ref combatTarget
     array_var row
+    int fighting
     int partyTarget
     int placementWitness
     int relation
@@ -22,7 +23,8 @@ begin Function { int atomCellMod, int atomCellLocal, int atomActorLimit }
             let actorCell := actorRef.GetParentCell
             let combatTarget := actorRef.GetCombatTarget
             let partyTarget := 0
-            if eval combatTarget && (actorRef.IsInCombat)
+            let fighting := actorRef.IsInCombat
+            if eval combatTarget && fighting
                 if eval combatTarget == player || (combatTarget.GetPlayerTeammate)
                     let partyTarget := 1
                 endif
@@ -41,7 +43,7 @@ begin Function { int atomCellMod, int atomCellLocal, int atomActorLimit }
                     endif
                 endif
             endif
-            let row := Ar_List actorRef, permanentBase, actorCell, (actorRef.GetPos X), (actorRef.GetPos Y), (actorRef.GetPos Z), (actorRef.GetDead), (actorRef.GetLevel), partyTarget, relation, aggression, attack, placementWitness
+            let row := Ar_List actorRef, permanentBase, actorCell, (actorRef.GetPos X), (actorRef.GetPos Y), (actorRef.GetPos Z), (actorRef.GetDead), (actorRef.GetLevel), partyTarget, relation, aggression, attack, placementWitness, fighting, combatTarget, (actorRef.IsTalking), (actorRef.GetPlayerTeammate)
             Ar_Append sample row
         endif
         let index += 1

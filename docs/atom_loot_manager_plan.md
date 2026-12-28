@@ -537,6 +537,27 @@ per authored reference, including these actors. A later respawn keeps native
 loot until a durable native respawn generation can be verified.
 [Template resolution evidence](../analysis/radare2/output/gameplay/fnv_loot_source_admission.txt), [Leveled actor provenance](../analysis/radare2/output/gameplay/fnv_encounter_roster_provenance.txt)
 
+The [encounter registry](../atom/src/encounters/actor_reload.rs) supplies
+one narrow exception for dynamic victims. Only an approved ATOM member
+with a live binding, matching native start record, registered actor and
+base, and a nonzero serial can participate. A private copy also requires
+its exact live base instance and validated donor. The version 9 encounter
+record saves a monotonic counter and unique member serials. The loot ledger
+keys the decision by remappable donor base and serial. A base FormID and a
+placed reference cannot share the same ID. No raw address enters the save.
+The existing gameplay-thread kill adapter rechecks identity after the native
+call and before edits. Stock authority lapses on detachment or load until
+a verified rebind. Ambiguous ownership, old records, registry contention,
+exhausted serials, protected stock and unrelated dynamic actors keep native
+loot. Dynamic victims do not enter menu-source tracking.
+
+For gameplay acceptance enable both systems. Compare two approved actors
+from one donor, a private copy, a protected source and an unrelated runtime
+actor. Check death during NPC combat, save/load before death, reopening
+the same corpse and loading after retirement. Each eligible lifetime has at
+most one reduction. Native equipment, death rewards and outside runtime
+stock must survive unchanged. Existing authored corpse policy still applies.
+
 The adapter reads the existing inventory through
 `0x00418520` on the extra-data list at reference `+0x44`; this lookup
 cannot initialize a missing inventory. Direct carried stock is in the

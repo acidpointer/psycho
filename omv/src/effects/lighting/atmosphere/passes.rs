@@ -413,7 +413,7 @@ pub(super) fn draw_integration(
                 contributions.medium_color[0],
                 contributions.medium_color[1],
                 contributions.medium_color[2],
-                if contributions.fog { 1.0 } else { 0.0 },
+                2.0, // Reach the upper airlight color at 30 degrees elevation.
             ],
             [1.0, 1.0, 0.0, if far_layer { 1.0 } else { 0.0 }],
             [
@@ -435,10 +435,10 @@ pub(super) fn draw_integration(
             [sun_color[0], sun_color[1], sun_color[2], radiance_scale],
             [sun_disk_delta[0], sun_disk_delta[1], sun_disk_delta[2], 0.0],
             [
-                settings.lighting_medium_density,
-                settings.effective_scattering_albedo(contributions.fog),
+                contributions.zenith_delta[0],
+                contributions.zenith_delta[1],
                 directional_phase_mix_weight(settings.anisotropy),
-                0.0,
+                contributions.zenith_delta[2],
             ],
         ],
     )?;
@@ -766,8 +766,8 @@ pub(super) fn local_light_shader_instruction_work(
     // Measured with the native x86 D3DCompiler 47. Constant folding varies
     // by batch width. High and Ultra share counts for the same loop body.
     let counts = match (quality_index, cube_shadowed) {
-        (0, false) => [222, 377, 532, 687],
-        (_, false) => [238, 409, 578, 749],
+        (0, false) => [225, 383, 541, 697],
+        (_, false) => [241, 413, 587, 759],
         (0, true) => [261, 455, 648, 842],
         (_, true) => [283, 496, 709, 922],
     };
@@ -816,6 +816,9 @@ pub(super) fn draw_local_lights(
     )?;
     bind_local_light_inputs(device, targets, density_noise)?;
     let mut constants = local_light_common_constants(targets, frame, settings);
+    // The screen-space variant has no shadow bias. Its c16.x carries the
+    // climate weight for both layers and every batch in this frame.
+    constants[16][0] = medium::night_weight(&frame);
     device.set_pixel_shader_constant_f(0, &constants[..8])?;
     device.set_pixel_shader_constant_f(21, &constants[21..22])?;
     device.set_pixel_shader_constant_f(16, &constants[16..17])?;
@@ -1141,6 +1144,7 @@ pub(super) fn draw_composition(
     world_color: &Texture9,
     depth: DepthTexture,
     frame: AtmosphereFrame,
+    night_response: f32,
     debug_acceptance: bool,
 ) -> Direct3DResult<()> {
     bind_target(device, world_target, desc.Width, desc.Height)?;
@@ -1157,12 +1161,7 @@ pub(super) fn draw_composition(
     device.set_pixel_shader_constant_f(
         0,
         &[
-            [
-                desc.Width as f32,
-                desc.Height as f32,
-                1.0 / desc.Width.max(1) as f32,
-                1.0 / desc.Height.max(1) as f32,
-            ],
+            [night_response, 0.0, 0.0, 0.0],
             [
                 targets.width as f32,
                 targets.height as f32,

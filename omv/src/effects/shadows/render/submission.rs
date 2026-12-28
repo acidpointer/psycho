@@ -73,6 +73,64 @@ fn object_face_mask(
 }
 
 impl TraversalScratch {
+    /// Resolve a geometry's classification and world matrix without submitting it.
+    ///
+    /// # Safety
+    ///
+    /// `geometry` and its engine chain must belong to the active transaction.
+    unsafe fn prepare_geometry(
+        &mut self,
+        context: DrawContext<'_>,
+        geometry: *mut u8,
+        face_mask: u8,
+        point_bound_radius: Option<f32>,
+    ) -> Direct3DResult<Option<PreparedCaster>> {
+        if geometry.is_null() {
+            return Ok(None);
+        }
+        // Retained static work rejects skins from non-actor roots. Actor-root work
+        // admits both rigid equipment and skins; root admission, rather than the
+        // skin pointer, owns that presentation family.
+        let skinned =
+            !unsafe { read::<*mut u8>(geometry, NativeLayout::NI_GEOMETRY_SKIN) }.is_null();
+        if !context.subset.admits(skinned) {
+            return Ok(None);
+        }
+        // Point traversal already tested its bound. For cascades, read it
+        // after skin admission and share that exact sample with classification.
+        let bound_radius = if context.projection.is_some() {
+            let bound = unsafe { object_bound(geometry, context.camera_translation) };
+            if !object_bound_within(context, bound) {
+                return Ok(None);
+            }
+            bound.map(|b| b.radius)
+        } else {
+            point_bound_radius
+        };
+        let index = self.caster_geometry_index(geometry as usize);
+        let Some(classification) = (unsafe {
+            self.caster_classification(context, geometry, index, bound_radius, skinned)
+        })?
+        else {
+            return Ok(None);
+        };
+        debug_assert_eq!(classification.skinned, skinned);
+        let Some(world) = (unsafe { geometry_world_matrix(geometry, context.camera_translation) })
+        else {
+            // Non-finite transforms belong to this caster, not to the D3D
+            // transaction. Skipping it preserves every compatible shadow while
+            // preventing invalid constants from reaching the device.
+            return Ok(None);
+        };
+        Ok(Some(PreparedCaster {
+            geometry: geometry as usize,
+            classification,
+            world,
+            face_mask,
+            preparation: index.and_then(|i| core::num::NonZeroU16::new((i + 1) as u16)),
+        }))
+    }
+
     pub(super) unsafe fn traverse_root(
         &mut self,
         context: DrawContext<'_>,
@@ -108,11 +166,18 @@ impl TraversalScratch {
             // bounded admission policy.
             let geometry = unsafe { self.caster_virtual_cast(object, NI_OBJECT_IS_GEOMETRY_SLOT) };
             if !geometry.is_null() {
-                unsafe { draw_geometry(context, geometry, self)? };
+                if let Some(caster) = unsafe { self.prepare_geometry(context, geometry, 0, None)? }
+                {
+                    unsafe { submit_caster_geometry(context, &caster, self)? };
+                }
                 continue;
             }
             let node = unsafe { self.caster_virtual_cast(object, NI_OBJECT_IS_NODE_SLOT) };
-            if node.is_null() || !unsafe { object_bound_within(context, node) } {
+            if node.is_null()
+                || !object_bound_within(context, unsafe {
+                    object_bound(node, context.camera_translation)
+                })
+            {
                 continue;
             }
             let fade = unsafe { self.caster_virtual_cast(node, NI_OBJECT_IS_FADE_NODE_SLOT) };
@@ -231,7 +296,9 @@ impl TraversalScratch {
                 }
                 // Only live leaves need skin admission, material classification
                 // and the camera-relative world matrix.
-                if let Some(caster) = unsafe { prepare_geometry(context, geometry, self, mask)? } {
+                if let Some(caster) = unsafe {
+                    self.prepare_geometry(context, geometry, mask, bound.map(|b| b.radius))?
+                } {
                     out.push(caster);
                 }
                 continue;
@@ -241,7 +308,13 @@ impl TraversalScratch {
                 continue;
             }
             let bound = unsafe { object_bound(node, context.camera_translation) };
-            let node_mask = object_face_mask(context, bound, inherited, PointObject::Node)
+            // A disjoint sphere cannot regain faces through a multibound.
+            // Keep ancestor admission independent of the requested face set.
+            let node_mask = object_face_mask(context, bound, inherited, PointObject::Node);
+            if node_mask == 0 {
+                continue;
+            }
+            let node_mask = node_mask
                 & multibound_face_mask(
                     self,
                     node,

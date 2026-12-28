@@ -85,14 +85,11 @@ float4 Main(PixelInput input) : COLOR0 {
     float4 vertexColor = Linearize4(input.color);
     float3 sunColor = SunDiskColor.rgb;
 #if defined(OMV_CELESTIAL_SUN)
-    // Disk and atmosphere use the same selected, once-evaluated solar color.
-    // Normalize tint independently of glare gain: an achromatic source retains
-    // its old peak, while a chromatic source no longer competes with a white
-    // pedestal or receives a second sunset gain. Missing weather RGB preserves
-    // the authored texture. RGB coverage and native alpha remain authoritative.
-    float solarPeak = max(sunColor.r, max(sunColor.g, sunColor.b));
-    float3 solarTint = solarPeak > 0.00001 ? sunColor / solarPeak : 1.0;
-    float3 sunResult = textureColor.rgb * solarTint * (1.0 + solarPeak * SunData.y);
+    // Keep full gain on the bright core and roll off the dim painted halo.
+    // A zero scale denotes missing weather RGB and preserves the texture.
+    float core = saturate(2.0 * dot(textureColor.rgb, float3(0.2126, 0.7152, 0.0722)));
+    float gain = SunDiskColor.w * lerp(0.35, 1.0, core);
+    float3 sunResult = textureColor.rgb * (SunDiskColor.w > 0.0 ? sunColor * gain : 1.0);
     // Native visibility owns twilight and weather fading. A second climate
     // cutoff would override the authored disk even on an admitted native draw.
     float sunAlpha = textureColor.a * vertexColor.a;
@@ -154,9 +151,10 @@ float4 Main(PixelInput input) : COLOR0 {
     float3 bounce = max(dot(normal, -up), 0.0) * ObjectData.yzw * 0.1 * sunHeight;
     cloud = float4(ambient + diffuse + fresnel + scattering + bounce, alpha);
 #else
-    // Authored RGB owns flat-cloud detail. A bounded sky/sun tint replaces the
-    // fifth-power dark tint, extrapolating weights and amplified solar pedestal.
-    // Retain the overhead-sun identity and existing localized angular profile.
+    // Expand clear-day texture contrast before tint and lighting. Alpha and
+    // normal-encoded weather layers never participate in this RGB curve.
+    float detail = dot(cloud.rgb, float3(0.2126, 0.7152, 0.0722)) - 0.5;
+    cloud.rgb *= 1.0 + SkyUpper.w * detail;
     float lowSunWeight = (1.0 - sunHeight) * smoothstep(0.0, 0.5, SunData.x);
     // A missing optional sunlight candidate must not tint ambient clouds
     // toward black. Keep populated sunlight unchanged; this fallback adds no

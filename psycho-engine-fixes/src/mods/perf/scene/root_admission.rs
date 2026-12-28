@@ -29,7 +29,7 @@ use libpsycho::os::windows::{
     patch::{CodeSignature, OwnedCodePatch},
 };
 
-use super::lighting_contract::{branch, word};
+use super::super::lighting_contract::{branch, word};
 
 const LOOKUP_ADDRESS: usize = 0x00B63170;
 const INSERT_ADDRESS: usize = 0x00A5D320;
@@ -37,17 +37,17 @@ const HASH_ADDRESS: u32 = 0x00A63840;
 const EQUALITY_ADDRESS: u32 = 0x00E92590;
 const OUTER_ADDRESS: usize = 0x00B63B10;
 const CALL_ADDRESS: usize = 0x00B63B35;
-const OUTER: &[u8] = include_bytes!("scene_signatures/root_admission.bin");
+const OUTER: &[u8] = include_bytes!("../scene_signatures/root_admission.bin");
 // The CALL, unchanged MOV BL,AL and conditional-insertion window are contiguous.
 // One 21-byte write owns the entire change, rather than two partial states.
 const ORIGINAL_WINDOW: &[u8] = OUTER.split_at(0x25).1.split_at(21).0;
 static REPLACEMENT: OnceLock<[u8; 21]> = OnceLock::new();
 static PATCH: OnceLock<OwnedCodePatch> = OnceLock::new();
 
-const LOOKUP: &[u8; 81] = include_bytes!("scene_signatures/lookup.bin");
-const INSERT: &[u8; 121] = include_bytes!("scene_signatures/insert.bin");
-const HASH: &[u8; 14] = include_bytes!("scene_signatures/hash.bin");
-const EQUALITY: &[u8; 16] = include_bytes!("scene_signatures/equality.bin");
+const LOOKUP: &[u8; 81] = include_bytes!("../scene_signatures/lookup.bin");
+const INSERT: &[u8; 121] = include_bytes!("../scene_signatures/insert.bin");
+const HASH: &[u8; 14] = include_bytes!("../scene_signatures/hash.bin");
+const EQUALITY: &[u8; 16] = include_bytes!("../scene_signatures/equality.bin");
 const CONTRACTS: [CodeSignature; 4] = [
     CodeSignature::new("Room admission lookup", LOOKUP_ADDRESS, LOOKUP),
     CodeSignature::new("Room admission insertion", INSERT_ADDRESS, INSERT),
@@ -70,7 +70,7 @@ type Insert = unsafe extern "thiscall" fn(*mut c_void, u32, u32);
 /// Errors retain native code or trigger ownership-aware rollback; foreign
 /// writes are never restored over. Successful code/storage remain until exit.
 /// Does not read engine objects or introduce gameplay lifecycle work.
-pub(crate) fn install() -> Result<()> {
+pub(super) fn install() -> Result<()> {
     ensure!(
         crate::entry::has_pre_crt_startup_boundary() && !crate::entry::is_initialized(),
         "Room admission installation requires core activation at the pre-CRT barrier"
@@ -270,6 +270,6 @@ unsafe extern "fastcall" fn insert_absent(
 }
 
 /// Whether the single-search admission window is in game code.
-pub(super) fn is_live() -> bool {
+pub(in crate::mods::perf) fn is_live() -> bool {
     PATCH.get().is_some_and(|patch| patch.is_applied())
 }

@@ -1134,18 +1134,39 @@ fn prepare_sky_frame(
         frame.daylight,
         settings.atmosphere_thickness,
     );
+    let peak = linear_sun_disk.into_iter().fold(0.0_f32, f32::max);
+    let mut disk = color4(linear_sun_disk);
+    disk[3] = if peak > 0.00001 {
+        peak.recip() + settings.glare_strength
+    } else {
+        0.0
+    };
+    let mut upper = color4(linearize_color(frame.sky_upper));
+    upper[3] = super::directional_sky::clear_day_weight(&frame);
+    // Extend the authored zenith into the middle of a clear sky. Native fog
+    // and zenith still own the endpoints. Keep the dark ridgeline lift.
+    let mut lower = linearize_color(frame.sky_lower);
+    if frame.is_exterior && frame.daylight.is_finite() && settings.atmosphere_thickness > 0.0 {
+        let night = 1.0 - frame.daylight.clamp(0.0, 1.0);
+        let peak = lower[0].max(lower[1]).max(lower[2]);
+        let dim = (1.0 - 32.0 * peak).max(0.0);
+        let gain = 1.0 + 2.0 * night * dim * dim;
+        lower = std::array::from_fn(|i| {
+            let lifted = lower[i] * gain;
+            lifted + (upper[i] - lifted) * (0.65 * upper[3])
+        });
+    }
     PreparedSkyFrame {
         reversed_depth: frame.reversed_depth,
         constants: [
-            color4(linearize_color(frame.sky_upper)),
+            upper,
             {
-                let rgb = linearize_color(frame.sky_lower);
                 // 1 / (1 - 0.5^3)^8 normalizes the retained profile at the
                 // horizon. Zero thickness retains the explicit no-haze mode.
                 [
-                    rgb[0],
-                    rgb[1],
-                    rgb[2],
+                    lower[0],
+                    lower[1],
+                    lower[2],
                     if settings.atmosphere_thickness > 0.0 {
                         2.910_285_5
                     } else {
@@ -1200,7 +1221,7 @@ fn prepare_sky_frame(
                 linear_sunset[2],
                 settings.sky_multiplier,
             ],
-            color4(linear_sun_disk),
+            disk,
             [
                 0.0,
                 frame.horizon[0].max(0.0).powf(2.2),

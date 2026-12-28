@@ -62,7 +62,7 @@ float4 LocalColorIntensity0 : register(c12);
 float4 LocalColorIntensity1 : register(c13);
 float4 LocalColorIntensity2 : register(c14);
 float4 LocalColorIntensity3 : register(c15);
-float4 LocalControl : register(c16); // native bias / cube reciprocal bias factor, layer, anisotropy, debug
+float4 LocalControl : register(c16); // night weight (legacy: shadow bias), layer, anisotropy, debug
 float4 LocalPhaseControl : register(c21); // mixture, 1-g*g, 1+g*g, -2*g
 #if LOCAL_LIGHT_SHADOW_MODE == 1
 float4 ShadowMatrix0 : register(c17);
@@ -234,7 +234,15 @@ float3 IntegrateLocalLight(
 	float3 toCenter = positionRadius.xyz - worldOrigin;
 	float projectedCenter = dot(toCenter, worldDirection);
 	float radius = positionRadius.w;
+#if LOCAL_LIGHT_SCREEN_SPACE
+	// Calculate the miss vector before squaring to retain the core of a
+	// distant lamp when two large squared distances would round together.
+	float3 miss = toCenter - projectedCenter * worldDirection;
+	float perpendicularSquared = dot(miss, miss);
+	float discriminant = radius * radius - perpendicularSquared;
+#else
 	float discriminant = projectedCenter * projectedCenter - (dot(toCenter, toCenter) - radius * radius);
+#endif
 	if (!IsFiniteScalar(discriminant) || discriminant <= 0.0f) {
 		return 0.0f;
 	}
@@ -264,35 +272,36 @@ float3 IntegrateLocalLight(
 			exitDistance, worldOrigin.z, worldDirection.z), 0.0f);
 	}
 	float mediumOpticalDepth = max(exitOpticalDepth - entryOpticalDepth, 0.0f);
-	float3 closestPoint = worldOrigin + worldDirection * clamp(projectedCenter, entry, exitDistance);
+	float closest = clamp(projectedCenter, entry, exitDistance);
 	if (MediumData1.z > 0.0f) {
-		mediumOpticalDepth *= DensityVariation(closestPoint);
+		mediumOpticalDepth *= DensityVariation(worldOrigin + worldDirection * closest);
 	}
 	float scatterAmount = (1.0f - exp(-clamp(mediumOpticalDepth, 0.0f, MaximumOpticalDepth)))
 		* saturate(MediumData1.y);
-	float3 lightVector = positionRadius.xyz - closestPoint;
-	float distanceSquared = dot(lightVector, lightVector);
-	float3 directionToLight = lightVector * rsqrt(max(distanceSquared, ProjectionEpsilon));
-	float phase = LocalPhase(dot(worldDirection, directionToLight));
-	float perpendicularSquared = max(
-		dot(toCenter, toCenter) - projectedCenter * projectedCenter,
-		0.0f
-	);
+	float axial = projectedCenter - closest;
+	float distanceSquared = perpendicularSquared + axial * axial;
+	float phase = LocalPhase(axial * rsqrt(max(distanceSquared, ProjectionEpsilon)));
 	float inverseRadiusSquared = 1.0f / max(radius * radius, ProjectionEpsilon);
-	float lower = entry - projectedCenter;
-	float upper = exitDistance - projectedCenter;
-	// Integral of saturate(1 - d^2/r^2) along the segment, averaged by length.
-	float radialIntegral = (1.0f - perpendicularSquared * inverseRadiusSquared) * (upper - lower)
-		- (upper * upper * upper - lower * lower * lower) * inverseRadiusSquared * 0.333333333f;
-	float averageAttenuation = saturate(radialIntegral / max(segmentLength, IntervalEpsilon));
+	// The mean squared axial offset is midpoint^2 + length^2 / 12.
+	float midpoint = (entry - projectedCenter) + 0.5f * segmentLength;
+	float meanSquared = perpendicularSquared + midpoint * midpoint + segmentLength * segmentLength / 12.0f;
+	float averageAttenuation = saturate(1.0f - meanSquared * inverseRadiusSquared);
+	// Concentrate night glow around the closest *visible* point. A wall
+	// clipping the ray before the emitter must not expose a bright core.
+	// Limit the angular spread of resolved lights. The radius term keeps
+	// the profile continuous even when the camera crosses the emitter.
+	float angularScale = 960.0f / max(dot(toCenter, toCenter) + radius * radius, ProjectionEpsilon);
+	float wing = 1.0f / (1.0f + distanceSquared * (96.0f * inverseRadiusSquared + angularScale));
+	float core = wing * (2.0f + 10.0f * wing);
+	float profile = averageAttenuation * lerp(1.0f, core, LocalControl.x);
 	scattering = nativeRadiance
-		* averageAttenuation
+		* profile
 		* phase
 		* cameraTransmittance
 		* scatterAmount;
 	// No shadow resource exists on this path. Expose the analytic in-sphere
 	// coverage instead so the local debug tier stays meaningful.
-	debugVisibility = averageAttenuation;
+	debugVisibility = saturate(profile);
 #else
 	float stepLength = (exitDistance - entry) / LOCAL_LIGHT_SAMPLE_COUNT;
 	float3 scatteringSamples = 0.0f;

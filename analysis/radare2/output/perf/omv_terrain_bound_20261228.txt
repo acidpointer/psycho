@@ -1,0 +1,335 @@
+0xc382b0 170
+0x00c382b0      push ebp
+0x00c382b1      mov ebp, esp
+0x00c382b3      sub esp, 0x5c
+0x00c382b6      mov dword [ebp - 0x34], ecx
+0x00c382b9      mov eax, dword [ebp + 8]
+0x00c382bc      mov ecx, dword [eax]
+0x00c382be      mov dword [ebp - 0xc], ecx
+0x00c382c1      mov edx, dword [eax + 4]
+0x00c382c4      mov dword [ebp - 8], edx
+0x00c382c7      mov eax, dword [eax + 8]
+0x00c382ca      mov dword [ebp - 4], eax
+0x00c382cd      mov ecx, dword [ebp + 8]
+0x00c382d0      fld dword [ecx + 0xc]
+0x00c382d3      fstp dword [ebp - 0x1c]
+0x00c382d6      mov byte [ebp - 0xd], 1
+0x00c382da      mov byte [ebp - 0x15], 1
+0x00c382de      mov edx, dword [ebp - 0x34]
+0x00c382e1      fld dword [edx + 0xc]
+0x00c382e4      fsubr dword [ebp - 0xc]
+0x00c382e7      fstp dword [ebp - 0x28]
+0x00c382ea      fld dword [ebp - 0x28]
+0x00c382ed      sub esp, 8
+0x00c382f0      fstp qword [esp]
+   ; 0xec6cde(-1, 0x0, -1, -1)
+0x00c382f3      call 0xec6cde
+0x00c382f8      add esp, 8
+0x00c382fb      fstp dword [ebp - 0x38]
+0x00c382fe      fld dword [ebp - 0x38]
+0x00c38301      fstp dword [ebp - 0x14]
+0x00c38304      mov eax, dword [ebp - 0x34]
+0x00c38307      fld dword [eax + 0x18]
+0x00c3830a      fsub dword [ebp - 0x1c]
+0x00c3830d      fsubr dword [ebp - 0x14]
+0x00c38310      fcomp qword [0x1012060]
+0x00c38316      fnstsw ax
+; 65
+0x00c38318      test ah, 0x41
+   ; likely
+0x00c3831b      jp 0xc38326
+0x00c3831d      mov dword [ebp - 0x3c], 1
+0x00c38324      jmp 0xc3832d
+0x00c38326      mov dword [ebp - 0x3c], 0
+0x00c3832d      movzx ecx, byte [ebp - 0xd]
+0x00c38331      and ecx, dword [ebp - 0x3c]
+0x00c38334      mov byte [ebp - 0xd], cl
+0x00c38337      mov edx, dword [ebp - 0x34]
+0x00c3833a      fld dword [edx + 0x18]
+0x00c3833d      fadd dword [ebp - 0x1c]
+0x00c38340      fsubr dword [ebp - 0x14]
+0x00c38343      fcomp qword [0x1012060]
+0x00c38349      fnstsw ax
+; 65
+0x00c3834b      test ah, 0x41
+   ; likely
+0x00c3834e      jp 0xc38359
+0x00c38350      mov dword [ebp - 0x40], 1
+0x00c38357      jmp 0xc38360
+0x00c38359      mov dword [ebp - 0x40], 0
+0x00c38360      movzx eax, byte [ebp - 0x15]
+0x00c38364      and eax, dword [ebp - 0x40]
+0x00c38367      mov byte [ebp - 0x15], al
+0x00c3836a      movzx ecx, byte [ebp - 0xd]
+0x00c3836e      test ecx, ecx
+   ; likely
+0x00c38370      jne 0xc3837e
+0x00c38372      movzx edx, byte [ebp - 0x15]
+0x00c38376      test edx, edx
+   ; unlikely
+0x00c38378      je 0xc384ba
+0x00c3837e      mov eax, dword [ebp - 0x34]
+0x00c38381      fld dword [eax + 0x10]
+0x00c38384      fsubr dword [ebp - 8]
+0x00c38387      fstp dword [ebp - 0x2c]
+0x00c3838a      fld dword [ebp - 0x2c]
+0x00c3838d      sub esp, 8
+0x00c38390      fstp qword [esp]
+   ; 0xec6cde(-1, 0x0, 0xff, 0xff)
+0x00c38393      call 0xec6cde
+0x00c38398      add esp, 8
+0x00c3839b      fstp dword [ebp - 0x44]
+0x00c3839e      fld dword [ebp - 0x44]
+0x00c383a1      fstp dword [ebp - 0x20]
+0x00c383a4      movzx ecx, byte [ebp - 0xd]
+0x00c383a8      test ecx, ecx
+   ; unlikely
+0x00c383aa      je 0xc383df
+0x00c383ac      mov edx, dword [ebp - 0x34]
+0x00c383af      fld dword [edx + 0x1c]
+0x00c383b2      fsub dword [ebp - 0x1c]
+0x00c383b5      fsubr dword [ebp - 0x20]
+0x00c383b8      fcomp qword [0x1012060]
+0x00c383be      fnstsw ax
+; 65
+0x00c383c0      test ah, 0x41
+   ; likely
+0x00c383c3      jp 0xc383ce
+0x00c383c5      mov dword [ebp - 0x48], 1
+0x00c383cc      jmp 0xc383d5
+0x00c383ce      mov dword [ebp - 0x48], 0
+0x00c383d5      movzx eax, byte [ebp - 0xd]
+0x00c383d9      and eax, dword [ebp - 0x48]
+0x00c383dc      mov byte [ebp - 0xd], al
+0x00c383df      mov ecx, dword [ebp - 0x34]
+0x00c383e2      fld dword [ecx + 0x1c]
+0x00c383e5      fadd dword [ebp - 0x1c]
+0x00c383e8      fsubr dword [ebp - 0x20]
+0x00c383eb      fcomp qword [0x1012060]
+0x00c383f1      fnstsw ax
+; 65
+0x00c383f3      test ah, 0x41
+   ; likely
+0x00c383f6      jp 0xc38401
+0x00c383f8      mov dword [ebp - 0x4c], 1
+0x00c383ff      jmp 0xc38408
+0x00c38401      mov dword [ebp - 0x4c], 0
+0x00c38408      movzx edx, byte [ebp - 0x15]
+0x00c3840c      and edx, dword [ebp - 0x4c]
+0x00c3840f      mov byte [ebp - 0x15], dl
+0x00c38412      movzx eax, byte [ebp - 0xd]
+0x00c38416      test eax, eax
+   ; likely
+0x00c38418      jne 0xc38426
+0x00c3841a      movzx ecx, byte [ebp - 0x15]
+0x00c3841e      test ecx, ecx
+   ; unlikely
+0x00c38420      je 0xc384ba
+0x00c38426      mov edx, dword [ebp - 0x34]
+0x00c38429      fld dword [edx + 0x14]
+0x00c3842c      fsubr dword [ebp - 4]
+0x00c3842f      fstp dword [ebp - 0x30]
+0x00c38432      fld dword [ebp - 0x30]
+0x00c38435      sub esp, 8
+0x00c38438      fstp qword [esp]
+   ; 0xec6cde(0xff, 0x0, 0xff, -1)
+0x00c3843b      call 0xec6cde
+0x00c38440      add esp, 8
+0x00c38443      fstp dword [ebp - 0x50]
+0x00c38446      fld dword [ebp - 0x50]
+0x00c38449      fstp dword [ebp - 0x24]
+0x00c3844c      movzx eax, byte [ebp - 0xd]
+0x00c38450      test eax, eax
+   ; unlikely
+0x00c38452      je 0xc38487
+0x00c38454      mov ecx, dword [ebp - 0x34]
+0x00c38457      fld dword [ecx + 0x20]
+0x00c3845a      fsub dword [ebp - 0x1c]
+0x00c3845d      fsubr dword [ebp - 0x24]
+0x00c38460      fcomp qword [0x1012060]
+0x00c38466      fnstsw ax
+; 65
+0x00c38468      test ah, 0x41
+   ; likely
+0x00c3846b      jp 0xc38476
+0x00c3846d      mov dword [ebp - 0x54], 1
+0x00c38474      jmp 0xc3847d
+0x00c38476      mov dword [ebp - 0x54], 0
+0x00c3847d      movzx edx, byte [ebp - 0xd]
+0x00c38481      and edx, dword [ebp - 0x54]
+0x00c38484      mov byte [ebp - 0xd], dl
+0x00c38487      mov eax, dword [ebp - 0x34]
+0x00c3848a      fld dword [eax + 0x20]
+0x00c3848d      fadd dword [ebp - 0x1c]
+0x00c38490      fsubr dword [ebp - 0x24]
+0x00c38493      fcomp qword [0x1012060]
+0x00c38499      fnstsw ax
+; 65
+0x00c3849b      test ah, 0x41
+   ; likely
+0x00c3849e      jp 0xc384a9
+0x00c384a0      mov dword [ebp - 0x58], 1
+0x00c384a7      jmp 0xc384b0
+0x00c384a9      mov dword [ebp - 0x58], 0
+0x00c384b0      movzx ecx, byte [ebp - 0x15]
+0x00c384b4      and ecx, dword [ebp - 0x58]
+0x00c384b7      mov byte [ebp - 0x15], cl
+0x00c384ba      movzx edx, byte [ebp - 0xd]
+0x00c384be      test edx, edx
+   ; unlikely
+0x00c384c0      je 0xc384cb
+0x00c384c2      mov dword [ebp - 0x5c], 2
+0x00c384c9      jmp 0xc384d8
+0x00c384cb      movzx eax, byte [ebp - 0x15]
+0x00c384cf      neg eax
+0x00c384d1      sbb eax, eax
+0x00c384d3      neg eax
+0x00c384d5      mov dword [ebp - 0x5c], eax
+0x00c384d8      mov eax, dword [ebp - 0x5c]
+0x00c384db      mov esp, ebp
+0x00c384dd      pop ebp
+0x00c384de      ret 4
+0x00c384e1      int3
+0x00c384e2      int3
+
+0x1012060 8
+- offset -  6061 6263 6465 6667 6869 6A6B 6C6D 6E6F  0123456789ABCDEF
+0x01012060  0000 0000 0000 0000                      ........
+
+0xec6cde 66
+0x00ec6cde      mov edi, edi
+0x00ec6ce0      push ebp
+0x00ec6ce1      mov ebp, esp
+0x00ec6ce3      push ecx
+0x00ec6ce4      push ecx
+0x00ec6ce5      fldz
+0x00ec6ce7      push esi
+0x00ec6ce8      push edi
+0x00ec6ce9      fstp qword [ebp - 8]
+0x00ec6cec      mov esi, 0xffff
+0x00ec6cf1      push esi
+; '?\x13'
+0x00ec6cf2      push 0x133f
+   ; 0xed5abb(0x0, 0x0, 0x0, 0x0)
+0x00ec6cf7      call 0xed5abb
+0x00ec6cfc      pop ecx
+0x00ec6cfd      pop ecx
+0x00ec6cfe      mov ecx, dword [ebp + 0xe]
+0x00ec6d01      mov edi, eax
+0x00ec6d03      mov eax, 0x7ff0
+0x00ec6d08      and ecx, eax
+0x00ec6d0a      cmp cx, ax
+   ; unlikely
+0x00ec6d0d      jne 0xec6d77
+0x00ec6d0f      fld qword [ebp + 8]
+0x00ec6d12      push ecx
+0x00ec6d13      push ecx
+0x00ec6d14      fstp qword [esp]
+   ; 0xed5981(0x7ff0, 0x0, 0x7ff0, 0x0)
+0x00ec6d17      call 0xed5981
+0x00ec6d1c      dec eax
+0x00ec6d1d      pop ecx
+0x00ec6d1e      pop ecx
+   ; unlikely
+0x00ec6d1f      je 0xec6d6b
+0x00ec6d21      dec eax
+   ; unlikely
+0x00ec6d22      je 0xec6d5d
+0x00ec6d24      dec eax
+0x00ec6d25      fld qword [ebp + 8]
+0x00ec6d28      push edi
+   ; unlikely
+0x00ec6d29      je 0xec6d4c
+0x00ec6d2b      fadd qword [0x1012070]
+0x00ec6d31      sub esp, 0x10
+0x00ec6d34      fstp qword [esp + 8]
+0x00ec6d38      fld qword [ebp + 8]
+0x00ec6d3b      fstp qword [esp]
+; 21
+0x00ec6d3e      push 0x15
+; 8
+0x00ec6d40      push 8
+   ; 0xed588c(0x7fed, 0x0, -1, 0x0)
+0x00ec6d42      call 0xed588c
+0x00ec6d47      add esp, 0x1c
+0x00ec6d4a      jmp 0xec6d94
+0x00ec6d4c      push ecx
+0x00ec6d4d      push ecx
+0x00ec6d4e      fstp qword [esp]
+; 21
+0x00ec6d51      push 0x15
+   ; 0xed5837(0x7fed, 0x0, -1, 0x0)
+0x00ec6d53      call 0xed5837
+0x00ec6d58      add esp, 0x10
+0x00ec6d5b      jmp 0xec6d94
+0x00ec6d5d      push esi
+0x00ec6d5e      push edi
+   ; 0xed5abb(0x7fed, 0x0, -1, 0x0)
+0x00ec6d5f      call 0xed5abb
+0x00ec6d64      fld qword [ebp + 8]
+0x00ec6d67      fchs
+0x00ec6d69      jmp 0xec6d92
+0x00ec6d6b      push esi
+0x00ec6d6c      push edi
+   ; 0xed5abb(0x7fed, 0x0, -1, 0x0)
+0x00ec6d6d      call 0xed5abb
+0x00ec6d72      fld qword [ebp + 8]
+0x00ec6d75      jmp 0xec6d92
+0x00ec6d77      mov eax, dword [ebp + 0xc]
+0x00ec6d7a      and eax, 0x7fffffff
+
+0xec6d77 14
+0x00ec6d77      mov eax, dword [ebp + 0xc]
+0x00ec6d7a      and eax, 0x7fffffff
+0x00ec6d7f      mov dword [ebp - 4], eax
+0x00ec6d82      mov eax, dword [ebp + 8]
+0x00ec6d85      push esi
+0x00ec6d86      push edi
+0x00ec6d87      mov dword [ebp - 8], eax
+   ; 0xed5abb(-1, 0x0, 0x0, 0x0)
+0x00ec6d8a      call 0xed5abb
+0x00ec6d8f      fld qword [ebp - 8]
+0x00ec6d92      pop ecx
+0x00ec6d93      pop ecx
+0x00ec6d94      pop edi
+0x00ec6d95      pop esi
+0x00ec6d96      leave
+
+0xc382b0 561
+- offset -  B0B1 B2B3 B4B5 B6B7 B8B9 BABB BCBD BEBF  0123456789ABCDEF
+0x00c382b0  558b ec83 ec5c 894d cc8b 4508 8b08 894d  U....\.M..E....M
+0x00c382c0  f48b 5004 8955 f88b 4008 8945 fc8b 4d08  ..P..U..@..E..M.
+0x00c382d0  d941 0cd9 5de4 c645 f301 c645 eb01 8b55  .A..]..E...E...U
+0x00c382e0  ccd9 420c d86d f4d9 5dd8 d945 d883 ec08  ..B..m..]..E....
+0x00c382f0  dd1c 24e8 e6e9 2800 83c4 08d9 5dc8 d945  ..$...(.....]..E
+0x00c38300  c8d9 5dec 8b45 ccd9 4018 d865 e4d8 6dec  ..]..E..@..e..m.
+0x00c38310  dc1d 6020 0101 dfe0 f6c4 417a 09c7 45c4  ..` ......Az..E.
+0x00c38320  0100 0000 eb07 c745 c400 0000 000f b64d  .......E.......M
+0x00c38330  f323 4dc4 884d f38b 55cc d942 18d8 45e4  .#M..M..U..B..E.
+0x00c38340  d86d ecdc 1d60 2001 01df e0f6 c441 7a09  .m...` ......Az.
+0x00c38350  c745 c001 0000 00eb 07c7 45c0 0000 0000  .E........E.....
+0x00c38360  0fb6 45eb 2345 c088 45eb 0fb6 4df3 85c9  ..E.#E..E...M...
+0x00c38370  750c 0fb6 55eb 85d2 0f84 3c01 0000 8b45  u...U.....<....E
+0x00c38380  ccd9 4010 d86d f8d9 5dd4 d945 d483 ec08  ..@..m..]..E....
+0x00c38390  dd1c 24e8 46e9 2800 83c4 08d9 5dbc d945  ..$.F.(.....]..E
+0x00c383a0  bcd9 5de0 0fb6 4df3 85c9 7433 8b55 ccd9  ..]...M...t3.U..
+0x00c383b0  421c d865 e4d8 6de0 dc1d 6020 0101 dfe0  B..e..m...` ....
+0x00c383c0  f6c4 417a 09c7 45b8 0100 0000 eb07 c745  ..Az..E........E
+0x00c383d0  b800 0000 000f b645 f323 45b8 8845 f38b  .......E.#E..E..
+0x00c383e0  4dcc d941 1cd8 45e4 d86d e0dc 1d60 2001  M..A..E..m...` .
+0x00c383f0  01df e0f6 c441 7a09 c745 b401 0000 00eb  .....Az..E......
+0x00c38400  07c7 45b4 0000 0000 0fb6 55eb 2355 b488  ..E.......U.#U..
+0x00c38410  55eb 0fb6 45f3 85c0 750c 0fb6 4deb 85c9  U...E...u...M...
+0x00c38420  0f84 9400 0000 8b55 ccd9 4214 d86d fcd9  .......U..B..m..
+0x00c38430  5dd0 d945 d083 ec08 dd1c 24e8 9ee8 2800  ]..E......$...(.
+0x00c38440  83c4 08d9 5db0 d945 b0d9 5ddc 0fb6 45f3  ....]..E..]...E.
+0x00c38450  85c0 7433 8b4d ccd9 4120 d865 e4d8 6ddc  ..t3.M..A .e..m.
+0x00c38460  dc1d 6020 0101 dfe0 f6c4 417a 09c7 45ac  ..` ......Az..E.
+0x00c38470  0100 0000 eb07 c745 ac00 0000 000f b655  .......E.......U
+0x00c38480  f323 55ac 8855 f38b 45cc d940 20d8 45e4  .#U..U..E..@ .E.
+0x00c38490  d86d dcdc 1d60 2001 01df e0f6 c441 7a09  .m...` ......Az.
+0x00c384a0  c745 a801 0000 00eb 07c7 45a8 0000 0000  .E........E.....
+0x00c384b0  0fb6 4deb 234d a888 4deb 0fb6 55f3 85d2  ..M.#M..M...U...
+0x00c384c0  7409 c745 a402 0000 00eb 0d0f b645 ebf7  t..E.........E..
+0x00c384d0  d81b c0f7 d889 45a4 8b45 a48b e55d c204  ......E..E...]..
+0x00c384e0  00                                       .

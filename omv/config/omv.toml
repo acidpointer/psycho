@@ -137,14 +137,13 @@ fog_fade = 1.0
 # Shared world-only atmosphere pipeline before first-person and native image
 # space. Fog and native-sun directional lighting share one extinction and
 # composition path; the lighting shaft field is deterministic and quarter-res.
-# Production wasteland preset: restrained ground haze with exact-zero uniform
-# fog density. Redistribute density toward the height layer while retaining
-# the shared aerosol floor and base-height total of 0.000005.
+# The height layer and shared aerosol floor each contribute 0.000002 at
+# base height. Keep uniform fog at zero to preserve distant shadow contrast.
 [graphics.embedded_effects.volumetric_fog]
 enabled = true
 quality = "high"
 density = 0.0
-height_density = 0.000003
+height_density = 0.000002
 height_falloff = 0.00006
 base_height = 0.0
 max_distance = 120000.0
@@ -161,7 +160,8 @@ debug_view = 0
 
 [graphics.embedded_effects.volumetric_lighting]
 enabled = true
-intensity = 0.76
+# Reduce daylight airlight while keeping extinction and local lights independent.
+intensity = 0.60
 # Shared uniform aerosol minimum, also used by local volumetric lights.
 medium_density = 0.000002
 max_distance = 120000.0
@@ -215,19 +215,19 @@ enabled = true
 strength = 0.68
 color_grading_enabled = true
 exposure = 0.0
-contrast = 0.045
+contrast = 0.0
 # Chroma multiplier, 0 to 3. Neutral is 1.
 saturation = 1.0
-vibrance = 0.075
-temperature = 0.0
+vibrance = 0.18
+temperature = -0.12
 tint = 0.0
 black_fade = 0.012
-highlight_rolloff = 0.16
-# Stable ID of 39_emission_warning.cube. The menu resolves this to the dynamic
+highlight_rolloff = 0.30
+# Stable ID of 42_mojave_light.cube. The menu resolves this to the dynamic
 # LUT-file selector; adding other .cube files does not change the saved look.
 lut_enabled = true
-lut_file_id = 1506338733
-lut_strength = 0.6
+lut_file_id = 2475227254
+lut_strength = 1.0
 environment_response = 0.45
 deband_enabled = true
 deband = 0.55
@@ -238,7 +238,7 @@ vignette_enabled = true
 vignette = 0.035
 halation_enabled = true
 halation = 0.2092626
-chromatic_aberration_enabled = true
+chromatic_aberration_enabled = false
 chromatic_aberration = 0.4
 debug_split = false
 
@@ -281,15 +281,15 @@ focus_far_seconds = 0.28
 # focus; these controls do not create a hard sharp/blur boundary.
 focus_range = 10.18059
 far_focus_range = 0.7314683
-near_strength = 3.154982
-far_strength = 0.6359164
-near_radius_pixels = 4.238622
-far_radius_pixels = 15.59164
+near_strength = 1.0
+far_strength = 0.5
+near_radius_pixels = 2.0
+far_radius_pixels = 4.0
 first_person_strength = 0.3130381
-distant_blur_strength = 0.3148831
+distant_blur_strength = 0.1
 distant_blur_start = 21551.82
 distant_blur_end = 55172.29
-sky_blur_strength = 0.1385609
+sky_blur_strength = 0.0
 softness = 0.0
 
 [graphics.embedded_effects.motion_blur]
@@ -329,17 +329,17 @@ sharpness = 0.10
 jitter_scale = 1.0
 
 # Embedded spatial AA runs before final finishing and loose final-image shaders.
-# The default layers Fast FXAA, NFAA and SMAA. Each adds work and softens
-# edges independently of temporal AA.
+# TAA resolves the world. With spatial AA off, final compose filters only
+# first-person coverage and its immediate edges.
 [graphics.embedded_effects.fast_fxaa]
-enabled = true
+enabled = false
 edge_threshold = 0.08
 reduce = 0.25
 span = 3.0
 blend = 0.75
 
 [graphics.embedded_effects.nfaa]
-enabled = true
+enabled = false
 aa_power = 16.0
 mask_adjust = 1.0
 # 0 = off, 1 = edge mask, 2 = normals
@@ -354,7 +354,7 @@ enabled = false
 debug_view = 0
 
 [graphics.embedded_effects.smaa]
-enabled = true
+enabled = false
 # 0 = luma, 1 = color
 edge_detection = 1
 threshold = 0.10
@@ -423,8 +423,9 @@ enabled = true
 #   c89.z light scale, c89.w ambient scale,
 #   c90.x use PBR, c90.y saturation, c90.z LOD noise scale,
 #   c90.w LOD noise tile.
-object_roughness_scale = 0.2712182
-object_light_scale = 1.619926
+# Preserve authored gloss power and match terrain direct-light gain.
+object_roughness_scale = 1.0
+object_light_scale = 1.202632
 object_ambient_scale = 1.108241
 object_albedo_saturation = 1.0
 terrain_metallicness = 0.0
@@ -440,13 +441,13 @@ debug_log_draws = false
 
 [graphics.native_sky]
 # Draw-scoped weather sky. Neutral gains preserve native weather brightness.
-# Localized solar haze uses bounded color blending; the native disk is unchanged.
+# Narrow the horizon and solar haze. Glare scales RGB only, preserving coverage.
 enabled = true
-atmosphere_thickness = 0.7068965
-sun_influence = 1.0
+atmosphere_thickness = 0.47
+sun_influence = 0.5
 sun_strength = 1.0
-glare_strength = 0.8965517
-star_strength = 1.0
+glare_strength = 0.16
+star_strength = 1.45
 star_twinkle = 1.0
 cloud_transparency = 1.0
 cloud_brightness = 1.0

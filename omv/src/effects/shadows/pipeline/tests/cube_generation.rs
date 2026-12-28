@@ -154,7 +154,9 @@ fn draw_cube(
                     std::array::from_fn(|i| view.direction[i] * z + view.up[i] * y + right[i] * x);
                 [p[0], p[1], p[2], x / 400. + 0.5, y / 440. + 0.5]
             });
-            device.set_vertex_shader_constant_f(0, &world).unwrap();
+            device
+                .set_vertex_shader_constant_f(0, &world.rows())
+                .unwrap();
             if subset != CasterSubset::Static || programs.point_specializations.is_none() {
                 device.set_vertex_shader_constant_f(8, &[data]).unwrap();
             }

@@ -155,7 +155,8 @@ jobs:
               "Data/NVSE/plugins/omv/luts/38_exclusion_overcast.cube" \
               "Data/NVSE/plugins/omv/luts/39_emission_warning.cube" \
               "Data/NVSE/plugins/omv/luts/40_rusted_laboratory.cube" \
-              "Data/NVSE/plugins/omv/luts/41_pripyat_memory.cube" | sort) \
+              "Data/NVSE/plugins/omv/luts/41_pripyat_memory.cube" \
+              "Data/NVSE/plugins/omv/luts/42_mojave_light.cube" | sort) \
             <(zipinfo -1 "$omv_archive" | grep -v '/$' | sort)
 
           diff -u \

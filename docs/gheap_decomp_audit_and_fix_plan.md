@@ -1,7 +1,8 @@
 # Gheap decompilation audit and fix plan
 
-Start with the [mode 2 stability review](#12-mode-2-stability-review) for
-current priorities and the [architecture plan](#11-mode-2-architecture-plan)
+Start with the [recovery plan](#13-recovery-without-circular-waits) for the
+December 25 freeze, the [mode 2 stability review](#12-mode-2-stability-review)
+for allocator risks and the [architecture plan](#11-mode-2-architecture-plan)
 for the underlying engine contracts.
 
 The audit below records the unchanged baseline. The current candidate
@@ -633,8 +634,9 @@ against the actual form vtables if the radio path is touched.
 consumes that gate while processing and re-signals it when idle, so a
 zero-timeout wait observes the worker's gate. The raw
 `WaitForSingleObject` and `ReleaseSemaphore` pair is count-neutral when both
-calls succeed. Work packages B and C verify ownership and failure handling
-before changing either barrier.
+calls succeed. Once released, the gate can immediately change hands. See
+the [counterexample](#13-recovery-without-circular-waits) for why this
+probe cannot establish exclusive access through native pause.
 
 ### 4.3 Worker count and array offsets are correct
 
@@ -978,6 +980,10 @@ for address-sensitive decisions.
   check.
 
 ### B. Establish the destruction contract (D-02, D-12 and section 4.7)
+
+Resolve the [IO lock inversion](#13-recovery-without-circular-waits) across
+all destruction callers first. Moving the frame call alone leaves the
+inversion reachable.
 
 1. `Main::OnIdle` routes the linear-AI join at `0x0086EE4E`, the alternate
    AI task wait at `0x0086EE5A`, and the skipped-AI branches to the call to
@@ -1712,3 +1718,256 @@ courtyard and exterior route and a long session. Mark audible events against
 frame times, compare p99 and over-budget frames, and retain matched logs
 and any complete crash report. Require intact playback, successful loads,
 no new faults and repeatable improvement without losing VAS headroom.
+
+## 13. Recovery without circular waits
+
+**Decision.** Fix the order in which recovery acquires IO resources first.
+Keep preventive reclamation, synchronous allocation recovery and the
+engine's own stage calls distinct. Keep ordinary allocation and free out
+of this change. This is a research and implementation plan. The existing
+binary still has the risk. No runtime fix has been accepted.
+
+### What stopped on December 25
+
+The private incident bundle is `.reports/freeze-20261225-0232Z`. Times
+below are UTC in `psycho-after-120s.log`. The session used mode 2 and
+two IO workers. Its base was `d6e21f63` with local changes including the
+temporary audio recorder. The checked-in gheap and IO trees are identical
+between that base and `b05cb4c6`. A base revision alone cannot identify
+every change in the loaded binary.
+
+| Observation | What it establishes |
+|---|---|
+| Lines 1667 and 1676, 02:30:56 and 02:31:08 | The quicksave and autosave reported successful durable commits. Atom next reported an exterior at 02:31:08.256. Save contents and the exact transition remain unverified. |
+| Line 1691, 02:31:09.201 | 147 MiB free, largest hole 35 MiB. Both cross the [pressure thresholds](../psycho-engine-fixes/src/mods/heap_replacer/gheap/pressure.rs#L85) of 200 and 96 MiB respectively. A request is warranted. Entry into a particular cleanup call is unobserved. |
+| Lines 1694 and 1705 | The same phase-10 entry, sequence 1276875, remained outstanding at 60,052 and 120,115 ms. AI starts/joins were 181798/181797 and IO pauses/resumes 583/582. Loading was false. The other 26 stale reports in this log were phase-10 exits with both flags clear. |
+| Lines 1702 and 1711 | Total free recovered to 739 MiB. The largest hole was still only 62 MiB. The main loop did not advance. The increase cannot be credited to any particular cleanup. |
+
+The saved 10-second profile `fnv-20261225-023215Z-rprdfr6q` includes
+64 threads at both endpoints. The main thread accumulated zero CPU and
+zero run-queue time. Of 360 user samples across nine threads, 302 were
+on the audio update thread. This describes the activity left while the
+game was stuck. It cannot identify the blocking instruction, lock owner
+or a faulty audio routine. A Linux thread ID is distinct from the Windows
+ID in the watchdog.
+
+The [maintenance hook](../psycho-engine-fixes/src/mods/heap_replacer/gheap/hooks.rs#L109)
+marks entry **before** the original post-swap audio, process list,
+particle and script calls. Only after they return does it forward pressure
+and run maintenance. The [IO hook](../psycho-engine-fixes/src/mods/heap_replacer/gheap/hooks.rs#L219)
+counts pause before the call and resume on entry. The AI flag spans dispatch
+through join. Neither flag shows which thread is running or owns a lock.
+Native callers other than gheap also pause IO. Treat this as a blocked
+interval with a plausible recovery trigger. A precise deadlock attribution
+would require evidence from inside that interval.
+
+### A reachable lock inversion
+
+The [retail disassembly and direct references](../analysis/radare2/output/gheap_pause_order_20261226.txt)
+cover the supported 1.4.0.525 i386 image identified in the file header.
+The comparison source is fnv_decomp `091be58e`, particularly
+`fallout/misc/main.cpp`, `fallout_shared/modelloader.cpp` and
+`staging/blk_00c40000_od_ob1_variant.cpp`. Retail instructions establish
+the order. Let Q be the manager's recursive lock at +0x20 and G one
+worker's binary pause semaphore, handle at +0x1C. Both threads use the
+same manager. The [constructor](../analysis/radare2/output/gheap_pause_order_20261226.txt#L233)
+stores it at worker +0x30 and puts that worker in the manager's +0x50
+array. G starts with one token and has a maximum of one.
+
+1. [Gheap admission](../psycho-engine-fixes/src/mods/heap_replacer/gheap/engine/globals.rs#L476)
+   takes Q, polls G and gives G back. It ignores failure to give the
+   token back. The guard retains Q through native setup and restoration.
+   The zero or 500 ms poll budget covers neither Q acquisition nor
+   subsequent native waits.
+2. [Native setup](../analysis/radare2/output/gheap_pause_order_20261226.txt#L99)
+   reads IOManager at 0x01202D98. On the outermost pause,
+   0x00C3E750 increments depth at +0x48, waits for +0x44 to clear and
+   visits each worker. [0x00446F70](../analysis/radare2/output/gheap_pause_order_20261226.txt#L419)
+   can signal the start semaphore (+0x10) when its count appears zero.
+   It then waits indefinitely on G via 0x00442510 and 0x004424F0.
+3. A worker already scanning or awakened between the probe and that wait
+   can [consume G](../analysis/radare2/output/gheap_pause_order_20261226.txt#L564)
+   at 0x00C41169 or 0x00C41195. Its call at 0x00C411F5 takes Q at
+   [0x00C40E8A](../analysis/radare2/output/gheap_pause_order_20261226.txt#L669).
+   It can return G at 0x00C412E0 only after the iteration progresses.
+   The spin lock retries with Sleep(0) and then Sleep(1). A low CPU
+   profile cannot rule this out.
+
+```text
+Possible today
+  main    owns Q -> probes and returns G -> wakes worker -> waits for G
+  worker                                    takes G      -> waits for Q
+
+Required order
+  safe owner -> worker and clone exclusion -> Q -> protected work
+             -> undo protected work -> release Q -> resume workers
+```
+
+This schedule needs only one worker and no successful task claim. It
+precedes the supplemental worker's yield decision. A timeout on the probe,
+another count check, a later frame hook or reducing the worker count
+cannot remove both edges. In the specific schedule above the main thread
+never reaches cleanup. The observed increase in free address space is
+another reason to investigate later cleanup and restore paths as well.
+
+### Implementation order and decision gates
+
+**1. Reproduce and distinguish the waits.** Extend the existing
+[private PE fixture](../psycho-engine-fixes/src/mods/heap_replacer/allocation_state/native_fixture.rs)
+in an isolated 32-bit release test. Resolve the gheap address inputs to
+the relocated image. Use real kernel semaphores, the production barrier,
+retail worker loop, empty native queue and retail pause/resume. Verify the
+mapped imports, vtable, thread setup and cleanup before entering those
+paths. Synchronize the test after the last probe and after worker gate
+acquisition, before GetNext. Let native pause proceed. Require evidence
+of both outstanding waits and no progress on the unchanged path. A test
+supervisor bounds only the disposable fixture process. A timeout alone
+does not prove the cycle. Never signal a foreign token to recover a test.
+If a dependency cannot run offline, record that gap and retain the
+incident as runtime evidence. A simulated lock pair cannot qualify a fix.
+
+Extend [hang reporting](../psycho-engine-fixes/src/mods/heap_replacer/gheap/hang.rs)
+in the same functional change. Record a bounded generation, owner,
+reason, stage and last completed boundary for recovery only. Separate
+original post-swap return, admission, native pause entry/return, cleanup,
+extent retirement, restore, resume and final guard release. Preserve the
+outer attempt across recursion. Use existing watchdog reporting on stalls,
+without following live engine pointers or taking the locks under study.
+Time the whole operation. Today's pressure timer excludes admission and
+guard drop. No per-allocation clocks, logs, extra workers or diagnostic build.
+
+**2. Replace the shared lock order.** Make
+[`Destruction`](../psycho-engine-fixes/src/mods/heap_replacer/gheap/engine/globals.rs#L625)
+the sole owner of acquisition and reverse-order release for all three
+main-thread callers. The first design to qualify uses the engine's outer
+IO pause with Q free, then takes Q, runs the paired native setup and
+restore under that pause, drops Q and finally resumes the outer pause.
+The native inner calls must only nest the depth. This preserves the
+engine's worker and clone signaling protocol. Confirm single-owner
+serialization, no pre-held Q, zero initial pause depth and pending count,
+manager lifetime and a complete callback pair first. A nonzero depth
+alone cannot prove another pause finished. Verify the extra nested calls
+and global flag writes, including the existing pause hooks, before use.
+
+The [native try-lock](../analysis/radare2/output/gheap_pause_order_20261226.txt#L769)
+at 0x0078D200 takes ECX, returns AL and uses plain RET. It can succeed
+recursively. Reject reentry for a new transaction. Balance each acquired
+level with 0x0040FBA0. Verify the current site bytes and ABI before use.
+On contention before setup, unwind only owned resources and leave the
+request pending. Retain the native 12-byte state through exactly one
+EndMemoryFree. Honor the FaceGen result at +5 and the scene flag at +3.
+Do not change radio state, replay cleanup on rollback, or unlock another
+thread's resources.
+
+**The outer pause alone is insufficient for bounded admission.** The
+worker can still depend on the main thread or a lock held by its caller.
+Before shipping, prove the dependency graph for each caller. For
+preventive cleanup require a try-only path. If native pause can still
+block, the next design to qualify reserves all live worker and clone
+gates without waiting before taking Q, with rollback of every successful
+reservation on refusal. The native pause must adopt each owned token
+exactly once. Calling stock pause with a retained token would self-deadlock.
+
+The specific adoption point to investigate is the cold wait call at
+0x00446F82 after the normal wake. A scoped handoff would need to preserve
+the decrement at 0x004424FA, paused count, depth and resume behavior.
+Prove a one-to-one map between reservations and waits before any native
+mutation. Include the [clone callbacks](../analysis/radare2/output/gheap_pause_order_20261226.txt#L835)
+at manager +0x7C/+0x80 and ModelLoader +0x28, the clone self exception,
+teardown, duplicate handles, nested pause and worker stage 8. Check every
+wait and release result. A failed restore invalidates synchronization
+ownership. Never continue into destruction on that evidence. Leave
+unrelated native pauses untouched. This site is a research target only.
+Reject this design if it requires guessing ownership, changing all worker
+iterations, or writing semaphore counts to force progress.
+
+**3. Qualify a safe frame boundary.** Keep lifecycle publication and
+baseline calibration at their existing sites. Move only preventive
+destruction after proving a safe continuation. The [frame branches](../analysis/radare2/output/gheap_pause_order_20261226.txt#L6)
+place 0x0086EDF0 before the linear join at 0x0086EE4E, the alternate wait
+at 0x0086EE5A and their common continuation with skipped AI at 0x0086EE5F.
+Investigate return from the original 0x0086EE6A call to 0x00870610 first.
+It also follows the non-render-safe updates at 0x0086EE62. Verify ECX,
+stack, live registers and flags, each branch, callbacks and the next
+instruction at 0x0086EE6F. Keep the original call exactly once. A common
+return establishes order only.
+
+Prove parallel scene updates and rendering have finished, no cell detach,
+load or save transition owns the scene, and cleanup cannot reenter a
+conflicting callback. Player +0x77C is a sound handle. Retain that
+behavior separately. Trace the actual pending-cell owner and lifetime.
+The [Havok helper](../analysis/radare2/output/gheap_pause_order_20261226.txt#L975)
+0x00453860 uses the section at 0x011C3D84 conditionally and returns with
+RET 4. Verify every competing entry and the single-thread branch. Require
+the actual Havok lock before stages 0-6 and establish a consistent order
+with IO, FaceGen, renderer, garbage queues and allocator locks. Never wait
+for workers while holding a lock they need. An AI flag, IO pause or a
+successful try-lock alone supplies no lifetime proof.
+
+**4. Keep the four caller contracts separate.**
+
+| Owner | Required progress and failure behavior |
+|---|---|
+| Preventive pressure in `pressure.rs` and `memory_lifecycle.rs` | Publish the latest coherent generation, including a clear observation. The current mailbox publishes only positive pressure. Preserve the request on contention or incomplete evidence, coalesce repeated requests and acknowledge only the generation serviced or superseded. Avoid VAS walks on ordinary frames. Check the largest hole independently of total free space. |
+| [Final main-thread allocation](../psycho-engine-fixes/src/mods/heap_replacer/gheap/memory_lifecycle.rs#L127) | Keep synchronous retry with the original size, alignment and ownership. Prove the caller holds no conflicting lock. Preserve each native stage return, including [stage 5 repeats](../analysis/radare2/output/gheap_pause_order_20261226.txt#L1168), retry after each stage and again after emergency extent release. No wait for a future frame on this thread. |
+| [Native stage hook](../psycho-engine-fixes/src/mods/heap_replacer/gheap/hooks.rs#L263) | Audit both frame and loading callers in section 7B. Verify the captured predecessor, done byte, native return and recursion on each refusal. The current `unwrap_or(stage + 1)` can advance without running the stage. Prove a valid refusal contract before changing it. Keep IO exclusion across stages 0, 4 and 5 and through all destructive work. |
+| Worker failure | [Stage 8](../analysis/radare2/output/gheap_pause_order_20261226.txt#L1236) can give back G and wait on the **start** semaphore at +0x10. A free G can therefore coexist with a suspended task. Trace worker identity, task references, trigger +0x134, all acknowledgements and wake sources. Preserve live references across suspension. Prove completion and retry before replacing the shared volatile sleep count. Never make a worker run main-thread destruction. |
+
+These are implementation gates. Trace progress on a real allocation failure
+before adopting either admission scheme. A worker waiting for the main
+thread to service pressure and a main thread waiting for that worker must
+have a verified escape. Include constructor, teardown, missing manager,
+alternate loading callbacks and nested recovery. Do not treat skipped
+stages, a fabricated successful allocation or a premature null as progress.
+
+### Speed and memory safety
+
+The same session completed ten preventive cleanups before the stall.
+Summing the rounded release records gives about 599 MiB returned across
+the run, with up to 187 MiB in one pass. The reported inner intervals
+were 0-16 ms. These are neither net savings nor full pause times. The
+last fallback report counted 32,005 pool refusals and zero block failures,
+block overflows or failed virtual allocations. That evidence does not
+justify larger pools or more aggressive reuse.
+
+| Change | Recovery and lifetime | CPU cost and acceptance |
+|---|---|---|
+| Correct IO and frame ownership | Busy preventive work can defer and temporarily reduce headroom. Keep the native cleanup and emergency capacity. No retirement before all readers are excluded. | One cheap pending check on normal frames. Keep transaction state fixed-size and off allocation paths. Measure deferral age, successful admissions and complete pause times. |
+| Bound preventive retirement after measuring it | [Current retirement](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/block.rs) locks every shard and scans all slots. If it dominates, use a rotating shard/slot cursor and try-lock only for preventive work. Recheck emptiness, exact class and VirtualAlloc ownership under the shard lock. Restore availability on failed release. Preserve emergency full scans and retry capacity. | Compare per-shard wait, scanned slots, releases, reserved bytes, largest hole and regrowth. Carry no raw pointer across passes. Continue only under renewed exclusion. A deferred shard must get another turn without rerunning full native cleanup each frame. |
+| Preserve allocation throughput | Keep slab and exact-spill ordering, zombie readability, cross-thread returns, native ownership, failed realloc contents and CRT separation. No new caches, quarantine cuts or pool resizing in the synchronization change. | Use [the existing benchmarks](../psycho-engine-fixes/src/mods/heap_replacer/backend_benchmark.rs#L262) and section 12 saturation cases. Optimize any measured remaining bottleneck independently. |
+
+### Release qualification
+
+1. **Forced interleavings.** Run the same failing fixture before and after.
+   Exercise one and two workers, primary and supplemental wins, empty
+   scans, active work, clone work, contention, nested/native pause and
+   stage-8 ownership. Verify forward progress, eventual delivery of real
+   queued work, no duplicate claim, balanced pause depth and count, and
+   all locks and semaphore tokens restored. Check both busy refusal and
+   eventual successful cleanup. No test-only scheduler in shipping code.
+2. **Recovery and reuse.** Exercise the shipped paths for pressure cleared
+   during deferral, a newer generation during cleanup, a failed release,
+   recursive allocation, stage 5 repeat and worker retry. Include existing
+   [retirement and fragmentation tests](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/block_tests.rs)
+   and [FIFO and concurrent initialization tests](../psycho-engine-fixes/src/mods/heap_replacer/gheap/tiers/pool_tests.rs).
+   Require no leaked token, stale ownership, lost work or early reuse.
+3. **Paired release measurements.** On the same i686 target, hardware and
+   affinity, alternate baseline and candidate cold and warm runs with one
+   and four workers. Establish baseline variability first. Compare throughput,
+   allocation p50/p99/p99.9 and maximum, full recovery tails, deferred
+   generations, bytes reclaimed, mapped/committed memory, largest hole
+   and reuse distance. Require the cycle eliminated, no sustained deferral
+   under continuing pressure with eligible frames, no loss of recovery
+   capacity and no repeatable throughput or tail regression beyond noise.
+   Reject a faster mean that hides a worse stall. Run the affected suites,
+   startup checks and full 32-bit release build before handoff.
+4. **Owner playtest.** Use the same TTW save, mod list, Proton setup and
+   graphics settings in mode 2 with both IO workers. Record the exact
+   build and whether audio instrumentation differs. Repeat the quicksave,
+   autosave and exterior transition, reload and continue past the original
+   77-minute window with multiple pressure cycles. Verify forward frame
+   progress across each admitted cleanup, paired pause/resume, intact
+   saves, AI, lights, textures, loading and radio. Compare frame-time tails
+   and available address space. Include the single-worker path separately.
+   A run with no pressure events leaves the recovery case untested.
+   Live acceptance belongs to the owner.

@@ -1174,13 +1174,18 @@ fn benchmark_moving_light_spatial_planning() {
         })
         .collect();
     let mut index = PointStaticSpatialIndex::with_capacity();
-    for changing in [false, true] {
+    for (changing, reorder) in [(false, false), (true, false), (true, true)] {
         let mut times = Vec::new();
         for round in 0..12 {
             let start = Instant::now();
             for frame in 0..16 {
                 if changing {
-                    roots[0].world_bound = Some([-(frame as f32), 0., 0., 1.]);
+                    if reorder {
+                        // Force a full partition on each streaming reorder.
+                        roots.swap(0, 1);
+                    } else {
+                        roots[0].world_bound = Some([-(frame as f32), 0., 0., 1.]);
+                    }
                 }
                 assert!(index.rebuild(black_box(&roots)));
                 for source in 0..super::POINT_LIGHT_CAPACITY {
@@ -1197,7 +1202,9 @@ fn benchmark_moving_light_spatial_planning() {
             }
         }
         times.sort_by(f64::total_cmp);
-        println!("Spatial refresh and signatures changing={changing}, ms/frame {times:.4?}");
+        println!(
+            "Spatial refresh and signatures changing={changing} reorder={reorder}, ms/frame {times:.4?}"
+        );
     }
 }
 

@@ -87,13 +87,27 @@ creates `omv.toml` only when it is missing. Release archives contain
 `omv.default.toml`, not an update-overwritable working configuration.
 The built-in preset version and payload revision are test-locked; changing its
 values requires publishing a new default-preset version deliberately.
-The current built-in version is `1.9.0`, with format and config schema 1.
-OMV Default starts from the owner's saved DEFAULT 1.0.1. It uses object
-roughness 0.2712182, light scale 1.619926 and ambient scale 1.108241.
-Directional intensity is 0.76 with the same shared medium and zero disk
-boost. Local intensity is 0.1469865. Motion blur starts off. Fast FXAA,
-NFAA and SMAA are enabled alongside TAA. Their spatial passes add work
-and can soften fine edges. See the [grade and glow settings](graphics_fnv_color_grading.md).
+The current built-in version is `1.16.0`, with format and config schema 1.
+OMV Default starts from the owner's saved DEFAULT 1.0.1. Object roughness
+scale 1 preserves authored gloss power on ordinary specular draws. The
+former 0.2712182 scale multiplied the exponent by about 13.6. Objects now
+share terrain's direct gain of 1.202632. Ambient stays at 1.108241 because
+the native accumulator can also include emission. These material controls
+apply indoors and at night too.
+
+The [sky profile](graphics_fnv_native_sky.md#solar-haze-and-weather-brightness-ownership)
+narrows solar haze and the fog transition. The [height layer](graphics_fnv_volumetric_fog_lighting_plan.md#default-height-medium-calibration)
+contributes 0.000002 at base height. Directional intensity is 0.60 with
+zero disk boost. Local intensity is 0.1469865. Motion blur starts off.
+Star strength is 1.45. Both alternative palettes keep 1.0. The
+[exterior night response](graphics_fnv_atmosphere_phase6_local_lighting_plan.md#exterior-night-response)
+and [native sky changes](graphics_fnv_native_sky.md#shared-horizon-and-solar-color)
+apply across presets when the corresponding effects are active.
+OMV Default pairs Mojave Light with a smaller depth-of-field radius.
+TAA resolves the world. Compared with 1.9.0, the normal path skips one
+full-screen draw each for Fast FXAA, NFAA and chromatic aberration, plus
+three for SMAA. The existing compose pass filters first-person edges.
+See the [grade and glow settings](graphics_fnv_color_grading.md).
 The default's external shader list remains empty. Explicit activation
 therefore disables loose shaders including CAS, whose own distribution
 sidecar starts enabled.
@@ -101,6 +115,9 @@ sidecar starts enabled.
 The existing catalog worker captures and validates three schema-one
 documents. Rich Blue Shadows selects Mojave Blue Hour and 1.25 saturation.
 Soft Western uses Dusty Western and Soft DOF with softness 0.9517241.
+All three share sky thickness 0.47, sun influence 0.5 and glare 0.16.
+Both alternatives keep their prior material, volumetric density and
+intensity, star strength, grading, lens and spatial AA settings.
 Each family has a distinct UUID and pins its LUT revision. Changing an
 asset requires updating the dependency and version together. Catalog
 construction uses metadata only. Missing or edited LUTs reject activation
@@ -117,8 +134,8 @@ reference far radius. Version `1.6.0` introduced the following values:
 CA `0.4`, grain `0.12` with particle size `1.743985`, Fast AO strength/floor
 `0.9`/`0.4`, neutral object roughness/direct/ambient scales, dielectric terrain
 with ambient and saturation scales one, cloud transparency one, and a
-`180`-degree motion blur shutter. Other creative values,
-including weather response, LUT, halation, fog and vignette, remain.
+`180`-degree motion blur shutter. Weather response, halation, fog and
+vignette remain unchanged.
 Solar color now uses the native disk candidate, shared by the disk and haze;
 the optional additive sunset tint is neutral on all three channels. Existing
 saved presets retain their explicit solar settings. The sky horizon follows

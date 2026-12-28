@@ -7581,7 +7581,7 @@ acceptance are not established by those contracts.
 
 | File | Planned responsibility |
 |---|---|
-| `psycho-engine-fixes/src/mods/perf/scene_root_admission.rs` (new) | Operation-local integer search, native capability check, original-provider fallback, native insertion-tail adapter, and two-window installation group |
+| `psycho-engine-fixes/src/mods/perf/scene/root_admission.rs` (new) | Operation-local integer search, native capability check, original-provider fallback, native insertion-tail adapter, and two-window installation group |
 | `psycho-engine-fixes/src/mods/perf/inverse_world_index_setup.rs` (new) | Nine size-preserving patches, complete function-contract preflight, and independent installation group |
 | `psycho-engine-fixes/src/mods/perf/mod.rs` | Declare the modules and export their installers; no new event routing |
 | `psycho-engine-fixes/src/startup.rs` | Call both installers independently through existing pre-CRT performance installation; report configuration and installation outcomes |
@@ -7787,7 +7787,7 @@ contracts, not reconstructions of native behavior.
 ### Implemented ownership and integration
 
 The two focused core modules are
-[scene_root_admission.rs](../psycho-engine-fixes/src/mods/perf/scene_root_admission.rs)
+[root_admission.rs](../psycho-engine-fixes/src/mods/perf/scene/root_admission.rs)
 and [inverse_world_index_setup.rs](../psycho-engine-fixes/src/mods/perf/object_lighting/inverse_world_index_setup.rs).
 Each installer requires the existing pre-CRT boundary before core
 initialization completes. Each owns its own transaction; failure of one does
@@ -10082,6 +10082,154 @@ future comparison, cold-start and check both log messages
 the same interior save, camera angle and settings, changing one switch
 per restart. Check moving lights, seams, specular changes, transparency,
 fences, foliage and actors while turning, then leave and re-enter the cell.
+
+## Scene updates
+
+The [native and replacement instructions](../analysis/radare2/output/perf/fnv_scene_updates_20261228.txt)
+use the [verified PE32 image](#executable-identity-and-evidence-interpretation).
+The December 28 capture contained 100 direct main-thread samples in
+`NiNode::UpdateDownwardPass` out of 3,723. Of those, 37 landed at
+0x00A5DDE9 and 39 at 0x00A5DDF3 in the first child loop. This identifies
+the sampled instructions. The capture does not measure cache misses,
+child counts or invocation frequency.
+
+The [core scene module](../psycho-engine-fixes/src/mods/perf/scene/updates/mod.rs)
+installs six changes with `performance.scene_updates` (default on,
+restart required). Room admission remains independent. The pre-CRT
+barrier checks every window and its surrounding code, including the
+relocated fallback bound operand at 0x00A5DE32 and the math dependencies.
+A conflict skips the group. Failure rolls back only writes owned by the
+transaction. The dashboard checks the replacements and the same context
+again. A later mismatch clears the fully active indication. It does not
+uninstall live code. Other writers must respect the patched ranges.
+Neither overlaps nor concurrent instruction writes can be made safe by
+a signature check.
+
+### Traversal and lifetime
+
+NiNode vtable 0x0109B5AC slot +0xA4 enters 0x00A5DD70 with ECX=this,
+an update-data pointer and flags by value, returning with RET 8.
+Controllers and virtual +0xB8 run before the changed window. At
+0x00A5DD96 the receiver's +0x30 bit 0 propagates to the flags argument.
+Bit 19 set and bit 13 clear select the first-bound search. Its original
+u16 extent at +0xA6 remains the iteration limit. Each turn reloads the
+slot base at +0xA0. If index + 4 fits the current extent, the loop reads
+that slot for a PREFETCHT0 hint only. The sum stays 32-bit. Holes require
+no target load. No prefetched value participates in a later call.
+
+The native owner must hold valid slot storage during each access, just
+as for the original indexed read. No lock or thread identity is inferred.
+Callbacks can change slots between visits. The loop passes the original
+data and flags to each non-null child's actual +0xA4 target. The original
+dispatch from 0x00A5DDED loads EDX and calls it at 0x00A5DDFD, retaining
+the return PC 0x00A5DDFF. Bound reads through child +0x20, the x87 radius
+test, first-bound copy, remaining-child loop and merge order stay native.
+The hint adds a size check and at most one extra slot read per search
+iteration. Its benefit depends on locality and CPU. Selective and rigid
+traversal code is unchanged.
+
+### Float magnitude and transform products
+
+The 15:45 UTC capture on December 28 had 4,149 main-thread samples.
+Of 108 samples in the x87 control-word routine at 0x00ED5ABB, 91 came
+through the engine float magnitude adapter. Transform composition, point
+rotation and matrix multiplication had 52, 48 and 17 direct samples.
+These are sampled instruction costs. They do not count invocations.
+
+The [native instructions and replacement disassembly](../analysis/radare2/output/perf/fnv_scene_math_20261228.txt)
+and [NASM source](../psycho-engine-fixes/src/mods/perf/scene/updates/math.asm)
+describe three product windows. The core embeds the assembled bytes.
+Regenerate them from that directory when editing the assembly. VSTART
+fixes every relative displacement at the supported engine address. The
+offline PE relocates the sites and their relative targets together.
+
+* `AreVectorsEqual` at 0x0049E2F0 calls 0x0049E390 per component until
+  failure. The latter rounds the difference to f32, calls 0x00408840,
+  then performs the native x87 epsilon comparison. The patch affects
+  every caller of that shared cdecl float adapter, including NiAbs at
+  0x00408820. Both adapter entries remain intact. Only the CALL at
+  0x0040884A redirects into the core. For finite inputs the bridge checks
+  the complete thunk at 0x00408860 and the finite path at 0x00EC6CDE,
+  0x00EC6D77 and 0x00ED5ABB on every call. Fixed code stays readable for
+  process lifetime. The checks use bounded integer reads and no allocation
+  or locks. The native finite path clears the double sign bit and restores
+  the control word. FLD of the float argument and FABS produce the same
+  magnitude in ST(0). For nonfinite inputs or changed code the bridge
+  restores ESP and tail jumps to 0x00408860 with the original argument
+  and return PC 0x0040884F. The CRT itself is untouched.
+* `NiAVObject::UpdateWorldLoc` at 0x00A68BF0 still tests parent +0x18 and
+  bit 9. At 0x00A68C28 the hidden output names the receiver's world
+  transform at +0x68. Parent world and local +0x34 remain the inputs.
+  Parentless and inherited transforms keep their original copies.
+* Products at 0x0062C250 (transform), 0x0043F8D0 (matrix) and 0x004B4500
+  (matrix times point) take ECX as the left operand, the output and
+  right pointers on the stack, return the output in EAX and use RET 8.
+  Matrix results follow the original column order and x87 evaluation.
+  The point rotation executes entirely in the original engine. Its
+  constructor-preserving rewrite measured slower than the native code.
+  All reads finish before publishing even partially overlapping outputs.
+* Composition retains the stack result at EBP-0x34. The window at
+  0x0062C279 passes its rotation directly to the matrix product. The
+  window at 0x0062C2BC passes its translation to point addition. These
+  calls retain their original addresses. Callees must fill the supplied
+  hidden result and return its pointer. The transform constructor at
+  0x00476A80, rotation at 0x004B4500, scale at 0x004A3760, addition at
+  0x00439E90 and point constructor at 0x00416870 all run through their
+  native entries. This preserves later entry hooks and the original
+  f32 spills and reloads, including denormal flags after cancellation.
+  MOVUPS and a final dword move copy exactly 36 or 52 bytes without
+  alignment assumptions or SIMD arithmetic. Only volatile XMM registers
+  are used. The code retains no object pointer or shared scratch space.
+  The caller still owns source lifetimes and exclusion of concurrent
+  writes, including during collision or bone updates.
+
+### Offline comparison and runtime acceptance
+
+The [offline tests](../psycho-engine-fixes/src/mods/perf/scene/updates/tests.rs)
+execute the supported image with real NiNode virtual dispatch. They
+compare native and patched node and bound bits at the same addresses,
+including holes, inherited transforms, missing and signed-zero bounds,
+the first positive radius, merges and the u16 limit. A separate test
+checks conflicting code and ownership on rollback.
+
+The [math comparison](../psycho-engine-fixes/src/mods/perf/scene/updates/math_tests.rs)
+checks return values, memory including partial aliases, x87 control word,
+stack depth and masked exception flags against the unmodified image.
+It covers all twelve defined precision and rounding combinations,
+signed zero, cancellation, subnormals, infinities and NaNs. In the private
+image, probes installed after activation record return addresses before
+resuming each original routine. They check all four finite path ranges
+independently, transform and point construction, scaling and addition.
+Unmasked exception handlers and live compatibility remain untested.
+
+Release medians on a Ryzen 7 5700X use nine alternating rounds per
+variant. Each traversal round warms the tree once and times
+floor(262144 / child count) full passes. The scattered case permutes
+the slot array. The merge case supplies a positive bound for every
+child. The math benchmark measures 65,536 three-component comparisons
+or 524,288 products per round.
+
+| Workload | Native median (range) | Scene updates median (range) |
+|---|---:|---:|
+| Vector equality, all components reached | 444.18 ns (443.73-444.99) | 50.29 ns (49.80-56.31) |
+| Point rotation, unchanged | 11.73 ns (10.99-11.78) | 11.70 ns (11.00-11.77) |
+| Matrix product | 24.10 ns (23.51-24.98) | 13.36 ns (12.68-13.59) |
+| Transform product | 96.55 ns (94.38-108.14) | 70.86 ns (69.86-72.39) |
+| 32 contiguous children | 3.40 us (3.36-3.56) | 2.36 us (2.35-2.40) |
+| 1,024 scattered children | 112.48 us (112.21-115.00) | 75.38 us (75.11-78.03) |
+| 1,024 scattered children with merges | 121.22 us (121.03-121.48) | 82.55 us (82.48-82.85) |
+| 65,535 contiguous children | 7.15 ms (7.10-7.22) | 4.82 ms (4.81-4.88) |
+
+These compare the complete switch against stock on fixed inputs.
+Timing depends on placement and system load. The comparison does not
+measure live controller work, attachment changes or frame impact.
+The user confirmed playtest acceptance on 2026-12-28. For regression
+checks, cold-start on Proton, confirm
+`[SCENE_UPDATES]` activation before `[LIFECYCLE] Game engine ready` and
+check the F10 Scene updates status with the helper after mods load.
+Verify actor motion, weapon attachments, collision, visibility, cell
+transitions and reloads. Compare median and p99 frame times on the same
+save and camera path, changing only this setting between restarts.
 
 ## Evidence ledger
 

@@ -247,6 +247,54 @@ fn render_settings(
     (outcome, pixels)
 }
 
+/// Compose an FP16 sky target along the (0, 4, 3) center ray of the sky fixture.
+pub(in crate::effects) fn compose_day_sky(
+    device: &Device9Ref<'_>,
+    source: &Texture9,
+    sky: NativeSkyFrame,
+    environment: EnvironmentFrame,
+    settings: AtmosphereSettings,
+) -> Vec<[f32; 4]> {
+    let desc = source.surface_level(0).unwrap().desc().unwrap();
+    let (w, h) = (desc.Width, desc.Height);
+    let depth = device
+        .create_texture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED)
+        .unwrap();
+    depth
+        .write_level0_argb(w, h, &vec![0xff000000; (w * h) as usize])
+        .unwrap();
+    let mut scene = frame(&depth, sky.sun_direction);
+    scene.sky = Some(sky);
+    scene.sun.daylight = sky.daylight;
+    scene.environment = environment;
+    scene.camera.world_transform.rotation = [[0.0, 0.0, 1.0], [0.8, -0.6, 0.0], [0.6, 0.8, 0.0]];
+    scene.depth.world_projection.camera = scene.camera;
+    let mut effect =
+        AtmosphereEffect::create_from_bytecode(device, &AtmosphereBytecode::compile().unwrap())
+            .unwrap();
+    let target = device
+        .create_render_target_texture(w, h, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    clear_target(device, &target);
+    device.begin_scene().unwrap();
+    let result = effect
+        .draw(
+            device,
+            &target.surface_level(0).unwrap(),
+            &desc,
+            scene,
+            Some(source),
+            settings,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+    device.end_scene().unwrap();
+    assert_eq!(result, AtmosphereDrawOutcome::ComposedWithLighting);
+    sun_work_readback(device, &target)
+}
+
 fn luminance(pixel: [f32; 4]) -> f32 {
     pixel[0] * 0.2126 + pixel[1] * 0.7152 + pixel[2] * 0.0722
 }
@@ -695,6 +743,7 @@ fn qualify_world_field(
                                 &color,
                                 frame.depth.texture.unwrap(),
                                 frame,
+                                0.0,
                                 false,
                             )
                             .unwrap();

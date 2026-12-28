@@ -80,6 +80,82 @@ type CheckBoundFn = unsafe extern "thiscall" fn(*mut c_void, *const NiBound) -> 
 type BuildGeometryMatrixFn =
     unsafe extern "cdecl" fn(*const c_void, *const c_void, *mut [[f32; 4]; 4]);
 
+// Borrow the shape and its actual CheckBound implementation together. The
+// offline image uses the same thiscall with a relocated entry address.
+#[derive(Clone, Copy)]
+struct TerrainBound {
+    shape: *mut c_void,
+    check: CheckBoundFn,
+}
+
+impl TerrainBound {
+    // Check once per manager merge. The six absolute operands are the
+    // same f64 zero, relocated together with the offline native fixture.
+    unsafe fn stock_check(self) -> bool {
+        const NATIVE: &[u8; 0x231] = include_bytes!("terrain_check_bound.bin");
+        let addr = self.check as usize;
+        let zero = addr.wrapping_add(0x01012060 - AABB_CHECK_BOUND_ADDR);
+        // SAFETY: both sites are readable for the supported image lifetime.
+        let code = unsafe { &*(addr as *const [u8; NATIVE.len()]) };
+        let mut start = 0;
+        for offset in [0x62, 0x95, 0x10a, 0x13d, 0x1b2, 0x1e5] {
+            if code[start..offset] != NATIVE[start..offset]
+                || code[offset..offset + 4] != zero.to_le_bytes()
+            {
+                return false;
+            }
+            start = offset + 4;
+        }
+        code[start..] == NATIVE[start..] && unsafe { (zero as *const u64).read_unaligned() } == 0
+    }
+
+    // CheckBound returns 2 for containment, 1 for overlap. OMV uses only
+    // nonzero, so for positive radii the outer half + radius test suffices.
+    // Follow the native axis order. Never read a later extent unless the
+    // native function would also reach it.
+    unsafe fn stock_overlap(self, position: [f32; 3], radius: f32) -> Option<bool> {
+        if !radius.is_normal() || radius <= 0.0 {
+            return None;
+        }
+        for (axis, value) in position.into_iter().enumerate() {
+            let offset = axis * size_of::<f32>();
+            let center = unsafe { read_copy::<f32>(self.shape, 0x0c + offset) };
+            let half = unsafe { read_copy::<f32>(self.shape, 0x18 + offset) };
+            if !normal_or_zero(value)
+                || !normal_or_zero(center)
+                || !normal_or_zero(half)
+                || half < 0.0
+            {
+                return None;
+            }
+            if value == center {
+                continue;
+            }
+            // x87 stores the difference as f32 before fabs but may keep the
+            // sum extended. Reserve one adjacent float per operation for
+            // rounding direction. Defer underflow and overflow to the engine.
+            let distance = (value - center).abs();
+            let reach = half + radius;
+            if !distance.is_normal()
+                || !reach.is_normal()
+                || distance == f32::MAX
+                || reach == f32::MAX
+                || distance.to_bits().abs_diff(reach.to_bits()) <= 2
+            {
+                return None;
+            }
+            if distance > reach {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+}
+
+fn normal_or_zero(x: f32) -> bool {
+    x.is_normal() || x.to_bits() << 1 == 0
+}
+
 #[repr(C)]
 struct NiBound {
     center: [f32; 3],
@@ -277,6 +353,8 @@ struct TerrainLightMerge<'a> {
     remaining_capacity: usize,
     context: TerrainLightContext,
     output: SupplementalTerrainLights,
+    #[cfg(test)]
+    manager_bound_calls: usize,
 }
 
 impl<'a> TerrainLightMerge<'a> {
@@ -291,6 +369,8 @@ impl<'a> TerrainLightMerge<'a> {
                 .saturating_sub(native_point_count.min(MAX_TERRAIN_POINT_LIGHTS)),
             context,
             output: SupplementalTerrainLights::default(),
+            #[cfg(test)]
+            manager_bound_calls: 0,
         }
     }
 
@@ -298,6 +378,11 @@ impl<'a> TerrainLightMerge<'a> {
         if !self.needs_identity(candidate.identity) {
             return false;
         }
+        self.append_missing(candidate)
+    }
+
+    // The caller just checked identity and capacity on this exclusive merge.
+    fn append_missing(&mut self, candidate: TerrainLightCandidate) -> bool {
         let Some(light) = shader_light(candidate, self.context) else {
             return false;
         };
@@ -623,7 +708,7 @@ fn native_light_signature(identities: &[usize], native_point_count: usize) -> u3
 }
 
 fn supplement_manager_lights(
-    multibound_shape: Option<*mut c_void>,
+    multibound_shape: Option<TerrainBound>,
     merge: &mut TerrainLightMerge<'_>,
 ) {
     let _ = crate::fnv_local_lights::try_with_current_terrain_lights(|lights| {
@@ -633,9 +718,15 @@ fn supplement_manager_lights(
 
 fn supplement_captured_manager_lights(
     lights: &[crate::fnv_local_lights::TerrainSceneLight],
-    multibound_shape: Option<*mut c_void>,
+    multibound_shape: Option<TerrainBound>,
     merge: &mut TerrainLightMerge<'_>,
 ) {
+    // The manager snapshot contains only scalar values. The shape belongs
+    // to this synchronous draw and no result survives the current merge.
+    if lights.is_empty() {
+        return;
+    }
+    let stock = multibound_shape.filter(|shape| unsafe { shape.stock_check() });
     for light in lights {
         if merge.is_full() {
             break;
@@ -644,7 +735,10 @@ fn supplement_captured_manager_lights(
             crate::graphics_diagnostics::Counter::TerrainManagerLightEntry,
             1,
         );
-        if !merge.needs_identity(light.native_light_identity) {
+        let overlap = stock.and_then(|shape| unsafe {
+            shape.stock_overlap(light.relative_position, light.radius)
+        });
+        if overlap == Some(false) || !merge.needs_identity(light.native_light_identity) {
             continue;
         }
         let candidate = TerrainLightCandidate {
@@ -656,11 +750,21 @@ fn supplement_captured_manager_lights(
             diffuse: light.diffuse,
             dimmer: light.dimmer,
             lod_dimmer: light.lod_dimmer,
-            in_multibound: unsafe {
-                light_intersects_multibound(light.relative_position, light.radius, multibound_shape)
-            },
+            in_multibound: overlap.unwrap_or_else(|| {
+                #[cfg(test)]
+                {
+                    merge.manager_bound_calls += usize::from(multibound_shape.is_some());
+                }
+                unsafe {
+                    light_intersects_multibound(
+                        light.relative_position,
+                        light.radius,
+                        multibound_shape,
+                    )
+                }
+            }),
         };
-        merge.consider(candidate);
+        merge.append_missing(candidate);
     }
 }
 
@@ -906,7 +1010,7 @@ unsafe fn read_native_light_identities(
 
 unsafe fn read_candidate(
     scene_light: *mut c_void,
-    multibound_shape: Option<*mut c_void>,
+    multibound_shape: Option<TerrainBound>,
 ) -> Option<TerrainLightCandidate> {
     if (scene_light as usize) < MIN_ENGINE_PTR {
         return None;
@@ -933,7 +1037,7 @@ unsafe fn read_candidate(
     })
 }
 
-unsafe fn geometry_multibound_shape(geometry: *mut c_void) -> Option<*mut c_void> {
+unsafe fn geometry_multibound_shape(geometry: *mut c_void) -> Option<TerrainBound> {
     let parent = unsafe { read_ptr_offset(geometry, GEOMETRY_PARENT_OFFSET) }?;
     let vtable = unsafe { read_ptr_offset(parent, 0) }?;
     let method = unsafe { read_ptr_offset(vtable, NIOBJECT_IS_MULTIBOUND_NODE_VTABLE_OFFSET) }?;
@@ -943,21 +1047,22 @@ unsafe fn geometry_multibound_shape(geometry: *mut c_void) -> Option<*mut c_void
         return None;
     }
     let multibound = unsafe { read_ptr_offset(node, MULTIBOUND_NODE_MULTIBOUND_OFFSET) }?;
-    unsafe { read_ptr_offset(multibound, MULTIBOUND_SHAPE_OFFSET) }
+    let shape = unsafe { read_ptr_offset(multibound, MULTIBOUND_SHAPE_OFFSET) }?;
+    let check =
+        unsafe { FnPtr::<CheckBoundFn>::from_address_unchecked(AABB_CHECK_BOUND_ADDR).as_fn() };
+    Some(TerrainBound { shape, check })
 }
 
 unsafe fn light_intersects_multibound(
     center: [f32; 3],
     radius: f32,
-    shape: Option<*mut c_void>,
+    shape: Option<TerrainBound>,
 ) -> bool {
     let Some(shape) = shape else {
         return true;
     };
-    let check_bound =
-        unsafe { FnPtr::<CheckBoundFn>::from_address_unchecked(AABB_CHECK_BOUND_ADDR).as_fn() };
     let bound = NiBound { center, radius };
-    unsafe { check_bound(shape, &bound) != 0 }
+    unsafe { (shape.check)(shape.shape, &bound) != 0 }
 }
 
 unsafe fn read_geometry_transform(geometry: *mut c_void) -> Option<GeometryTransform> {
@@ -1053,6 +1158,138 @@ mod tests {
             native_black_color: [0.0; 3],
             hdr: true,
         }
+    }
+
+    // The native shape is borrowed by the merge only while both the
+    // scalar fields and the mapped thiscall implementation are live.
+    fn with_terrain_bound(run: impl FnOnce(super::TerrainBound)) {
+        use super::{AABB_CHECK_BOUND_ADDR, TerrainBound};
+        use crate::test_workspace::native_fixture::NativeImage;
+        let image = NativeImage::load();
+        // BSMultiBoundAABB center +0x0c, half-extents +0x18. No virtual calls.
+        let mut shape = [0f32, 0., 0., 102., 204., 306., 16., 32., 64.];
+        run(TerrainBound {
+            shape: shape.as_mut_ptr().cast(),
+            check: unsafe { std::mem::transmute(image.address(AABB_CHECK_BOUND_ADDR)) },
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the supported FalloutNV.exe offline fixture"]
+    fn manager_multibound_native_decisions_and_budget() {
+        use super::NiBound;
+        with_terrain_bound(|bounds| {
+            let mut light = captured_manager_light(0x22000);
+            let center = light.relative_position;
+            for radius in [light.radius, 1.0, 0.125, 37.75, 1024.0] {
+                light.radius = radius;
+                for (axis, half) in [16., 32., 64.].into_iter().enumerate() {
+                    for sign in [-1., 1.] {
+                        let edge = center[axis] + sign * (half + light.radius);
+                        for coordinate in [
+                            edge.next_down(),
+                            edge,
+                            edge.next_up(),
+                            center[axis],
+                            center[axis] + sign * (half + light.radius) * 0.75,
+                            -4096.,
+                            4096.,
+                        ] {
+                            light.relative_position = center;
+                            light.relative_position[axis] = coordinate;
+                            let sphere = NiBound {
+                                center: light.relative_position,
+                                radius: light.radius,
+                            };
+                            let expected = unsafe { (bounds.check)(bounds.shape, &sphere) } != 0;
+                            let mut merge = TerrainLightMerge::new(&[], 0, context());
+                            supplement_captured_manager_lights(&[light], Some(bounds), &mut merge);
+                            if coordinate == edge {
+                                assert_eq!(merge.manager_bound_calls, 1);
+                            }
+                            assert_eq!(
+                                !merge.finish().is_empty(),
+                                expected,
+                                "axis={axis} position={coordinate}"
+                            );
+                        }
+                    }
+                }
+            }
+            // Lights separated on X have no survivors.
+            let lights: [_; 64] = std::array::from_fn(|i| {
+                let mut light = captured_manager_light(0x22000 + 16 * i);
+                light.relative_position[0] = 4096. + i as f32;
+                light
+            });
+            let mut merge = TerrainLightMerge::new(&[], 0, context());
+            supplement_captured_manager_lights(&lights, Some(bounds), &mut merge);
+            assert!(merge.output.is_empty());
+            assert_eq!(merge.manager_bound_calls, 0);
+
+            // Neither clear intersections nor separation on later axes should
+            // pay the CRT control-word transitions in the stock implementation.
+            let mut merge = TerrainLightMerge::new(&[], 0, context());
+            for axis in 0..3 {
+                let mut light = captured_manager_light(0x22000 + 16 * axis);
+                light.relative_position[axis] = 4096.;
+                supplement_captured_manager_lights(&[light], Some(bounds), &mut merge);
+            }
+            supplement_captured_manager_lights(
+                &[captured_manager_light(0x33000)],
+                Some(bounds),
+                &mut merge,
+            );
+            assert_eq!(merge.output.count, 1);
+            assert_eq!(merge.manager_bound_calls, 0);
+
+            // A non-normal coordinate forces the engine path. The light
+            // remains visible, and a duplicate still consumes no second slot.
+            let mut unusual = captured_manager_light(0x44000);
+            unusual.relative_position[0] = f32::from_bits(1);
+            unusual.radius = 128.0;
+            supplement_captured_manager_lights(&[unusual, unusual], Some(bounds), &mut merge);
+            assert_eq!(merge.manager_bound_calls, 1);
+            assert_eq!(
+                &merge.output.identities[..merge.output.count],
+                &[0x33000, 0x44000]
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "explicit terrain light CPU benchmark with the supported FalloutNV.exe"]
+    fn benchmark_manager_multibound() {
+        use std::{hint::black_box, time::Instant};
+        with_terrain_bound(|bounds| {
+            for survivors in [0, 8, 24] {
+                let lights: [_; 64] = std::array::from_fn(|i| {
+                    let mut light = captured_manager_light(0x22000 + 16 * i);
+                    if i >= survivors {
+                        light.relative_position[0] = 4096. + i as f32;
+                    }
+                    light
+                });
+                let mut times = Vec::new();
+                for round in 0..11 {
+                    let start = Instant::now();
+                    for _ in 0..4096 {
+                        let mut merge = TerrainLightMerge::new(&[], 0, context());
+                        supplement_captured_manager_lights(
+                            black_box(&lights),
+                            Some(black_box(bounds)),
+                            &mut merge,
+                        );
+                        assert_eq!(black_box(merge.finish()).count, survivors);
+                    }
+                    if round > 1 {
+                        times.push(start.elapsed().as_secs_f64() * 1e9 / 4096.);
+                    }
+                }
+                times.sort_by(f64::total_cmp);
+                println!("manager survivors={survivors} ns/merge {times:.1?}");
+            }
+        });
     }
 
     fn cache_key(geometry: usize) -> TerrainDrawCacheKey {

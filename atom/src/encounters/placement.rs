@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::director::strategies::{Approach, SceneIntent};
 use super::director::{CastRank, Director, roll};
-use super::engine::{Actor, Player};
+use super::engine::{Actor, EngineResult, Game, Interfaces, Player};
 use super::goal;
+use super::goal::{Landscape, avoids};
 use super::threat::Budget;
-use super::{Anchor, Band, MAX_MEMBERS, MemberPlan, native};
+use super::{Anchor, Band, MAX_MEMBERS, Member, MemberPlan, native};
 use crate::camera::third_person::{Vec3, encounter_has_cover, encounter_room};
 
 const BANDS: [(f32, f32); 3] = [(1500.0, 3000.0), (3000.0, 4500.0), (4500.0, 6500.0)];
@@ -28,10 +29,77 @@ const BYPASS_PROBES: usize = 8;
 const SCENE_REACH: f32 = 900.0;
 const GOAL_APPROACH: f32 = 2400.0;
 
+/// Allocated on the first gameplay sample that needs placement or travel.
+/// The session reuses capacity, but each decision needs fresh evidence.
+#[derive(Default)]
+pub(super) struct ScanBuffers {
+    outside: Vec<Actor>,
+    landscape: Landscape,
+    obstacles: Vec<Vec3>,
+}
+
+impl ScanBuffers {
+    /// Start a placement transaction only with complete terrain coverage.
+    pub(super) fn survey<'a>(
+        &'a mut self,
+        engine: &'a Interfaces,
+        game: &'a Game,
+        manual: bool,
+        player: Player,
+        cells: &'a [u32],
+        original: &'a [Actor],
+    ) -> Option<Commit<'a>> {
+        self.landscape
+            .scan(player.world, cells, player.point)
+            .then_some(Commit {
+                engine,
+                game,
+                manual,
+                player,
+                cells,
+                original,
+                current: &mut self.outside,
+                landscape: &mut self.landscape,
+            })
+    }
+
+    /// Without a complete actor scan, empty coverage blocks every route.
+    pub(super) fn passage<'a>(
+        &'a mut self,
+        world: u32,
+        player: Vec3,
+        coverage: Option<&'a [u32]>,
+        nearby: &[Actor],
+        owned: &[Member],
+    ) -> goal::Passage<'a> {
+        self.obstacles.clear();
+        if coverage.is_some() {
+            self.obstacles.extend(
+                nearby
+                    .iter()
+                    .filter(|a| {
+                        a.world == world
+                            && !a.dead
+                            && !a.activity.teammate
+                            && !owned.iter().any(|m| m.actor.id == a.id)
+                    })
+                    .map(|a| a.point),
+            );
+        }
+        goal::Passage::new(
+            &self.obstacles,
+            coverage.unwrap_or_default(),
+            player,
+            &mut self.landscape,
+        )
+    }
+}
+
 pub(super) struct Plan {
     pub members: Vec<MemberPlan>,
     pub sites: Vec<Vec3>,
     pub ground_points: usize,
+    pub destinations: usize,
     pub eligible_witnesses: usize,
     pub rejected: BTreeMap<&'static str, usize>,
     pub fight_scene: Option<u32>,
@@ -107,14 +175,19 @@ fn cast_ticket(seed: u64, key: u64) -> u64 {
 }
 
 /// Pick a bounded set of independently usable sites in the current exterior.
-pub(super) fn select(
+fn select(
     director: &Director,
     player: Player,
     nearby: &[Actor],
     roster: &[Actor],
-    markers: &[Anchor],
+    landscape: &Landscape,
     opportunity: Opportunity<'_>,
 ) -> Plan {
+    let markers: Vec<_> = landscape
+        .candidates()
+        .filter(|a| available(*a, nearby).is_ok())
+        .collect();
+    let markers = markers.as_slice();
     let player_anchor = Anchor {
         id: player.id,
         cell: player.cell,
@@ -213,6 +286,7 @@ pub(super) fn select(
         members: Vec::with_capacity(MAX_MEMBERS),
         sites: Vec::with_capacity(MAX_MEMBERS),
         ground_points: 0,
+        destinations: markers.len(),
         eligible_witnesses: candidates.len(),
         rejected: BTreeMap::new(),
         fight_scene: None,
@@ -241,18 +315,9 @@ pub(super) fn select(
         ranges[2].1 = OUTER_BAND.1;
         log::debug!("[ENCOUNTERS] Placement searching outer band 6500..8192");
     }
-    let mut points: Vec<_> = markers
-        .iter()
-        .copied()
-        .chain(
-            nearby
-                .iter()
-                .copied()
-                .filter(|actor| actor.dead && actor.ground_witness)
-                .map(Actor::anchor),
-        )
-        .filter(|point| point.world == player.world)
-        .collect();
+    // Ground is sampled separately. A navigation landmark is neither
+    // permission to spawn at its origin nor an actor placement reference.
+    let mut points = Vec::new();
     sample_ground(
         &mut random,
         player,
@@ -262,6 +327,7 @@ pub(super) fn select(
         &mut plan,
         &mut points,
     );
+    points.retain(|a| landscape.clear(a.point));
     for index in (1..points.len()).rev() {
         let index_draw = (roll(&mut random) % (index as u64 + 1)) as usize;
         points.swap(index, index_draw);
@@ -317,19 +383,33 @@ pub(super) fn select(
                 .all(|member| member.witness.family != actor.family)
         };
         let mut leads: Vec<_> = candidates.iter().map(|(_, actor)| *actor).collect();
+        if let Some(pair) = intent.rivals {
+            leads.retain(|actor| pair.get(site) == Some(&actor.id));
+        }
         if site != 0 {
             leads.sort_by_key(|actor| (Reverse(lead_priority(actor)), !new_family(actor)));
         }
         // Each site gets a bounded search. A successful first approach can
         // spend its entire band budget without starving later split sites.
         let route_limit = ROUTE_QUERIES / bands.len();
-        let mut band_routes = BANDS.map(|_| Routes(route_limit));
-        let mut travel_routes = BANDS.map(|_| Routes(route_limit));
-        let mut goal_routes = BANDS.map(|_| Routes(route_limit));
-        let mut group_routes = BANDS.map(|_| Routes(route_limit));
+        let routes = |avoid_player| Routes {
+            remaining: route_limit,
+            landscape,
+            actors: nearby,
+            avoid_player,
+        };
+        let mut band_routes = BANDS.map(|_| routes(None));
+        let mut travel_routes = BANDS.map(|_| routes(None));
+        let mut goal_routes = BANDS.map(|_| routes((!manual).then_some(player.point)));
+        let mut group_routes = BANDS.map(|_| routes((!manual).then_some(player.point)));
         let mut group_probes = [FORMATION_PROBES * BANDS.len() / bands.len(); BANDS.len()];
         let mut fallback: Vec<MemberPlan> = Vec::new();
-        let goal_choice = if scene_required {
+        let goal_choice = if intent.rivals.is_some() && site > 0 {
+            plan.members
+                .first()
+                .and_then(|member| member.goal)
+                .map(GoalChoice::Rival)
+        } else if scene_required {
             fight_scene.map(GoalChoice::Investigate)
         } else {
             Some(GoalChoice::Routine(intent.goal))
@@ -350,13 +430,13 @@ pub(super) fn select(
                 .iter()
                 .flat_map(route_waypoints)
                 .all(|id| !used_waypoints.contains(&id));
-            (members.len(), lead, variety, goal_rank, distinct_route)
+            (goal_rank, members.len(), lead, variety, distinct_route)
         };
         let target_quality = (
+            if fight_scene.is_some() { 2 } else { 1 },
             group,
             best_lead,
             true,
-            if fight_scene.is_some() { 2 } else { 1 },
             true,
         );
         for band in bands.iter().copied().cycle().skip(site).take(bands.len()) {
@@ -371,11 +451,19 @@ pub(super) fn select(
                     *plan.rejected.entry("party_spawn_buffer").or_default() += 1;
                     continue;
                 }
-                if routes.0 == 0 {
+                if routes.remaining == 0 {
                     *plan.rejected.entry("route_budget").or_default() += 1;
                     break;
                 }
-                if !distinct_approach(player.point, anchor.point, &plan.sites)
+                let overlaps = if intent.rivals.is_some() {
+                    plan.sites.iter().any(|&other| {
+                        !(SITE_SEPARATION..=2.0 * GOAL_APPROACH)
+                            .contains(&(anchor.point - other).length())
+                    })
+                } else {
+                    !distinct_approach(player.point, anchor.point, &plan.sites)
+                };
+                if overlaps
                     || !director.can_use(
                         player.world,
                         anchor.point,
@@ -452,14 +540,13 @@ pub(super) fn select(
                     goal: None,
                     support: false,
                 };
-                if band != 0 && !scene_required {
+                if manual && band != 0 && !scene_required {
                     match approach(
                         &mut travel_routes[band],
                         arrival,
                         anchor,
                         witness,
                         markers,
-                        nearby,
                         &used_waypoints,
                     ) {
                         Ok(destination) => member.destination = Some(destination),
@@ -491,7 +578,8 @@ pub(super) fn select(
                 if members.len() < group {
                     *plan.rejected.entry("formation_unavailable").or_default() += 1;
                 }
-                if !scene_required
+                if manual
+                    && !scene_required
                     && band == 0
                     && group == 2
                     && let [first, second] = members.as_mut_slice()
@@ -506,11 +594,7 @@ pub(super) fn select(
                     first.destination = Some(first_end);
                     second.destination = Some(second_end);
                 }
-                let simple_approach = !manual
-                    && !allowance.friendly()
-                    && !scene_required
-                    && members.iter().all(|member| member.destination.is_some());
-                let smallest = if goal_required && required_shape.is_none() && !simple_approach {
+                let smallest = if goal_required && required_shape.is_none() {
                     1
                 } else {
                     members.len()
@@ -522,7 +606,6 @@ pub(super) fn select(
                             arrival,
                             &members[..size],
                             markers,
-                            nearby,
                             choice,
                             &used_waypoints,
                         ) else {
@@ -543,7 +626,7 @@ pub(super) fn select(
                         }
                     }
                 }
-                if goal_required && members[0].goal.is_none() && !simple_approach {
+                if goal_required && members[0].goal.is_none() {
                     *plan
                         .rejected
                         .entry("required_goal_unavailable")
@@ -560,7 +643,7 @@ pub(super) fn select(
                     {
                         // A distant placement without an approach cannot be
                         // converted into a stationary threat at that distance.
-                        if band != 0 {
+                        if band != 0 || goal_required {
                             members.pop();
                             break;
                         }
@@ -743,16 +826,33 @@ impl WitnessSector {
     }
 }
 
-struct Routes(usize);
+struct Routes<'a> {
+    remaining: usize,
+    landscape: &'a Landscape,
+    actors: &'a [Actor],
+    avoid_player: Option<Vec3>,
+}
 
-impl Routes {
+impl Routes<'_> {
     fn connects(&mut self, from: Anchor, to: Anchor) -> bool {
-        if self.0 == 0 {
+        if self.remaining == 0 {
             return false;
         }
-        self.0 -= 1;
+        self.remaining -= 1;
         let chord = (to.point - from.point).length();
-        native::path(from, to).is_some_and(|length| length <= chord * 1.7 + 384.0)
+        native::path(from, to).is_some_and(|length| {
+            length <= chord * 1.7 + 384.0
+                && self.landscape.allows(from.point, to.point, length)
+                && self
+                    .avoid_player
+                    .is_none_or(|p| avoids(from.point, to.point, length, p))
+                && self.actors.iter().all(|actor| {
+                    actor.dead
+                        || actor.activity.teammate
+                        || actor.world != from.world
+                        || avoids(from.point, to.point, length, actor.point)
+                })
+        })
     }
 }
 
@@ -800,16 +900,121 @@ pub(super) fn reaction_replacement(
         })
 }
 
+/// Re-observe the engine between native placement calls. Only actors created
+/// by this commit can share its footprint. Script-driven arrivals veto later
+/// members even if the first actor passed all validation.
+pub(super) struct Commit<'a> {
+    engine: &'a Interfaces,
+    game: &'a Game,
+    manual: bool,
+    player: Player,
+    cells: &'a [u32],
+    original: &'a [Actor],
+    current: &'a mut Vec<Actor>,
+    landscape: &'a mut Landscape,
+}
+
+impl Commit<'_> {
+    /// Plan against the same player, actors and terrain used for validation.
+    pub(super) fn plan(
+        &self,
+        director: &Director,
+        roster: &[Actor],
+        opportunity: Opportunity<'_>,
+    ) -> Plan {
+        select(
+            director,
+            self.player,
+            self.original,
+            roster,
+            self.landscape,
+            opportunity,
+        )
+    }
+
+    pub(super) fn clear<'a>(
+        &mut self,
+        mut members: impl Iterator<Item = &'a MemberPlan>,
+        placed: &[super::Member],
+    ) -> EngineResult<bool> {
+        let Ok(now) = self.engine.player(self.game)? else {
+            return Ok(false);
+        };
+        let (now, reason) = now;
+        if reason.is_some()
+            || now.world != self.player.world
+            || now.cell != self.player.cell
+            || !self.manual && now.combat
+            || (now.point - self.player.point).length() > 32.0
+            || native::local_cells(now.world, now.point).as_deref() != Some(self.cells)
+            || !self
+                .engine
+                .actors(self.game, now.world, self.cells, self.current)?
+        {
+            return Ok(false);
+        }
+        if !self.manual
+            && self.current.iter().any(|actor| {
+                let own = placed.iter().any(|m| m.actor.id == actor.id);
+                if own {
+                    return actor.dead || actor.activity.fighting;
+                }
+                !actor.dead
+                    && !actor.activity.teammate
+                    && (actor.party_target
+                        || (actor.point - now.point).length() <= super::LIVE_PRESSURE_RADIUS
+                            && (actor.activity.fighting
+                                || actor.activity.talking
+                                || !self
+                                    .original
+                                    .iter()
+                                    .any(|old| old.id == actor.id && old.base == actor.base)))
+            })
+        {
+            return Ok(false);
+        }
+        self.current
+            .retain(|a| !placed.iter().any(|m| m.actor.id == a.id && !m.retiring));
+        Ok(self.landscape.scan(now.world, self.cells, now.point)
+            && members.all(|m| valid(m, self.landscape, self.current, self.cells)))
+    }
+}
+
+/// Fresh observations can invalidate any member of an otherwise complete
+/// formation. Recheck every leg before committing its first spawn.
+fn valid(member: &MemberPlan, landscape: &Landscape, actors: &[Actor], cells: &[u32]) -> bool {
+    let mut from = member.anchor;
+    if !cells.contains(&from.cell)
+        || !landscape.clear(from.point)
+        || available(from, actors).is_err()
+    {
+        return false;
+    }
+    let stops = member
+        .goal
+        .map_or([member.destination, None, None], |goal| {
+            [Some(goal.stop), goal.next, Some(goal.exit)]
+        });
+    let mut routes = Routes {
+        remaining: stops.len(),
+        landscape,
+        actors,
+        avoid_player: None,
+    };
+    for to in stops.into_iter().flatten() {
+        if !cells.contains(&to.cell) || !native::independent(to) || !routes.connects(from, to) {
+            return false;
+        }
+        from = to;
+    }
+    true
+}
+
 fn available(anchor: Anchor, nearby: &[Actor]) -> Result<(), &'static str> {
     if nearby.iter().any(|actor| {
         actor.world == anchor.world
             && !actor.dead
-            && (actor.point - anchor.point).length()
-                < if actor.eligible() {
-                    CLEARANCE
-                } else {
-                    BYSTANDER_RADIUS
-                }
+            && (actor.point - anchor.point).length() < BYSTANDER_RADIUS
     }) {
         return Err("occupied");
     }
@@ -885,13 +1090,12 @@ fn approach(
     start: Anchor,
     witness: Actor,
     markers: &[Anchor],
-    nearby: &[Actor],
     used: &BTreeSet<u32>,
 ) -> Result<Anchor, &'static str> {
     if !native::travel_available() {
         return Err("approach_travel_unavailable");
     }
-    if routes.0 == 0 {
+    if routes.remaining == 0 {
         return Err("approach_budget");
     }
     let player = arrival.player;
@@ -904,9 +1108,8 @@ fn approach(
                 && anchor.id >> 24 != 0xff
                 && arrival.approach_geometry(start.point, anchor.point)
                 && supports_site(&witness, anchor)
-                && anchor.world == start.world
-                && available(anchor, nearby).is_ok())
-            .then_some((distance, anchor))
+                && anchor.world == start.world)
+                .then_some((distance, anchor))
         })
         .collect();
     near_markers.sort_by(|left, right| {
@@ -927,7 +1130,9 @@ fn approach(
         .into_iter()
         .map(|(_, anchor)| anchor)
         .find(|anchor| {
-            routes.0 >= 2 && routes.connects(start, *anchor) && routes.connects(*anchor, player)
+            routes.remaining >= 2
+                && routes.connects(start, *anchor)
+                && routes.connects(*anchor, player)
         })
         .ok_or("approach_route")
 }
@@ -935,6 +1140,7 @@ fn approach(
 #[derive(Clone, Copy)]
 enum GoalChoice {
     Investigate(Anchor),
+    Rival(goal::Route),
     Routine(goal::Kind),
 }
 
@@ -943,11 +1149,10 @@ fn goal_routes_for_group(
     arrival: Arrival<'_>,
     members: &[MemberPlan],
     markers: &[Anchor],
-    nearby: &[Actor],
     choice: GoalChoice,
     used: &BTreeSet<u32>,
 ) -> Option<Vec<goal::Route>> {
-    if routes.0 < 2 || !native::travel_available() {
+    if routes.remaining < 2 || !native::travel_available() {
         return None;
     }
     let member = *members.first()?;
@@ -966,8 +1171,9 @@ fn goal_routes_for_group(
             (goal::Kind::Investigate, Some(scene))
         }
         GoalChoice::Routine(kind) => (kind, None),
+        GoalChoice::Rival(_) => (goal::Kind::Rival, None),
     };
-    let guards = kind == goal::Kind::Guard;
+    let guards = matches!(kind, goal::Kind::Guard | goal::Kind::Rest);
     let patrol = kind == goal::Kind::Patrol;
     let support_queries = (members.len() - 1) * if guards { 2 } else { 1 };
     let mut waypoints: Vec<_> = markers
@@ -980,7 +1186,6 @@ fn goal_routes_for_group(
                 && (anchor.point - player.point).horizontal_length() >= BANDS[0].0
                 && arrival.waypoint(anchor.point)
                 && supports_site(&member.witness, *anchor)
-                && available(*anchor, nearby).is_ok()
         })
         .collect();
     let approach = member.destination.filter(|_| scene.is_none());
@@ -994,7 +1199,12 @@ fn goal_routes_for_group(
     let mut best = None;
     let mut best_reused = usize::MAX;
     for &stop in &waypoints {
-        if routes.0 < later {
+        if let GoalChoice::Rival(first) = choice
+            && !(CLEARANCE..=BYSTANDER_RADIUS).contains(&(stop.point - first.stop.point).length())
+        {
+            continue;
+        }
+        if routes.remaining < later {
             break;
         }
         let existing_approach = approach.is_some_and(|a| a.id == stop.id);
@@ -1011,7 +1221,7 @@ fn goal_routes_for_group(
             };
             let connect = scene.or(approach.map(|_| player));
             if !geometry_ok
-                || routes.0 < later + 1 + usize::from(connect.is_some())
+                || routes.remaining < later + 1 + usize::from(connect.is_some())
                 || !routes.connects(member.anchor, stop)
                 || connect.is_some_and(|endpoint| !routes.connects(stop, endpoint))
             {
@@ -1031,7 +1241,7 @@ fn goal_routes_for_group(
             .into_iter()
             .chain(patrol_stops.take(if patrol { waypoints.len() } else { 0 }));
         for next in patrol_stops {
-            if routes.0 <= support_queries + usize::from(next.is_some()) {
+            if routes.remaining <= support_queries + usize::from(next.is_some()) {
                 break;
             }
             if next.is_some_and(|point| !routes.connects(stop, point)) {
@@ -1039,10 +1249,11 @@ fn goal_routes_for_group(
             }
             let last = next.unwrap_or(stop);
             for &exit in &waypoints {
-                if routes.0 <= support_queries {
+                if routes.remaining <= support_queries {
                     break;
                 }
-                if (exit.point - stop.point).length() < 500.0
+                if matches!(choice,GoalChoice::Rival(first) if (exit.point-first.exit.point).length()<BYSTANDER_RADIUS)
+                    || (exit.point - stop.point).length() < 500.0
                     || !(700.0..=3300.0).contains(&(exit.point - last.point).length())
                     || (exit.point - player.point).horizontal_length()
                         < (last.point - player.point).horizontal_length()
@@ -1099,7 +1310,7 @@ fn group_routes(
         {
             return None;
         }
-        let route = if kind == goal::Kind::Guard {
+        let route = if matches!(kind, goal::Kind::Guard | goal::Kind::Rest) {
             let post = waypoints
                 .iter()
                 .copied()
@@ -1113,7 +1324,7 @@ fn group_routes(
                 })
                 .find(|point| {
                     let later = (members.len() - index - 2) * 2;
-                    routes.0 >= 2 + later
+                    routes.remaining >= 2 + later
                         && routes.connects(member.anchor, *point)
                         && routes.connects(*point, exit)
                 })?;
@@ -1213,7 +1424,7 @@ fn formation(
         (forward + across).normalized(),
         (forward - across).normalized(),
     ] {
-        if members.len() == formation.size || routes.0 == 0 || *probes == 0 {
+        if members.len() == formation.size || routes.remaining == 0 || *probes == 0 {
             break;
         }
         *probes -= 1;
@@ -1265,7 +1476,7 @@ fn crossing_route(
     second: Anchor,
     markers: &[Anchor],
 ) -> Option<[Anchor; 2]> {
-    if !native::travel_available() || routes.0 < 2 {
+    if !native::travel_available() || routes.remaining < 2 {
         return None;
     }
     let waypoints = || {
@@ -1300,6 +1511,32 @@ fn alignment(left: Vec3, right: Vec3) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn travel_uses_only_current_actor_coverage() {
+        let from = Anchor {
+            id: 0xff005921,
+            world: 0x0607_EA1F,
+            cell: 0x0600_0B68,
+            point: Vec3::default(),
+        };
+        let to = Anchor {
+            id: 0xff005922,
+            point: Vec3::new(4000.0, 0.0, 0.0),
+            ..from
+        };
+        let length = (to.point - from.point).length();
+        let cells = [from.cell];
+        let mut scans = ScanBuffers::default();
+        let mut blocked = |coverage, nearby: &[Actor]| {
+            scans
+                .passage(from.world, from.point, coverage, nearby, &[])
+                .occupied(from, to, length)
+        };
+        assert!(blocked(Some(&cells), &[Actor::occupant(to)]));
+        assert!(!blocked(Some(&cells), &[]));
+        assert!(blocked(None, &[]));
+    }
 
     #[test]
     fn confirmed_reaction_wins_a_comparable_cast() {

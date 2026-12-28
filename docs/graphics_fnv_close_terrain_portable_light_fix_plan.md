@@ -215,6 +215,37 @@ the bounded fallback preserves the first 64 eligible manager entries. This
 selection is fixed-size, allocation-free, and deterministic for a given world
 epoch.
 
+#### Manager sphere checks
+
+The 2026-12-28 main-thread capture placed 105 of 3,723 samples under
+`supplement_captured_manager_lights`, including 91 inside the engine box
+test. The [native instructions](../analysis/radare2/output/perf/omv_terrain_bound_20261228.txt)
+are from FalloutNV.exe 1.4.0.525, SHA-256
+`42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c`.
+The x86 thiscall at `0x00C382B0` receives the shape in ECX and a pointer
+to four floats (XYZ, radius) on the stack. It reads shape center at
+`+0x0C` and half-extents at `+0x18`, in X/Y/Z order. It stores each
+difference as a float before calling `0x00EC6CDE` for its magnitude. The
+finite path saves and restores the x87 control word even for rejected lights.
+
+The manager merge needs only a nonzero result. For positive radii and
+nonnegative extents, containment (2) implies overlap (1 or 2), so only
+the three outer limits matter. OMV stops at the first separated axis.
+It delegates to the native routine within two adjacent float steps of
+an outer limit, allowing one rounding step each for distance and reach.
+Unusable inputs and ambiguous arithmetic also take the native path.
+The entire function signature and its comparison zero are checked once
+per nonempty merge. A mismatch retains native calls for every eligible
+candidate. The property iterator continues to call the engine directly.
+The shape stays borrowed on the rendering thread for the synchronous draw.
+No pointer or decision persists across merges.
+
+The optional `manager_multibound_native_decisions_and_budget` test runs
+the mapped engine routine and the production merge on both sides of each
+face. `benchmark_manager_multibound` times the same merge with 64 entries
+and 0, 8 or 24 survivors. In game, compare the same route with the Pip-Boy
+light enabled, especially where a light crosses a terrain tile boundary.
+
 ### 5. OMV-only shader ABI
 
 Keep native light ownership and layout unchanged:

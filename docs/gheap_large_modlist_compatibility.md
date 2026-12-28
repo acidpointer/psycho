@@ -1199,6 +1199,12 @@ The current destruction transaction has the following order:
    retire wholly empty gheap extents;
 5. call `EndMemoryFree` at `0x00878200` and release the IO dequeue lock.
 
+This order permits a circular wait. After step 2 a worker can reacquire
+its semaphore and block on the dequeue lock held since step 1. Native
+pause in step 3 then waits for that same semaphore. The
+[recovery plan](gheap_decomp_audit_and_fix_plan.md#13-recovery-without-circular-waits)
+documents the instruction sequence and the limits of the freeze evidence.
+
 A detailed watchdog sample at or below the established VAS thresholds forwards
 one request to this transaction at Phase 10. `FreeReleasedObjects` clears
 garbage queues and unused models, processes queued lights and cleans up

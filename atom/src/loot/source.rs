@@ -7,7 +7,9 @@ use std::num::NonZeroU32;
 
 use super::owners::Remap;
 
-/// An authored reference and the generation proven by its native adapter.
+/// An authored owner and the generation proven by its native adapter.
+/// Encounter deaths use the donor base and an encounter serial. A base
+/// FormID cannot also identify a placed reference in the same load order.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourceKey {
     reference: NonZeroU32,
@@ -20,7 +22,7 @@ impl SourceKey {
         Self::authored(reference, u32::MAX)
     }
 
-    /// Accept an authored reference. The caller proves its generation and
+    /// Accept an authored owner. The caller proves its generation and
     /// validates the current reference before planning or observing loot.
     pub const fn authored(reference: u32, generation: u32) -> Option<Self> {
         if reference >> 24 == 0xff {

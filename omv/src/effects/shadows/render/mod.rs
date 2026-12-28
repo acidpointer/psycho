@@ -51,7 +51,9 @@ use super::{
         sphere_intersects_point_light,
     },
     engine::{GeometryKind, NativeBound, NativeLayout, ShadowGenerationAbi, read_world_bound},
-    math::{CascadeProjection, PointFaceScissor, Sphere, camera_relative_world_matrix},
+    math::{
+        CascadeProjection, CasterWorld, PointFaceScissor, Sphere, camera_relative_world_matrix,
+    },
     shaders::{PointSpecializations, ShadowBytecode},
 };
 
@@ -367,13 +369,13 @@ impl BoneUploadSlot {
 struct CasterKey {
     generation: u32,
     object: usize,
+    // Both traversals query geometry first. Keep the
+    // positive or negative answer in the same probe as the identity.
+    geometry: Option<usize>,
 }
 
-// Keep the 8-byte probe separate from the payload. A miss or collision
-// never needs to fetch another object's type queries or material index.
 #[derive(Clone, Copy, Default)]
 struct CasterPreparationSlot {
-    geometry: Option<usize>,
     node: Option<usize>,
     fade: Option<usize>,
     multibound: Option<usize>,
@@ -387,6 +389,9 @@ struct CasterPreparationSlot {
 struct CasterGeometryPreparation {
     classification: Option<Option<GeometryClassification>>,
     classification_policy: Option<ClassificationPolicy>,
+    // A geometry cannot change native type inside the scene journal.
+    // Query on the first bound rigid draw, including the uncached fallback.
+    strips: Option<bool>,
     validated_partition: usize,
     copied_skin: Option<CopiedSkinCalculation>,
 }
@@ -658,6 +663,7 @@ impl TraversalScratch {
     /// Generation invalidation makes retained scalar keys inaccessible after
     /// restore. A half-full fixed table bounds routine probing; overflow uses
     /// native preparation directly with unchanged caster coverage.
+    #[inline]
     fn caster_preparation_index(&mut self, object: usize) -> Option<usize> {
         if self.render_state.is_none() || object == 0 {
             return None;
@@ -673,12 +679,17 @@ impl TraversalScratch {
         index
     }
 
+    #[inline]
     fn probe_caster(&mut self, object: usize) -> Option<usize> {
         #[cfg(test)]
         {
             self.caster_probes += 1;
         }
-        let start = Self::skin_lookup_start(object);
+        // Multiplicative hashing uses the upper bits, so aligned objects do
+        // not all start in a fraction of the table. Keep the skin and bone
+        // hash independent: those keys include XORs of native pointers.
+        let start =
+            object.wrapping_mul(0x9E37_79B9) >> (usize::BITS - SKIN_LOOKUP_CAPACITY.ilog2());
         for probe in 0..SKIN_LOOKUP_CAPACITY {
             let index = (start + probe) & (SKIN_LOOKUP_CAPACITY - 1);
             let slot = &mut self.caster_keys[index];
@@ -690,6 +701,7 @@ impl TraversalScratch {
                 *slot = CasterKey {
                     generation: self.skin_lookup_generation,
                     object,
+                    geometry: None,
                 };
                 self.caster_preparation_count += 1;
                 return Some(index);
@@ -717,6 +729,17 @@ impl TraversalScratch {
         Some(details)
     }
 
+    /// Only the native type is invariant. The caller supplies the live
+    /// geometry and its own optional slot from this journal. Buffer binding
+    /// and dirty flag restoration still run on every draw.
+    unsafe fn caster_is_strips(&mut self, geometry: *mut u8, index: Option<usize>) -> bool {
+        let query = || !unsafe { virtual_cast(geometry, NI_OBJECT_IS_TRI_STRIPS_SLOT) }.is_null();
+        match index {
+            Some(i) => *self.caster_geometry[i].strips.get_or_insert_with(query),
+            None => query(),
+        }
+    }
+
     // The caller supplies the live node returned by the native node cast.
     unsafe fn caster_is_switch(&mut self, node: *mut u8) -> bool {
         let index = self.caster_preparation_index(node as usize);
@@ -738,7 +761,7 @@ impl TraversalScratch {
         };
         let entry = &mut self.caster_preparation[index];
         let value = match slot {
-            NI_OBJECT_IS_GEOMETRY_SLOT => &mut entry.geometry,
+            NI_OBJECT_IS_GEOMETRY_SLOT => &mut self.caster_keys[index].geometry,
             NI_OBJECT_IS_NODE_SLOT => &mut entry.node,
             NI_OBJECT_IS_FADE_NODE_SLOT => &mut entry.fade,
             NI_OBJECT_IS_MULTIBOUND_NODE_SLOT => &mut entry.multibound,
@@ -760,6 +783,8 @@ impl TraversalScratch {
         context: DrawContext<'_>,
         geometry: *mut u8,
         index: Option<usize>,
+        bound_radius: Option<f32>,
+        skinned: bool,
     ) -> Direct3DResult<Option<GeometryClassification>> {
         let policy = ClassificationPolicy {
             cube: context.cube_radius.is_some(),
@@ -776,7 +801,7 @@ impl TraversalScratch {
                 return Ok(value);
             }
         }
-        let value = unsafe { classify_geometry(context, geometry) }?;
+        let value = unsafe { classify_geometry(context, geometry, bound_radius, skinned) }?;
         if let Some(index) = index {
             self.caster_geometry[index].classification = Some(value);
             self.caster_geometry[index].classification_policy = Some(policy);
@@ -1141,7 +1166,7 @@ pub(super) unsafe fn draw_directional_root(
         device,
         programs,
         renderer,
-        projection: Some(projection),
+        projection: Some(&projection),
         camera_translation,
         first_person_root,
         cube_center: None,
@@ -1161,7 +1186,7 @@ struct DrawContext<'a> {
     device: &'a Device9Ref<'a>,
     programs: &'a GenerationPrograms,
     renderer: *mut c_void,
-    projection: Option<CascadeProjection>,
+    projection: Option<&'a CascadeProjection>,
     camera_translation: [f32; 3],
     first_person_root: *mut u8,
     cube_center: Option<[f32; 3]>,
@@ -1286,7 +1311,7 @@ struct PreparedCaster {
     /// during the transaction that produced it.
     geometry: usize,
     classification: GeometryClassification,
-    world: [[f32; 4]; 4],
+    world: CasterWorld,
     // One-based to fit alongside the face mask. None retains uncached submission.
     preparation: Option<core::num::NonZeroU16>,
     /// Cube faces this exact caster could touch under the same predicate the
@@ -1352,23 +1377,35 @@ impl PointCasterBatch {
         self.records.push(record);
     }
 
-    /// Visit set bits in traversal order. Even a partial final block has
-    /// bits only for inserted records. A failed reservation uses the suffix
-    /// scan alone. Stop on the first failed submission.
+    /// Visit indexed blocks in traversal order, including a partial final
+    /// block. A failed reservation uses the suffix scan alone. Stop on
+    /// the first failed submission.
     fn visit_face<E>(
         &self,
         face: usize,
         mut visit: impl FnMut(&PreparedCaster) -> Result<(), E>,
     ) -> Result<(), E> {
-        for (group, block) in self.blocks.iter().enumerate() {
+        // Full blocks own exactly 32 records. A set bit indexes that
+        // block directly without recomputing a global index for every draw.
+        let (groups, remainder) = self.records.as_chunks::<32>();
+        for (records, block) in groups.iter().zip(&self.blocks) {
             let mut bits = block[face];
             while bits != 0 {
-                let offset = bits.trailing_zeros() as usize;
-                visit(&self.records[group * 32 + offset])?;
+                visit(&records[bits.trailing_zeros() as usize])?;
                 bits &= bits - 1;
             }
         }
-        let tail = (self.blocks.len() * 32).min(self.records.len());
+        if let Some(block) = self.blocks.get(groups.len()) {
+            // Only the last group can be partial. Its mask includes only
+            // records actually pushed, and there is no unindexed suffix.
+            let mut bits = block[face];
+            while bits != 0 {
+                visit(&remainder[bits.trailing_zeros() as usize])?;
+                bits &= bits - 1;
+            }
+            return Ok(());
+        }
+        let tail = self.blocks.len() * 32;
         for record in &self.records[tail..] {
             if record.face_mask & (1 << face) != 0 {
                 visit(record)?;
@@ -1376,55 +1413,6 @@ impl PointCasterBatch {
         }
         Ok(())
     }
-}
-
-/// Resolve a geometry's classification and world matrix without submitting it.
-///
-/// # Safety
-///
-/// `geometry` and its engine chain must belong to the active transaction.
-unsafe fn prepare_geometry(
-    context: DrawContext<'_>,
-    geometry: *mut u8,
-    scratch: &mut TraversalScratch,
-    face_mask: u8,
-) -> Direct3DResult<Option<PreparedCaster>> {
-    if geometry.is_null() {
-        return Ok(None);
-    }
-    // Retained static work rejects skins from non-actor roots. Actor-root work
-    // admits both rigid equipment and skins; root admission, rather than the
-    // skin pointer, owns that presentation family.
-    let skinned = !unsafe { read::<*mut u8>(geometry, NativeLayout::NI_GEOMETRY_SKIN) }.is_null();
-    if !context.subset.admits(skinned) {
-        return Ok(None);
-    }
-    // Point collection already applied the same minimum and light sphere
-    // in object_face_mask. Directional traversal still needs its frustum.
-    if context.projection.is_some() && !unsafe { object_bound_within(context, geometry) } {
-        return Ok(None);
-    }
-    let index = scratch.caster_geometry_index(geometry as usize);
-    let Some(classification) =
-        (unsafe { scratch.caster_classification(context, geometry, index) })?
-    else {
-        return Ok(None);
-    };
-    debug_assert_eq!(classification.skinned, skinned);
-    let Some(world) = (unsafe { geometry_world_matrix(geometry, context.camera_translation) })
-    else {
-        // Non-finite transforms belong to this caster, not to the D3D
-        // transaction. Skipping it preserves every compatible shadow while
-        // preventing invalid constants from reaching the device.
-        return Ok(None);
-    };
-    Ok(Some(PreparedCaster {
-        geometry: geometry as usize,
-        classification,
-        world,
-        face_mask,
-        preparation: index.and_then(|i| core::num::NonZeroU16::new((i + 1) as u16)),
-    }))
 }
 
 /// Submit one directional or point caster.
@@ -1440,7 +1428,8 @@ unsafe fn submit_caster_geometry(
 ) -> Direct3DResult<()> {
     let geometry = caster.geometry as *mut u8;
     let classification = caster.classification;
-    let world = caster.world;
+    let world = caster.world.rows();
+    let preparation = caster.preparation.map(|i| usize::from(i.get()) - 1);
     let mut geometry_data = [classification.geometry_kind, 0.0, 0.0, 0.0];
     if let Some(radius) = context.cube_radius {
         geometry_data[2] = radius;
@@ -1491,7 +1480,6 @@ unsafe fn submit_caster_geometry(
     }
 
     if classification.skinned {
-        let preparation = caster.preparation.map(|i| usize::from(i.get()) - 1);
         return unsafe { scratch.draw_skinned(context, geometry, world, preparation) };
     }
     if classification.speedtree {
@@ -1506,7 +1494,7 @@ unsafe fn submit_caster_geometry(
         return Ok(());
     }
     let dirty = unsafe { read::<u16>(model, NativeLayout::NI_GEOMETRY_DATA_DIRTY_FLAGS) };
-    let strips = !unsafe { virtual_cast(geometry, NI_OBJECT_IS_TRI_STRIPS_SLOT) }.is_null();
+    let strips = unsafe { scratch.caster_is_strips(geometry, preparation) };
     let submitted = unsafe {
         crate::geometry_dispatch::submit_shadow_geometry(context.renderer, geometry.cast(), strips)
     };
@@ -1515,17 +1503,6 @@ unsafe fn submit_caster_geometry(
     // compatibility decision. Keep it transactional so OMV never claims a
     // complete map without executing the proven native submission helper.
     submitted.then_some(()).ok_or_else(direct3d_failure)
-}
-
-unsafe fn draw_geometry(
-    context: DrawContext<'_>,
-    geometry: *mut u8,
-    scratch: &mut TraversalScratch,
-) -> Direct3DResult<()> {
-    let Some(caster) = (unsafe { prepare_geometry(context, geometry, scratch, 0)? }) else {
-        return Ok(());
-    };
-    unsafe { submit_caster_geometry(context, &caster, scratch) }
 }
 
 /// Trim diagonal misses from geometry crossing several cube face planes.
@@ -1736,6 +1713,8 @@ struct GeometryClassification {
 unsafe fn classify_geometry(
     context: DrawContext<'_>,
     geometry: *mut u8,
+    bound_radius: Option<f32>,
+    skinned: bool,
 ) -> Direct3DResult<Option<GeometryClassification>> {
     if geometry.is_null()
         || unsafe { read::<*mut u8>(geometry, NativeLayout::NI_GEOMETRY_SHADER) }.is_null()
@@ -1764,7 +1743,7 @@ unsafe fn classify_geometry(
     if !material_alpha.is_finite() || material_alpha < 0.05 {
         return Ok(None);
     }
-    let Some(bound) = (unsafe { object_bound(geometry, context.camera_translation) }) else {
+    let Some(bound_radius) = bound_radius else {
         return Ok(None);
     };
     let admission = CasterAdmission {
@@ -1781,7 +1760,7 @@ unsafe fn classify_geometry(
         // instead follows NVR's much smaller 0.05 rejection threshold so a
         // translucent alpha-tested leaf still contributes its cutout shape.
         fade_alpha: 1.0,
-        bound_radius: bound.radius,
+        bound_radius,
         within_frustum: true,
         within_multibound: true,
     };
@@ -1797,8 +1776,6 @@ unsafe fn classify_geometry(
         return Ok(None);
     }
 
-    let skin = unsafe { read::<*mut u8>(geometry, NativeLayout::NI_GEOMETRY_SKIN) };
-    let skinned = !skin.is_null();
     if !skinned {
         let buffer = unsafe { read::<*mut u8>(model, NativeLayout::NI_GEOMETRY_DATA_BUFFER) };
         if buffer.is_null() || unsafe { read::<u32>(buffer, GEOMETRY_BUFFER_VERTEX_COUNT) } == 0 {

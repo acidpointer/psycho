@@ -142,7 +142,7 @@ pub(super) unsafe fn upload_terrain_constants(
 pub(super) unsafe fn geometry_world_matrix(
     geometry: *mut u8,
     camera_translation: [f32; 3],
-) -> Option<[[f32; 4]; 4]> {
+) -> Option<CasterWorld> {
     let transform = unsafe { geometry.add(NativeLayout::NI_AV_OBJECT_WORLD_TRANSFORM) };
     let rotation = unsafe { read_unaligned(transform.cast::<[[f32; 3]; 3]>()) };
     let translation = unsafe { read::<[f32; 3]>(transform, 0x24) };
@@ -150,8 +150,8 @@ pub(super) unsafe fn geometry_world_matrix(
     camera_relative_world_matrix(rotation, translation, scale, camera_translation)
 }
 
-pub(super) unsafe fn object_bound_within(context: DrawContext<'_>, object: *mut u8) -> bool {
-    let Some(bound) = (unsafe { object_bound(object, context.camera_translation) }) else {
+pub(super) fn object_bound_within(context: DrawContext<'_>, bound: Option<Sphere>) -> bool {
+    let Some(bound) = bound else {
         return context.projection.is_none();
     };
     // NVR expresses each form profile's minimum bound in shadow-map pixels

@@ -1,6 +1,7 @@
 //! Resolve atmosphere medium and sun inputs and decide whether a world frame contributes.
 
 use super::*;
+use crate::effects::directional_sky::clear_day_weight;
 
 #[cfg(test)]
 pub(super) fn fog_integration_gate(
@@ -139,6 +140,20 @@ pub(super) fn fog_composition_gate(
     FogCompositionGate::Ready
 }
 
+/// Follow the native climate transition. An unavailable sun projection alone
+/// says nothing about night, so require a matching exterior sky snapshot.
+pub(super) fn night_weight(frame: &AtmosphereFrame) -> f32 {
+    if !frame.material_state.exterior_known || !frame.material_state.is_exterior {
+        return 0.0;
+    }
+    match frame.sky {
+        Some(sky) if sky.is_exterior && sky.daylight.is_finite() => {
+            1.0 - sky.daylight.clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    }
+}
+
 pub(super) fn resolve_medium_color(frame: AtmosphereFrame) -> Option<MediumColor> {
     if !frame.material_state.exterior_known || !frame.material_state.is_exterior {
         return None;
@@ -163,8 +178,25 @@ pub(super) fn resolve_contributions(
         .fog_enabled
         .then(|| resolve_medium_color(frame))
         .flatten();
+    // Lift only dark airlight. The optical-depth integral still determines
+    // distance falloff, so this cannot add a constant veil to the foreground.
+    let mut airlight = medium_color.map_or([0.0; 3], |color| color.linear_rgb);
+    let peak = airlight[0].max(airlight[1]).max(airlight[2]);
+    let gain = 1.0 + night_weight(&frame) * (1.0 - 32.0 * peak).max(0.0);
+    airlight = airlight.map(|channel| channel * gain);
+    // Use the same weather gradient for both depth layers. Without fog,
+    // airlight and its delta are zero even when sunlight is active.
+    let mut zenith_delta = [0.0; 3];
+    if medium_color.is_some()
+        && let Some(sky) = frame.sky
+        && let Some(upper) = linearize_native_color(sky.sky_upper)
+    {
+        let weight = clear_day_weight(&sky);
+        zenith_delta = std::array::from_fn(|i| (upper[i] - airlight[i]) * weight);
+    }
     AtmosphereContributions {
-        medium_color: medium_color.map_or([0.0; 3], |color| color.linear_rgb),
+        medium_color: airlight,
+        zenith_delta,
         fog: medium_color.is_some(),
         light: settings
             .lighting_enabled

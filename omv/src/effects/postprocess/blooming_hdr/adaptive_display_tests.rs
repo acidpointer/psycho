@@ -500,6 +500,168 @@ fn graded_colors_keep_hue_and_luminance_at_triple_saturation() {
     }
 }
 
+fn shipped_grade_bands<const N: usize>(bands: [u32; N], inputs: &FrameInputs) -> [[f32; 3]; N] {
+    let shipped: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../config/omv.toml")).unwrap();
+    let effects = &shipped.graphics.embedded_effects;
+    let mut h = Harness::new(N as u32 * 32, 64, shipped.graphics.adaptive_tone);
+    h.lut = crate::luts::shipped_luts_for_test()
+        .into_iter()
+        .find(|lut| lut.id == effects.color_grade.lut_file_id);
+    let lut = h.lut.as_ref().unwrap();
+    for source in shaders::merge_embedded_sources_with_luts_and_adaptive(
+        effects,
+        &shipped.graphics.adaptive_tone,
+        std::slice::from_ref(&lut.display_name),
+        &[lut.id],
+        Vec::new(),
+    ) {
+        match source.embedded_effect_kind() {
+            Some(EmbeddedEffectKind::BloomingHdr) => h.bloom = Some(source),
+            Some(EmbeddedEffectKind::ColorGrade) => h.source = source,
+            _ => {}
+        }
+    }
+
+    // Average the inner 16x16 pixels of each band to exclude edge taps
+    // and keep individual grain samples from deciding the grade's hue.
+    let scanline = bands.map(|color| [color; 32]).concat();
+    h.image(&scanline.repeat(64));
+    h.frame_with_inputs(false, 1.0 / 60.0, inputs, false);
+    let pixels = h.pixels();
+    std::array::from_fn(|band| {
+        let mut rgb = [0.0; 3];
+        for row in pixels.chunks_exact(scanline.len()).skip(24).take(16) {
+            for pixel in &row[band * 32 + 8..band * 32 + 24] {
+                for i in 0..3 {
+                    rgb[i] += pixel[i] * 255.0 / 256.0;
+                }
+            }
+        }
+        rgb
+    })
+}
+
+#[test]
+fn shipped_grade_separates_low_exterior_tones_without_lifting_black() {
+    let mut exterior = FrameInputs::default();
+    exterior.material_state = crate::backend::MaterialStateFrame {
+        exterior_known: true,
+        is_exterior: true,
+    };
+    // The first neutral lattice steps span the low code values of the
+    // reported road and hills. These are display targets, not a scene replay.
+    let bands = shipped_grade_bands(
+        [
+            0xFF000000, 0xFF101010, 0xFF191919, 0xFF212121, 0xFF313131, 0xFF423A32, 0xFF203040,
+            0xFFFFE8A0, 0xFF525252, 0xFF737373,
+        ],
+        &exterior,
+    );
+    let [
+        black,
+        low,
+        road,
+        hill,
+        shade,
+        warm,
+        cool,
+        lamp,
+        lower_mid,
+        upper_mid,
+    ] = bands;
+    // Keep at least 60% of a four-step midtone interval after the lift.
+    assert!(
+        upper_mid[1] - lower_mid[1] >= 20.0,
+        "{lower_mid:?} {upper_mid:?}"
+    );
+    assert!(black.iter().all(|&v| v < 2.0), "{black:?}");
+    assert!(road[1] >= 38.0 && shade[1] >= 70.0, "{road:?} {shade:?}");
+    assert!(
+        road[1] - low[1] >= 12.0 && hill[1] - road[1] >= 11.0,
+        "{bands:?}"
+    );
+    assert!((3.0..=10.0).contains(&(shade[2] - shade[0])), "{shade:?}");
+    assert!(warm[0] > warm[1] && warm[1] > warm[2], "{warm:?}");
+    assert!(cool[2] > cool[1] && cool[1] > cool[0], "{cool:?}");
+    assert!(
+        lamp[0] < 255.0 && lamp[0] > lamp[1] && lamp[1] > lamp[2],
+        "{lamp:?}"
+    );
+}
+
+#[test]
+fn shipped_grade_preserves_dim_earth_and_foliage_under_cool_shade() {
+    let mut exterior = FrameInputs::default();
+    exterior.material_state = crate::backend::MaterialStateFrame {
+        exterior_known: true,
+        is_exterior: true,
+    };
+    exterior.sun.daylight = 0.0;
+    // Close, low-chroma colors at the bottom of the display ramp.
+    let bands = shipped_grade_bands(
+        [
+            0xFF101010, 0xFF13110F, 0xFF10120F, 0xFF0E1114, 0xFF25211D, 0xFF201F1E,
+        ],
+        &exterior,
+    );
+    let [neutral, earth, foliage, cool, pool, stone] = bands;
+    assert!(
+        earth[0] - earth[2] >= 6.0 && foliage[1] - foliage[2] >= 4.0,
+        "{bands:?}"
+    );
+    assert!(
+        pool[0] - pool[2] >= 12.0 && stone[0] > stone[2],
+        "{bands:?}"
+    );
+    assert!(cool[2] > cool[1] && cool[1] > cool[0]);
+    assert!((neutral[2] - neutral[0]).abs() < 3.0, "{neutral:?}");
+}
+
+#[test]
+fn shipped_grade_limits_chroma_on_already_saturated_brick() {
+    let mut exterior = FrameInputs::default();
+    exterior.material_state = crate::backend::MaterialStateFrame {
+        exterior_known: true,
+        is_exterior: true,
+    };
+    exterior.sun.daylight = 0.0;
+    let bands = shipped_grade_bands([0xFF302010, 0xFF402818, 0xFF503020, 0xFF603828], &exterior);
+    // Keep the warm hue and at least the original proportion of blue
+    // after expanding luminance, including on the darkest brick.
+    for (pixel, ratio) in
+        bands
+            .into_iter()
+            .zip([16.0 / 48.0, 24.0 / 64.0, 32.0 / 80.0, 40.0 / 96.0])
+    {
+        assert!(pixel[0] > pixel[1] && pixel[1] > pixel[2]);
+        assert!(pixel[2] / pixel[0] >= ratio, "{bands:?}");
+    }
+}
+
+#[test]
+fn shipped_grade_preserves_olive_green_and_neutral_midtones() {
+    // Olive is LUT grid point (9, 10, 5).
+    let [olive, gray, shade, earth, sun] = shipped_grade_bands(
+        [0xFF4A5229, 0xFF808080, 0xFF212121, 0xFF392921, 0xFFE6AD84],
+        &FrameInputs::default(),
+    );
+    assert!(
+        olive[1] - olive[0] >= 8.0 && olive[1] - olive[2] >= 41.0,
+        "{olive:?}"
+    );
+    for channel in gray {
+        assert!((channel - gray[1]).abs() <= 2.0, "{gray:?}");
+    }
+    assert!(shade[2] >= shade[0] && shade[1] >= 33.0, "{shade:?}");
+    for warm in [earth, sun] {
+        assert!(
+            warm[0] > warm[1] && warm[1] > warm[2] && warm[0] < 255.0,
+            "{warm:?}"
+        );
+    }
+}
+
 #[test]
 fn shipped_bloom_profile_adds_a_warm_halo_without_lifting_ambient_midtone() {
     let mut h = Harness::new(96, 64, AdaptiveToneConfig::legacy_disabled());

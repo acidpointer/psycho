@@ -23,12 +23,12 @@ wasteland when the player arrives.
 Use world cues for the reveal, such as footsteps, an actor's silhouette, or
 native combat audio from a side street.
 
-Atom supplies additional encounters and counts authored fights toward its own
-pacing. The game continues to own quests, encounter triggers, leveled lists,
-respawns, faction reactions, detection, and combat. Vanilla and ATOM fights
-both count toward repetition. Safe areas, story sequences, and unknown
-environments take precedence over
-a pending director opportunity. This keeps the system useful in the unmarked
+Atom observes activity regardless of origin. The game continues to own
+quests, encounter triggers, leveled lists, respawns, faction reactions,
+detection, and combat. The [coexistence checks](#coexistence-with-existing-encounters)
+also cover activity independent of the party. Safe areas, story
+sequences, and unknown environments take precedence over a pending director
+opportunity. This keeps the system useful in the unmarked
 space between destinations, where a surprise can change the player's route.
 [Atom architecture](atom.md) and
 [Atom AI behavior research](atom_ai_behavior_research.md).
@@ -38,10 +38,10 @@ space between destinations, where a surprise can change the player's route.
 | State | Admission and effect |
 |---|---|
 | Ineligible | Menus, loading, fast travel, wait/sleep, death, dialogue, VATS, scripted/control-locked scenes, protected areas, or an unverified world context suspend scheduling. Discontinuous travel earns zero progress. Reacquire a stable context on arrival. |
-| Quiet travel and downtime | Track movement and route progress separately from calm time. A player who stays still can earn a late opportunity after a sustained lull. Crossing the same small area does not earn the quiet-travel signal. |
+| Quiet travel and downtime | Track movement and route progress separately from calm time. Automatic placement requires fresh movement and at least 256 units of net travel. Crossing the same small area does not earn the quiet-travel signal. |
 | Repetitive combat | After a series of demonstrably low-pressure contacts, bias the next eligible opportunity toward a contrasting situation. Similar recent enemy families and setups increase that bias. Continuing to kill enemies in one camp keeps its area limits in effect. |
-| Opportunity | Draw the next pacing window from the configured range. Repeated easy fights can bring it forward after the minimum interval. When safe content or placement is missing, recheck the current context after ten eligible samples. The director holds one opportunity and starts a fresh interval on a committed encounter. |
-| Active | Automatic scheduling waits while an ATOM actor remains alive and enabled in the current world. Corpses remain owned for looting and safe retirement. Manual requests can overlap. After the drawn window opens, an observed single short fight with little health loss can admit a solo automatic encounter. Longer, damaging, or multi-threat fights allow recovery before automatic placement. |
+| Opportunity | Draw the next pacing window from the configured range. Repeated easy fights affect variety after recovery. When safe content or placement is missing, recheck the current context after ten eligible samples. The director holds one opportunity and starts a fresh interval on a committed encounter. |
+| Active | Automatic scheduling yields to local battles, conversation, traffic and live hostile pressure. Manual requests can overlap. All party fights require recovery. Corpses remain owned for looting and safe retirement. |
 | Spacing | A committed ATOM encounter starts the next spacing window. Brief easy fights can contribute evidence of repetition. |
 
 Track **pressure** and **repetition** separately. Use verified player and
@@ -77,10 +77,10 @@ playtest tuning.
 | Lone threat | A suitable feral or raider is already beyond an occluded corner and can notice the player through native perception. | One actor with a verified native idle or wander behavior and a valid approach and bypass. |
 | Small patrol | Two compatible actors move across a side route. Waiting or taking a parallel route can avoid them. | Proven navigation between runtime-selected points and a package or existing behavior that stays within the allowed area. |
 | Territorial threat | A rare, strong local creature occupies a visible side route after the reveal. The player can turn back. | A suitable habitat and threat ceiling, with enough approach distance for a decision and a real exit. |
-| Crossfire | A short exchange between two locally plausible factions pulls attention toward a side street. | Later milestone. Prove both faction relationships, nearby civilian and quest safety, and bounded native group behavior. |
+| Crossfire | A short exchange between two locally plausible factions pulls attention toward a side street. | Mixed size, two independent routes, a shared threat budget and positive native attack decisions in both directions. Gameplay qualification pending. |
 
-The examples describe candidate behaviors. Automatic scheduling waits while
-there are living, enabled ATOM actors in the current world. A manual request
+An active hostile nearby or targeting the party blocks automatic scenes.
+An active friendly group prevents another friendly group. A manual request
 can add another encounter. Each qualifying placement can add up to three
 actors. A group divides a shared threat budget across its members. Encounters
 inherit ordinary native rewards from eligible actor forms. Spot and area
@@ -450,9 +450,9 @@ and [existing reload path](../atom/src/runtime.rs).
 
 Keep the existing opportunity scheduler and the manual `atom surprise`
 request. An opportunity chooses a situation before it chooses actors and
-sites. Player and party combat changes the pressure score and can favor a
-distant site. Both trigger paths remain eligible during combat. The game
-owns detection, pursuit, and combat throughout.
+sites. Automatic activity yields to ongoing encounters. Explicit manual tests
+retain their combat timing override. The game owns detection,
+pursuit, and combat throughout.
 
 | Situation | Native behavior and placement |
 |---|---|
@@ -584,24 +584,21 @@ implementation.
 The normal ATOM DLL samples eligible exterior gameplay. Automatic pacing
 uses calm time, travel, repeated easy fights, observed party threats,
 fight duration, and damage relative to health at the start of the fight.
-The inclusive MCM draw opens the normal opportunity window. Repetition
-can open it early after the configured minimum. At a suitable opportunity,
-one shared pacing roll chooses quiet or permits one weighted strategy
-selection. Each strategy takes a copied context and proposes a goal, cast,
-formation, and approach. The registry covers passing patrols, friendly
-patrols, lookouts, aftermath investigations, changes after repeated fights,
-and rare split approaches. Registering a strategy changes scene variety
-within the same pacing policy.
+After quiet travel, the inclusive MCM draw opens the normal opportunity
+window. One pacing roll chooses quiet or permits one weighted selection.
+The [strategies](../atom/src/encounters/director/strategies.rs) propose a
+goal, cast, formation and approach. They include friendly and hostile
+patrols, roadside rests, search parties, territorial creatures, sentries,
+aftermath investigations, changes after repeated fights, rival crossings
+and rare split approaches. All use the same pacing policy.
 A failed placement search or a momentarily empty cast roster keeps the
 intent and level draw within the current 90-second retry window. A
 separate spatial seed allows new probes without changing the draw. An
 expired window, changed settings, or a failed context check starts a new
 interval. Manual requests use their own random stream and reach the same
 planner. A successful commit starts the next automatic interval.
-Recovery applies after a fight unless consecutive complete samples
-identify one opponent and verify the duration and damage limits. Each
-strategy that can run during a fight opts into that behavior. Area
-spacing and elite spacing still apply.
+Every party fight restarts pacing. Complete evidence of an easy fight can
+still change the next cast. Area spacing and elite spacing still apply.
 Automatic pacing treats a surviving hostile encounter as current pressure
 while it targets the party or has a live member within 4,096 units.
 An actor pending retirement still contributes pressure while it targets
@@ -614,8 +611,8 @@ use distinct sites. Formation checks use individually probed offsets
 and share one level budget. Support can use a different reusable actor
 base when the authored pool or family gives a connection and the native
 base factions and aggression agree. Each group counts as one spot.
-An automatic hostile group can keep a verified shared approach when a
-full goal route fails. A failed formation can shrink to a pair or solo.
+Automatic actors require a full goal. A flexible formation can shrink
+to a pair or solo when a larger group has no complete route.
 
 Committed profiles reduce repeats in the current world. The same goal
 and allegiance still count when a prior scene used a different band
@@ -660,10 +657,9 @@ at 96 references across those cells. The director also observes the grid
 after the player changes cells between regular scans. The local grid
 supplies live fight observations, terrain heights, occupancy, and
 navigation. Actor source admission uses the entire current worldspace.
-In a dense grid, the 96-reference script cap affects fight evidence.
-Placement still runs if a native occupancy snapshot of the attached cells
-can protect positions omitted by the script scan. A busy cell can defer
-that opportunity until the native occupancy snapshot is available.
+A truncated observation cannot authorize placement. More than 96 actor
+references, unavailable observations or an incomplete local survey defer
+the attempt. Active legs cannot publish a new package on a truncated scan.
 
 ATOM samples Fallout's in-memory runtime records on the main gameplay
 thread. Each worldspace provides its persistent cell, and the engine's
@@ -874,8 +870,8 @@ and starting health.
 The selected scene supplies its preferred distance band. Passing patrols
 favor forward and side approaches from observed movement. A manual band
 command requests an exact band. Spatial selection shuffles eligible points
-with the attempt seed. Authored idle markers and native corpses provide
-reference-based positions. Hostile ground probes use terrain heights from
+with the attempt seed. Actor creation uses independent ground points.
+Hostile ground probes use terrain heights from
 local observations and probe open directions at the player's elevation
 within the existing budget. Source and site qualification are independent.
 Friendly ground probes use the same local terrain samples as hostile probes.
@@ -900,13 +896,10 @@ usable bypass.
 [Native placement collision filter](../analysis/radare2/output/gameplay/fnv_encounter_placement_collision.txt)
 and [world camera and axis evidence](graphics_fnv_omv_ao_blink_research_plan.md).
 The native coordinate path uses the internal placement operation called
-by vanilla PlaceAtMe. Both paths capture native actor IDs as they are
-returned and track them independently through verification and cleanup.
-A coordinate placement also checks that its XYZ resolves to the planned,
-unowned exterior cell, including when an authored marker supplied the XYZ.
-A lone actor in either farther band needs a Travel leg to an existing
-waypoint in the medium band. The waypoint must be closer to the player
-and connected to both the starting point and the player in the same world.
+by vanilla PlaceAtMe. ATOM records the native ID on return, verifies the actual
+actor, and checks that XYZ resolves to the planned unowned exterior cell.
+Automatic goals can travel laterally. Manual distant approaches retain
+their nearer waypoint test.
 When a nearby living teammate is present, an ordinary hostile start
 must instead be at least 4,500 horizontal units from the player and
 each sampled teammate. Placement gives priority to points at least 6,500
@@ -926,9 +919,8 @@ Both the scan and the checks run on the game thread. Native detection
 and companions' combat decisions still govern contact.
 [Teammate accessor disassembly](../analysis/radare2/output/gameplay/fnv_encounter_teammate_flag.txt).
 
-The waypoint scan reserves room for native XMarkers even when idle markers
-fill their share of the scan. A high idle-marker count alone cannot establish
-a usable approach.
+The waypoint scan reserves AI markers and looks for small independent
+scenery references for native Travel.
 If the leg cannot be planned, placement can use a nearer band with its
 own route budget and a denser set of ground probes. Waypoint search and
 formation routing have separate budgets from the main approach. Each split
@@ -957,41 +949,33 @@ Cross, Patrol, and Guard use verified reference-backed Travel legs. A
 Patrol pauses at its first stop, visits a second waypoint, and leaves.
 Guard assigns a local post to the lead and a separate, reachable post to
 each lookout. Lookouts hold longer, then use the shared exit. The planner
-keeps a player bypass around the full set of reserved points. It can fall
-back to a shorter approach or to a near placement when the active distance
-rules allow it. It prefers a viable full squad over a smaller group with a
-more elaborate goal. Recent scene profiles influence goal selection. A hold
+keeps a player bypass around the full set of reserved points. Automatic
+goals take precedence over head count. Explicit manual requests that allow
+a simple approach retain that option. Recent scene profiles influence goal selection. A hold
 only completes if the actor stays within its goal's
 radius at each sample. Drifting outside restarts the approach and hold.
 
-The scanner also searches the nearest attached cells for authored references
-matching the engine's XMarker and XMarkerHeading base forms. Fallout New
-Vegas 1.4.0.525 initializes their
-registered base pointers at `0x011CA244` and `0x011CA248` in the game data
-loader. ATOM reads them synchronously on the game thread during placement
-planning. Enabled, script-free, unowned markers go through the existing
-path and placement checks. The scanner caps additional waypoint output at
-24 across nine cells. The planning log shows how many actors received full
-goals and records the simpler approach when the route or bypass fails.
+Fallout New Vegas 1.4.0.525 initializes the registered XMarker and
+XMarkerHeading base pointers at `0x011CA244` and `0x011CA248`.
+ATOM uses both to reserve positions. See the
+[route checks](#coexistence-with-existing-encounters) for the active policy.
 [Native marker bases](../analysis/radare2/output/gameplay/fnv_encounter_waypoint_bases.txt).
 
 Investigation can use a recent exterior fight as its destination. Two
 consecutive complete scans must see an authored, unprotected opponent
-targeting the party while alive and then dead in the same cell. The scene
-expires after 60 gameplay samples. On a later valid opportunity, ATOM
-rechecks that the body is still there and looks for an authored waypoint
-within 900 units. The waypoint must be connected to the body, the group's
+fighting while alive and then dead in the same cell. The scene
+expires after 240 gameplay samples. At a later opportunity ATOM checks
+the same body, position, cell and eligibility again. A neutral landmark
+within 900 units supplies the Travel stop. The waypoint must be connected to the body, the group's
 approach, and a separate exit, with a player bypass available. The group
 starts outside the scene, visits the waypoint, waits briefly, and leaves.
-There is one successful use of each observation. A scene can also open
-an investigation after the drawn automatic interval, existing cooldown,
-and 12 calm samples. If only the scene qualifies the opportunity, a failed
-route defers the attempt. Ordinary opportunities can still use the usual
-goals. Native perception and combat search continue to govern what the
+Only one successful investigation can use an observation.
+The search still requires an opportunity and at least 12 calm samples.
+Native perception and combat search continue to govern what the
 actors detect and fight.
 [GECK Combat Search](https://geckwiki.com/index.php/Combat_Search).
 
-Native combat and detached route cells pause goal advancement. Full goals
+Combat pauses Travel. Lost route coverage can cause withdrawal or safe retirement. Full goals
 and simple approaches use the same Travel state. Attached actors can
 receive validated requests even in lower process. The activation clock
 charges eligible attached samples while waiting for package readback.
@@ -1049,14 +1033,18 @@ acceptance.
 Co-save records are versioned and preserve the random stream, interval,
 cooldowns, spots, contact history, and active members. The expanded record
 uses the existing one-byte count for up to 255 tracked actors and reads
-versions 1 through 8. Version 3 adds the legacy pending level draw, elite spacing,
+versions 1 through 9. Version 3 adds the legacy pending level draw, elite spacing,
 last contact goal, and each approved member's level, starting health,
 goal route, and phase. Version 4 adds the actor's role and the extra
 Patrol waypoint. Version 5 adds the committed Investigate goal. Version 6
 stores whether a member was admitted as friendly. Version 7 adds private
 base reconstruction and deletion tracking. Version 8 saves the eight most
 recent committed scene profiles and the timestamp of the last fight episode.
-Profiles contain actual cast keys, goal, allegiance, site and member counts,
+Version 9 adds Rest, Territory and Rival routes, the last issued inventory
+generation and one serial for each tracked member when a director exists.
+Older rows keep zero inventory authority. Loading preserves history and
+starts fresh admission timing. Profiles contain actual cast keys, goal,
+allegiance, site and member counts,
 and the lead's distance band. Confirmed party contact also updates the
 existing cast and goal history. A pending strategy uses fresh observations
 after a load. A missing route reference
@@ -1219,6 +1207,172 @@ opportunity trigger, roster and placement rejections, verified spawns,
 cache reuse, and ownership changes.
 
 ## Implementation plan and acceptance
+
+### Coexistence with existing encounters
+
+The director can spend a whole journey observing existing encounters and
+create nothing. It does not detect specific mods or recruit their actors.
+The following behavior is implemented in the offline candidate. Tuning,
+in-game encounter frequency and compatibility still need user verification.
+
+```text
+Previous   Interval -> party pressure -> markers and ground -> spawn
+Current    Traffic and recovery -> intent -> independent ground and routes
+           -> fresh survey -> owned actors -> native Travel or withdrawal
+```
+
+#### P0. Let existing activity consume the opportunity
+
+The [actor query](../atom/src/encounters/scripts/actors.gek) separates
+combat, current target, party targeting, teammate status and talking from
+permission to copy a base. [Traffic](../atom/src/encounters/director/activity.rs)
+compares successive complete samples. A nearby fight counts even with no
+target. A distant attacker targeting a local actor also counts. Residents
+and old corpses alone do not restart time. Moving groups, new groups,
+near or dynamic arrivals, fresh deaths and conversations can do so.
+The local radius is 4096 units. Movement uses a 256-unit displacement.
+Quiet travel normally samples every five gameplay ticks, with additional
+queries for cell changes, player combat, placement and active routes.
+
+Activity cancels pending plans, clears travel credit and requires a new
+interval and at least 30 samples of recovery. A peaceful crossing reduces
+the relative weight of another peaceful scene for 240 samples. A loaded or
+suspended session needs fresh travel. Manual requests keep their own timing.
+
+#### P1. Protect authored scenes and complete the route
+
+[Native sampling](../atom/src/encounters/native.rs) uses the existing
+game-thread cell reference try-lock. The callback copies values into bounded
+storage. The REFR base, position, scale and extras are at +0x20, +0x30,
++0x3C and +0x44 in GameObjects.h. The six signed bounds start at +0x24
+in TESBoundObject in GameForms.h. Only a small, enabled, nonpersistent,
+unlinked authored static with scaled bounds inside the 160-unit arrival
+radius is a candidate. Ground ownership and navmesh checks still apply.
+No new package ABI or engine hook is required.
+
+[Clearance](../atom/src/encounters/goal/clearance.rs) reserves doors, idle
+and map markers, teleport points, primitives, linked and patrol references,
+registered XMarkers and disabled actors. A scan retains up to 12 candidate
+landmarks per cell and 2048 reservations. Reservation overflow or a busy
+cell defers the survey. Each corridor checks attached cell coverage and
+a 768-unit exclusion using approximate native path length. A reservation
+around a trigger origin cannot model an arbitrary trigger volume. Script
+dependencies, remote package targets, events between scans and future
+route changes can escape observation.
+
+[Placement](../atom/src/encounters/placement.rs) repeats player, actor,
+attachment and route checks before creation and between automatic members.
+A new conflict stops additions. Owned legs check traffic and their target,
+then resurvey before publishing a new package. A failed leg can lead to
+withdrawal along a checked exit. Combat retains control. Retirement still
+requires safe removal. An existing native package may run until the next
+safe handoff. No outside package, faction or combat target is changed.
+
+#### P2. Give actors a reason to be there
+
+Friendly travelers can pause with a separate lookout or search a witnessed
+aftermath. Creatures can hold territory. Rest, Territory and Rival use timed
+Travel stops, native perception and separate departure logic. A rest is a
+pause with a location check. It does not use furniture or add animations.
+The director can also choose a friendly patrol. Neither a recent fight nor
+a friendly observation guarantees another encounter.
+
+Mixed size permits two rival actors. At most six local witness pairs are
+tested for [mutual hostility](../atom/src/encounters/scripts/rivals.gek).
+Witnesses must be living, eligible and from different families. A retry
+must preserve both identities. The starts are separated, stops converge
+to within 256 to 768 units and exits diverge. The shared budget, bypass and
+two-site spacing still apply. Native hostility is rechecked on the copies.
+A partial pair orders withdrawal. Loss or serious injury can also cause
+withdrawal after combat. Detection, engagement and the winner remain native.
+Compare the first observed combat target with each spawned ID. A planned
+waypoint or attack prediction cannot establish the actual opponent.
+
+#### P3. Carry consequences across the journey
+
+A witnessed death can seed a single search after recovery, including when
+neither side fought the player. Repeated observations of a body cannot
+create new evidence. Local scene and cast history survive reload. Live
+traffic and unconsumed casualty observations expire across suspension.
+Only a verified owned actor with a saved generation can enter the
+[combat stock adapter](atom_loot_manager_plan.md#carried-stock-on-combat-death).
+A witness or a body used for placement grants no inventory authority.
+
+#### Previous blind spots
+
+The earlier query dropped independent fighting and current target identity.
+A position-only fallback could cover a truncated scan and one brief party
+fight could allow an automatic patrol. The previous marker query accepted
+idle markers, XMarkers and heading markers. xNVSE
+[GetScript](../libnvse/xnvse/nvse/nvse/Commands_Script.cpp) checks the
+resolved form. A script on a different form can still use that marker.
+
+#### Observed routes and authored uses
+
+Match `[ENCOUNTERS] Spawned` fields `travel_to`, `patrol_to` and `exit`
+against reference records, incoming links, package locations and script
+references. The following are offline examples from local records and logs.
+IDs use the captured load order. They are unsuitable as runtime rules.
+Record matches establish authored uses. They cannot establish the winning
+overrides or quest state in a past save, who started a fight, or whether a
+quest was disrupted.
+
+| Evidence | What the selected point was for |
+|---|---|
+| Primm, December 28 gameplay log at 15:40:16 UTC | Two feral ghouls in `PrimmNCRBase` had real Guard routes. Both the base and TTW copies of FalloutNV.esm identify `000CDE25` as the location of `PrimmPatrolPackage5` and a linked target of two deputy references. `000BA0F6` belongs to a resident route and exit `000CDE1D` to another patrol. Both ghouls entered the first Travel observation in combat with zero activation samples. The logged Travel target is a waypoint. The combat opponent is unknown. |
+| `.reports/20261214-160755-crash/atom-latest.log`, Radscorpions | `06060A3C` matches `MQ11PrimeWaitGate01`, the location in the TTW Fallout3.esm package `MQ11PrimeToGatePKG01`. |
+| `.reports/20261225-004015Z-audio/atom-after-exit.log`, Enclave | BrokenSteel.esm's `DLC03PrimeScript` references `090026FC` (`DLC03PrimeTunnelFire`) as a weapon target. The two encounter witnesses also match linked, enable-parented actors in the sequence. |
+| `.reports/freeze-20261225-0232Z/atom-latest.log`, Super Mutants and Centaurs | World, cells, witnesses and waypoint local IDs match DCAnniversary.esm. Map markers for Convention Center and LOB Enterprises link to the selected heading markers `6A004E87` and `6A004C99` respectively. Neither destination needs its own outgoing link. |
+
+#### Engine evidence
+
+Source audit of the local `fnv_decomp` revision `091be58e`, FalloutNV
+1.4.0.525. Paths below are relative to its `src/`. These observations
+support design decisions. New native bindings still require binary,
+ABI, lifetime and thread verification.
+
+- `fallout/interface/menus/mapmenu.cpp` at `0x00798A00` puts the fast-travel
+  marker into the position request. In `fallout/ai/playercharacter.cpp`,
+  `0x0093BEA0` follows its linked reference when present and passes that
+  destination to `0x0093CDF0`, which teleports to its position and angle.
+  Protect incoming links. `fallout_shared/extradatalist.cpp` exposes
+  linked children and patrol data at `0x0041E500` and `0x0041FE90`.
+  Absence of a reverse link during streaming cannot prove a point is free.
+- `fallout_shared/havok/testraplistener.cpp` at `0x0062CC90` processes
+  collisions and posts trigger flags. TTW Fallout3.esm's `FFETriggerScript`
+  can follow a chain of seven markers on player entry before rolling an
+  encounter. In the inspected TTW Fallout3.esm, 321 references use the
+  three trigger bases carrying this script. Following up to seven links
+  from each, stopping at other triggers, yielded 790 distinct heading
+  markers. These counts describe the master file before later overrides.
+- `fallout_shared/tesobjectrefr.cpp` at `0x00573F40` propagates
+  enable state to children. `fallout_shared/tesscriptfunctions.cpp` at
+  `0x005D9810` creates leveled actors. A dormant group, an enabled group
+  and a newly created group can all appear at the same location over time.
+  The Searchlight ambush script in TLD_Travelers.esm uses load and trigger
+  events to enable references. Mojave Wildlife.esm includes a group spawn
+  script that calls leveled placement on load. The encounter zone supplies
+  level and reset policy in
+  `bgsencounterzone.cpp`. It does not establish scene occupancy.
+- [Combat command disassembly](../analysis/radare2/output/gameplay/fnv_encounter_navigation_and_lifecycle.txt)
+  and `fallout_shared/tesconditionfunctions.cpp` distinguish player and
+  actor combat checks (`0x005A3180`). A current target is one observation.
+  `IsCombatTarget` at `0x005A53E0` calls `Actor::IsInCombatWithActor`
+  (`fallout/ai/actor.cpp`, `0x008BC700`), which checks a target array.
+  A missing current target cannot clear a fight. Talking and current
+  procedure are additional observations, with no guarantee of quest intent.
+
+#### User acceptance
+
+Enable encounters, choose Mixed and retain the same save and load order.
+Approach Primm, arrive at a linked map marker, walk into a delayed ambush,
+follow a peaceful caravan and watch a non-party fight while hidden. Compare
+with encounters disabled on the same routes. Verify no added interruption, pursuit, immediate
+follow-up or stolen destination, including after save/load. On a separate
+quiet exterior route verify independent activities can still complete.
+Repeat with a group entering after placement and with a crowded scan.
+Record the original scene, ATOM decision, first actual target and outcome
+separately. The user confirmed playtest acceptance on 2026-12-28.
 
 ### Engine source audit for routes and allegiance
 
@@ -1601,11 +1755,10 @@ commits update site and scene history. Failed searches leave both intact.
 Only the placement seed changes on a retry. Once a scene has committed,
 its native route and ownership continue under the usual actor lifecycle.
 
-Incomplete combat evidence cannot establish an easy fight. Recovery starts
-after sustained pressure ends. A verified light fight can admit a distant
-solo approach while the nearby party-pressure limit remains clear. A
-lookout tries its guard route and can use native AI from a qualified medium
-site when a route is unavailable. An investigation requires the reobserved
+Incomplete combat evidence cannot establish an easy fight. Every fight
+requires fresh recovery under the
+[coexistence rules](#coexistence-with-existing-encounters). A lookout
+needs a guard route. An investigation requires the reobserved
 fight site and a complete route. Split approaches require distinct sites
 and retain the shared threat and bypass checks.
 

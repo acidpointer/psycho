@@ -562,15 +562,19 @@ fn color_grade_disk_document_persists_every_field() {
 }
 
 #[test]
-fn shipped_color_grade_uses_emission_warning_with_neutral_white_balance() {
+fn shipped_color_grade_uses_mojave_light() {
     let shipped: PsychoGraphicsConfig =
         toml::from_str(include_str!("../../config/omv.toml")).expect("shipped OMV config");
     let expected = ColorGradeConfig {
+        contrast: 0.0,
         saturation: 1.0,
-        temperature: 0.0,
+        vibrance: 0.18,
+        temperature: -0.12,
         tint: 0.0,
-        lut_file_id: 1_506_338_733,
-        lut_strength: 0.6,
+        highlight_rolloff: 0.30,
+        lut_file_id: crate::luts::stable_file_id("42_mojave_light.cube"),
+        lut_strength: 1.0,
+        chromatic_aberration_enabled: false,
         ..ColorGradeConfig::default()
     };
     assert_eq!(
@@ -581,7 +585,6 @@ fn shipped_color_grade_uses_emission_warning_with_neutral_white_balance() {
     assert_eq!(expected.film_grain, 0.12);
     assert_eq!(expected.film_grain_size, 1.743_985);
     assert_eq!(expected.halation, 0.209_262_6);
-    assert!(expected.chromatic_aberration_enabled);
     assert_eq!(expected.chromatic_aberration, 0.4);
 }
 

@@ -412,6 +412,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Combines the room lookup and insert, avoiding a duplicate search for the same room.",
     ),
     feature(
+        "performance.scene_updates",
+        "Scene updates",
+        Rendering,
+        "Prefetches child objects and speeds up transforms and float comparisons. Keeps update order, animation and bounds calculations.",
+    ),
+    feature(
         "performance.render_passes",
         "Render pass speedup",
         Rendering,

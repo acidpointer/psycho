@@ -1,6 +1,11 @@
-//! Isolated filesystem execution for production worker behavioral tests.
+//! Offline fixtures for native engine calls and isolated worker filesystems.
 
 use std::{fs, path::PathBuf, process::Command};
+
+// Share the verified PE mapping and CRT setup. This module is test-only.
+// No game entrypoint runs and OMV never links the Engine Fixes plugin.
+#[path = "../../../psycho-engine-fixes/src/mods/heap_replacer/allocation_state/native_fixture.rs"]
+pub(crate) mod native_fixture;
 
 pub(crate) struct Workspace;
 

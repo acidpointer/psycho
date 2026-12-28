@@ -139,12 +139,18 @@ impl PointStaticSpatialIndex {
                 .extend(roots.iter().map(SpatialInput::from_root));
         }
         self.centers = CenterBounds::default();
+        // Skip the second root scan when every eligible root is already
+        // in the bounded prefix.
+        let mut has_unbounded = false;
         for (index, root) in roots.iter().enumerate() {
-            if root.is_point_static_candidate()
-                && let Some(bound) = root.world_bound.filter(|b| valid_spatial_bound(*b))
-            {
+            if !root.is_point_static_candidate() {
+                continue;
+            }
+            if let Some(bound) = root.world_bound.filter(|b| valid_spatial_bound(*b)) {
                 self.centers.include(bound);
                 self.indices.push(index as u16);
+            } else {
+                has_unbounded = true;
             }
         }
 
@@ -169,13 +175,15 @@ impl PointStaticSpatialIndex {
         }
 
         self.unbounded_start = self.indices.len();
-        for (index, root) in roots.iter().copied().enumerate() {
-            if root.is_point_static_candidate()
-                && root
-                    .world_bound
-                    .is_none_or(|bound| !valid_spatial_bound(bound))
-            {
-                self.indices.push(index as u16);
+        if has_unbounded {
+            for (index, root) in roots.iter().enumerate() {
+                if root.is_point_static_candidate()
+                    && root
+                        .world_bound
+                        .is_none_or(|bound| !valid_spatial_bound(bound))
+                {
+                    self.indices.push(index as u16);
+                }
             }
         }
         self.root_count = roots.len();
@@ -674,9 +682,8 @@ fn spatial_range_bounds(
     let mut maximum = [f32::NEG_INFINITY; 3];
     for index in indices.iter().copied() {
         let bound = roots[index as usize].world_bound?;
-        if !valid_spatial_bound(bound) {
-            return None;
-        }
+        // A build admits only valid bounds. A refit checks each changed
+        // bound before visiting any leaf and leaves all other bits intact.
         for axis in 0..3 {
             minimum[axis] = minimum[axis].min(bound[axis] - bound[3]);
             maximum[axis] = maximum[axis].max(bound[axis] + bound[3]);

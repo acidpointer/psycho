@@ -450,6 +450,34 @@ fn object_pair((v, p): (u16, u16)) -> (Vec<u32>, Vec<u32>) {
 }
 
 #[test]
+fn shipped_object_sun_preserves_diffuse_without_overpowering_it_with_gloss() {
+    let shipped: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../../config/omv.toml")).unwrap();
+    let profile = crate::effects::pbr::NativePbrSettings::from(shipped.graphics.native_pbr)
+        .object_profile
+        .sanitized_values();
+    let mut draw = ObjectDraw::new();
+    draw.vs[16] = [0.0, 0.0, 100.0, 0.0];
+    draw.vs[25] = [0.0, 0.0, 1.0, 0.0];
+    let (v, p) = object_pair((2012, 2017));
+    let center = (TEST_SIZE * (TEST_SIZE / 2) + TEST_SIZE / 2) as usize;
+    let [before, after] = [[0.2712182, 1.619926, 1.108241, 1.0], profile].map(|settings| {
+        draw.ps[32][1..].copy_from_slice(&settings[..3]);
+        draw.ps[33][0] = settings[3];
+        [0.0, 1.0].map(|fade| {
+            draw.vs[25][3] = fade;
+            draw.render(&v, &p)[1][center][0]
+        })
+    });
+    assert!((after[0] - before[0]).abs() < 0.002);
+    let gloss = after[1] - after[0];
+    assert!(
+        gloss > 0.0 && gloss < after[0] && after[1] < before[1],
+        "{before:?} -> {after:?}"
+    );
+}
+
+#[test]
 fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
     let draw = ObjectDraw::new();
     let native = draw.render(NATIVE_SUN_VERTEX, NATIVE_SUN_LOD_PIXEL);

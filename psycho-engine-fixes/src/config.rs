@@ -334,6 +334,8 @@ pub struct PerformanceConfig {
     pub shader_setup: bool,
     /// Accelerate bucket searches while iterating pending path requests.
     pub pathing_search: bool,
+    /// Prefetch child objects and accelerate transform and float magnitude math.
+    pub scene_updates: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -368,6 +370,7 @@ impl Default for PerformanceConfig {
             render_passes: true,
             shader_setup: true,
             pathing_search: true,
+            scene_updates: true,
         }
     }
 }
@@ -452,6 +455,7 @@ impl PerformanceConfig {
             render_passes: raw.render_passes.unwrap_or(default.render_passes),
             shader_setup: raw.shader_setup.unwrap_or(default.shader_setup),
             pathing_search: raw.pathing_search.unwrap_or(default.pathing_search),
+            scene_updates: raw.scene_updates.unwrap_or(default.scene_updates),
         }
     }
 }
@@ -843,6 +847,7 @@ struct RawPerformanceConfig {
     render_passes: Option<bool>,
     shader_setup: Option<bool>,
     pathing_search: Option<bool>,
+    scene_updates: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1013,6 +1018,19 @@ mod tests {
                 saved["performance"]["audio_voice_updates"].as_bool(),
                 Some(voices)
             );
+        }
+    }
+
+    #[test]
+    fn scene_updates_round_trip_and_default_on() {
+        for (source, expected) in [
+            ("", true),
+            (include_str!("../config/psycho_engine_fixes.toml"), true),
+            ("[performance]\nscene_updates = false", false),
+        ] {
+            let config: PsychoConfig = toml::from_str(source).unwrap();
+            let saved: PsychoConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+            assert_eq!(saved.performance.scene_updates, expected);
         }
     }
 

@@ -1,0 +1,15 @@
+begin Function { int atomFirstMod, int atomFirstLocal, int atomSecondMod, int atomSecondLocal }
+    let ref atomFirst := BuildRef atomFirstMod atomFirstLocal
+    let ref atomSecond := BuildRef atomSecondMod atomSecondLocal
+    if eval (IsFormValid atomFirst) && (IsFormValid atomSecond) && atomFirst != atomSecond
+        if eval !(atomFirst.GetDead) && !(atomFirst.GetDisabled) && !(atomFirst.GetPlayerTeammate)
+            if eval !(atomSecond.GetDead) && !(atomSecond.GetDisabled) && !(atomSecond.GetPlayerTeammate)
+                if eval (atomFirst.GetShouldAttack atomSecond) > 0 && (atomSecond.GetShouldAttack atomFirst) > 0
+                    SetFunctionValue 1
+                    Return
+                endif
+            endif
+        endif
+    endif
+    SetFunctionValue 0
+end

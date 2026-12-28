@@ -2112,6 +2112,7 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         multibound_vertex_setup,
         multibound_loop_bookkeeping,
         scene_root_admission,
+        scene_updates,
         render_passes,
         shader_setup,
         inverse_world_index_setup,

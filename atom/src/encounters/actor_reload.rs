@@ -6,14 +6,14 @@ use std::sync::RwLock;
 
 use libpsycho::os::windows::hook::callsite::Rel32CallHookContainer;
 
-use super::{actor_scaling, native};
+use super::{Binding, Owned, actor_reference, actor_scaling, native};
 
 const BASE_CHECK_SITE: usize = 0x0084_F92D;
 const IS_RUNTIME_FORM: usize = 0x0046_9860;
 type BaseCheck = unsafe extern "thiscall" fn(*const c_void, u32) -> u8;
 
 static HOOK: Rel32CallHookContainer<BaseCheck> = Rel32CallHookContainer::new();
-static RESTORED: RwLock<Vec<SavedBase>> = RwLock::new(Vec::new());
+static RESTORED: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 
 #[derive(Clone, Copy)]
 pub(super) struct SavedBase {
@@ -21,6 +21,114 @@ pub(super) struct SavedBase {
     pub base: u32,
     pub source: u32,
     pub level: i16,
+}
+
+// A saved private pair can authorize reattachment before its actor has
+// loaded. Stock always needs a separate live binding in the current session.
+#[derive(Clone, Copy)]
+struct Entry {
+    reference: u32,
+    base: u32,
+    private: Option<SavedBase>,
+    stock: Option<Stock>,
+}
+
+impl From<SavedBase> for Entry {
+    fn from(pair: SavedBase) -> Self {
+        Self {
+            reference: pair.reference,
+            base: pair.base,
+            private: Some(pair),
+            stock: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Stock {
+    actor: Owned,
+    serial: u32,
+    instance: usize,
+    private_instance: Option<usize>,
+    origin: actor_reference::ActorOrigin,
+}
+
+/// Publish an approved actor after placement or live rebind. The native
+/// death hook never borrows the session, even when entered from a script.
+pub(super) fn track(
+    actor: Owned,
+    serial: u32,
+    binding: Binding,
+    start: Option<actor_reference::ActorOrigin>,
+    private_instance: Option<usize>,
+) {
+    let (Binding::Live(instance), Some(origin)) = (binding, start) else {
+        return;
+    };
+    if serial == 0 || actor.source_base.is_some() != private_instance.is_some() {
+        return;
+    }
+    let reference = actor.id;
+    let stock = Stock {
+        actor,
+        serial,
+        instance,
+        origin,
+        private_instance,
+    };
+    let mut saved = RESTORED.write().unwrap_or_else(|p| p.into_inner());
+    match saved.binary_search_by_key(&reference, |e| e.reference) {
+        Ok(i) if saved[i].base == actor.base => saved[i].stock = Some(stock),
+        Err(i) if actor.source_base.is_none() => saved.insert(
+            i,
+            Entry {
+                reference,
+                base: actor.base,
+                private: None,
+                stock: Some(stock),
+            },
+        ),
+        _ => {}
+    }
+}
+
+/// Detachment ends authority over inventory. A private pair can still
+/// be needed for the native load path while the actor is absent.
+pub(super) fn suspend_stock(reference: u32, serial: u32) {
+    if serial == 0 {
+        return;
+    }
+    let mut entries = RESTORED.write().unwrap_or_else(|p| p.into_inner());
+    if let Ok(i) = entries.binary_search_by_key(&reference, |entry| entry.reference)
+        && entries[i].stock.is_some_and(|stock| stock.serial == serial)
+    {
+        entries[i].stock = None;
+    }
+}
+
+/// Return the authored donor and durable serial only for the exact live
+/// actor. Copy before querying Fallout. Contention leaves stock untouched.
+pub(crate) fn loot_identity(reference: u32, address: usize) -> Option<(u32, u32)> {
+    let stock = {
+        let entries = RESTORED.try_read().ok()?;
+        let index = entries
+            .binary_search_by_key(&reference, |e| e.reference)
+            .ok()?;
+        entries[index].stock?
+    };
+    if address != stock.instance {
+        return None;
+    }
+    let pose = actor_reference::saved_pose(stock.actor).ok()?;
+    (pose.instance == address
+        && stock
+            .private_instance
+            .is_none_or(|base| base == pose.base_instance)
+        && actor_reference::actor_origin(reference) == Some(stock.origin))
+    .then_some((
+        stock.actor.source_base.unwrap_or(stock.actor.base),
+        stock.serial,
+    ))
 }
 
 /// Claim only the verified created-reference base check at DeferredInit.
@@ -61,7 +169,8 @@ pub(super) fn publish(mut saved: Vec<SavedBase>) {
     saved.sort_unstable_by_key(|entry| entry.reference);
     *RESTORED
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = saved;
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        saved.into_iter().map(Entry::from).collect();
 }
 
 /// Remove exactly one pair, even if Fallout has already reused its reference ID.
@@ -78,8 +187,8 @@ pub(super) fn remember(base: SavedBase) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match saved.binary_search_by_key(&base.reference, |entry| entry.reference) {
-        Ok(index) => saved[index] = base,
-        Err(index) => saved.insert(index, base),
+        Ok(index) => saved[index] = base.into(),
+        Err(index) => saved.insert(index, base.into()),
     }
 }
 
@@ -112,7 +221,7 @@ pub(super) fn owns_pair(reference: u32, base: u32) -> bool {
         saved
             .binary_search_by_key(&reference, |entry| entry.reference)
             .ok()
-            .map(|index| saved[index])
+            .and_then(|index| saved[index].private)
     };
     entry.is_some_and(|entry| {
         entry.base == base && actor_scaling::matches_copy(base, entry.source, entry.level)

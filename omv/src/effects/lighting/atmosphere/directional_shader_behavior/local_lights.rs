@@ -188,6 +188,267 @@ fn render_local_light(
 }
 
 #[test]
+fn night_glow_concentrates_neutral_sources_without_recoloring_blue_lights() {
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let mut effect =
+        AtmosphereEffect::create_from_bytecode(&device, &AtmosphereBytecode::compile().unwrap())
+            .unwrap();
+    let world = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    clear_target(&device, &world);
+    let depth = raw_depth(&device, false);
+    let mut scene = local_light_frame(&depth, true);
+    let mut sky = frame(&depth, [0.0, 0.0, -1.0]).sky.unwrap();
+    // Isolate the light profile from the sky and height fog. The sphere
+    // projects to a radius of about 26 pixels in this camera.
+    let mut settings = interior_local_settings();
+    settings.lighting_enabled = false;
+    let mut draw = |daylight, color, distance| {
+        sky.daylight = daylight;
+        scene.sky = Some(sky);
+        let epoch = source_lights_epoch_for_shader_behavior(
+            &[LocalLightValues {
+                position: [distance, 0.0, 0.0],
+                color,
+                radius: 8.0,
+            }],
+            scene.camera,
+            91,
+            device.as_raw() as usize,
+            crate::lifecycle::d3d_device_generation(),
+        );
+        let (_, pixels) = render_local_light_frame_once(
+            &mut effect,
+            &device,
+            &world,
+            Some(&epoch),
+            settings,
+            scene,
+        );
+        [32, 45, 62].map(|x| pixels[32 * TEST_SIZE as usize + x])
+    };
+    let [day, wide, _] = draw(1.0, [1.0; 3], 100.0);
+    let [core, halo, outside] = draw(0.0, [1.0; 3], 100.0);
+    // At two radii, keep the glow localized instead of filling the screen
+    // with a bright disc. The shoulder is about 2.4 degrees off-axis.
+    let [near, shoulder, edge] = draw(0.0, [1.0; 3], 16.0);
+    assert!(luminance(near) > luminance(day));
+    assert!(
+        luminance(shoulder) < 0.20 * luminance(near),
+        "{near:?} {shoulder:?}"
+    );
+    assert!(
+        luminance(edge) < 0.04 * luminance(near),
+        "{near:?} {edge:?}"
+    );
+    let [blue, _, _] = draw(0.0, [0.1, 0.4, 1.0], 100.0);
+    let [dusk, _, _] = draw(0.5, [1.0; 3], 100.0);
+    assert!(luminance(day) < luminance(dusk) && luminance(dusk) < luminance(core));
+    assert!(
+        luminance(day) > 0.0 && luminance(core) > 5.0 * luminance(day),
+        "{day:?} {core:?}"
+    );
+    assert!(luminance(halo) > 0.0 && luminance(halo) < 0.16 * luminance(wide));
+    assert!(
+        core[0] > 1.6 * core[1] && core[1] > 2.0 * core[2],
+        "{core:?}"
+    );
+    let [warm, _, _] = draw(0.0, [1.0, 0.8, 0.5], 100.0);
+    assert!((warm[1] / warm[0] - 0.8).abs() < 0.01);
+    assert!((warm[2] / warm[0] - 0.5).abs() < 0.01);
+    assert!(blue[2] > blue[1] && blue[1] > blue[0]);
+    assert_eq!(outside, [0.0; 4]);
+
+    // The depth texture remains live through each synchronous draw. The
+    // foreground rectangle now blocks the center but leaves the wing visible.
+    let mut blocked = [0xFF00_0000; (TEST_SIZE * TEST_SIZE) as usize];
+    for row in blocked.chunks_mut(TEST_SIZE as usize) {
+        row[24..40].fill(0xFF40_0000);
+    }
+    depth
+        .write_level0_argb(TEST_SIZE, TEST_SIZE, &blocked)
+        .unwrap();
+    let [hidden, wing, _] = draw(0.0, [1.0; 3], 100.0);
+    assert_eq!(hidden, [0.0; 4]);
+    assert!(luminance(wing) > 0.0);
+}
+
+#[test]
+fn night_surface_response_preserves_sky_and_separates_lamps_from_pavement() {
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let mut effect =
+        AtmosphereEffect::create_from_bytecode(&device, &AtmosphereBytecode::compile().unwrap())
+            .unwrap();
+    let world = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let mut settings = AtmosphereSettings::from_config(
+        VolumetricFogConfig::default(),
+        VolumetricLightingConfig::default(),
+    );
+    settings.lighting_enabled = false;
+    for reversed in [false, true] {
+        let depth = raw_depth(&device, true);
+        let mut scene = frame(&depth, [0.0, 0.0, -1.0]);
+        if !reversed {
+            let mut values = [0xFFFF_FFFF; (TEST_SIZE * TEST_SIZE) as usize];
+            for row in values.chunks_mut(TEST_SIZE as usize) {
+                row[29..35].fill(0xFFBF_FFFF);
+            }
+            depth
+                .write_level0_argb(TEST_SIZE, TEST_SIZE, &values)
+                .unwrap();
+            scene.depth.world_projection.reversed_depth = Some(false);
+            scene.depth.world_projection.depth_function = Some(4);
+        }
+        scene.environment.fog_available = true;
+        scene.environment.fog_color = [0.0; 3];
+        let mut draw = |color, daylight| {
+            device
+                .set_render_target(0, &world.surface_level(0).unwrap())
+                .unwrap();
+            device
+                .clear_attachments(D3DCLEAR_TARGET as u32, color, 1.0, 0)
+                .unwrap();
+            scene.sky.as_mut().unwrap().daylight = daylight;
+            let (outcome, pixels) =
+                render_local_light_frame_once(&mut effect, &device, &world, None, settings, scene);
+            assert_eq!(outcome, AtmosphereDrawOutcome::Composed);
+            assert!(
+                pixels
+                    .iter()
+                    .all(|p| p.iter().all(|v| v.is_finite()) && (p[3] - 0.5).abs() < 0.005)
+            );
+            [32, 28].map(|x| pixels[32 * TEST_SIZE as usize + x])
+        };
+        // The foreground stripe shares a reduced-depth cell with the sky.
+        let [day, sky] = draw(0x80101010, 1.0);
+        let [dark, night_sky] = draw(0x80101010, 0.0);
+        let [moonlit, _] = draw(0x80181818, 0.0);
+        let [moon_day, _] = draw(0x80181818, 1.0);
+        let [twilight, _] = draw(0x80101010, 0.25);
+        let [pool, _] = draw(0x80282828, 0.0);
+        let [lamp, _] = draw(0x80D0C080, 0.0);
+        let [lit, _] = draw(0x80D0C080, 1.0);
+        let [black, _] = draw(0x80000000, 0.0);
+        assert_eq!(sky, night_sky);
+        assert_eq!(black[..3], [0.0; 3]);
+        assert!(
+            (0.795..0.855).contains(&(dark[1] / day[1])),
+            "{dark:?} {day:?}"
+        );
+        assert!(
+            (0.845..0.91).contains(&(moonlit[1] / moon_day[1])),
+            "{moonlit:?}"
+        );
+        assert!(dark[1] < twilight[1] && twilight[1] < day[1]);
+        assert!(
+            pool[0] > pool[1] && pool[1] > pool[2] && pool[1] >= 0.15,
+            "{pool:?}"
+        );
+        assert!(
+            lamp[0] > 1.12 * lit[0] && lamp[0] > lamp[1] && lamp[1] > lamp[2],
+            "{lamp:?} {lit:?}"
+        );
+    }
+}
+
+#[test]
+fn shipped_daylight_preserves_more_distant_shadow_contrast() {
+    let config: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../../config/omv.toml")).unwrap();
+    let effects = config.graphics.embedded_effects;
+    let tuned =
+        AtmosphereSettings::from_config(effects.volumetric_fog, effects.volumetric_lighting);
+    let previous = AtmosphereSettings {
+        lighting_intensity: 0.76,
+        height_density: 0.000_003,
+        ..tuned
+    };
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let mut effect =
+        AtmosphereEffect::create_from_bytecode(&device, &AtmosphereBytecode::compile().unwrap())
+            .unwrap();
+    let world = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    // Reversed depth 1/255 puts the surface inside the fog volume, clear of
+    // the sky endpoint. Sample lit and shaded inputs on the same view ray.
+    let depth = raw_depth(&device, false);
+    depth
+        .write_level0_argb(
+            TEST_SIZE,
+            TEST_SIZE,
+            &[0xFF01_0000; (TEST_SIZE * TEST_SIZE) as usize],
+        )
+        .unwrap();
+    let mut scene = frame(&depth, [1.0, 0.0, 0.0]);
+    scene.camera.near_z = 50.0;
+    scene.depth.world_projection.camera = scene.camera;
+    let sky = scene.sky.as_mut().unwrap();
+    sky.sun_light = [1.0, 0.9, 0.8];
+    sky.daylight = 1.0;
+    scene.sun.daylight = 1.0;
+    let [before, after] = [previous, tuned].map(|settings| {
+        [0x80404040, 0x80808080].map(|color| {
+            device
+                .set_render_target(0, &world.surface_level(0).unwrap())
+                .unwrap();
+            device
+                .clear_attachments(D3DCLEAR_TARGET as u32, color, 1.0, 0)
+                .unwrap();
+            let (outcome, pixels) =
+                render_local_light_frame_once(&mut effect, &device, &world, None, settings, scene);
+            assert_eq!(outcome, AtmosphereDrawOutcome::ComposedWithLighting);
+            luminance(pixels[(TEST_SIZE * TEST_SIZE / 2 + TEST_SIZE / 2) as usize])
+        })
+    });
+    assert!(
+        after[0] > 0.0 && after[0] < before[0],
+        "{before:?} -> {after:?}"
+    );
+    assert!(
+        after[1] - after[0] > before[1] - before[0],
+        "{before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn night_air_separates_the_far_layer_without_lifting_the_foreground() {
+    let owner = raster_device();
+    let device = owner.as_ref();
+    let mut effect =
+        AtmosphereEffect::create_from_bytecode(&device, &AtmosphereBytecode::compile().unwrap())
+            .unwrap();
+    let world = device
+        .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    clear_target(&device, &world);
+    let depth = raw_depth(&device, true);
+    let mut scene = frame(&depth, [0.0, 0.0, -1.0]);
+    scene.environment.fog_available = true;
+    scene.environment.fog_color = [0.05, 0.07, 0.10];
+    let mut settings = AtmosphereSettings::from_config(
+        VolumetricFogConfig::default(),
+        VolumetricLightingConfig::default(),
+    );
+    settings.lighting_enabled = false;
+    let [day, night] = [1.0, 0.0].map(|daylight| {
+        scene.sky.as_mut().unwrap().daylight = daylight;
+        let (_, pixels) =
+            render_local_light_frame_once(&mut effect, &device, &world, None, settings, scene);
+        [32, 12].map(|x| pixels[32 * TEST_SIZE as usize + x])
+    });
+    assert!((luminance(night[0]) - luminance(day[0])).abs() < 1.0 / 255.0);
+    assert!(luminance(night[1]) - luminance(day[1]) > 2.0 / 255.0);
+    assert!(night[1][2] > night[1][1] && night[1][1] > night[1][0]);
+}
+
+#[test]
 fn common_scalar_source_reaches_screen_space_local_lighting_without_shadow_sampling() {
     const SHADOW_EPOCH: u32 = 71;
     const PRESENT_EPOCH: u32 = SHADOW_EPOCH + 1;

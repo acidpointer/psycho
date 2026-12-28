@@ -281,12 +281,15 @@ fn admit_actor(actor: usize) -> Result<Corpse, Skip> {
     {
         return Err(Skip::Protected);
     }
-    if id >> 24 == 0xFF {
-        return Err(Skip::Dynamic);
-    }
-    // One decision per authored reference until a native respawn generation
-    // can be distinguished durably from reanimation or save reconstruction.
-    let key = SourceKey::authored(id, 0).ok_or(Skip::Unsupported)?;
+    // Authored actors keep their original once-per-placement rule. Only
+    // verified encounter members can supply a generation for a dynamic ID.
+    let encounter = if id >> 24 == 0xff {
+        Some(crate::encounters::loot_identity(id, actor).ok_or(Skip::Dynamic)?)
+    } else {
+        None
+    };
+    let (owner, generation) = encounter.unwrap_or((id, 0));
+    let key = SourceKey::authored(owner, generation).ok_or(Skip::Unsupported)?;
     let presence = &reference[0x4C..0x61];
     if PROTECTED_REFERENCE_EXTRAS
         .iter()
@@ -312,7 +315,17 @@ fn admit_actor(actor: usize) -> Result<Corpse, Skip> {
     };
     let persistent = at_word(&reference, 8).ok_or(Skip::Unsupported)? & QUEST_OR_PERSISTENT != 0;
     let temporary_base = at_word(&header, 0x0C).ok_or(Skip::Unsupported)? >> 24 == 0xFF;
-    let leveled = if persistent || temporary_base {
+    let leveled = if encounter.is_some() {
+        if persistent || has_extra(presence, EXTRA_LEVELED_ACTOR) || is_protected_reference(owner) {
+            return Err(Skip::Protected);
+        }
+        admit_base(base, header)?;
+        if temporary_base {
+            let (donor, original) = authored_base(registered(owner) as u32, header[4])?;
+            admit_base(donor, original)?;
+        }
+        None
+    } else if persistent || temporary_base {
         if !temporary_base || !has_extra(presence, EXTRA_LEVELED_ACTOR) {
             return Err(Skip::Persistent);
         }
@@ -339,7 +352,9 @@ fn admit_actor(actor: usize) -> Result<Corpse, Skip> {
 
 /// Identify protected-checked authored combat stock after native death.
 pub(super) fn menu_source(owner: usize) -> Option<FixedSource> {
-    if !matches!(read::<1>(owner, 4)?[0], 0x3B | 0x3C) || !matches!(word(owner, LIFE_STATE)?, 1 | 2)
+    if word(owner, 0x0c)? >> 24 == 0xff
+        || !matches!(read::<1>(owner, 4)?[0], 0x3B | 0x3C)
+        || !matches!(word(owner, LIFE_STATE)?, 1 | 2)
     {
         return None;
     }

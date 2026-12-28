@@ -263,13 +263,20 @@ impl Harness {
         device
             .set_vertex_shader_constant_f(12, &[[0.0; 4]])
             .unwrap();
+        if self.pixel_kind == PS_STARS {
+            // Model row 2 and eye height drive the native 17-unit horizon fade.
+            device.set_vertex_shader_constant_f(7, &[[0.0; 4]]).unwrap();
+            device
+                .set_vertex_shader_constant_f(10, &[[0.0, 0.0, self.elevation, 0.0]])
+                .unwrap();
+        }
         device
             .set_pixel_shader_constant_f(4, &[[blend, 1.0, 0.0, 0.0]])
             .unwrap();
         upload_constants(
             &device,
             prepare_sky_frame(frame, settings, environment).constants,
-            3,
+            if self.pixel_kind == PS_STARS { 5 } else { 3 },
         )
         .unwrap();
         let vertex = |x, y, u, v| CloudVertex {
@@ -311,6 +318,93 @@ impl Harness {
 }
 
 #[test]
+fn night_stars_gain_visibility_and_keep_the_horizon_fade() {
+    let shipped = shipped_graphics();
+    let settings = NativeSkySettings::from(shipped.graphics.native_sky);
+    let mut scene = frame();
+    scene.daylight = 0.0;
+    scene.game_hour = 22.5;
+    for offset in [0, VS_FORWARD_OFFSET] {
+        let mut h = Harness::pair(VS_STARS + offset, PS_STARS, false);
+        h.image(
+            &[0x80404040; (SIZE * SIZE) as usize],
+            &[0; (SIZE * SIZE) as usize],
+        );
+        h.elevation = 17.0;
+        let full = h.draw_settings(scene, settings, 0.0)[0];
+        h.elevation = 8.5;
+        let half = h.draw_settings(scene, settings, 0.0)[0];
+        h.elevation = 0.0;
+        let horizon = h.draw_settings(scene, settings, 0.0)[0];
+        assert!((0.65..0.85).contains(&full[3]), "{full:?}");
+        assert!((half[3] * 2.0 - full[3]).abs() < 0.001);
+        assert_eq!(horizon[3], 0.0);
+    }
+}
+
+#[test]
+fn night_stars_keep_a_bright_floor_between_twinkle_peaks() {
+    let settings = NativeSkySettings::from(crate::config::NativeSkyConfig::default());
+    let mut scene = frame();
+    scene.daylight = 0.0;
+    scene.game_hour = 0.0;
+    for offset in [0, VS_FORWARD_OFFSET] {
+        let mut h = Harness::pair(VS_STARS + offset, PS_STARS, false);
+        h.elevation = 17.0;
+        let minimum = |color| {
+            h.image(
+                &[color; (SIZE * SIZE) as usize],
+                &[0; (SIZE * SIZE) as usize],
+            );
+            let image = h.draw_settings(scene, settings, 0.0);
+            assert!(image.iter().flatten().all(|v| v.is_finite()));
+            image.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min)
+        };
+        let dim = minimum(0xFF404040);
+        let bright = minimum(0xFFC0C0C0);
+        assert!(
+            (0.25..0.28).contains(&dim) && bright > 1.0,
+            "{dim} {bright}"
+        );
+        assert_eq!(minimum(0xFF000000), 0.0);
+    }
+}
+
+#[test]
+fn night_lower_sky_separates_from_dark_ridges_and_keeps_weather_endpoints() {
+    let settings = NativeSkySettings::from(crate::config::NativeSkyConfig {
+        atmosphere_thickness: 0.7068965,
+        sun_strength: 0.0,
+        ..Default::default()
+    });
+    let mut scene = frame();
+    // Isolate sky shape with the same dark color at all three control points.
+    scene.sky_upper = [0.05, 0.07, 0.10];
+    scene.sky_lower = scene.sky_upper;
+    scene.horizon = scene.sky_upper;
+    for offset in [0, VS_FORWARD_OFFSET] {
+        let mut h = Harness::pair(VS_ATMOSPHERE + offset, PS_ATMOSPHERE, false);
+        let mut sample = |elevation, daylight| {
+            h.elevation = elevation;
+            scene.daylight = daylight;
+            h.draw_settings(scene, settings, 0.0)[(SIZE * SIZE / 2 + SIZE / 2) as usize]
+        };
+        let day = sample(0.6, 1.0);
+        let dusk = sample(0.6, 0.5);
+        let night = sample(0.6, 0.0);
+        assert!(night[1] - day[1] > 5.0 / 255.0, "{day:?} {night:?}");
+        assert!(day[1] < dusk[1] && dusk[1] < night[1]);
+        assert!(night[0] < night[1] && night[1] < night[2]);
+        for elevation in [0.0, 64.0] {
+            let endpoint = sample(elevation, 0.0);
+            for i in 0..3 {
+                assert!((endpoint[i] - day[i]).abs() < 1.2 / 255.0, "{endpoint:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn geometric_horizon_reaches_weather_target_in_both_depth_modes() {
     // The approved design boundary is the native horizon RGB, which is also
     // the terrain endpoint once the frame owner selects the active fog color.
@@ -337,6 +431,74 @@ fn geometric_horizon_reaches_weather_target_in_both_depth_modes() {
             }
             assert_eq!(pixel[3], 1.0);
         }
+    }
+}
+
+#[test]
+fn shipped_low_sun_keeps_the_weather_gradient_outside_the_core() {
+    let shipped = shipped_graphics();
+    let tuned = NativeSkySettings::from(shipped.graphics.native_sky);
+    let previous = NativeSkySettings::from(crate::config::NativeSkyConfig::default());
+    let mut scene = frame();
+    scene.sun_direction = [0.0, 4.0 / 17.0_f32.sqrt(), 1.0 / 17.0_f32.sqrt()];
+    for offset in [0, VS_FORWARD_OFFSET] {
+        let mut h = Harness::pair(VS_ATMOSPHERE + offset, PS_ATMOSPHERE, false);
+        h.elevation = 1.0;
+        let [before, after] = [previous, tuned].map(|settings| {
+            let sky = h.draw_settings(scene, settings, 0.0);
+            let clear = h.draw_settings(
+                scene,
+                NativeSkySettings {
+                    sun_strength: 0.0,
+                    ..settings
+                },
+                0.0,
+            );
+            let center = (SIZE * SIZE / 2 + SIZE / 2) as usize;
+            let edge = center + 14;
+            // Compare the warm excess against each profile's own weather sky.
+            [
+                sky[center][0] - clear[center][0],
+                sky[edge][0] - clear[edge][0],
+                clear[edge][2] - clear[edge][0],
+            ]
+        });
+        assert!(
+            after[0] > 0.0 && after[0] < before[0],
+            "{before:?} -> {after:?}"
+        );
+        assert!(
+            after[1] >= 0.0 && after[1] < before[1] * 0.5,
+            "{before:?} -> {after:?}"
+        );
+        assert!(after[2] > before[2], "{before:?} -> {after:?}");
+    }
+}
+
+// Decoded samples from DNWeathers.bsa textures/sky/sun.dds: center
+// (512,512), inner halo (550,512), outer halo (600,512), and transparent
+// border (100,100). Black is an additional authored boundary input.
+// No texture asset is redistributed.
+const SOLAR_SAMPLES: [u32; 5] = [0xFFE6DBBD, 0x9A6D6554, 0x753C372C, 0x40000000, 0x00FF0000];
+
+#[test]
+fn shipped_solar_glare_keeps_tint_and_coverage_with_less_peak_energy() {
+    let shipped = shipped_graphics();
+    let h = Harness::pair(VS_CELESTIAL, PS_CELESTIAL_SUN, false);
+    let mut image = vec![0xC0FFFFFF; (SIZE * SIZE) as usize];
+    image[1..=3].copy_from_slice(&SOLAR_SAMPLES[..3]);
+    h.image(&image, &image);
+    let mut scene = frame();
+    scene.sun_direction = [0.0, 4.0 / 17.0_f32.sqrt(), 1.0 / 17.0_f32.sqrt()];
+    let [before, after] = [
+        crate::config::NativeSkyConfig::default(),
+        shipped.graphics.native_sky,
+    ]
+    .map(|config| h.draw_settings(scene, NativeSkySettings::from(config), 0.0));
+    assert!(after[0][0] > 1.0, "white peak lost HDR headroom");
+    for (a, b) in before.iter().zip(&after).take(4) {
+        assert_eq!(a[3], b[3]);
+        assert!(b[0] < a[0] && b[0] > b[1] && b[1] > b[2], "{a:?} -> {b:?}");
     }
 }
 
@@ -449,13 +611,8 @@ fn exterior_fog_owns_the_horizon_with_native_and_zero_thickness_fallbacks() {
 #[test]
 fn authored_solar_samples_retain_native_visibility_and_missing_color_fallback() {
     let mut h = Harness::pair(VS_CELESTIAL, PS_CELESTIAL_SUN, false);
-    // Decoded samples from DNWeathers.bsa textures/sky/sun.dds: center
-    // (512,512), inner halo (550,512), outer halo (600,512), and transparent
-    // border (100,100). Black is an additional authored boundary input.
-    // No texture asset is redistributed.
-    let samples = [0xFFE6DBBD, 0x9A6D6554, 0x753C372C, 0x40000000, 0x00FF0000];
     let input: Vec<_> = (0..SIZE * SIZE)
-        .map(|i| samples[(i % SIZE / 7) as usize])
+        .map(|i| SOLAR_SAMPLES[(i % SIZE / 7) as usize])
         .collect();
     h.image(&input, &input);
     let mut scene = frame();
@@ -745,4 +902,149 @@ fn low_sun_colored_cloud_blends_retain_detail_at_shipped_transparency() {
             }
         }
     }
+}
+
+fn rgb(values: [u8; 3]) -> [f32; 3] {
+    values.map(|v| f32::from(v) / 255.0)
+}
+
+// PleasantWeather1, NAM0 column 4 in the installed DNWeathers weather records.
+// The test varies the view independently of the weather's color samples.
+fn daylight_weather() -> crate::backend::NativeSkyFrame {
+    crate::backend::NativeSkyFrame {
+        sky_upper: rgb([58, 113, 181]),
+        sky_lower: rgb([157, 188, 206]),
+        horizon: rgb([198, 218, 223]),
+        sun_light: rgb([255, 227, 170]),
+        sun_disk: rgb([255, 224, 153]),
+        sun_direction: [0.8, 0.0, 0.6],
+        ..frame()
+    }
+}
+
+fn shipped_graphics() -> crate::config::PsychoGraphicsConfig {
+    toml::from_str(include_str!("../../../../config/omv.toml")).unwrap()
+}
+
+#[test]
+fn daylight_weather_survives_world_scattering() {
+    use crate::effects::atmosphere::{
+        AtmosphereSettings, directional_shader_behavior::compose_day_sky,
+    };
+    let shipped = shipped_graphics().graphics;
+    let effects = shipped.embedded_effects;
+    let mut h = Harness::pair(VS_ATMOSPHERE, PS_ATMOSPHERE, false);
+    h.elevation = 3.0;
+    let center = (SIZE * SIZE / 2 + SIZE / 2) as usize;
+    let render = |scene, fog_color, fog_end| {
+        let environment = crate::backend::EnvironmentFrame {
+            fog_available: true,
+            fog_color,
+            fog_start: -500.0,
+            fog_end,
+            ..Default::default()
+        };
+        let native = h.draw_environment(
+            scene,
+            NativeSkySettings::from(shipped.native_sky),
+            0.0,
+            environment,
+        )[center];
+        let result = compose_day_sky(
+            &h.owner.as_ref(),
+            &h.output,
+            scene,
+            environment,
+            AtmosphereSettings::from_config(effects.volumetric_fog, effects.volumetric_lighting),
+        )[center];
+        (native, result)
+    };
+    let scene = daylight_weather();
+    let (native, result) = render(scene, rgb([252; 3]), 175_000.0);
+    let spread = scene.sky_upper[2] - scene.sky_upper[0];
+    assert!(
+        result[0] < result[1] && result[1] < result[2] && result[2] - result[0] >= 0.5 * spread,
+        "authored {:?}, sky {native:?}, composed {result:?}",
+        scene.sky_upper
+    );
+
+    // CloudyWeather1, same NAM0 column. A pale sky should stay nearly neutral.
+    let cloudy = crate::backend::NativeSkyFrame {
+        sky_upper: rgb([204, 215, 210]),
+        sky_lower: rgb([181, 201, 204]),
+        sun_light: rgb([150, 153, 101]),
+        horizon: rgb([184, 209, 209]),
+        ..scene
+    };
+    let (native, result) = render(cloudy, rgb([179, 199, 202]), 115_000.0);
+    for pixel in [native, result] {
+        assert!((pixel[2] - pixel[0]).abs() <= 23.0 / 255.0, "{pixel:?}");
+    }
+}
+
+#[test]
+fn daylight_weather_keeps_a_compact_disc_and_subdued_glare() {
+    let tuned = NativeSkySettings::from(shipped_graphics().graphics.native_sky);
+    let scene = daylight_weather();
+    // Decoded center and diagonal wing of sunglare.dds, plus sun.dds samples above.
+    let glare = [0xd3c6bea5, 0x331b1915];
+    for (kind, samples) in [(1, &glare[..]), (0, &SOLAR_SAMPLES[..3])] {
+        let (vs, ps) = replacement_templates(1, 1, kind, false, true).unwrap();
+        let h = Harness::pair(vs, ps, false);
+        let input: Vec<_> = samples
+            .iter()
+            .copied()
+            .cycle()
+            .take((SIZE * SIZE) as usize)
+            .collect();
+        h.image(&input, &input);
+        let draw = |settings| h.draw_settings(scene, settings, 0.0);
+        let old = draw(NativeSkySettings {
+            glare_strength: 0.35,
+            ..tuned
+        });
+        let new = draw(tuned);
+        for i in 0..samples.len() {
+            assert_eq!(old[i][3], new[i][3]);
+        }
+        if kind == 0 {
+            assert!(
+                new[0][0] > 0.95 && new[1][0] < new[0][0] * 0.4,
+                "{:?}",
+                &new[..3]
+            );
+        } else {
+            assert!(
+                new[0][0] > new[1][0] && new[1][0] > 0.0 && new[1][0] < old[1][0] * 0.75,
+                "{:?} -> {:?}",
+                &old[..2],
+                &new[..2]
+            );
+        }
+    }
+}
+
+#[test]
+fn daylight_weather_keeps_flat_cloud_detail_and_coverage() {
+    // DNWeathers test19.dds center row at 50% and 60% of its width.
+    let h = Harness::new(false, false);
+    let input: Vec<_> = [0x659c9c9c, 0x8ad5d5d5]
+        .into_iter()
+        .cycle()
+        .take((SIZE * SIZE) as usize)
+        .collect();
+    h.image(&input, &input);
+    let image = h.draw_settings(
+        daylight_weather(),
+        NativeSkySettings::from(shipped_graphics().graphics.native_sky),
+        0.0,
+    );
+    for i in 0..2 {
+        assert!((image[i][3] - (input[i] >> 24) as f32 / 255.0).abs() < 0.001);
+    }
+    assert!(
+        image[1][1] - image[0][1] > (213.0 - 156.0) / 255.0,
+        "{:?}",
+        &image[..2]
+    );
 }

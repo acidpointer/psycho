@@ -836,6 +836,21 @@ pub(super) fn point_cube_views(
     Some(output)
 }
 
+/// Camera-relative affine transform retained with each prepared caster.
+/// The fourth column is constant, so only the twelve varying floats travel
+/// through the ordered cube batch.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CasterWorld([[f32; 3]; 4]);
+
+impl CasterWorld {
+    /// Restore the exact row-vector c0..c3 layout for the generation shaders.
+    pub(super) fn rows(self) -> [[f32; 4]; 4] {
+        let mut rows = self.0.map(|[x, y, z]| [x, y, z, 0.0]);
+        rows[3][3] = 1.0;
+        rows
+    }
+}
+
 /// Convert an engine `NiTransform` to the row-vector D3D world matrix used by
 /// NVR, subtracting the camera origin from translation for float precision.
 pub(super) fn camera_relative_world_matrix(
@@ -843,7 +858,7 @@ pub(super) fn camera_relative_world_matrix(
     translation: [f32; 3],
     scale: f32,
     camera_translation: [f32; 3],
-) -> Option<[[f32; 4]; 4]> {
+) -> Option<CasterWorld> {
     if !rotation.iter().flatten().all(|value| value.is_finite())
         || !translation.into_iter().all(f32::is_finite)
         || !camera_translation.into_iter().all(f32::is_finite)
@@ -852,32 +867,28 @@ pub(super) fn camera_relative_world_matrix(
     {
         return None;
     }
-    Some([
+    Some(CasterWorld([
         [
             rotation[0][0] * scale,
             rotation[1][0] * scale,
             rotation[2][0] * scale,
-            0.0,
         ],
         [
             rotation[0][1] * scale,
             rotation[1][1] * scale,
             rotation[2][1] * scale,
-            0.0,
         ],
         [
             rotation[0][2] * scale,
             rotation[1][2] * scale,
             rotation[2][2] * scale,
-            0.0,
         ],
         [
             translation[0] - camera_translation[0],
             translation[1] - camera_translation[1],
             translation[2] - camera_translation[2],
-            1.0,
         ],
-    ])
+    ]))
 }
 
 fn look_at_rh(eye: [f32; 3], at: [f32; 3], up: [f32; 3]) -> Option<[[f32; 4]; 4]> {

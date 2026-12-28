@@ -1,6 +1,7 @@
 //! Pacing and local history for the encounter director. This module owns
 //! copied game values and policy. The native adapter owns spawn and deletion.
 
+pub(super) mod activity;
 pub(super) mod strategies;
 
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ const SEARCH_RETRY: u64 = 10;
 const RECOVERY: u64 = 30;
 const ELITE_SPACING: u64 = 600;
 const OPPORTUNITY_LIFETIME: u64 = 90;
-const SCENE_LIFETIME: u64 = 60;
+const SCENE_LIFETIME: u64 = LOCAL_COOLDOWN;
 const RECENT_SCENES: usize = 8;
 const MANUAL_STREAM: u64 = 0x9e37_79b9_7f4a_7c15;
 
@@ -40,6 +41,8 @@ pub(super) struct Situation {
     pub hostile: bool,
     pub friendly: bool,
     pub scene: Option<Anchor>,
+    pub rivals: Option<[u32; 2]>,
+    pub creatures: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +107,7 @@ struct Interval {
 
 #[derive(Clone)]
 pub(super) struct Director {
+    last_stock: u32,
     seconds: u64,
     cooldown: u64,
     quiet: f64,
@@ -125,8 +129,8 @@ pub(super) struct Director {
     pending: Option<Pending>,
     elite_after: u64,
     recent_scenes: VecDeque<(u64, SceneRecord)>,
-    observed_opponent: Option<(Anchor, u64)>,
     fight_scene: Option<(Anchor, u64)>,
+    peaceful_until: u64,
 }
 
 #[derive(Clone)]
@@ -153,6 +157,7 @@ impl Fight {
 impl Default for Director {
     fn default() -> Self {
         Self {
+            last_stock: 0,
             seconds: 0,
             cooldown: 45,
             quiet: 0.0,
@@ -173,8 +178,8 @@ impl Default for Director {
             elite_after: 0,
             manual_random: None,
             recent_scenes: VecDeque::new(),
-            observed_opponent: None,
             fight_scene: None,
+            peaceful_until: 0,
             random: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(1, |value| value.as_nanos() as u64 | 1),
@@ -184,8 +189,9 @@ impl Default for Director {
 
 impl Director {
     pub(super) fn pause(&mut self) {
+        self.yield_to_activity("suspended");
+        self.fight_scene = None;
         self.suspended = true;
-        self.observed_opponent = None;
         self.heading = None;
     }
 
@@ -231,10 +237,10 @@ impl Director {
             self.journey_start = None;
             self.cooldown = self.cooldown.max(self.seconds + RECOVERY);
             self.interval = None;
+            self.peaceful_until = 0;
             self.discard_pending("journey_changed");
             self.fight = None;
             self.recent_fight = None;
-            self.observed_opponent = None;
             self.fight_scene = None;
         }
 
@@ -257,13 +263,8 @@ impl Director {
 
         if let Some(mut fight) = self.fight.take() {
             fight.damage += damage;
-            self.quiet = 0.0;
-            self.calm = 0;
-            self.journey_start = None;
+            self.yield_to_activity("fight_ended");
             let easy = complete && continuous && fight.low_pressure(self.seconds);
-            if !easy {
-                self.cooldown = self.cooldown.max(self.seconds + RECOVERY);
-            }
             self.recent_fight = fight.opponent.filter(|_| easy).map(|(_, family)| {
                 let repeats = self
                     .recent_fight
@@ -292,47 +293,35 @@ impl Director {
         }
     }
 
+    /// Discard a due draw as well as any partially planned scene. The next
+    /// interval starts on a subsequent observation, never during the event.
+    pub(super) fn yield_to_activity(&mut self, reason: &'static str) {
+        if self.interval.is_some() && self.calm != 0 {
+            log::debug!(
+                "[ENCOUNTERS] Yield reason={reason} quiet_samples={}",
+                self.calm
+            );
+        }
+        self.discard_pending(reason);
+        self.interval = None;
+        self.cooldown = self.cooldown.max(self.seconds + RECOVERY);
+        self.calm = 0;
+        self.quiet = 0.0;
+        self.journey_start = None;
+        self.heading = None;
+    }
+
     pub(super) fn was_in_combat(&self) -> bool {
         self.fight.is_some()
     }
 
-    /// Confirm a scene from consecutive complete scans of a natural opponent.
-    pub(super) fn observe_fight_scene(&mut self, player: Player, nearby: &[Actor]) {
-        let local = |actor: &Actor| {
-            actor.world == player.world
-                && actor.id >> 24 != 0xff
-                && actor.ground_witness
-                && (actor.point - player.point).length() <= AREA_DISTANCE
-        };
-        let last = self.observed_opponent.take();
-        if let Some((before, seen_at)) = last
-            && self.seconds - seen_at == 1
-            && let Some(casualty) = nearby.iter().find(|actor| {
-                actor.id == before.id
-                    && actor.world == before.world
-                    && actor.cell == before.cell
-                    && actor.dead
-                    && local(actor)
-            })
-        {
-            let Vec3 { x, y, z } = casualty.point;
-            self.fight_scene = Some((casualty.anchor(), self.seconds));
-            log::debug!(
-                "[ENCOUNTERS] Fight scene observed ref={:08X} world={:08X} cell={:08X} x={x:.1} y={y:.1} z={z:.1}",
-                casualty.id,
-                casualty.world,
-                casualty.cell
-            );
-        }
-        self.observed_opponent = nearby
-            .iter()
-            .filter(|actor| actor.party_target && !actor.dead && actor.eligible() && local(actor))
-            .min_by(|left, right| {
-                (left.point - player.point)
-                    .length()
-                    .total_cmp(&(right.point - player.point).length())
-            })
-            .map(|actor| (actor.anchor(), self.seconds));
+    /// Only a local, eligible death seen during a fight can seed a search.
+    fn casualty(&mut self, actor: Anchor) {
+        self.fight_scene = Some((actor, self.seconds));
+    }
+
+    fn caravan(&mut self) {
+        self.peaceful_until = self.seconds + LOCAL_COOLDOWN;
     }
 
     /// Offer a recent same-world scene once its body is reobserved in place.
@@ -348,7 +337,7 @@ impl Director {
                     && actor.cell == scene.cell
                     && (actor.point - scene.point).length() <= 128.0
                     && actor.dead
-                    && actor.ground_witness
+                    && actor.activity.scene_source
             }))
         .then_some(scene)
     }
@@ -360,7 +349,7 @@ impl Director {
 
     pub(super) fn should_scan(&mut self, config: EncounterConfig, manual: bool) -> bool {
         self.refresh_window(config);
-        manual || self.seconds % 5 == 0 || self.consider(config)
+        manual || self.seconds % 5 == 0 || self.heading.is_some() && self.consider(config)
     }
 
     fn refresh_window(&mut self, config: EncounterConfig) {
@@ -403,6 +392,9 @@ impl Director {
         let Some(interval) = self.interval else {
             return false;
         };
+        if interval.limits != config.interval_seconds() {
+            return false;
+        }
         let minimum = u64::from(interval.limits.0);
         if self.seconds
             < self
@@ -412,9 +404,7 @@ impl Director {
         {
             return false;
         }
-        self.pending.is_some()
-            || self.seconds >= interval.due_at
-            || (self.calm >= 5 && self.repeat_family(config).is_some())
+        self.pending.is_some() || self.seconds >= interval.due_at
     }
 
     fn repeat_family(&self, config: EncounterConfig) -> Option<u64> {
@@ -425,13 +415,6 @@ impl Director {
     }
 
     fn context(&self, config: EncounterConfig, sample: Situation) -> Context {
-        let light_combat = sample.complete
-            && sample.threats == 1
-            && self
-                .fight
-                .as_ref()
-                .is_some_and(|fight| fight.low_pressure(self.seconds))
-            && self.calm >= u64::from(config.interval_seconds().0) / 2;
         let group = match config.size() {
             0 => 1,
             3 => 3,
@@ -443,11 +426,12 @@ impl Director {
             }),
             long_journey: self.journey_progress() >= AREA_DISTANCE,
             scene: sample.scene,
+            rivals: sample.rivals,
+            creatures: sample.creatures,
             repeat_family: self.repeat_family(config),
             hostile: sample.hostile,
             friendly: sample.friendly,
             calm: self.calm,
-            light_combat,
             split_capacity: if sample.complete
                 && config.size() == 2
                 && self.seconds >= self.split_after
@@ -524,14 +508,13 @@ impl Director {
             return None;
         }
         let fighting = sample.player.combat || sample.threats != 0 || self.was_in_combat();
-        if sample.owned_pressure || (fighting && !context.light_combat) {
+        if sample.owned_pressure || fighting || !sample.complete {
             self.defer_for_pressure(config);
             return None;
         }
         let previous = self.pending;
         let interval = self.interval?;
         let settled = context.calm >= u64::from(interval.limits.0) / 2;
-        let off_schedule = self.seconds < interval.due_at;
         let pending = if let Some(pending) = previous {
             let heading_valid = match (pending.heading, context.heading) {
                 (Some(before), Some(now)) => before.x * now.x + before.y * now.y > 0.0,
@@ -553,7 +536,6 @@ impl Director {
             if !pending.draw.matches(sample.player)
                 || proposed.is_none_or(|(_, intent)| !pending.intent.same_context(intent))
                 || (matches!(pending.intent.approach, Approach::Ahead(_)) && !heading_valid)
-                || (fighting && !pending.intent.during_combat)
             {
                 self.discard_pending("scene_context_changed");
                 self.schedule(config.interval_seconds());
@@ -575,19 +557,17 @@ impl Director {
                 let Some((weight, intent)) = strategy(&context) else {
                     continue;
                 };
-                if (fighting && !intent.during_combat)
-                    || (off_schedule
-                        && intent.avoid_family.is_none()
-                        && !(intent.friendly && context.repeat_family.is_some()))
-                    || (!settled
-                        && !context.light_combat
-                        && intent.focus.is_none()
-                        && !(context.repeat_family.is_some() && context.calm >= 5))
-                {
+                if !settled {
                     continue;
                 }
                 let weight =
                     self.scene_weight(sample.player.world, intent, u64::from(weight.get()));
+                // A caravan that just passed counts toward peaceful variety.
+                let weight = if intent.friendly && self.seconds < self.peaceful_until {
+                    weight.div_ceil(2)
+                } else {
+                    weight
+                };
                 proposals[index] = (weight, Some(intent));
                 total += weight;
             }
@@ -662,8 +642,7 @@ impl Director {
                 config,
                 sample.threats,
                 None,
-                (intent.exact_formation && (intent.members > 1 || intent.sites > 1))
-                    || intent.during_combat,
+                intent.exact_formation && (intent.members > 1 || intent.sites > 1),
                 elite_ready,
             ),
             seed: pending.seed ^ self.seconds.saturating_sub(pending.draw.opened_at),
@@ -997,8 +976,23 @@ impl Director {
         }
     }
 
+    /// Never authorize a serial that has not been issued in this timeline.
+    pub(super) fn issued(&self, serial: u32) -> bool {
+        serial <= self.last_stock
+    }
+
+    /// Zero means untracked. Never wrap a durable generation, even when
+    /// the corresponding actor has already been retired.
+    pub(super) fn allocate_stock(&mut self) -> u32 {
+        let Some(serial) = self.last_stock.checked_add(1) else {
+            return 0;
+        };
+        self.last_stock = serial;
+        serial
+    }
+
     pub(super) fn after_load(&mut self) {
-        self.observed_opponent = None;
+        self.yield_to_activity("loaded");
         self.fight_scene = None;
         self.last_player = None;
         self.heading = None;
@@ -1010,7 +1004,7 @@ impl Director {
     }
 
     /// Write the director record. Older records end before the scene profiles.
-    pub(super) fn save(&self, output: &mut Writer, scenes: bool) {
+    pub(super) fn save(&self, output: &mut Writer, version: u32) {
         output.u64(self.seconds);
         output.u64(self.cooldown);
         output.u64(self.split_after);
@@ -1052,13 +1046,16 @@ impl Director {
         // A pending scene requires fresh observations after loading. Keep
         // consuming the legacy optional draw on read.
         output.u8(0);
-        if scenes {
+        if version >= 8 {
             self.save_scenes(output);
+        }
+        if version >= 9 {
+            output.u32(self.last_stock);
         }
     }
 
     /// Decode the director fields supported by the enclosing record version.
-    pub(super) fn load(input: &mut Reader<'_>, goals: bool, scenes: bool) -> Option<Self> {
+    pub(super) fn load(input: &mut Reader<'_>, version: u32) -> Option<Self> {
         let seconds = input.u64()?;
         let cooldown = input.u64()?;
         let split_after = input.u64()?;
@@ -1145,14 +1142,15 @@ impl Director {
             None
         };
         let mut director = Self {
+            last_stock: 0,
             seconds,
             cooldown,
             split_after,
             pending: None,
             elite_after: 0,
             manual_random: None,
-            observed_opponent: None,
             fight_scene: None,
+            peaceful_until: 0,
             random,
             quiet,
             calm: 0,
@@ -1169,11 +1167,14 @@ impl Director {
             heading: None,
             fight: None,
         };
-        if goals {
+        if version >= 3 {
             director.load_challenge(input)?;
         }
-        if scenes {
+        if version >= 8 {
             director.load_scenes(input)?;
+        }
+        if version >= 9 {
+            director.last_stock = input.u32()?;
         }
         Some(director)
     }
@@ -1316,6 +1317,8 @@ mod tests {
                 hostile: true,
                 friendly: false,
                 scene: None,
+                rivals: None,
+                creatures: false,
             },
         )
     }
@@ -1437,6 +1440,170 @@ mod tests {
     }
 
     #[test]
+    fn independent_combat_and_conversation_cancel_live_plans_even_without_a_target() {
+        for talking in [false, true] {
+            let (mut director, config, scene) = scenario();
+            for _ in 0..45 {
+                sample(&mut director, config, scene);
+            }
+            assert!(director.opportunity(config, None, scene).is_some());
+            let mut passer = Actor::occupant(Anchor {
+                id: 0xff005921,
+                world: WORLD,
+                cell: scene.player.cell,
+                point: scene.player.point,
+            });
+            passer.activity.fighting = !talking;
+            passer.activity.talking = talking;
+            let mut traffic = activity::Traffic::default();
+            traffic.observe(scene.player, &[passer], |_| false, &mut director);
+            for _ in 0..RECOVERY - 1 {
+                sample(&mut director, config, scene);
+                assert!(!director.consider(config));
+            }
+            assert!(
+                director
+                    .investigation_site(scene.player, &[passer])
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn remote_combat_only_takes_the_window_when_it_reaches_the_player_area() {
+        let (mut director, config, scene) = scenario();
+        for _ in 0..45 {
+            sample(&mut director, config, scene);
+        }
+        let local = Actor::occupant(Anchor {
+            id: 0xff005921,
+            world: WORLD,
+            cell: scene.player.cell,
+            point: scene.player.point,
+        });
+        let mut attacker = Actor::occupant(Anchor {
+            id: 0xff005922,
+            point: scene.player.point + Vec3::new(5000.0, 0.0, 0.0),
+            ..local.anchor()
+        });
+        attacker.activity.fighting = true;
+        let mut traffic = activity::Traffic::default();
+        traffic.observe(scene.player, &[attacker, local], |_| false, &mut director);
+        assert!(director.consider(config));
+        attacker.activity.target = local.id;
+        traffic.observe(scene.player, &[attacker, local], |_| false, &mut director);
+        assert!(!director.consider(config));
+    }
+
+    #[test]
+    fn residents_and_old_bodies_leave_room_until_a_group_arrives_or_moves() {
+        let (mut director, config, scene) = scenario();
+        for _ in 0..45 {
+            sample(&mut director, config, scene);
+        }
+        let mut traveler = Actor::occupant(Anchor {
+            id: 0xff005921,
+            world: WORLD,
+            cell: scene.player.cell,
+            point: scene.player.point,
+        });
+        let mut body = Actor::occupant(Anchor {
+            id: 0xff005922,
+            ..traveler.anchor()
+        });
+        body.dead = true;
+        let mut traffic = activity::Traffic::default();
+        traffic.observe(scene.player, &[traveler, body], |_| false, &mut director);
+        assert!(director.consider(config));
+        assert!(director.investigation_site(scene.player, &[body]).is_none());
+        let mut arrival = director.clone();
+        let mut group = activity::Traffic::default();
+        group.observe(scene.player, &[], |_| false, &mut arrival);
+        let second = Actor::occupant(Anchor {
+            id: 0xff005923,
+            ..traveler.anchor()
+        });
+        group.observe(scene.player, &[traveler, second], |_| false, &mut arrival);
+        assert!(!arrival.consider(config));
+        traveler.point.x += 400.0;
+        traffic.observe(scene.player, &[traveler, body], |_| false, &mut director);
+        assert!(!director.consider(config));
+    }
+
+    #[test]
+    fn a_rival_draw_requires_the_same_live_pair_on_retry() {
+        let (mut director, config, mut scene) = scenario();
+        scene.rivals = Some([0x6000001, 0x6000002]);
+        for _ in 0..45 {
+            sample(&mut director, config, scene);
+        }
+        let mut selected = (1..=256)
+            .find_map(|seed| {
+                let mut d = director.clone();
+                d.random = seed;
+                let opportunity = d.opportunity(config, None, scene)?;
+                (opportunity.intent.goal == goal::Kind::Rival).then_some((d, opportunity.intent))
+            })
+            .unwrap();
+        assert_eq!(selected.1.rivals, scene.rivals);
+        assert_eq!((selected.1.sites, selected.1.members), (2, 1));
+        assert!(selected.1.exact_formation && selected.1.require_route);
+        scene.rivals = None;
+        for _ in 0..SEARCH_RETRY {
+            sample(&mut selected.0, config, scene);
+        }
+        assert!(selected.0.opportunity(config, None, scene).is_none());
+        assert!(!selected.0.consider(config));
+    }
+
+    #[test]
+    fn automatic_encounters_yield_to_one_light_fight() {
+        let (mut director, config, mut scene) = scenario();
+        for _ in 0..45 {
+            scene.player.point.x += 100.0;
+            sample(&mut director, config, scene);
+        }
+        scene.player.combat = true;
+        scene.player.point.x += 100.0;
+        scene.threats = 1;
+        sample(&mut director, config, scene);
+        assert!(director.opportunity(config, None, scene).is_none());
+        assert!(
+            director
+                .opportunity(config, Some(Request::Surprise), scene)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_short_fight_consumes_an_overdue_opportunity() {
+        let (mut director, config, mut scene) = scenario();
+        for _ in 0..45 {
+            sample(&mut director, config, scene);
+        }
+        scene.threats = 1;
+        sample(&mut director, config, scene);
+        scene.threats = 0;
+        sample(&mut director, config, scene);
+        assert!(!director.consider(config));
+        for _ in 1..config.interval_seconds().0 {
+            sample(&mut director, config, scene);
+            assert!(!director.consider(config));
+        }
+    }
+
+    #[test]
+    fn automatic_lookouts_require_a_guard_route() {
+        let (mut director, config, scene) = scenario();
+        for _ in 0..45 {
+            sample(&mut director, config, scene);
+        }
+        let chosen = director.opportunity(config, None, scene).unwrap();
+        assert_eq!(chosen.intent.goal, goal::Kind::Guard);
+        assert!(chosen.intent.require_route);
+    }
+
+    #[test]
     fn combat_without_an_identified_opponent_requires_recovery() {
         let (mut director, config, mut scene) = scenario();
         for _ in 0..45 {
@@ -1526,12 +1693,12 @@ mod tests {
             false,
         );
         let mut bytes = Writer(Vec::new());
-        director.save(&mut bytes, true);
+        director.save(&mut bytes, 9);
         let mut reader = Reader {
             data: &bytes.0,
             resolve: &Some,
         };
-        let mut restored = Director::load(&mut reader, true, true).unwrap();
+        let mut restored = Director::load(&mut reader, 9).unwrap();
         restored.after_load();
         assert!(reader.data.is_empty());
         assert_eq!(restored.scene_weight(WORLD, intent, 4), 2);

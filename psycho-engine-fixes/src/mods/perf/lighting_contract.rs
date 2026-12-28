@@ -164,25 +164,34 @@ impl NativeRange {
     // slice. Preparation bounds all admitted bodies by the original mapping.
     #[inline]
     unsafe fn matches_expected(&self, expected: &[u8]) -> bool {
-        let address = self.signature.address();
-        // Short bodies use scalar reads. For longer bodies the last vector
-        // may overlap the previous one to stay within the verified body.
-        if expected.len() < 16 {
-            return expected
-                .iter()
-                .enumerate()
-                .all(|(i, &byte)| unsafe { ((address + i) as *const u8).read_volatile() == byte });
-        }
-        let last = expected.len() - 16;
-        let mut offset = 0;
-        while offset < last {
-            if !unsafe { equal_block(address + offset, expected.as_ptr().add(offset)) } {
-                return false;
-            }
-            offset += 16;
-        }
-        unsafe { equal_block(address + last, expected.as_ptr().add(last)) }
+        unsafe { matches_code(self.signature.address(), expected) }
     }
+}
+
+/// Compare a verified executable range without allocation or synchronization.
+///
+/// # Safety
+/// The complete fixed range must remain readable. This does not synchronize
+/// concurrent instruction writes.
+#[inline]
+pub(super) unsafe fn matches_code(address: usize, expected: &[u8]) -> bool {
+    // Short bodies use scalar reads. For longer bodies the last vector
+    // may overlap the previous one to stay within the verified body.
+    if expected.len() < 16 {
+        return expected
+            .iter()
+            .enumerate()
+            .all(|(i, &byte)| unsafe { ((address + i) as *const u8).read_volatile() == byte });
+    }
+    let last = expected.len() - 16;
+    let mut offset = 0;
+    while offset < last {
+        if !unsafe { equal_block(address + offset, expected.as_ptr().add(offset)) } {
+            return false;
+        }
+        offset += 16;
+    }
+    unsafe { equal_block(address + last, expected.as_ptr().add(last)) }
 }
 
 // SSE2 is part of the supported i686 Rust target. MOVDQU accepts unaligned

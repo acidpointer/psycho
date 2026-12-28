@@ -1760,6 +1760,12 @@ land child and earlier cells are already complete and are never revisited.
 No consumer sees the intermediate entries. A failed list budget or capacity
 check still discards the entire inventory.
 
+The second pass issues x86 cache hints for the world-bound pointer and
+transform 12 entries ahead in the current cell's validated slice. Six
+entries ahead it reads the pointer and hints the separate, non-null bound.
+The actual snapshot still reads the live pointer, bound and transform in
+order. No address from the lookahead survives the transaction.
+
 Static roots feed all 13 transform floats directly into the existing hash in
 native order. Actors keep their world sphere and a zero static hash. Their
 pose changes remain the responsibility of the separate actor path. The
@@ -8023,15 +8029,24 @@ presentation admission remain live checks. The proven native submissions own
 buffer setup/drawing and skin calculation state; they do not update the actor
 hierarchy or material/partition topology in that interval.
 
-The caster table probes object identity and generation together in a 32 KiB
-key array. Reusing a slot resets its type and geometry payload before
-publishing the key. Each prepared caster carries the optional one-based
+The caster table uses the high bits of a multiplicative pointer hash for
+its initial probe. All 4096 slots compare full object identity and journal
+generation. The geometry cast, including a negative result, lives beside
+the key so a repeated geometry query needs no separate payload fetch.
+Reusing a slot resets both the cast and the remaining type and geometry
+payload. Each prepared caster carries the optional one-based
 geometry index through all of its face draws. These indices remain stable
 until the journal closes. An uncached caster still performs the complete
 native validation. The draw path reads child arrays once and rolls back
 new siblings together on stack overflow before adding inherited face masks.
-Face submission visits set bits in record order, then scans any unindexed
-suffix. A failed draw stops the transaction immediately.
+Face submission pairs each complete group of 32 records with its mask,
+visits the partial group's set bits or scans any unindexed suffix, and
+stops immediately on a failed draw. The ordered batch stores twelve
+varying world-matrix components per caster. Submission restores the fixed
+fourth column (0, 0, 0, 1) before publishing c0..c3 or supplying the skin
+fallback. The first bound rigid draw resolves the triangle-strip type
+for that journal entry. Buffer validation, dirty flags, device bindings
+and native draws remain live for each submission.
 
 A copied partition bone block is keyed by its entry, skin, native matrix
 revision and allocation identity, both exact camera origins and row count.
@@ -8100,7 +8115,12 @@ type results and an optional index into preallocated geometry records.
 Classification and skin work claim these records on demand. Restore drops
 the records and last lookup. Generation rollover clears all slot identities.
 Point and directional walks share multibound type confirmation but still
-read the current shape and test its bounds for each projection.
+read the current shape and test its bounds for each surviving projection.
+A zero inherited node mask after the point sphere test cannot gain faces
+from intersection with a multibound. Only that case skips the second test.
+Each leaf shares its current bound radius and skin admission result with
+material classification. The directional context borrows the projection
+for the synchronous walk.
 Material classification additionally requires exact agreement of
 cube/terrain/LOD policy, minimum radius, first-person root and shadow origin.
 Frustum and multibound admission remain live checks. Copied bone blocks retain

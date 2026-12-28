@@ -135,7 +135,7 @@ the mix of direct faces, static repairs, actor merges or directional passes.
 Keep the same light count, update cadence, map resolution, coverage, receiver
 filter, depth equation and native submission order for comparisons.
 
-**CPU planning before the timer.** The [spatial index](../omv/src/effects/shadows/native/mod.rs#L207)
+**CPU planning before the timer.** The [spatial index](../omv/src/effects/shadows/native/spatial.rs)
 retains its sort and bounding tree when the ordered construction inputs
 match exactly. Each position records exclusion (land or dynamic actor),
 missing bounds or the four raw sphere components. This also preserves the
@@ -151,6 +151,13 @@ retains full rebuilds. A full miss pays for the comparison up to the first
 difference and one linear snapshot write. The index lives with the device
 resources. Exact scalar equality also makes reuse independent of the cell
 and device pixel caches.
+
+Full rebuilds record whether any eligible root lacks a usable sphere.
+Only then does a second scan append the conservative tail in input order.
+Leaves reuse the validation from admission. A refit checks every changed
+sphere before recomputing leaves and requires bitwise equality elsewhere.
+The moving-light benchmark also swaps two roots each frame to force a
+rebuild, separating that cost from stable-tree queries and local refits.
 
 The [optimized planning benchmark](../omv/src/effects/shadows/native/tests.rs)
 uses a full permuted inventory, fixed spheres and 16 moving light queries.

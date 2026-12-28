@@ -5,7 +5,6 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
-use libnvse::FormType;
 use libnvse::api::array_var::{ArrayHandle, ArrayVars};
 use libnvse::api::command_table::CommandTable;
 use libnvse::api::interface::NVSEInterfaceError;
@@ -20,8 +19,6 @@ const NUMBER: u8 = 1;
 const FORM: u8 = 2;
 const ARRAY: u8 = 4;
 const MAX_ACTORS: u32 = 96;
-const MARKER_FALLBACK_CELLS: usize = 9;
-const MARKER_FALLBACK_LIMIT: u32 = 24;
 
 pub(super) type EngineResult<T> = Result<T, &'static str>;
 
@@ -74,6 +71,7 @@ pub(super) struct Actor {
     pub dead: bool,
     pub level: f64,
     pub party_target: bool,
+    pub activity: Activity,
     pub friendly: bool,
     pub scalable: bool,
     pub resident_source: bool,
@@ -82,9 +80,19 @@ pub(super) struct Actor {
     pub ground_witness: bool,
 }
 
+/// Unfiltered scene evidence, including protected and temporary actors.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Activity {
+    pub fighting: bool,
+    pub scene_source: bool,
+    pub target: u32,
+    pub talking: bool,
+    pub teammate: bool,
+}
+
 impl Actor {
-    /// A nearby actor known only from the native occupancy check. It protects
-    /// its location without supplying an encounter base or combat evidence.
+    /// Minimal actor observation for offline director and placement tests.
+    #[cfg(test)]
     pub(super) fn occupant(anchor: Anchor) -> Self {
         Self {
             id: anchor.id,
@@ -96,6 +104,7 @@ impl Actor {
             dead: false,
             level: 0.0,
             party_target: false,
+            activity: Activity::default(),
             friendly: false,
             scalable: false,
             resident_source: false,
@@ -133,6 +142,7 @@ impl Actor {
             dead: false,
             level,
             party_target: false,
+            activity: Activity::default(),
             friendly,
             scalable: false,
             resident_source: true,
@@ -277,6 +287,7 @@ mod tests {
             dead: false,
             level: 13.0,
             party_target: false,
+            activity: Activity::default(),
             friendly: false,
             scalable: false,
             resident_source: false,
@@ -330,6 +341,7 @@ mod tests {
 }
 
 pub(super) struct Placed {
+    pub target: u32,
     pub world: u32,
     pub cell: u32,
     pub point: Vec3,
@@ -350,10 +362,9 @@ pub(super) struct Interfaces {
 pub(super) struct Game {
     player: CompiledScript,
     actors: CompiledScript,
-    anchors: CompiledScript,
-    spawn: CompiledScript,
     owned: CompiledScript,
     allegiance: CompiledScript,
+    rivals: CompiledScript,
 }
 
 impl Interfaces {
@@ -387,7 +398,6 @@ impl Interfaces {
             "GetFactionRelation",
             "GetLevel",
             "GetLOS",
-            "GetOwner",
             "GetParentCell",
             "GetParentCellOwner",
             "GetPlayerControlsDisabled",
@@ -399,12 +409,12 @@ impl Interfaces {
             "IsEssential",
             "IsFormValid",
             "IsInCombat",
+            "IsTalking",
             "IsInInterior",
             "IsPersistent",
             "IsQuestItem",
             "MarkForDelete",
             "MenuMode",
-            "PlaceAtMe",
             "SetFunctionValue",
         ] {
             let version = self
@@ -430,9 +440,8 @@ impl Interfaces {
         Ok(Game {
             player: compile("player state", include_str!("scripts/player.gek"))?,
             actors: compile("nearby actors", include_str!("scripts/actors.gek"))?,
-            anchors: compile("placement anchors", include_str!("scripts/anchors.gek"))?,
-            spawn: compile("encounter placement", include_str!("scripts/spawn.gek"))?,
             owned: compile("encounter ownership", include_str!("scripts/owned.gek"))?,
+            rivals: compile("mutual hostility", include_str!("scripts/rivals.gek"))?,
             allegiance: compile(
                 "encounter allegiance",
                 include_str!("scripts/allegiance.gek"),
@@ -555,8 +564,15 @@ impl Interfaces {
                 && native::allows_neutral(row.form(0)?.id);
             let allegiance = reaction.allegiance(npc);
             let exterior = world == scan_world && cell != 0;
+            let dead = row.number(6)? != 0.0;
+            let ground_witness = row.number(12)? != 0.0;
+            // A corpse may have lost its live reaction. It can corroborate
+            // a witnessed death without becoming a new roster candidate.
             let reference = row
-                .read(0, (exterior && allegiance.is_some()).then_some(world))?
+                .read(
+                    0,
+                    (exterior && (allegiance.is_some() || dead && ground_witness)).then_some(world),
+                )?
                 .form()?;
             let source = if !exterior {
                 Err("no_exterior_cell")
@@ -566,6 +582,12 @@ impl Interfaces {
                     .unwrap_or(Err("protected_or_no_allegiance"))
             };
             let base = source.map_or(observed_base, |source| source.id);
+            let scene_source = source.is_ok() && ground_witness;
+            let source = if allegiance.is_some() {
+                source
+            } else {
+                Err("protected_or_no_allegiance")
+            };
             actors.push(Actor {
                 id: reference.id,
                 base,
@@ -573,15 +595,22 @@ impl Interfaces {
                 cell,
                 world,
                 point: row.point(3)?,
-                dead: row.number(6)? != 0.0,
+                dead,
                 level: row.number(7)?,
                 party_target: reaction.party_target,
+                activity: Activity {
+                    scene_source,
+                    fighting: row.number(13)? != 0.0,
+                    target: row.form(14)?.id,
+                    talking: row.number(15)? != 0.0,
+                    teammate: row.number(16)? != 0.0,
+                },
                 friendly: allegiance == Some(true),
                 scalable: false,
                 resident_source: false,
                 source: source.map(|source| source.reuse),
                 pool_source: source.ok().filter(|source| source.list.is_some()),
-                ground_witness: row.number(12)? != 0.0,
+                ground_witness,
             });
         }
         let count = list.number(0)?;
@@ -589,151 +618,6 @@ impl Interfaces {
             return Err("invalid actor reference count");
         }
         Ok(count as u32)
-    }
-
-    pub(super) fn anchors(
-        &self,
-        game: &Game,
-        world: u32,
-        cells: &[u32],
-        anchors: &mut Vec<Anchor>,
-    ) -> EngineResult<()> {
-        anchors.clear();
-        let [marker, heading] = native::marker_bases();
-        let marker_limit = if marker == 0 && heading == 0 {
-            0
-        } else {
-            MARKER_FALLBACK_LIMIT
-        };
-        // An idle marker can be far away or lie on the wrong approach.
-        // Reserve space for alternate waypoints within the same total budget.
-        let idle_limit = MAX_ACTORS - marker_limit;
-        for &cell in cells {
-            let limit = idle_limit - anchors.len() as u32;
-            if limit == 0 {
-                break;
-            }
-            let [mod_index, local_id] = split(cell);
-            self.anchors_in_cell(
-                game,
-                world,
-                cell,
-                &[
-                    mod_index,
-                    local_id,
-                    FormType::kFormType_BGSIdleMarker as u32,
-                    limit,
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-                anchors,
-            )?;
-        }
-        let idle_count = anchors.len();
-        let [marker_mod, marker_local] = split(marker);
-        let [heading_mod, heading_local] = split(heading);
-        for &cell in cells.iter().take(MARKER_FALLBACK_CELLS) {
-            let limit = marker_limit - (anchors.len() - idle_count) as u32;
-            if limit == 0 {
-                break;
-            }
-            let [mod_index, local_id] = split(cell);
-            self.anchors_in_cell(
-                game,
-                world,
-                cell,
-                &[
-                    mod_index,
-                    local_id,
-                    FormType::kFormType_TESObjectSTAT as u32,
-                    limit,
-                    marker_mod,
-                    marker_local,
-                    heading_mod,
-                    heading_local,
-                ],
-                anchors,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn anchors_in_cell(
-        &self,
-        game: &Game,
-        world: u32,
-        scan_cell: u32,
-        args: &[u32; 8],
-        anchors: &mut Vec<Anchor>,
-    ) -> EngineResult<()> {
-        let result = self.call(&game.anchors, args)?;
-        let rows = result
-            .row(&self.arrays)?
-            .ok_or("missing placement anchors")?;
-        let count = self
-            .arrays
-            .len(rows.handle)
-            .map_err(|_| "could not count placement anchors")?;
-        if count > args[3] {
-            return Err("invalid placement anchor count");
-        }
-        for index in 0..count {
-            let row = rows
-                .get(index)?
-                .row(&self.arrays)?
-                .ok_or("missing placement anchor")?;
-            let cell = row.form(1)?.id;
-            if cell == scan_cell {
-                anchors.push(Anchor {
-                    id: row.form(0)?.id,
-                    cell,
-                    world,
-                    point: row.point(2)?,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn spawn(
-        &self,
-        game: &Game,
-        anchor: Anchor,
-        base: u32,
-    ) -> EngineResult<Option<Owned>> {
-        let [anchor_mod, anchor_local] = split(anchor.id);
-        let [base_mod, base_local] = split(base);
-        let result = self.call(
-            &game.spawn,
-            &[anchor_mod, anchor_local, base_mod, base_local],
-        )?;
-        let id = match result {
-            Value::Number(-1.0) => {
-                log::debug!("[ENCOUNTERS] Placement vetoed by player state or unresolved forms");
-                return Ok(None);
-            }
-            Value::Number(-2.0) => {
-                log::debug!("[ENCOUNTERS] Placement vetoed by anchor state or ownership");
-                return Ok(None);
-            }
-            value => value.form()?.id,
-        };
-        if id == 0 {
-            log::debug!("[ENCOUNTERS] Native placement produced no reference");
-            return Ok(None);
-        }
-        if id >> 24 != 0xff {
-            return Err("placement returned a non-runtime form");
-        }
-        Ok(Some(Owned {
-            id,
-            base,
-            source_base: None,
-            world: anchor.world,
-            point: [anchor.point.x, anchor.point.y, anchor.point.z],
-        }))
     }
 
     pub(super) fn owned(
@@ -774,6 +658,7 @@ impl Interfaces {
             disabled: row.number(7)? != 0.0,
             level: row.number(8)?,
             health: row.number(9)?,
+            target: row.form(10)?.id,
         }))
     }
 
@@ -784,6 +669,53 @@ impl Interfaces {
             .row(&self.arrays)?
             .map(|row| row.reaction(0))
             .transpose()
+    }
+
+    /// Ask both native actors. Neither hostility to the party nor different
+    /// factions alone prove that two actors will fight one another.
+    pub(super) fn opposed(&self, game: &Game, [a, b]: [u32; 2]) -> bool {
+        let [am, al] = split(a);
+        let [bm, bl] = split(b);
+        matches!(
+            self.call(&game.rivals, &[am, al, bm, bl]),
+            Ok(Value::Number(1.0))
+        )
+    }
+
+    /// Probe only live local witnesses and bound script work per draw.
+    pub(super) fn rivals(
+        &self,
+        game: &Game,
+        sources: &[Actor],
+        current: &[Actor],
+    ) -> Option<[u32; 2]> {
+        let mut probes = 0;
+        let local = |a: &&Actor| {
+            !a.dead
+                && a.ground_witness
+                && !a.activity.fighting
+                && !a.activity.talking
+                && !a.resident_source
+                && a.eligible()
+                && current
+                    .iter()
+                    .any(|seen| seen.id == a.id && seen.base == a.base)
+        };
+        for (index, a) in sources.iter().enumerate().filter(|(_, actor)| local(actor)) {
+            for b in sources[index + 1..].iter().filter(local) {
+                if a.family == b.family || a.base == b.base {
+                    continue;
+                }
+                if probes == 6 {
+                    return None;
+                }
+                probes += 1;
+                if self.opposed(game, [a.id, b.id]) {
+                    return Some([a.id, b.id]);
+                }
+            }
+        }
+        None
     }
 
     fn call(&self, script: &CompiledScript, args: &[u32]) -> EngineResult<Value> {
@@ -847,35 +779,6 @@ impl Interfaces {
                     arg(c),
                     arg(d),
                     arg(e),
-                ),
-                [a, b, c, d, e, f, g] => call(
-                    script.as_raw(),
-                    null_mut(),
-                    null_mut(),
-                    &mut result,
-                    7,
-                    arg(a),
-                    arg(b),
-                    arg(c),
-                    arg(d),
-                    arg(e),
-                    arg(f),
-                    arg(g),
-                ),
-                [a, b, c, d, e, f, g, h] => call(
-                    script.as_raw(),
-                    null_mut(),
-                    null_mut(),
-                    &mut result,
-                    8,
-                    arg(a),
-                    arg(b),
-                    arg(c),
-                    arg(d),
-                    arg(e),
-                    arg(f),
-                    arg(g),
-                    arg(h),
                 ),
                 _ => return Err("invalid encounter script arguments"),
             }

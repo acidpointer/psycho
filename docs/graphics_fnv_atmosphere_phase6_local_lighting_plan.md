@@ -18,6 +18,67 @@ remain unverified and gameplay validation belongs to the repository owner.
 
 ## Implementation record
 
+### Exterior night response
+
+The atmosphere pass uses one minus the native climate daylight fraction
+when both the material and sky snapshots confirm an exterior. A missing
+snapshot, invalid daylight, an interior or full daylight leaves the baseline
+response intact. This applies to all presets. The pass uses no clock,
+camera-facing sun test, additional history or per-light fade.
+
+The production screen-space shader receives the night weight in c16.x.
+Only the legacy test variants use that lane for shadow bias. The shader
+measures perpendicular distance in camera-relative space and computes
+the mean squared offset on the depth-clipped interval from its midpoint and
+length. At night the analytic scattering profile uses a wing
+`w = 1 / (1 + d^2 * (96 / r^2 + 960 / (D^2 + r^2)))`. Here r is the
+light radius, D the distance from camera to light and d the distance
+from the light to the closest visible point along the ray. The multiplier
+`2*w + 10*w*w` concentrates most of the peak into a narrower core. The
+second term in the wing limits the angular spread on approach, stays
+finite inside the sphere and fades with distance. The full light radius
+and the peak on the central ray are unchanged. Local attenuation debug
+view 7 saturates the shaped profile.
+The existing phase, visibility, depth rejection, scissor and layer ownership
+remain in effect. No extra draws, samples, constants or shader variants are
+needed. The angular correction adds up to 23 instruction tokens per
+four-light batch. Batch scheduling uses the measured counts in `passes.rs`.
+
+Only the per-frame atmospheric copy of the light receives a warm tint.
+At full night a white source uses RGB gains of 1.6, 0.88 and 0.4. Its
+weight falls to zero when the weakest RGB channel is at most two thirds of
+the strongest. Point shadows, material lighting and emissive textures retain
+their native inputs. At night, dim fog or horizon colors also receive a
+bounded gain in the scattering term. The gain tapers to unity at a linear
+peak of 1/32. Black stays black. The existing optical depth controls how
+much airlight reaches each pixel, with no change to extinction or exposure.
+
+The existing FP16 world composition pass applies a separate surface
+response before decoding source RGB and adding scattering. It runs only
+with an active exterior fog contribution outside debug views. The unused
+composition c0 register now carries the weight in x. The weight eases
+from zero at half daylight to one at full night. A local light entering
+the view cannot toggle this response. The full-resolution depth mask
+protects both clear endpoints and the native sky mesh depth. Source alpha,
+the exposure controls and the subsequent native overlays are unchanged.
+
+The surface response operates on encoded RGB. It lowers dark values by
+up to 18 percent, gently warms near-neutral midtones and raises bright
+highlights by up to 20 percent. The boost fades to zero at twice white.
+This is a tonal adjustment across eligible surfaces. It cannot distinguish
+an emissive texel from a bright reflection. Some object passes accumulate
+material emission into ambient RGB as described in the
+[PBR contract](graphics_fnv_pbr_errata.md#inputs-needed-for-directional-ambient-light).
+The composition shader uses 322 instruction tokens and 14 static texture
+instructions. Its uniform branch skips the surface math at zero weight.
+
+The GPU tests cover dusk, neutral, warm and blue sources, foreground
+occlusion, near and distant fog, source alpha and mixed geometry/sky cells
+in both depth conventions. They do not identify individual lights in the
+reported view. In game, compare a settlement at night and during sunrise.
+Check the light centers and wings in motion, unlit ground, pavement color,
+ridge separation and any visible change as the engine switches LOD.
+
 ### Screen-space-only local lights with no admission fade (2026-10-20)
 
 Status: implemented and offline-qualified; exact game images, gameplay

@@ -33,6 +33,6 @@ begin Function { int atomOwnedMod, int atomOwnedLocal, int atomBaseMod, int atom
             let atomOwnedPartyTarget := 1
         endif
     endif
-    let array_var atomOwnedRow := Ar_List atomOwnedCell, (atomOwnedRef.GetPos X), (atomOwnedRef.GetPos Y), (atomOwnedRef.GetPos Z), (atomOwnedRef.GetDead), atomOwnedCombat, atomOwnedPartyTarget, (atomOwnedRef.GetDisabled), (atomOwnedRef.GetLevel), (atomOwnedRef.GetAV Health)
+    let array_var atomOwnedRow := Ar_List atomOwnedCell, (atomOwnedRef.GetPos X), (atomOwnedRef.GetPos Y), (atomOwnedRef.GetPos Z), (atomOwnedRef.GetDead), atomOwnedCombat, atomOwnedPartyTarget, (atomOwnedRef.GetDisabled), (atomOwnedRef.GetLevel), (atomOwnedRef.GetAV Health), atomOwnedTarget
     SetFunctionValue atomOwnedRow
 end

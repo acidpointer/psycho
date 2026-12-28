@@ -28,6 +28,7 @@ use crate::camera::third_person::{Vec3, encounter_collision_available, encounter
 use crate::input::{ActionContext, encounter_controls_locked, gameplay_context};
 
 use actor_reference::PoseError;
+pub(crate) use actor_reload::loot_identity;
 use command::diagnostics;
 pub(crate) use command::register as register_command;
 pub(crate) use command::register_console as register_console_command;
@@ -36,15 +37,14 @@ pub use config::{EncounterConfig, EncounterConfigError};
 use cosave::MAX_OWNED;
 use director::{Director, SceneRecord, Situation};
 use engine::{Actor, EngineResult, Game, Interfaces};
-use threat::{Budget, Challenge};
+use population::{append_pool_variants, live_pool_source, remember_roster};
+use threat::Budget;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const RETAINED_SAVES: usize = 8;
-const ROSTER_CAPACITY: usize = 64;
 const REACTION_RETRIES: usize = 3;
 const LIVE_PRESSURE_RADIUS: f32 = 4096.0;
 const SAMPLE_ERROR_DELAY: Duration = Duration::from_secs(10);
-const POOL_ORIGINS: usize = 4;
 const MAX_MEMBERS: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,7 +140,8 @@ struct Session {
     sample_stage: &'static str,
     director: Option<Director>,
     nearby: Vec<Actor>,
-    anchors: Vec<Anchor>,
+    scans: Option<Box<placement::ScanBuffers>>,
+    traffic: director::activity::Traffic,
     rosters: BTreeMap<u32, WorldRoster>,
     last_roster_cell: Option<u32>,
     next_pool_source: usize,
@@ -169,6 +170,10 @@ pub(super) struct Runtime {
     interfaces: Result<Interfaces, NVSEInterfaceError>,
     state: RefCell<State>,
 }
+
+// NVSEPlugin_Load allocates this in an Rc before DeferredInit. Preserve the
+// i686 owner layout budget from before the encounter expansion (docs/atom.md).
+const _: () = assert!(size_of::<Runtime>() == 1344 && align_of::<Runtime>() == 8);
 
 impl Runtime {
     /// Capture only service interfaces at plugin load. Compile when enabled.
@@ -511,6 +516,7 @@ impl Session {
         if let Some(director) = &mut self.director {
             director.pause();
         }
+        self.traffic.reset();
         self.nearby.clear();
         self.last_roster_cell = None;
     }
@@ -575,8 +581,38 @@ impl Session {
             }
             log::info!("[ENCOUNTERS] Withdrawal requested actors={ordered}");
         }
+        let active = config.enabled()
+            && ineligible.is_none()
+            && self.owned.iter().any(|m| {
+                !m.retiring
+                    && m.actor.world == player.world
+                    && (m.goal.is_some() || m.destination.is_some())
+            });
+        let scanned = if active {
+            let Some(cells) = native::local_cells(player.world, player.point) else {
+                self.suspend("exterior_grid_unavailable");
+                return Ok(());
+            };
+            let complete = engine
+                .actors(game, player.world, &cells, &mut self.nearby)
+                .inspect_err(|_| self.pause())?;
+            Some((cells, complete))
+        } else {
+            None
+        };
+        let coverage = scanned
+            .as_ref()
+            .filter(|(_, complete)| *complete)
+            .map(|(cells, _)| cells.as_slice());
         let live = self
-            .update_owned(engine, game, player.world, player.point, config.enabled())
+            .update_owned(
+                engine,
+                game,
+                player.world,
+                player.point,
+                config.enabled(),
+                coverage,
+            )
             .inspect_err(|_| self.pause())?;
         if config.enabled() {
             self.report_world(player.world);
@@ -633,6 +669,7 @@ impl Session {
         let automatic_busy = !manual && live.hostile;
         if !player.combat
             && !was_combat
+            && !active
             && !opportunity
             && self.last_roster_cell == Some(player.cell)
         {
@@ -649,19 +686,17 @@ impl Session {
             return Ok(());
         }
 
-        let Some(cells) = native::local_cells(player.world, player.point) else {
-            if manual {
-                log::info!("[ENCOUNTERS] Manual encounter blocked state=exterior_grid_unavailable");
-            }
-            self.suspend("exterior_grid_unavailable");
-            return Ok(());
-        };
-        let complete = match engine.actors(game, player.world, &cells, &mut self.nearby) {
-            Ok(complete) => complete,
-            Err(error) => {
-                self.pause();
-                return Err(error);
-            }
+        let (cells, complete) = if let Some(scan) = scanned {
+            scan
+        } else {
+            let Some(cells) = native::local_cells(player.world, player.point) else {
+                self.suspend("exterior_grid_unavailable");
+                return Ok(());
+            };
+            let complete = engine
+                .actors(game, player.world, &cells, &mut self.nearby)
+                .inspect_err(|_| self.traffic.reset())?;
+            (cells, complete)
         };
         let nearby = &mut self.nearby;
         for actor in nearby
@@ -682,7 +717,15 @@ impl Session {
         director.observe(player, threats, opponent, complete);
         self.last_observed = Some(now);
         if complete {
-            director.observe_fight_scene(player, nearby);
+            self.traffic.observe(
+                player,
+                nearby,
+                |id| self.owned.iter().any(|m| m.actor.id == id),
+                director,
+            );
+        } else {
+            self.traffic.reset();
+            director.yield_to_activity("crowded_scan");
         }
         if request == Some(Request::Roster) {
             let (examined, hostile, friendly) = world_roster.resident.counts();
@@ -730,32 +773,13 @@ impl Session {
             }
             return Ok(());
         }
+        if !manual && !director.traveling() {
+            return Ok(());
+        }
         let scene = director.investigation_site(player, nearby);
-        let mut roster: Vec<_> = world_roster
-            .hostile
-            .iter()
-            .copied()
-            .filter(|actor| {
-                world_roster.resident.reaction_allowed(actor.base, false) && actor.can_place()
-            })
-            .collect();
-        let mut friendly_sources: Vec<_> = world_roster
-            .friendly
-            .iter()
-            .copied()
-            .filter(|actor| {
-                world_roster.resident.reaction_allowed(actor.base, true) && actor.can_place()
-            })
-            .collect();
-        let observed: BTreeSet<_> = roster
-            .iter()
-            .chain(&friendly_sources)
-            .map(Actor::provenance)
-            .collect();
-        world_roster.resident.append(&mut roster, false, &observed);
-        world_roster
+        let (mut roster, friendly_sources) = world_roster
             .resident
-            .append(&mut friendly_sources, true, &observed);
+            .candidates(&world_roster.hostile, &world_roster.friendly);
         let Some(opportunity) = director.opportunity(
             config,
             request,
@@ -771,6 +795,17 @@ impl Session {
                         .any(|actor| live_pool_source(actor, player.world).is_some()),
                 friendly: !live.friendly && !friendly_sources.is_empty(),
                 scene,
+                creatures: roster.iter().any(|a| native::creature(a.base)),
+                rivals: if !manual
+                    && complete
+                    && !live.hostile
+                    && member_limit >= 2
+                    && config.size() == 2
+                {
+                    engine.rivals(game, &roster, nearby)
+                } else {
+                    None
+                },
             },
         ) else {
             return Ok(());
@@ -779,7 +814,7 @@ impl Session {
         let challenge = opportunity.challenge;
         let strategy = opportunity.name;
         let friendly = scene_intent.friendly;
-        if !complete && !complete_occupancy(player.world, player.cell, nearby) {
+        if !complete {
             log::log!(
                 if manual {
                     log::Level::Info
@@ -832,7 +867,7 @@ impl Session {
             );
             return Ok(());
         }
-        let (pool_reads, pool_sources) = if friendly {
+        let (pool_reads, pool_sources) = if friendly || scene_intent.rivals.is_some() {
             (0, 0)
         } else {
             append_pool_variants(
@@ -845,6 +880,12 @@ impl Session {
             )
         };
         roster.retain(|actor| world_roster.resident.reaction_allowed(actor.base, false));
+        if scene_intent.goal == goal::Kind::Territory {
+            roster.retain(|a| native::creature(a.base));
+        }
+        if let Some(pair) = scene_intent.rivals {
+            roster.retain(|a| pair.contains(&a.id) && !a.inferred_variant());
+        }
         let challenge = challenge.for_roster(
             roster
                 .iter()
@@ -878,17 +919,18 @@ impl Session {
                 })
                 .map(|actor| (actor.base, actor.id)),
         );
-        engine.anchors(game, player.world, &cells, &mut self.anchors)?;
+        let scans = self.scans.get_or_insert_with(Box::default);
+        let Some(mut commit) = scans.survey(engine, game, manual, player, &cells, nearby) else {
+            director.yield_to_activity("incomplete_landscape");
+            return Ok(());
+        };
         let trigger = request.map_or("automatic", Request::name);
         let allegiance = if friendly { "friendly" } else { "hostile" };
         let (scaling_status, scaling_mismatch) = scaling.err().unwrap_or(("active", 0));
         let travel_mismatch = native::travel_incompatible_entry().unwrap_or_default();
-        let plan = placement::select(
+        let plan = commit.plan(
             director,
-            player,
-            nearby,
             &roster,
-            &self.anchors,
             placement::Opportunity {
                 intent: scene_intent,
                 manual,
@@ -941,10 +983,14 @@ impl Session {
                 roster.len(),
                 challenge.ceiling(),
                 plan.eligible_witnesses,
-                self.anchors.len(),
+                plan.destinations,
                 plan.ground_points,
                 plan.rejected,
             );
+            return Ok(());
+        }
+        if !commit.clear(plan.members.iter(), &[])? {
+            director.yield_to_activity("scene_changed");
             return Ok(());
         }
         let planned = plan.members.len();
@@ -973,6 +1019,8 @@ impl Session {
         let mut elite = false;
         let mut fight_scene = plan.fight_scene;
         let mut pending = VecDeque::from(plan.members);
+        let mut first_rival = None;
+        let mut refresh = false;
         let mut leads = [None::<Actor>; MAX_MEMBERS];
         let mut stale_sources = BTreeSet::new();
         let mut unconfirmed_bases = BTreeSet::new();
@@ -981,7 +1029,21 @@ impl Session {
                 if self.owned.len() == MAX_OWNED {
                     break;
                 }
+                if refresh
+                    && !manual
+                    && !commit.clear(
+                        std::iter::once(&planned_intent).chain(&pending),
+                        &self.owned[already_owned..],
+                    )?
+                {
+                    director.yield_to_activity("arrival_during_placement");
+                    break;
+                }
+                refresh = false;
                 let mut intent = planned_intent;
+                if scene_intent.rivals.is_some() && intent.site != approved {
+                    break;
+                }
                 let lead = leads[intent.site];
                 if intent.support && lead.is_none() {
                     continue;
@@ -992,7 +1054,7 @@ impl Session {
                     || !resident.reaction_allowed(intent.witness.base, friendly)
                     || lead.is_some_and(|lead| !lead.compatible_with(&intent.witness))
                 {
-                    if reaction_retries == REACTION_RETRIES {
+                    if scene_intent.rivals.is_some() || reaction_retries == REACTION_RETRIES {
                         continue;
                     }
                     let formation =
@@ -1095,6 +1157,11 @@ impl Session {
                 let Some(level) = allowance.planned_level(&intent.witness, intent.support) else {
                     continue;
                 };
+                if let Some(pair) = scene_intent.rivals
+                    && (live_side != Some(false) || !engine.opposed(game, pair))
+                {
+                    break;
+                }
                 let source = intent.witness.base;
                 let mut candidate = None;
                 if level != intent.witness.level
@@ -1132,11 +1199,7 @@ impl Session {
                             continue;
                         }
                     }
-                    candidate = if anchor.id == 0 {
-                        actor_reference::place_at_point(anchor, source)
-                    } else {
-                        engine.spawn(game, anchor, source)?
-                    };
+                    candidate = actor_reference::place_at_point(anchor, source);
                 }
                 let Some(actor) = candidate else {
                     missing_refs += 1;
@@ -1145,8 +1208,11 @@ impl Session {
                 if actor.id >> 24 != 0xff {
                     return Err("placement returned a non-runtime form");
                 }
+                refresh = true;
                 // Register the native result before any further fallible operation.
                 self.owned.push(Member {
+                    stock: 0,
+                    saw_target: false,
                     actor,
                     cell: anchor.cell,
                     origin: actor_reference::actor_origin(actor.id),
@@ -1184,11 +1250,15 @@ impl Session {
                     );
                     continue;
                 };
+                if placed.combat && !manual {
+                    pending.clear();
+                }
                 let Vec3 { x, y, z } = placed.point;
                 let member = self
                     .owned
                     .last_mut()
                     .ok_or("missing just-created encounter member")?;
+                member.observe_target(&placed);
                 let cost = allowance.cost(placed.level, intent.support);
                 let reaction = engine.reaction(game, actor.id).inspect_err(|error| {
                     log::debug!(
@@ -1216,7 +1286,16 @@ impl Session {
                 } else if !allegiance_verified {
                     stale_sources.insert(intent.witness.provenance());
                 }
+                let opposed =
+                    first_rival.is_none_or(|first| engine.opposed(game, [first, actor.id]));
+                if !opposed {
+                    log::debug!(
+                        "[ENCOUNTERS] Rival hostility not confirmed ref={:08X}",
+                        actor.id
+                    );
+                }
                 if !pose_verified
+                    || !opposed
                     || !allegiance_verified
                     || (actor.source_base.is_some() && placed.level != level)
                     || cost.is_none_or(|cost| committed_cost + cost > allowance.limit())
@@ -1242,6 +1321,9 @@ impl Session {
                     }
                     continue;
                 }
+                if scene_intent.rivals.is_some() {
+                    first_rival = Some(actor.id);
+                }
                 if !intent.support {
                     leads[intent.site] = Some(intent.witness);
                 }
@@ -1254,6 +1336,8 @@ impl Session {
                 cast[approved] = intent.witness.family;
                 approved += 1;
                 member.retiring = false;
+                member.stock = director.allocate_stock();
+                member.publish_stock();
                 committed_cost += cost.unwrap_or_default();
                 elite |= !friendly && challenge.elite(placed.level);
                 member.actor.point = [x, y, z];
@@ -1264,7 +1348,14 @@ impl Session {
                 if let Some(route) = intent.goal {
                     goal_actors += 1;
                     member.goal = Some(goal::Progress::new(
-                        group_base + intent.site as u64 + 1,
+                        // The two rivals share a loss response, never an AI faction.
+                        group_base
+                            + 1
+                            + if scene_intent.rivals.is_some() {
+                                0
+                            } else {
+                                intent.site as u64
+                            },
                         route,
                     ));
                 } else {
@@ -1326,6 +1417,13 @@ impl Session {
             }
             Ok(())
         })();
+        if scene_intent.rivals.is_some() && approved != 2 {
+            for member in &mut self.owned[already_owned..] {
+                if let Some(goal) = &mut member.goal {
+                    goal.withdraw();
+                }
+            }
+        }
         let committed: Vec<_> = plan
             .sites
             .into_iter()
@@ -1374,8 +1472,16 @@ impl Session {
         world: u32,
         player: Vec3,
         enabled: bool,
+        coverage: Option<&[u32]>,
     ) -> EngineResult<LiveEncounters> {
         self.reclaim_detached_bases();
+        let mut passage = self.scans.get_or_insert_with(Box::default).passage(
+            world,
+            player,
+            coverage,
+            &self.nearby,
+            &self.owned,
+        );
         let mut live = LiveEncounters::default();
         let mut losses = Vec::new();
         let mut read_error = None;
@@ -1398,6 +1504,9 @@ impl Session {
             };
             if let Err(reason) = proof {
                 if member.awaiting_pose(reason) {
+                    if matches!(member.binding, Binding::Live(_)) {
+                        actor_reload::suspend_stock(member.actor.id, member.stock);
+                    }
                     member.defer_binding(reason);
                     index += 1;
                     continue;
@@ -1421,8 +1530,8 @@ impl Session {
                     member.cell,
                     member.binding.name(),
                 );
+                actor_reload::forget_pair(member.actor.id, member.actor.base);
                 if let Some(base) = member.private_base() {
-                    actor_reload::forget_pair(base.reference, base.base);
                     if let Some(instance) = member.private_instance {
                         self.detached_bases.push((base, instance));
                     }
@@ -1450,9 +1559,11 @@ impl Session {
                 index += 1;
                 continue;
             };
-            member.origin = member
-                .origin
-                .or_else(|| actor_reference::actor_origin(member.actor.id));
+            if member.origin.is_none() {
+                member.origin = actor_reference::actor_origin(member.actor.id);
+                member.publish_stock();
+            }
+            member.observe_target(&placed);
             member.age = member.age.saturating_add(1);
             if (placed.dead || placed.disabled)
                 && !member.retiring
@@ -1478,7 +1589,6 @@ impl Session {
                 log::info!("[ENCOUNTERS] Party contact ref={:08X}", member.actor.id);
             }
             if !placed.dead
-                && member.contact
                 && let Some(goal) = &mut member.goal
                 && member
                     .starting_health
@@ -1534,6 +1644,8 @@ impl Session {
                     self.owned.swap_remove(index);
                     continue;
                 }
+            } else if coverage.is_none() {
+                member.pause_travel();
             } else if let Some(goal) = &mut member.goal {
                 if !placed.dead {
                     let start = Anchor {
@@ -1542,12 +1654,13 @@ impl Session {
                         cell: placed.cell,
                         point: placed.point,
                     };
-                    member.retiring = goal.advance(&mut member.leg, start, placed.combat);
+                    member.retiring =
+                        goal.advance(&mut member.leg, start, placed.combat, &mut passage);
                 }
             } else if let Some(destination) = member.destination
                 && !placed.dead
             {
-                member.update_travel(destination, placed.combat);
+                member.update_travel(destination, placed.combat, &mut passage);
             }
             // Completed goals and corpses remain owned through safe retirement.
             if same_world && !placed.dead && !placed.disabled {
@@ -1595,28 +1708,6 @@ impl Session {
     }
 }
 
-fn complete_occupancy(world: u32, player_cell: u32, nearby: &mut Vec<Actor>) -> bool {
-    let mut observed: BTreeSet<_> = nearby.iter().map(|actor| actor.id).collect();
-    let cells = native::roster_cells(world);
-    if !cells.contains(&player_cell) || !native::attached(world, player_cell) {
-        return false;
-    }
-    let mut references = Vec::new();
-    for cell in cells
-        .into_iter()
-        .filter(|&cell| native::attached(world, cell))
-    {
-        if !native::occupancy_references(world, cell, &mut references) {
-            return false;
-        }
-        nearby.extend(references.iter().filter_map(|&id| {
-            let actor = native::occupancy_actor(world, cell, id)?;
-            observed.insert(id).then(|| Actor::occupant(actor))
-        }));
-    }
-    true
-}
-
 #[derive(Clone, Copy)]
 struct MemberPlan {
     anchor: Anchor,
@@ -1656,6 +1747,8 @@ impl Binding {
 
 #[derive(Clone)]
 struct Member {
+    stock: u32,
+    saw_target: bool,
     actor: Owned,
     cell: u32,
     origin: Option<actor_reference::ActorOrigin>,
@@ -1674,6 +1767,28 @@ struct Member {
 }
 
 impl Member {
+    fn publish_stock(&self) {
+        actor_reload::track(
+            self.actor,
+            self.stock,
+            self.binding,
+            self.origin,
+            self.private_instance,
+        );
+    }
+
+    fn observe_target(&mut self, placed: &engine::Placed) {
+        if !self.saw_target && placed.combat && placed.target != 0 {
+            self.saw_target = true;
+            log::info!(
+                "[ENCOUNTERS] First observed combat target ref={:08X} target={:08X} party={}",
+                self.actor.id,
+                placed.target,
+                placed.party_target
+            );
+        }
+    }
+
     fn private_base(&self) -> Option<actor_reload::SavedBase> {
         Some(actor_reload::SavedBase {
             reference: self.actor.id,
@@ -1756,6 +1871,9 @@ impl Member {
         engine.owned(game, self.actor, true)?;
         let retired =
             actor_reference::marked_deleted(self.actor) || actor_reference::gone(self.actor.id);
+        if retired && self.actor.source_base.is_none() {
+            actor_reload::forget_pair(self.actor.id, self.actor.base);
+        }
         if self.actor.source_base.is_some() && retired {
             self.binding = Binding::Deleting;
         }
@@ -1821,6 +1939,7 @@ impl Member {
         self.record_pose(observed.anchor);
         self.origin = actor_reference::actor_origin(self.actor.id);
         self.binding = Binding::Live(observed.instance);
+        self.publish_stock();
         self.pause_travel();
         log::debug!(
             "[ENCOUNTERS] Rebound encounter member ref={:08X} state={previous} proof={proof}",
@@ -1836,7 +1955,7 @@ impl Member {
         }
     }
 
-    fn update_travel(&mut self, destination: Anchor, combat: bool) {
+    fn update_travel(&mut self, destination: Anchor, combat: bool, passage: &mut goal::Passage) {
         let [x, y, z] = self.actor.point;
         let start = Anchor {
             id: self.actor.id,
@@ -1844,7 +1963,7 @@ impl Member {
             cell: self.cell,
             point: Vec3::new(x, y, z),
         };
-        match self.leg.advance(start, destination, combat) {
+        match self.leg.advance(start, destination, combat, passage) {
             goal::Outcome::Pending => {}
             goal::Outcome::Arrived => self.destination = None,
             goal::Outcome::Failed => {
@@ -1853,96 +1972,4 @@ impl Member {
             }
         }
     }
-}
-
-// Recent observations replace the evidence for a base across this world.
-// Copies of the same base cannot crowd out distinct parts of the population.
-fn remember_roster(roster: &mut VecDeque<Actor>, nearby: &[Actor], world: u32, friendly: bool) {
-    for actor in nearby.iter().copied().filter(|actor| actor.world == world) {
-        roster.retain(|old| old.id != actor.id);
-        if actor.friendly != friendly || !actor.eligible() || (friendly && actor.dead) {
-            continue;
-        }
-        roster.retain(|old| old.base != actor.base || old.pool() != actor.pool());
-        if roster.len() == ROSTER_CAPACITY {
-            let mut families = std::collections::BTreeSet::new();
-            if let Some(index) = roster
-                .iter()
-                .rposition(|old| !families.insert(old.family) || old.family == actor.family)
-            {
-                roster.remove(index);
-            } else {
-                roster.pop_front();
-            }
-        }
-        roster.push_back(actor);
-    }
-}
-
-fn live_pool_source(actor: &Actor, world: u32) -> Option<(u32, u32)> {
-    (actor.world == world && !actor.friendly && actor.eligible() && !actor.dead)
-        .then_some((actor.pool()?, actor.cell))
-}
-
-// Advance through the ordered live sources between attempts without raising
-// the native list traversal budget. World and source checks still run at use.
-fn append_pool_variants(
-    roster: &mut Vec<Actor>,
-    nearby: &[Actor],
-    world: u32,
-    challenge: Challenge,
-    scaling: bool,
-    cursor: &mut usize,
-) -> (usize, usize) {
-    let mut sources: Vec<_> = nearby
-        .iter()
-        .copied()
-        .filter_map(|actor| Some((live_pool_source(&actor, world)?, actor)))
-        .collect();
-    if sources.is_empty() {
-        return (0, 0);
-    }
-    sources.sort_unstable_by_key(|(_, actor)| actor.id);
-    let start = *cursor % sources.len();
-    let first_variant = roster.len();
-    let mut covered = Vec::with_capacity(POOL_ORIGINS);
-    let mut reads = 0;
-    for (index, &(origin, actor)) in sources
-        .iter()
-        .cycle()
-        .skip(start)
-        .take(sources.len())
-        .enumerate()
-    {
-        *cursor = (start + index + 1) % sources.len();
-        if covered.contains(&origin) {
-            continue;
-        }
-        reads += 1;
-        let before = roster.len();
-        roster.extend(actor.variants().filter_map(|mut entry| {
-            entry.scalable = scaling && actor_scaling::source_rejection(entry.base).is_none();
-            challenge
-                .planned_level(entry.level, entry.scalable, false)
-                .map(|_| entry)
-        }));
-        // Try another witness when the first one cannot produce variants.
-        if roster.len() != before {
-            covered.push(origin);
-        }
-        if reads == POOL_ORIGINS {
-            break;
-        }
-    }
-    if roster.len() > ROSTER_CAPACITY * 2 {
-        let rank = |actor: &Actor| {
-            challenge
-                .planned_level(actor.level, actor.scalable, false)
-                .and_then(|level| challenge.level_rank(level, 1, false))
-                .unwrap_or(f64::INFINITY)
-        };
-        roster[first_variant..].sort_by(|left, right| rank(left).total_cmp(&rank(right)));
-        roster.truncate(ROSTER_CAPACITY * 2);
-    }
-    (reads, sources.len())
 }

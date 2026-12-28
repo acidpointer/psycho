@@ -359,6 +359,32 @@ found unchanged imports, exports, TLS extents and callback counts with
 changed image layout. The owner approved the Proton playtest. The startup
 log confirmed all three render pass and five shader setup sites active.
 
+The [scene update optimization](fnv_location_performance_static_audit.md#scene-updates)
+uses one default-on restart switch in core and helper. At the pre-CRT
+barrier the core applies six checked windows in one transaction after
+room admission and before texture creation. These cover downward traversal,
+world composition, two transform windows, matrix products and the shared
+float adapter. Point rotation stays native. The core initializes the
+immutable CALL displacement and window descriptors at the barrier. The
+float bridge checks the native path before taking the finite shortcut,
+with no lazy setup at first use. The helper only describes
+and edits the setting. The scene module owns both independent installers
+for room admission and scene updates. The second December 28 profile
+observed the earlier three-window build in gameplay with activation before
+engine ready. Extending the group adds static signatures, validation
+reads and patch writes at that same barrier. No config layout, startup
+order, TLS owner, worker, constructor or helper registration changes.
+The offline comparison found unchanged imports, exports, TLS extents
+and callback counts with changed image layout. The user confirmed playtest
+acceptance for the expanded group on 2026-12-28.
+
+The [Atom encounter expansion](atom.md#encounter-expansion-and-startup)
+increased the size of the shared encounter owner constructed during Load.
+After two startup faults at the documented visitor, Atom moved placement
+buffers to gameplay and restored the earlier allocation size. The user
+confirmed playtest acceptance on 2026-12-28. The precise coupling to the
+invalid worldspace pointer remains unknown.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

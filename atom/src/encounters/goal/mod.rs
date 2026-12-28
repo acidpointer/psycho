@@ -2,9 +2,12 @@
 //! interrupt a leg; saved progress contains positions and IDs only.
 
 use super::{Anchor, native};
+mod clearance;
+pub(super) use clearance::{Landscape, Passage, avoids};
+use native::ARRIVAL;
 mod travel;
-use travel::{ARRIVAL, Waypoint, waypoint};
 pub(super) use travel::{ENCOUNTER_LIFETIME, Leg, Outcome};
+use travel::{Waypoint, waypoint};
 
 const GUARD_RADIUS: f32 = 640.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +17,9 @@ pub(super) enum Kind {
     Guard = 1,
     Patrol = 2,
     Investigate = 3,
+    Rest = 4,
+    Territory = 5,
+    Rival = 6,
 }
 
 impl Kind {
@@ -23,6 +29,9 @@ impl Kind {
             1 => Some(Self::Guard),
             2 => Some(Self::Patrol),
             3 => Some(Self::Investigate),
+            4 => Some(Self::Rest),
+            5 => Some(Self::Territory),
+            6 => Some(Self::Rival),
             _ => None,
         }
     }
@@ -33,6 +42,9 @@ impl Kind {
             Self::Guard => "guard",
             Self::Patrol => "patrol",
             Self::Investigate => "investigate",
+            Self::Rest => "rest",
+            Self::Territory => "territory",
+            Self::Rival => "rival",
         }
     }
 }
@@ -139,7 +151,13 @@ impl Progress {
     }
 
     /// Return true when this actor's goal has resolved and can retire.
-    pub(super) fn advance(&mut self, leg: &mut Leg, actor: Anchor, combat: bool) -> bool {
+    pub(super) fn advance(
+        &mut self,
+        leg: &mut Leg,
+        actor: Anchor,
+        combat: bool,
+        passage: &mut Passage,
+    ) -> bool {
         if !combat && self.withdraw && self.phase != Phase::Leave {
             self.transition(leg, actor, Phase::Leave);
         }
@@ -149,10 +167,13 @@ impl Progress {
             Phase::Leave => self.route.exit,
         };
         if self.phase == Phase::Hold && !combat {
+            if passage.occupied(actor, target, (actor.point - target.point).length()) {
+                return self.leave_or_retire(leg, actor);
+            }
             return self.hold(leg, actor, target);
         }
         self.reset_observation();
-        match leg.advance(actor, target, combat) {
+        match leg.advance(actor, target, combat, passage) {
             Outcome::Pending => false,
             Outcome::Arrived if self.phase == Phase::Leave => {
                 log::debug!(
@@ -195,8 +216,12 @@ impl Progress {
             (Kind::Patrol, _) => 8,
             (Kind::Cross, _) => 4,
             (Kind::Investigate, _) => 12,
+            (Kind::Rest, Role::Lookout) => 24,
+            (Kind::Rest, _) => 20,
+            (Kind::Territory, _) => 36,
+            (Kind::Rival, _) => 16,
         };
-        let radius = if self.route.kind == Kind::Guard {
+        let radius = if matches!(self.route.kind, Kind::Guard | Kind::Territory) {
             GUARD_RADIUS
         } else {
             ARRIVAL

@@ -1,5 +1,19 @@
 //! Native sky color and directional-medium admission shared by lighting passes.
 
+/// Strength of the clear-day gradient in blended weather RGB. Require a
+/// cool lower sky and stronger blue at the zenith so a warm horizon or a
+/// uniform tint cannot trigger the correction. Ease over 1/4 of the RGB range.
+pub(super) fn clear_day_weight(sky: &crate::backend::NativeSkyFrame) -> f32 {
+    let upper = sky.sky_upper[2] - sky.sky_upper[0];
+    let lower = sky.sky_lower[2] - sky.sky_lower[0];
+    if !sky.is_exterior || !sky.daylight.is_finite() || !upper.is_finite() || !lower.is_finite() {
+        return 0.0;
+    }
+    let gradient = (upper - lower).min(2.0 * lower);
+    let t = (4.0 * gradient).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t) * (2.0 * sky.daylight - 1.0).clamp(0.0, 1.0)
+}
+
 /// Source admission shared by atmosphere and its optional shadow producer.
 /// It excludes exactly the native sky inputs which cannot contribute sunlight;
 /// screen projection and camera facing do not gate world-space scattering.

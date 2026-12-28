@@ -788,7 +788,7 @@ fn final_color_work_and_memory_budgets_are_derived_from_runtime_plan() {
         .iter()
         .map(|lut| lut.pixels.len() * std::mem::size_of::<u32>())
         .sum();
-    assert_eq!(catalog_bytes, 5_505_024);
+    assert_eq!(catalog_bytes, 43 * 131_072);
     assert_eq!(
         shipped[0].pixels.len() * std::mem::size_of::<u32>(),
         131_072

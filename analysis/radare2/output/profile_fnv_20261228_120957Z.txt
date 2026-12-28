@@ -1,0 +1,94 @@
+FalloutNV.exe 1.4.0.525
+SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+r2mcp show_info (excerpt)
+fd       3
+file     fnv_reverse/FalloutNV.exe
+size     0xf56f48
+humansz  15.3M
+mode     r-x
+format   pe
+iorw     true
+block    0x100
+type     EXEC (Executable file)
+arch     x86
+baddr    0x400000
+binsz    16084808
+bintype  pe
+bits     32
+canary   true
+injprot  false
+retguard false
+class    PE32
+cmp.csum 0x00f64bd0
+compiled Fri Jul  1 07:45:33 2011
+crypto   false
+dbg_file D:\_Fallout3\Platforms\Common\build\win32\FalloutNV.pdb
+endian   little
+havecode true
+hdr.csum 0x00f64bd0
+guid     9196089162EE4D29BF48E8D767B32DB91
+laddr    0x0
+lang     c
+linenum  false
+lsyms    false
+machine  i386
+nx       false
+os       windows
+overlay  true
+cc       cdecl
+pic      false
+relocs   false
+signed   false
+sanitize false
+static   false
+stripped false
+uncaps   false
+subsys   Windows GUI
+va       true
+
+r2mcp disassemble
+
+0xec6cf7
+   ; 0xed5abb(0x0, 0x0, 0x0, 0x0)
+0x00ec6cf7      call 0xed5abb
+0x00ec6cfc      pop ecx
+
+0xec6d8a
+   ; 0xed5abb(0x0, 0x0, 0x0, 0x0)
+0x00ec6d8a      call 0xed5abb
+0x00ec6d8f      fld qword [ebp - 8]
+
+0xed5ad3
+0x00ed5ad3      or eax, ecx
+0x00ed5ad5      movzx eax, ax
+0x00ed5ad8      mov dword [ebp + 0xc], eax
+0x00ed5adb      fldcw word [ebp + 0xc]
+0x00ed5ade      movsx eax, word [ebp - 4]
+0x00ed5ae2      leave
+0x00ed5ae3      ret
+0x00ed5ae4      mov edi, edi
+0x00ed5ae6      push ebp
+0x00ed5ae7      mov ebp, esp
+
+0xed5abb
+0x00ed5abb      mov edi, edi
+0x00ed5abd      push ebp
+0x00ed5abe      mov ebp, esp
+0x00ed5ac0      push ecx
+0x00ed5ac1      wait
+0x00ed5ac2      fnstcw word [ebp - 4]
+0x00ed5ac5      mov eax, dword [ebp + 0xc]
+0x00ed5ac8      mov ecx, dword [ebp + 8]
+0x00ed5acb      and ecx, dword [ebp + 0xc]
+0x00ed5ace      not eax
+0x00ed5ad0      and eax, dword [ebp - 4]
+0x00ed5ad3      or eax, ecx
+0x00ed5ad5      movzx eax, ax
+0x00ed5ad8      mov dword [ebp + 0xc], eax
+0x00ed5adb      fldcw word [ebp + 0xc]
+0x00ed5ade      movsx eax, word [ebp - 4]
+
+0xee1c08
+   ; 0xed5abb(0x0, 0x0, 0x0, 0x0)
+0x00ee1c08      call 0xed5abb
+0x00ee1c0d      cmp dword [esi], 8

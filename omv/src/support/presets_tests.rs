@@ -84,7 +84,7 @@ fn built_in_preset_round_trips_through_strict_schema_one() {
     let text = builtin_text();
     let parsed = parse_preset(&text).expect("parse built-in preset");
     assert_eq!(parsed.metadata.id, DEFAULT_PRESET_ID);
-    assert_eq!(parsed.metadata.version, "1.9.0");
+    assert_eq!(parsed.metadata.version, "1.16.0");
     assert!(parsed.dependencies.lut.is_some());
     assert_eq!(
         parsed.payload_revision().unwrap(),
@@ -328,6 +328,9 @@ fn included_palettes_apply_with_shipped_luts_and_round_trip_full_saturation() {
             soft
         );
         assert_eq!(effects.depth_of_field.softness > 0.0, soft);
+        assert_eq!(effects.depth_of_field.far_radius_pixels, 15.591_64);
+        assert_eq!(effects.color_grade.lut_strength, 0.6);
+        assert!(effects.fast_fxaa.enabled && effects.nfaa.enabled && effects.smaa.enabled);
         assert!(preset.matches_current(&menu, &[], &luts).unwrap());
         let mut copy = preset.clone();
         copy.settings.embedded_effects.color_grade.saturation = 3.0;
@@ -355,18 +358,29 @@ fn local_controls_survive_visual_preset_application() {
         .local_lights_enabled = false;
     menu.embedded_effects.volumetric_lighting.medium_density = 0.0;
     let mut sources = Vec::new();
-    let lut_text = include_str!("../../luts/39_emission_warning.cube");
+    let lut_text = include_str!("../../luts/42_mojave_light.cube");
     let mut catalog = LutCatalog::default();
     let shipped = crate::luts::shipped_luts_for_test();
     catalog.assets = shipped.into_iter().map(std::sync::Arc::new).collect();
     preset.apply(&mut menu, &mut sources, &catalog).unwrap();
-    assert_eq!(menu.native_pbr.object_roughness_scale, 0.271_218_2);
-    assert_eq!(menu.native_pbr.object_light_scale, 1.619_926);
+    assert_eq!(menu.native_pbr.object_roughness_scale, 1.0);
+    assert_eq!(menu.native_pbr.object_light_scale, 1.202_632);
     assert_eq!(menu.native_pbr.object_ambient_scale, 1.108_241);
     let effects = menu.embedded_effects;
-    assert!(effects.fast_fxaa.enabled && effects.nfaa.enabled && effects.smaa.enabled);
+    assert_eq!(
+        effects.color_grade.lut_file_id,
+        crate::luts::stable_file_id("42_mojave_light.cube")
+    );
+    assert!(effects.temporal_aa.enabled);
+    assert!(!effects.fast_fxaa.enabled && !effects.nfaa.enabled && !effects.smaa.enabled);
+    assert!(!effects.axaa.enabled && !effects.dlaa.enabled);
     assert!(!effects.motion_blur.enabled);
     let dof = effects.depth_of_field;
+    assert!(dof.enabled && dof.respect_vanilla_dof);
+    assert_eq!(dof.near_radius_pixels, 2.0);
+    assert_eq!(dof.far_radius_pixels, 4.0);
+    assert_eq!(dof.far_strength, 0.5);
+    assert_eq!(dof.sky_blur_strength, 0.0);
     assert!(dof.distant_blur_end > dof.distant_blur_start);
     let shafts = menu.embedded_effects.sunshafts;
     assert!(shafts.enabled);
@@ -376,11 +390,16 @@ fn local_controls_survive_visual_preset_application() {
     assert_eq!(shafts.decay, 1.0);
     let lighting = menu.embedded_effects.volumetric_lighting;
     assert!(lighting.enabled && lighting.local_lights_enabled);
+    assert_eq!(effects.volumetric_fog.height_density, 0.000_002);
+    assert_eq!(lighting.intensity, 0.60);
     assert_eq!(lighting.medium_density, 0.000_002);
     assert_eq!(lighting.anisotropy, 0.58);
     assert_eq!(menu.native_sky.sky_multiplier, 1.0);
+    assert_eq!(menu.native_sky.star_strength, 1.45);
     assert_eq!(menu.native_sky.sun_strength, 1.0);
-    assert_eq!(menu.native_sky.sun_influence, 1.0);
+    assert_eq!(menu.native_sky.atmosphere_thickness, 0.47);
+    assert_eq!(menu.native_sky.sun_influence, 0.5);
+    assert_eq!(menu.native_sky.glare_strength, 0.16);
     assert_eq!(menu.native_sky.cloud_brightness, 1.0);
     assert!(preset.matches_current(&menu, &sources, &catalog).unwrap());
     assert_eq!(menu.menu_toggle_key, 0x41);

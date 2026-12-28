@@ -1,6 +1,9 @@
 //! Copy placement and leveled-actor provenance from a live engine reference.
 //! All reads are synchronous on the game thread. The roster retains only IDs.
 
+/// Maximum distance from the reference origin that constitutes arrival.
+pub(super) const ARRIVAL: f32 = 160.0;
+
 use libnvse::{
     BSExtraData, BaseExtraList, FormType, TESActorBase, TESActorBaseData_kFlags_CreatureImmobile,
     TESActorBaseData_kFlags_CreatureInvulnerable, TESActorBaseData_kFlags_Essential,
@@ -363,16 +366,25 @@ impl Drop for CellReferences {
 /// Snapshot actor IDs from Fallout's protected cell list. Return false when
 /// a worker owns the lock so the caller can retry without stalling gameplay.
 pub(super) fn roster_references(world: u32, cell: u32, out: &mut Vec<u32>) -> bool {
-    cell_actor_ids(world, cell, out, true)
-}
-
-/// Read every actor type needed for site clearance, including created actors.
-pub(super) fn occupancy_references(world: u32, cell: u32, out: &mut Vec<u32>) -> bool {
-    cell_actor_ids(world, cell, out, false)
-}
-
-fn cell_actor_ids(world: u32, cell: u32, out: &mut Vec<u32>, authored_only: bool) -> bool {
     out.clear();
+    walk_cell(world, cell, true, |form, _| {
+        if is_authored(form.refID)
+            && matches!(i32::from(form.typeID), kind if kind == FormType::kFormType_Character as i32
+                || kind == FormType::kFormType_Creature as i32)
+        {
+            out.push(form.refID);
+        }
+    })
+}
+
+// The visitor may copy stable fields only. No engine calls, scripts, or
+// retained pointers while the reference list is locked.
+fn walk_cell(
+    world: u32,
+    cell: u32,
+    authored_only: bool,
+    mut visit: impl FnMut(&TESForm, *const TESForm),
+) -> bool {
     if !matches_code(
         CELL_REF_LOCK,
         &[0x55, 0x8B, 0xEC, 0x51, 0x89, 0x4D, 0xFC, 0x68],
@@ -424,15 +436,8 @@ fn cell_actor_ids(world: u32, cell: u32, out: &mut Vec<u32>, authored_only: bool
                 break;
             };
             let reference = entry.data.cast::<TESForm>();
-            if let Some(form) = reference.as_ref()
-                && (!authored_only || is_authored(form.refID))
-                && matches!(
-                    i32::from(form.typeID),
-                    kind if kind == FormType::kFormType_Character as i32
-                        || kind == FormType::kFormType_Creature as i32
-                )
-            {
-                out.push(form.refID);
+            if let Some(form) = reference.as_ref() {
+                visit(form, reference);
             }
             node = entry.next;
         }
@@ -441,36 +446,6 @@ fn cell_actor_ids(world: u32, cell: u32, out: &mut Vec<u32>, authored_only: bool
         }
     }
     true
-}
-
-/// Snapshot a positioned actor after a successful same-tick cell-list read.
-pub(super) fn occupancy_actor(world: u32, cell: u32, id: u32) -> Option<Anchor> {
-    let pointer = unsafe { lookup(id) };
-    let form = unsafe { checked(pointer) }?;
-    if form.refID != id
-        || form.flags & (REFERENCE_DELETED | REFERENCE_DISABLED) != 0
-        || !matches!(form.typeID, kind if kind == FormType::kFormType_Character as u8
-            || kind == FormType::kFormType_Creature as u8)
-    {
-        return None;
-    }
-    let raw = pointer.cast::<u8>();
-    let parent = *unsafe {
-        checked(
-            raw.wrapping_add(REFERENCE_PARENT_CELL)
-                .cast::<*const TESForm>(),
-        )
-    }?;
-    if parent != unsafe { lookup(cell) } {
-        return None;
-    }
-    let point = *unsafe { checked(raw.wrapping_add(REFERENCE_POSITION).cast::<Vec3>()) }?;
-    point.is_finite().then_some(Anchor {
-        id,
-        world,
-        cell,
-        point,
-    })
 }
 
 /// Qualify an actor while its native reference and source cell still exist.
@@ -540,8 +515,205 @@ pub(super) fn roster_source(world: u32, cell: u32, id: u32) -> Option<(Anchor, E
     ))
 }
 
+// ExtraDataType in GameExtraData.h. A reference can be controlled by an
+// incoming link even when its own script and outgoing link are absent.
+fn protected_links(list: &BaseExtraList) -> bool {
+    [
+        EXTRA_SCRIPT,
+        EXTRA_OWNERSHIP,
+        EXTRA_ENABLE_PARENT,
+        0x38,
+        0x51,
+        0x52,
+        0x53,
+        0x54,
+        0x6b,
+        0x6f,
+        0x88,
+    ]
+    .into_iter()
+    .any(|tag| list.m_presenceBitfield[tag / 8] & (1 << (tag % 8)) != 0)
+}
+
+/// A copied observation, never a borrowed engine object.
+pub(super) enum Scenery {
+    Reserved(Vec3),
+    Landmark(Anchor),
+}
+
+/// Inspect one attached cell synchronously. The callback copies observations
+/// into preallocated storage and must never call the engine while locked.
+pub(super) fn scenery(
+    world: u32,
+    cell: u32,
+    mut copy: impl FnMut(Scenery) -> bool,
+) -> Option<(i32, i32)> {
+    let coords = attached_coordinates(world, cell)?;
+    let markers = marker_bases();
+    if markers.contains(&0) {
+        return None;
+    }
+    let mut valid = true;
+    let scanned = walk_cell(world, cell, false, |form, reference| {
+        if !valid || form.flags & REFERENCE_DELETED != 0 {
+            return;
+        }
+        let kind = i32::from(form.typeID);
+        if kind != FormType::kFormType_TESObjectREFR as i32 {
+            // Disabled actors do not appear in the script sample.
+            if form.flags & REFERENCE_DISABLED != 0
+                && (kind == FormType::kFormType_Character as i32
+                    || kind == FormType::kFormType_Creature as i32)
+            {
+                // SAFETY: Both actor types inherit TESObjectREFR.
+                let point = unsafe {
+                    reference
+                        .cast::<u8>()
+                        .add(REFERENCE_POSITION)
+                        .cast::<Vec3>()
+                        .read()
+                };
+                valid = copy(Scenery::Reserved(point));
+            }
+            return;
+        }
+        // The engine's cell list owns the live REFR for this entire visit.
+        let Some((point, use_kind)) = (unsafe { classify(reference, form, markers) }) else {
+            valid = false;
+            return;
+        };
+        valid = match use_kind {
+            Use::Protected => copy(Scenery::Reserved(point)),
+            Use::Destination => copy(Scenery::Landmark(Anchor {
+                id: form.refID,
+                point,
+                world,
+                cell,
+            })),
+            Use::Other => true,
+        };
+    });
+    (valid && scanned).then_some(coords)
+}
+
+/// Convert a finite exterior position using the native cell key.
+pub(super) fn coordinates(point: Vec3) -> (i32, i32) {
+    // SAFETY: finite points from the exterior sample. Use Fallout's own
+    // rounding for negative coordinates, as in local_cells.
+    let key = unsafe { grid_key(point) };
+    (i32::from((key >> 16) as i16), i32::from(key as i16))
+}
+
+fn attached_coordinates(world: u32, cell: u32) -> Option<(i32, i32)> {
+    // SAFETY: validate the cell and consume the live coordinates immediately.
+    unsafe {
+        let data = exterior_cell(lookup(cell), world)?;
+        let coords = checked(data.coords.cast_const())?;
+        Some((i32::from(coords.x as i16), i32::from(coords.y as i16)))
+    }
+}
+
+#[derive(PartialEq)]
+enum Use {
+    Protected,
+    Destination,
+    Other,
+}
+
+/// Recheck a saved or planned destination immediately before issuing Travel.
+pub(super) fn independent(target: Anchor) -> bool {
+    let markers = marker_bases();
+    if markers.contains(&0) || ground_cell(target.world, target.point) != Some(target.cell) {
+        return false;
+    }
+    // SAFETY: gameplay thread, attached cell and live reference verified
+    // by anchor_reference; no engine call during classification.
+    unsafe {
+        let Some(ptr) = anchor_reference(target) else {
+            return false;
+        };
+        let Some(form) = checked(ptr) else {
+            return false;
+        };
+        i32::from(form.typeID) == FormType::kFormType_TESObjectREFR as i32
+            && classify(ptr, form, markers).is_some_and(|(pos, kind)| {
+                kind == Use::Destination && (pos - target.point).length() <= 32.0
+            })
+    }
+}
+
+// SAFETY: caller holds a live ordinary TESObjectREFR on the game thread.
+// GameObjects.h declares the base, transform and inline ExtraDataList.
+// Only static objects use TESBoundObject::bounds (GameForms.h +0x24).
+unsafe fn classify(
+    reference: *const TESForm,
+    form: &TESForm,
+    markers: [u32; 2],
+) -> Option<(Vec3, Use)> {
+    let raw = reference.cast::<u8>();
+    unsafe {
+        let point = raw.add(REFERENCE_POSITION).cast::<Vec3>().read();
+        if !point.is_finite() {
+            return None;
+        }
+        let extras = &*raw.add(REFERENCE_EXTRAS).cast::<BaseExtraList>();
+        let has = |tag: usize| extras.m_presenceBitfield[tag / 8] & (1 << (tag % 8)) != 0;
+        let ptr = raw.add(REFERENCE_BASE).cast::<*const TESForm>().read();
+        let Some(base) = ptr.as_ref() else {
+            return None;
+        };
+        let kind = i32::from(base.typeID);
+        let usage = if has(0x2b)
+            || has(0x2c)
+            || has(0x51)
+            || has(0x52)
+            || has(0x53)
+            || has(0x54)
+            || has(0x6b)
+            || has(0x6f)
+            || has(0x88)
+            || kind == FormType::kFormType_BGSIdleMarker as i32
+            || kind == FormType::kFormType_TESObjectDOOR as i32
+            || markers.contains(&base.refID)
+        {
+            Use::Protected
+        } else if kind == FormType::kFormType_TESObjectSTAT as i32
+            && is_authored(form.refID)
+            && is_authored(base.refID)
+            && form.flags & (REFERENCE_DISABLED | TESForm_kFormFlags_QuestItem as u32) == 0
+            && base.flags & (REFERENCE_DELETED | TESForm_kFormFlags_QuestItem as u32) == 0
+            && !protected_links(extras)
+        {
+            let scale = raw.add(0x3c).cast::<f32>().read();
+            if small_static(ptr, scale) {
+                Use::Destination
+            } else {
+                Use::Other
+            }
+        } else {
+            Use::Other
+        };
+        Some((point, usage))
+    }
+}
+
+// SAFETY: the bound object must be a live TESObjectSTAT. A small origin
+// offset keeps the native arrival radius outside its scaled bounds.
+unsafe fn small_static(base: *const TESForm, scale: f32) -> bool {
+    let [x, y, z, u, v, w] =
+        unsafe { base.cast::<u8>().add(0x24).cast::<[i16; 6]>().read() }.map(f32::from);
+    let radius = Vec3::new(
+        x.abs().max(u.abs()),
+        y.abs().max(v.abs()),
+        z.abs().max(w.abs()),
+    )
+    .length()
+        * scale;
+    radius > 0.0 && radius < ARRIVAL
+}
+
 /// Read the engine's registered XMarker and XMarkerHeading bases.
-pub(super) fn marker_bases() -> [u32; 2] {
+fn marker_bases() -> [u32; 2] {
     MARKER_BASES.map(|slot| unsafe {
         let Some(pointer) = checked(slot as *const *const TESForm).copied() else {
             return 0;
@@ -1113,6 +1285,9 @@ unsafe fn encounter_base_from(
     unsafe {
         let extras = checked(raw.add(REFERENCE_EXTRAS).cast::<BaseExtraList>())
             .ok_or("missing_reference_data")?;
+        if protected_links(extras) {
+            return Err("controlled_reference");
+        }
         let mut node = extras.m_data.cast_const();
         // The presence bitmap bounds distinct extra types. Bound traversal
         // even if a malformed chain repeats a node.
@@ -1256,6 +1431,11 @@ fn authored_actor_base(id: u32) -> Option<(FormType, &'static TESActorBase)> {
         return None;
     }
     Some((kind, base))
+}
+
+/// Require a real creature record for territorial behavior.
+pub(super) fn creature(id: u32) -> bool {
+    authored_actor_base(id).is_some_and(|(kind, _)| kind == FormType::kFormType_TESCreature)
 }
 
 /// Prequalify a reusable authored base. Confirm actual allegiance on the live

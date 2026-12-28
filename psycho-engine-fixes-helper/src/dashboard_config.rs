@@ -154,6 +154,8 @@ pub(crate) struct EditableConfig {
     pub shader_setup: bool,
     /// Accelerate bucket searches while iterating pending path requests.
     pub pathing_search: bool,
+    /// Prefetch child objects and remove redundant scene transform copies.
+    pub scene_updates: bool,
 }
 
 impl Default for EditableConfig {
@@ -243,6 +245,7 @@ impl Default for EditableConfig {
             render_passes: true,
             shader_setup: true,
             pathing_search: true,
+            scene_updates: true,
         }
     }
 }
@@ -709,6 +712,7 @@ impl EditableConfig {
                 "pathing_search",
                 defaults.pathing_search,
             ),
+            scene_updates: bool_or(doc, "performance", "scene_updates", defaults.scene_updates),
         }
         .sanitized()
     }
@@ -1089,6 +1093,7 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
     setting!("performance", "render_passes", render_passes);
     setting!("performance", "shader_setup", shader_setup);
     setting!("performance", "pathing_search", pathing_search);
+    setting!("performance", "scene_updates", scene_updates);
     setting!(
         "performance",
         "inverse_world_index_setup",
@@ -1243,6 +1248,7 @@ mod_owned_key = "untouched"
         config.scene_root_admission = false;
         config.render_passes = false;
         config.shader_setup = false;
+        config.scene_updates = false;
         config.inverse_world_index_setup = false;
         config.occlusion_planes = false;
         config.occlusion_planes_max_per_cell = 64;
@@ -1298,6 +1304,7 @@ mod_owned_key = "untouched"
         assert!(!EditableConfig::from_document(&reparsed).scene_root_admission);
         assert!(!EditableConfig::from_document(&reparsed).render_passes);
         assert!(!EditableConfig::from_document(&reparsed).shader_setup);
+        assert!(!EditableConfig::from_document(&reparsed).scene_updates);
         assert!(!EditableConfig::from_document(&reparsed).inverse_world_index_setup);
         assert!(!EditableConfig::from_document(&reparsed).occlusion_planes);
         assert_eq!(
@@ -1389,6 +1396,7 @@ mod_owned_key = "untouched"
         config.render_passes = !config.render_passes;
         config.shader_setup = !config.shader_setup;
         config.pathing_search = !config.pathing_search;
+        config.scene_updates = !config.scene_updates;
         config.inverse_world_index_setup = !config.inverse_world_index_setup;
         config.lighting_matrix_copies = !config.lighting_matrix_copies;
         config.light_membership_index = !config.light_membership_index;

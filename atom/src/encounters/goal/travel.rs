@@ -4,7 +4,7 @@
 use super::{Anchor, native};
 use crate::camera::third_person::Vec3;
 
-pub(in crate::encounters) const ARRIVAL: f32 = 160.0;
+use native::ARRIVAL;
 pub(in crate::encounters) const ENCOUNTER_LIFETIME: u16 = 180;
 const ACTIVATION_LIMIT: u8 = 45;
 const RETRY: u8 = 5;
@@ -31,6 +31,9 @@ pub(super) fn waypoint(actor: Anchor, target: Anchor) -> Waypoint {
     };
     if !native::attached(target.world, target.cell) {
         return Waypoint::Waiting("target_cell_unattached");
+    }
+    if !native::independent(target) {
+        return Waypoint::Changed;
     }
     native::anchor_point(target)
         .filter(|point| (*point - target.point).length() <= 32.0)
@@ -94,11 +97,15 @@ impl Leg {
         actor: Anchor,
         target: Anchor,
         combat: bool,
+        passage: &mut super::Passage,
     ) -> Outcome {
         let chord = (target.point - actor.point).length();
         if combat {
             self.pause();
             return self.report(actor, target, chord, "combat", Outcome::Pending);
+        }
+        if passage.occupied(actor, target, chord) {
+            return self.report(actor, target, chord, "occupied_route", Outcome::Failed);
         }
         let (point, continuous) = match waypoint(actor, target) {
             Waypoint::Waiting(reason) => {
@@ -168,6 +175,9 @@ impl Leg {
         let stage = if !native::travel_available() {
             "package_unavailable"
         } else if let Some(cost) = native::path(actor, target) {
+            if !passage.clear(actor, target, cost) {
+                return self.report(actor, target, distance, "reserved_route", Outcome::Failed);
+            }
             self.initial_cost.get_or_insert(cost);
             match native::travel(actor, target) {
                 Ok(()) => {

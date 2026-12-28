@@ -657,20 +657,25 @@ fn main() {
     for &(file_name, title, recipe) in LOOKS {
         fs::write(
             Path::new(&output).join(file_name),
-            generate_cube(title, recipe),
+            generate_cube(title, |rgb| apply_recipe(rgb, recipe)),
         )
         .expect("write LUT");
     }
     for &(file_name, title, recipe) in CINEMATIC_LOOKS {
         fs::write(
             Path::new(&output).join(file_name),
-            generate_cinematic_cube(title, recipe),
+            generate_cube(title, |rgb| apply_cinematic_recipe(rgb, recipe)),
         )
         .expect("write cinematic LUT");
     }
+    fs::write(
+        Path::new(&output).join("42_mojave_light.cube"),
+        generate_cube("Mojave Light", mojave_light),
+    )
+    .expect("write Mojave Light LUT");
 }
 
-fn generate_cube(title: &str, recipe: Option<Recipe>) -> String {
+fn generate_cube(title: &str, transform: impl Fn([f32; 3]) -> [f32; 3]) -> String {
     const SIZE: u32 = 32;
     let mut output = format!(
         "# Original OMV LUT; redistribution permitted with OMV.\nTITLE \"{title}\"\nLUT_3D_SIZE {SIZE}\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n"
@@ -684,7 +689,7 @@ fn generate_cube(title: &str, recipe: Option<Recipe>) -> String {
                     green as f32 / denominator,
                     blue as f32 / denominator,
                 ];
-                let color = apply_recipe(input, recipe);
+                let color = transform(input);
                 output.push_str(&format!(
                     "{:.6} {:.6} {:.6}\n",
                     color[0], color[1], color[2]
@@ -720,29 +725,30 @@ fn apply_recipe(input: [f32; 3], recipe: Option<Recipe>) -> [f32; 3] {
     color
 }
 
-fn generate_cinematic_cube(title: &str, recipe: CinematicRecipe) -> String {
-    const SIZE: u32 = 32;
-    let mut output = format!(
-        "# Original OMV LUT; redistribution permitted with OMV.\nTITLE \"{title}\"\nLUT_3D_SIZE {SIZE}\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n"
-    );
-    let denominator = (SIZE - 1) as f32;
-    for blue in 0..SIZE {
-        for green in 0..SIZE {
-            for red in 0..SIZE {
-                let input = [
-                    red as f32 / denominator,
-                    green as f32 / denominator,
-                    blue as f32 / denominator,
-                ];
-                let color = apply_cinematic_recipe(input, recipe);
-                output.push_str(&format!(
-                    "{:.6} {:.6} {:.6}\n",
-                    color[0], color[1], color[2]
-                ));
-            }
-        }
-    }
-    output
+fn mojave_light(input: [f32; 3]) -> [f32; 3] {
+    let luma = input[0] * 0.2126 + input[1] * 0.7152 + input[2] * 0.0722;
+
+    // Expand low values from true black. The lift eases out before bright
+    // surfaces. Its steepest decline is 0.21 * 1.5 / 0.56 < 0.57, so the
+    // neutral ramp stays ordered even at full LUT strength.
+    let toe = 1.0 - (1.0 - luma / 0.35).max(0.0).powi(3);
+    let lift = 0.21 * toe * (1.0 - smooth_step(0.08, 0.64, luma));
+    let tone = luma + lift;
+
+    // Carry the toe into earth and foliage without amplifying blue skylight.
+    // Leave the darkest lattice steps free of the split-tone bias.
+    let peak = input[0].max(input[1]).max(input[2]);
+    let range = peak - input[0].min(input[1]).min(input[2]);
+    let warm = smooth_step(0.0, 0.032, input[0].max(input[1]) - input[2]);
+    let shadow = 1.0 - smooth_step(0.10, 0.30, luma);
+    // Taper the extra separation once the input already carries strong color.
+    let muted = 1.0 - smooth_step(0.04, 0.18, range);
+    let chroma = 1.0 + (0.5 + 0.65 * warm * shadow * muted) * lift / luma.max(0.05);
+    let cool =
+        smooth_step(0.07, 0.245, luma) * (1.0 - smooth_step(0.23, 0.48, luma)) * (1.0 - warm);
+    let tint = [-0.020, 0.004, 0.018];
+    let color = std::array::from_fn(|i| tone + (input[i] - luma) * chroma + tint[i] * cool);
+    fit_gamut_around_tone(color, tone)
 }
 
 fn apply_cinematic_recipe(input: [f32; 3], recipe: CinematicRecipe) -> [f32; 3] {

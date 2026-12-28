@@ -18,8 +18,8 @@ mod occlusion_planes;
 mod radio;
 mod render_passes;
 mod rng;
+mod scene;
 mod scene_light_scan;
-mod scene_root_admission;
 mod textures;
 
 pub(crate) use light_property_scores::install as install_light_property_score_reuse;
@@ -31,8 +31,8 @@ pub(crate) use multibound::{
 pub(crate) use object_lighting::install as install_object_lighting;
 pub(crate) use occlusion_planes::dashboard_counters as occlusion_dashboard_counters;
 pub(crate) use occlusion_planes::install as install_occlusion_planes;
+pub(crate) use scene::install as install_scene;
 pub(crate) use scene_light_scan::install as install_scene_light_sequential_scan;
-pub(crate) use scene_root_admission::install as install_scene_root_admission;
 pub(crate) use textures::{
     TextureCacheSettings, install_parallel_texture_creation, install_texture_cache,
 };
@@ -92,7 +92,7 @@ pub(crate) static PROBES: &[Probe] = &[
         multibound_loop_bookkeeping,
         multibound::loop_bookkeeping_is_live
     ),
-    perf!(scene_root_admission, scene_root_admission::is_live),
+    perf!(scene_root_admission, scene::root_admission::is_live),
     perf!(
         inverse_world_index_setup,
         object_lighting::index_setup_is_live
@@ -120,4 +120,5 @@ pub(crate) static PROBES: &[Probe] = &[
     perf!(render_passes, render_passes::is_live),
     perf!(shader_setup, render_passes::shaders_live),
     perf!(pathing_search, gameplay::pathing_is_live),
+    perf!(scene_updates, scene::updates::is_live),
 ];

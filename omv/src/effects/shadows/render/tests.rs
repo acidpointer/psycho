@@ -378,7 +378,7 @@ fn caster_queries_share_one_probe_only_for_the_same_live_object() {
         scratch.caster_preparation_index(first as usize),
         Some(entry)
     );
-    assert_eq!(scratch.caster_preparation[entry].geometry, Some(0));
+    assert_eq!(scratch.caster_keys[entry].geometry, Some(0));
     assert_eq!(scratch.caster_geometry_index(last), None);
     let retained = scratch.caster_geometry_index(first as usize).unwrap();
     assert_eq!(scratch.caster_geometry[retained].validated_partition, 17);
@@ -387,7 +387,7 @@ fn caster_queries_share_one_probe_only_for_the_same_live_object() {
     scratch.skin_lookup_generation = u32::MAX;
     unsafe { scratch.begin_native_state_journal(renderer.cast()).unwrap() };
     let next = scratch.caster_preparation_index(first as usize).unwrap();
-    assert_eq!(scratch.caster_preparation[next].geometry, None);
+    assert_eq!(scratch.caster_keys[next].geometry, None);
     let renewed = scratch.caster_geometry_index(first as usize).unwrap();
     assert_eq!(scratch.caster_geometry[renewed].validated_partition, 0);
     assert!(scratch.caster_preparation_index(last).is_some());
@@ -543,7 +543,7 @@ fn point_record(geometry: usize, face_mask: u8) -> super::PreparedCaster {
             speedtree: false,
             terrain_lod: false,
         },
-        world: [[0.; 4]; 4],
+        world: super::CasterWorld::default(),
         face_mask,
     }
 }
@@ -551,7 +551,7 @@ fn point_record(geometry: usize, face_mask: u8) -> super::PreparedCaster {
 #[test]
 fn point_faces_keep_order_across_blocks_and_unindexed_tail() {
     let mut batch = super::PointCasterBatch::new();
-    for end in [super::MAX_NODE_VISITS, 0] {
+    for end in [super::MAX_NODE_VISITS, 32, 0] {
         batch.clear();
         for id in 0..end + 3 {
             let mask = match id {

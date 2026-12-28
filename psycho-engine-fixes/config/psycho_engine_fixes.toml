@@ -305,6 +305,9 @@ multibound_vertex_setup = true
 multibound_loop_bookkeeping = true
 # Combine room lookup and insertion into one search.
 scene_root_admission = true
+# Prefetch child objects and speed up transforms and shared float comparisons.
+# Keeps every child update in order. Restart after changing this setting.
+scene_updates = true
 # Speed up render pass setup and queue processing. Keeps all draws in order.
 # Independent of MT rendering. Restart the game after changing this setting.
 render_passes = true

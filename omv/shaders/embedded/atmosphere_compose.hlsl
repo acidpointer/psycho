@@ -4,7 +4,7 @@ sampler2D ReducedDepth : register(s2);
 sampler2D NearAtmosphere : register(s3);
 sampler2D FarAtmosphere : register(s4);
 
-float4 FullTarget : register(c0);
+float4 NightResponse : register(c0); // x exterior surface response
 float4 ReducedTarget : register(c1);
 float4 DepthData : register(c2);
 float4 CameraFrustum : register(c3);
@@ -156,6 +156,26 @@ GatheredAtmosphere GatherAtmosphere(float2 uv, float fullDistance, float baseTol
 	return gathered;
 }
 
+// Shape existing surface tones before adding airlight. Native ambient RGB
+// can already contain emission, so scaling the material accumulator would
+// also darken light fixtures. Keep sky, black, and peaks at twice white or above intact.
+float3 NightSurface(float3 color, float rawDepth) {
+	// The sky mesh can sit 0.000100017 inside either depth endpoint.
+	float geometry = saturate((min(rawDepth, 1.0f - rawDepth) - 0.000101f) * 10000.0f);
+	float peak = max(color.r, max(color.g, color.b));
+	float low = min(color.r, min(color.g, color.b));
+	float shade = saturate(1.7f - 11.0f * peak);
+	float highlight = saturate((dot(color, float3(0.2126f, 0.7152f, 0.0722f)) - 0.45f) * 3.0f);
+	float gain = 0.2f * highlight * saturate(2.0f - peak) - 0.18f * shade;
+
+	// A small warm bias only in near-neutral midtones. It fades out on
+	// colored surfaces and leaves the hue of bright sources alone.
+	float neutral = saturate(1.0f - 10.0f * (peak - low));
+	float mid = saturate(16.0f * (peak - 0.09f)) * saturate(8.0f * (0.36f - peak));
+	float3 balance = gain + (neutral * mid) * float3(0.065f, 0.0f, -0.07f);
+	return color * (1.0f + NightResponse.x * geometry * balance);
+}
+
 float4 Main(PixelInput input) : COLOR0 {
 	float4 source = tex2Dlod(WorldColor, float4(input.uv, 0.0f, 0.0f));
 	float rawDepth = tex2Dlod(SceneDepth, float4(input.uv, 0.0f, 0.0f)).r;
@@ -195,7 +215,11 @@ float4 Main(PixelInput input) : COLOR0 {
 	float reciprocalWeight = 1.0f / gathered.weight;
 	float3 scattering = gathered.scattering * reciprocalWeight;
 	float transmittance = saturate(gathered.transmittance * reciprocalWeight);
-	float3 linearSource = DecodeExtendedSrgb(source.rgb);
+	float3 surface = source.rgb;
+	[branch] if (NightResponse.x > 0.0f) {
+		surface = NightSurface(surface, rawDepth);
+	}
+	float3 linearSource = DecodeExtendedSrgb(surface);
 	float3 linearOutput = linearSource * transmittance + scattering;
 	float3 encodedOutput = EncodeExtendedSrgb(linearOutput);
 	// Finite FP16 source and layer values, bounded transmittance, and the

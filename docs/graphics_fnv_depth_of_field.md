@@ -13,13 +13,17 @@ Configuration belongs to
 It is visual configuration and may participate in presets. The selected depth
 provider is a separate machine-local option and is never captured by a preset.
 
-OMV Default `1.7.0` uses the gameplay-tested Current Look DOF settings.
-It uses automatic focus, High quality, and Round blur with reference radii of
-`4.238622` near and `15.59164` far. In 1.7.0 and 1.8.0 the saved end
-preceded the start, so rendering used the minimum interval of 0.1 game
-units. OMV Default 1.9.0 uses the owner's alternate distant interval of
-21551.82 to 55172.29. Saved profiles retain their own settings. Soft
-Western selects the existing Soft filter without changing focus ownership.
+OMV Default 1.16.0 uses automatic focus, High quality and Round blur.
+Near radius 2 at strength 1 and far radius 4 at strength 0.5 cap each
+optical footprint at two reference pixels at 1080p. Distant strength
+is 0.1 over the 21551.82 to 55172.29 interval introduced in 1.9.0.
+Sky strength is zero, leaving optical and distant blur active at the horizon.
+
+Rich Blue Shadows and Soft Western retain the earlier 4.238622 near and
+15.59164 far reference radii. Soft Western selects the Soft filter without
+changing focus ownership. Saved profiles retain their own settings. In
+1.7.0 and 1.8.0 the saved end preceded the start, so rendering used the
+minimum interval of 0.1 game units.
 
 The RTX 5060 tester measured approximately 4-5 FPS of incremental DOF cost at
 3440x1440. That is a runtime observation on one machine, not a universal

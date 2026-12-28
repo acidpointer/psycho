@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use super::{Anchor, engine::Actor, native};
+use super::{Anchor, actor_scaling, engine::Actor, native, threat::Challenge};
+const ROSTER_CAPACITY: usize = 64;
+const POOL_ORIGINS: usize = 4;
 
 const SOURCES_PER_SAMPLE: usize = 32;
 const RESCAN_INTERVAL: Duration = Duration::from_secs(30);
@@ -56,6 +58,32 @@ impl Reactions {
 }
 
 impl Population {
+    /// Merge live and resident sources without duplicating provenance or
+    /// reversing a verified side during the reaction cooldown.
+    pub(super) fn candidates(
+        &mut self,
+        hostile: &VecDeque<Actor>,
+        friendly: &VecDeque<Actor>,
+    ) -> (Vec<Actor>, Vec<Actor>) {
+        let available = |observed: &VecDeque<Actor>, side| {
+            observed
+                .iter()
+                .copied()
+                .filter(|actor| self.reaction_allowed(actor.base, side) && actor.can_place())
+                .collect::<Vec<_>>()
+        };
+        let mut enemies = available(hostile, false);
+        let mut travelers = available(friendly, true);
+        let seen = enemies
+            .iter()
+            .chain(&travelers)
+            .map(Actor::provenance)
+            .collect();
+        self.append(&mut enemies, false, &seen);
+        self.append(&mut travelers, true, &seen);
+        (enemies, travelers)
+    }
+
     /// Sample the persistent cell first, then the full attached grid. The
     /// per-world roster remembers sources when their tiles stream out.
     pub(super) fn advance(&mut self, world: u32) {
@@ -229,6 +257,103 @@ impl Population {
             &mut self.hostile
         }
     }
+}
+
+// Recent observations replace the evidence for a base across this world.
+// Copies of the same base cannot crowd out distinct parts of the population.
+pub(super) fn remember_roster(
+    roster: &mut VecDeque<Actor>,
+    nearby: &[Actor],
+    world: u32,
+    friendly: bool,
+) {
+    for actor in nearby.iter().copied().filter(|actor| actor.world == world) {
+        roster.retain(|old| old.id != actor.id);
+        if actor.friendly != friendly || !actor.eligible() || (friendly && actor.dead) {
+            continue;
+        }
+        roster.retain(|old| old.base != actor.base || old.pool() != actor.pool());
+        if roster.len() == ROSTER_CAPACITY {
+            let mut families = std::collections::BTreeSet::new();
+            if let Some(index) = roster
+                .iter()
+                .rposition(|old| !families.insert(old.family) || old.family == actor.family)
+            {
+                roster.remove(index);
+            } else {
+                roster.pop_front();
+            }
+        }
+        roster.push_back(actor);
+    }
+}
+
+pub(super) fn live_pool_source(actor: &Actor, world: u32) -> Option<(u32, u32)> {
+    (actor.world == world && !actor.friendly && actor.eligible() && !actor.dead)
+        .then_some((actor.pool()?, actor.cell))
+}
+
+// Advance through the ordered live sources between attempts without raising
+// the native list traversal budget. World and source checks still run at use.
+pub(super) fn append_pool_variants(
+    roster: &mut Vec<Actor>,
+    nearby: &[Actor],
+    world: u32,
+    challenge: Challenge,
+    scaling: bool,
+    cursor: &mut usize,
+) -> (usize, usize) {
+    let mut sources: Vec<_> = nearby
+        .iter()
+        .copied()
+        .filter_map(|actor| Some((live_pool_source(&actor, world)?, actor)))
+        .collect();
+    if sources.is_empty() {
+        return (0, 0);
+    }
+    sources.sort_unstable_by_key(|(_, actor)| actor.id);
+    let start = *cursor % sources.len();
+    let first_variant = roster.len();
+    let mut covered = Vec::with_capacity(POOL_ORIGINS);
+    let mut reads = 0;
+    for (index, &(origin, actor)) in sources
+        .iter()
+        .cycle()
+        .skip(start)
+        .take(sources.len())
+        .enumerate()
+    {
+        *cursor = (start + index + 1) % sources.len();
+        if covered.contains(&origin) {
+            continue;
+        }
+        reads += 1;
+        let before = roster.len();
+        roster.extend(actor.variants().filter_map(|mut entry| {
+            entry.scalable = scaling && actor_scaling::source_rejection(entry.base).is_none();
+            challenge
+                .planned_level(entry.level, entry.scalable, false)
+                .map(|_| entry)
+        }));
+        // Try another witness when the first one cannot produce variants.
+        if roster.len() != before {
+            covered.push(origin);
+        }
+        if reads == POOL_ORIGINS {
+            break;
+        }
+    }
+    if roster.len() > ROSTER_CAPACITY * 2 {
+        let rank = |actor: &Actor| {
+            challenge
+                .planned_level(actor.level, actor.scalable, false)
+                .and_then(|level| challenge.level_rank(level, 1, false))
+                .unwrap_or(f64::INFINITY)
+        };
+        roster[first_variant..].sort_by(|left, right| rank(left).total_cmp(&rank(right)));
+        roster.truncate(ROSTER_CAPACITY * 2);
+    }
+    (reads, sources.len())
 }
 
 #[cfg(test)]

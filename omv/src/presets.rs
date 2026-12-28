@@ -46,7 +46,7 @@ const MAX_PRESET_BYTES: u64 = 1024 * 1024;
 const MAX_PRESET_SCAN_DEPTH: usize = 4;
 const MAX_PRESET_NAME_ATTEMPTS: u32 = 10_000;
 const DEFAULT_PRESET_ID: &str = "00000000-0000-4000-8000-000000000001";
-const DEFAULT_PRESET_VERSION: &str = "1.9.0";
+const DEFAULT_PRESET_VERSION: &str = "1.16.0";
 const BLUE_SHADOWS_ID: &str = "00000000-0000-4000-8000-000000000002";
 const SOFT_WESTERN_ID: &str = "00000000-0000-4000-8000-000000000003";
 
@@ -1715,9 +1715,36 @@ fn builtin_presets() -> Result<[PresetDocument; 3]> {
     let shipped: PsychoGraphicsConfig = toml::from_str(include_str!("../config/omv.toml"))
         .context("shipped OMV configuration is invalid")?;
     let default = GraphicsMenuConfig::from(&shipped);
-    let mut blue = default;
+
+    // Keep the two stylized palettes on their playtested finishing settings.
+    let mut stylized = default;
+    stylized.native_pbr.object_roughness_scale = 0.271_218_2;
+    stylized.native_pbr.object_light_scale = 1.619_926;
+    stylized.native_sky.star_strength = 1.0;
+    let effects = &mut stylized.embedded_effects;
+    effects.volumetric_fog.height_density = 0.000_003;
+    effects.volumetric_lighting.intensity = 0.76;
+    effects.fast_fxaa.enabled = true;
+    effects.nfaa.enabled = true;
+    effects.smaa.enabled = true;
+    let grade = &mut effects.color_grade;
+    grade.temperature = 0.0;
+    grade.contrast = 0.045;
+    grade.vibrance = 0.075;
+    grade.highlight_rolloff = 0.16;
+    grade.lut_strength = 0.6;
+    grade.chromatic_aberration_enabled = true;
+    let dof = &mut effects.depth_of_field;
+    dof.near_strength = 3.154_982;
+    dof.far_strength = 0.635_916_4;
+    dof.near_radius_pixels = 4.238_622;
+    dof.far_radius_pixels = 15.591_64;
+    dof.distant_blur_strength = 0.314_883_1;
+    dof.sky_blur_strength = 0.138_560_9;
+
+    let mut blue = stylized;
     blue.embedded_effects.color_grade.saturation = 1.25;
-    let mut western = default;
+    let mut western = stylized;
     western.embedded_effects.depth_of_field.blur_style = crate::config::DofBlurStyle::Soft;
     western.embedded_effects.depth_of_field.softness = 0.951_724_1;
 
@@ -1728,9 +1755,9 @@ fn builtin_presets() -> Result<[PresetDocument; 3]> {
             default,
             DEFAULT_PRESET_ID,
             "OMV Default",
-            "Vivid materials, compact glow and restrained sunlight.",
-            "39_emission_warning.cube",
-            "b84da7fc5755a253",
+            "Clear distances, open shadows and warm highlights.",
+            "42_mojave_light.cube",
+            "a868e8fec5f7bb27",
         )?,
         builtin_preset(
             blue,

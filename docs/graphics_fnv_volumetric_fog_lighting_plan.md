@@ -485,6 +485,32 @@ remains unclassified but it is not evidence for local-shadow ownership.
 
 ### Default height-medium calibration
 
+For clear daylight, the native fog color at the horizon transitions to
+the upper weather color by 30 degrees above the horizon. The shared
+[sky gradient weight](graphics_fnv_native_sky.md#shared-horizon-and-solar-color)
+controls the blend. This keeps near-white ground fog from whitening the
+whole sky a second time. The same world ray supplies both integration
+endpoints, including on the single-target fallback. Integration constant
+`c8` holds horizon RGB and the elevation scale. `c14.xyw` holds the weighted
+linear RGB difference. The phase mix remains in `c14.z`. Missing sky or a
+zero weight retains uniform fog color. With no fog contribution both RGB
+values are zero. Optical depth, local lighting, shaft occlusion, texture
+reads and pass count are unchanged.
+
+OMV Default 1.16.0 uses 0.000002 each for the lighting floor and
+height density, giving 0.000004 at base height before noise. Directional
+intensity is 0.60. Direct scattering follows shaft visibility, so reducing
+it alone leaves the weather fog contribution intact behind an occluder.
+The thinner height layer also reduces that contribution. The production
+composition test compares lit and shaded inputs on the same distant ray.
+The height layer also affects exterior night haze and lamp scattering.
+Check those in game alongside the low sun, road highlights and distant
+shadow contrast. Interior lights retain the uniform floor. Existing saves
+and individual control resets keep their own values. Select the new
+preset to apply the paired settings.
+
+#### Earlier calibration
+
 OMV Default 1.4.0 redistributes the shared exterior medium: the uniform lighting
 floor is `0.000002` and the height component is `0.000003`, replacing
 `0.0000025` for each. Their sum at the existing base height remains

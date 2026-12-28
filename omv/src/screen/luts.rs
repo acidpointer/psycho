@@ -508,6 +508,10 @@ pub(crate) fn shipped_luts_for_test() -> Vec<LutAsset> {
             "41_pripyat_memory.cube",
             include_str!("../../luts/41_pripyat_memory.cube"),
         ),
+        (
+            "42_mojave_light.cube",
+            include_str!("../../luts/42_mojave_light.cube"),
+        ),
     ]
     .into_iter()
     .map(|(file_name, text)| {
@@ -688,7 +692,7 @@ mod tests {
     #[test]
     fn shipped_library_is_original_external_cube_data_with_professional_invariants() {
         let assets = shipped_luts_for_test();
-        assert_eq!(assets.len(), 42);
+        assert_eq!(assets.len(), 43);
         assert_eq!(assets[1].id, 97_154_384);
         assert_eq!(assets[1].file_name, "01_mojave_natural.cube");
         let names: std::collections::HashSet<&str> = assets
@@ -788,6 +792,7 @@ mod tests {
             include_str!("../../luts/39_emission_warning.cube"),
             include_str!("../../luts/40_rusted_laboratory.cube"),
             include_str!("../../luts/41_pripyat_memory.cube"),
+            include_str!("../../luts/42_mojave_light.cube"),
         ] {
             assert!(text.starts_with("# Original OMV LUT; redistribution permitted with OMV."));
         }

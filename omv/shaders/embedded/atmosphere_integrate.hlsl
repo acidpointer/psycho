@@ -59,7 +59,12 @@ float4 LightingData : register(c10);
 float4 SunDirection : register(c11);
 float4 SunColor : register(c12);
 float4 SunDiskDelta : register(c13);
-float4 LightingMediumData : register(c14);
+float4 ZenithDeltaAndPhase : register(c14);
+
+float3 Airlight(float elevation) {
+    // Preserve the directional phase in c14.z in both integration variants.
+    return MediumColor.rgb + ZenithDeltaAndPhase.xyw * saturate(elevation * MediumColor.w);
+}
 
 static const float MaximumOpticalDepth = 40.0f;
 static const float MaximumExponent = 20.0f;
@@ -142,7 +147,7 @@ float HenyeyGreenstein(float mu, float anisotropy) {
 float DirectionalPhase(float mu, float anisotropy) {
     float g = clamp(anisotropy, -0.8f, 0.9f);
     float hg = HenyeyGreenstein(mu, g) * FourPi;
-    return lerp(1.0f, hg, LightingMediumData.z);
+    return lerp(1.0f, hg, ZenithDeltaAndPhase.z);
 }
 
 #ifdef OMV_WORLD_FIELD
@@ -381,7 +386,7 @@ float4 IntegrateEndpoint(float distance, float3 origin, float3 direction,
     opticalDepth = clamp(opticalDepth, 0.0f, MaximumOpticalDepth);
     float transmittance = exp(-opticalDepth);
     float scatterAmount = (1.0f - transmittance) * saturate(MediumData1.y);
-    float3 scattering = max(MediumColor.rgb, 0.0f) * scatterAmount * saturate(MediumColor.w);
+    float3 scattering = Airlight(direction.z) * scatterAmount;
     if (LightingData.w > 0.5f) {
         float shaft = projectedShaft;
         if (WorldShadowControl.x > 0.5f) {
@@ -496,7 +501,7 @@ float4 Main(PixelInput input)
 
 	float transmittance = exp(-opticalDepth);
 	float scatterAmount = (1.0f - transmittance) * saturate(MediumData1.y);
-	float3 scattering = max(MediumColor.rgb, 0.0f) * scatterAmount * saturate(MediumColor.w);
+	float3 scattering = Airlight(worldDirection.z) * scatterAmount;
 	if (LightingData.w > 0.5f) {
 		// The same particles must scatter and extinguish light. Lighting-only
 		// operation already supplies its density through MediumData0.x; an

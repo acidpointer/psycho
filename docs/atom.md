@@ -415,6 +415,20 @@ handle as part of construction, and xNVSE permits `GetPluginHandle` only from a
 plugin's Query or Load handler. Deferred callbacks consume the wrappers acquired
 during Load and never reconstruct an `NVSEInterface`.
 
+The encounter listener and co-save callbacks share one `Rc<encounters::Runtime>`
+created during Load. Its inline session and pending snapshot count toward the
+startup allocation even when encounters are disabled. A compile-time check
+keeps the i686 size and alignment of this owner at the values measured before
+the encounter expansion. Review any change against the
+[startup contract](nvse_startup_phase_safety.md) before changing that check.
+
+The main loop can first allocate the session's placement buffers after
+`DeferredInit` during gameplay sampling. Travel rebuilds its obstacle list
+from the current sample and blocks routes on incomplete coverage. Planning
+requires a fresh terrain survey. Placement rechecks actors and terrain before
+committing. Only capacity is reused across samples. Replacing the session
+drops these buffers and co-saves never serialize them.
+
 At `DeferredInit`, Atom performs this ordered transaction:
 
 1. initialize `libpsycho::logger::Logger` as `atom-latest.log`;
@@ -467,6 +481,23 @@ changes even though their operational first use is deferred. Static checks and
 a release build therefore cannot establish startup safety. The required
 Proton/BaseObjectSwapper load-to-gameplay acceptance remains mandatory under
 `docs/nvse_startup_phase_safety.md`.
+
+### Encounter expansion and startup
+
+Both 2026-12-28 reports in `.reports/atom-startup-20261228/` match the
+[known conditional worldspace fault](nvse_startup_phase_safety.md#failing-visitor-proof)
+before Atom logged `DeferredInit`. The encounter expansion had enlarged the
+allocation and stack frame in `NVSEPlugin_Load`. Moving scan storage to the
+session's first gameplay use restores the allocation measured in a rebuild
+of the earlier source. The previous working DLL was unavailable. Compiler
+inlining and image layout still differ, and the reports do not establish how
+Atom influenced the invalid pointer.
+
+The user confirmed playtest acceptance on 2026-12-28. For regression
+checks, perform three cold Proton starts on the affected mod list through
+normal gameplay, followed by encounter sampling and a save reload. Confirm
+a fresh Atom initialization on each run and no recurrence of the startup
+fault.
 
 ### 2026-08-16 DeferredInit crash and correction
 

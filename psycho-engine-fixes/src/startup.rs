@@ -28,8 +28,8 @@ use crate::{
             install_mt_rendering, install_multibound_frustum_tests,
             install_multibound_loop_bookkeeping, install_multibound_vertex_setup,
             install_object_lighting, install_occlusion_planes, install_parallel_texture_creation,
-            install_radio_scan_fix, install_rng_hook, install_scene_light_sequential_scan,
-            install_scene_root_admission, install_texture_cache,
+            install_radio_scan_fix, install_rng_hook, install_scene,
+            install_scene_light_sequential_scan, install_texture_cache,
         },
         zlib::install_zlib_hooks,
     },
@@ -268,16 +268,7 @@ fn install_runtime_hooks(
 
     crate::mods::perf::install_render_passes(performance);
     install_object_lighting(performance);
-
-    if performance.scene_root_admission {
-        if let Err(error) = install_scene_root_admission() {
-            log::warn!(
-                "[SCENE_ROOT_ADMISSION] Single-search admission unavailable; existing engine code retained: {error:#}"
-            );
-        }
-    } else {
-        log::info!("[SCENE_ROOT_ADMISSION] Single-search admission disabled by config");
-    }
+    install_scene(performance);
 
     // Texture creation owns five native windows; it needs no event admission.
     if performance.parallel_texture_creation {

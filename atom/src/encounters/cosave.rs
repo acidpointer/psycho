@@ -18,11 +18,13 @@ const PATROL_VERSION: u32 = 4;
 const INVESTIGATION_VERSION: u32 = 5;
 const FRIENDLY_VERSION: u32 = 6;
 const PRIVATE_BASE_VERSION: u32 = 7;
-const VERSION: u32 = 8;
-// Each of the 255 members takes at most 174 bytes. The director's bounded
+const HISTORY_VERSION: u32 = 8;
+const STOCK_VERSION: u32 = 9;
+const VERSION: u32 = STOCK_VERSION;
+// Each of the 255 members takes at most 178 bytes. The director's bounded
 // history, including scene profiles, must fit the rest of the record budget.
 pub(super) const MAX_OWNED: usize = u8::MAX as usize;
-const MAX_RECORD: u32 = 48 * 1024;
+const MAX_RECORD: u32 = 50 * 1024;
 
 pub(crate) fn load_record(runtime: &Runtime, reader: &LoadReader<'_>, record: &Record) {
     match read(reader, record) {
@@ -54,6 +56,7 @@ fn read(reader: &LoadReader<'_>, info: &Record) -> Result<Snapshot, String> {
         | INVESTIGATION_VERSION
         | FRIENDLY_VERSION
         | PRIVATE_BASE_VERSION
+        | HISTORY_VERSION
         | VERSION => MAX_OWNED,
         _ => 0,
     };
@@ -77,7 +80,7 @@ fn encode(snapshot: &Snapshot) -> Vec<u8> {
     let mut output = Writer(Vec::new());
     output.u8(u8::from(snapshot.director.is_some()));
     if let Some(director) = &snapshot.director {
-        director.save(&mut output, true);
+        director.save(&mut output, VERSION);
     }
     output.u8(snapshot.owned.len() as u8);
     for member in &snapshot.owned {
@@ -122,6 +125,9 @@ fn encode(snapshot: &Snapshot) -> Vec<u8> {
         output.u32(member.level.unwrap_or_default());
         output.u32(member.starting_health.unwrap_or_default().to_bits());
         output.u32(member.actor.source_base.unwrap_or_default());
+        if snapshot.director.is_some() {
+            output.u32(member.stock);
+        }
     }
     output.0
 }
@@ -138,7 +144,7 @@ fn decode(
         resolve: &resolve,
     };
     let director = if source.flag()? {
-        Some(Director::load(&mut source, goals, version >= VERSION)?)
+        Some(Director::load(&mut source, version)?)
     } else {
         None
     };
@@ -149,6 +155,7 @@ fn decode(
     let mut owned = Vec::<Member>::with_capacity(count);
     let mut seen = Vec::with_capacity(count);
     let mut private_bases = Vec::new();
+    let mut generations = Vec::new();
     for _ in 0..count {
         let id = source.u32()?;
         if id >> 24 != 0xff || id == u32::MAX || seen.contains(&id) {
@@ -229,6 +236,20 @@ fn decode(
         } else {
             0
         };
+        let stock = if let Some(director) = &director
+            && version >= STOCK_VERSION
+        {
+            let serial = source.u32()?;
+            if !director.issued(serial) || (serial != 0 && generations.contains(&serial)) {
+                return None;
+            }
+            if serial != 0 {
+                generations.push(serial);
+            }
+            serial
+        } else {
+            0
+        };
         let delete_requested = flags & 32 != 0;
         if private != (source_id != 0)
             || source_id >> 24 == 0xff
@@ -247,6 +268,8 @@ fn decode(
             continue;
         }
         owned.push(Member {
+            saw_target: false,
+            stock,
             actor: Owned {
                 id,
                 base,
@@ -295,6 +318,7 @@ fn read_goal(
         || (phase == Phase::Patrol && kind != Kind::Patrol)
         || (kind == Kind::Patrol && version < PATROL_VERSION)
         || (kind == Kind::Investigate && version < INVESTIGATION_VERSION)
+        || (version < STOCK_VERSION && matches!(kind, Kind::Rest | Kind::Territory | Kind::Rival))
     {
         return None;
     }
@@ -307,7 +331,7 @@ fn read_goal(
     } else {
         Role::Lead
     };
-    if role == Role::Lookout && kind != Kind::Guard {
+    if role == Role::Lookout && !matches!(kind, Kind::Guard | Kind::Rest) {
         return None;
     }
     let next = if kind == Kind::Patrol {
@@ -377,6 +401,8 @@ mod tests {
 
     fn member(id: u32, base: u32) -> Member {
         Member {
+            stock: 0,
+            saw_target: false,
             actor: Owned {
                 id,
                 base,
@@ -410,7 +436,7 @@ mod tests {
     fn version_seven_keeps_private_actors_when_scene_history_is_absent() {
         let director = Director::default();
         let mut legacy_director = Writer(Vec::new());
-        director.save(&mut legacy_director, false);
+        director.save(&mut legacy_director, PRIVATE_BASE_VERSION);
         let source = 0x06000010;
         let mut actor = member(0xff005922, 0xff005921);
         actor.actor.source_base = Some(source);
@@ -550,10 +576,89 @@ mod tests {
     }
 
     #[test]
+    fn pre_stock_history_keeps_actors_without_authorizing_inventory() {
+        let mut data = Writer(vec![1]);
+        Director::default().save(&mut data, HISTORY_VERSION);
+        let members = encode(&Snapshot {
+            director: None,
+            owned: vec![member(0xff005921, 0x06000010)],
+        });
+        data.0.extend_from_slice(&members[1..]);
+        let decoded = decode(&data.0, MAX_OWNED, HISTORY_VERSION, Some).unwrap();
+        assert_eq!(decoded.owned[0].stock, 0);
+        assert_eq!(decoded.director.unwrap().allocate_stock(), 1);
+    }
+
+    #[test]
+    fn travel_roles_restore_their_hold_and_exit() {
+        for kind in [goal::Kind::Rest, goal::Kind::Territory, goal::Kind::Rival] {
+            let mut actor = member(0xff005921, 0x06000010);
+            let stop = actor.destination.take().unwrap();
+            let exit = Anchor {
+                id: stop.id + 1,
+                point: stop.point + Vec3::new(800.0, 0.0, 0.0),
+                ..stop
+            };
+            let role = if kind == goal::Kind::Rest {
+                goal::Role::Lookout
+            } else {
+                goal::Role::Lead
+            };
+            actor.goal = Some(goal::Progress::from_saved(
+                1,
+                goal::Route {
+                    kind,
+                    role,
+                    stop,
+                    exit,
+                    next: None,
+                },
+                goal::Phase::Hold,
+                4,
+                false,
+            ));
+            let bytes = encode(&Snapshot {
+                director: Some(Director::default()),
+                owned: vec![actor],
+            });
+            let decoded = decode(&bytes, MAX_OWNED, VERSION, Some).unwrap();
+            let goal = decoded.owned[0].goal.unwrap();
+            assert_eq!(goal.route.kind, kind);
+            assert_eq!(goal.route.role, role);
+            assert_eq!(goal.ticks, 4);
+            assert_eq!(goal.route.exit.id, exit.id);
+        }
+    }
+
+    #[test]
+    fn encounter_stock_survives_reload_and_reused_dynamic_ids() {
+        let mut director = Director::default();
+        let mut actor = member(0xff005921, 0x06000010);
+        actor.stock = director.allocate_stock();
+        let mut snapshot = Snapshot {
+            director: Some(director),
+            owned: vec![actor],
+        };
+        let bytes = encode(&snapshot);
+        let mut loaded = decode(&bytes, MAX_OWNED, VERSION, Some).unwrap();
+        assert_eq!(loaded.owned[0].stock, 1);
+        loaded.owned.clear();
+        let mut restored = decode(&encode(&loaded), MAX_OWNED, VERSION, Some).unwrap();
+        assert_eq!(restored.director.as_mut().unwrap().allocate_stock(), 2);
+        let mut other = snapshot.owned[0].clone();
+        other.actor.id += 1;
+        snapshot.owned.push(other);
+        assert!(decode(&encode(&snapshot), MAX_OWNED, VERSION, Some).is_none());
+    }
+
+    #[test]
     fn combat_interrupts_travel_without_discarding_the_waypoint() {
         let mut member = member(0xff005921, 0x06000010);
         let destination = member.destination.unwrap();
-        member.update_travel(destination, true);
+        let mut landscape = super::super::goal::Landscape::default();
+        let mut passage =
+            super::super::goal::Passage::new(&[], &[], destination.point, &mut landscape);
+        member.update_travel(destination, true, &mut passage);
         assert_eq!(
             member.destination.map(|anchor| anchor.id),
             Some(destination.id)

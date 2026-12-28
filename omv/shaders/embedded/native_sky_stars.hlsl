@@ -63,7 +63,8 @@ float4 Main(PixelInput input) : COLOR0 {
     float twinkleSpeed = 0.1 * CloudData.y;
     float twinkle = ValueNoise((SunData.z * twinkleSpeed).xxx + noiseScale * direction);
     twinkle *= twinkle * 1.5;
-    float brightness = 1.0 + twinkle * 100.0 * brightStar;
+    // Reserve a steady component for bright texels at the same peak gain.
+    float brightness = 1.0 + (3.0 + twinkle * 98.0) * brightStar;
     float alpha = stars.a * input.color.a * input.horizonFade * SkyData.w;
     return float4(Delinearize(starLinear * tint * brightness), alpha);
 }

@@ -20,23 +20,23 @@ pub(in crate::encounters) struct SceneIntent {
     pub members: usize,
     pub exact_formation: bool,
     pub require_route: bool,
-    /// Only strategies that explicitly opt in can place during a light fight.
-    pub during_combat: bool,
     pub approach: Approach,
     pub focus: Option<Anchor>,
     pub avoid_family: Option<u64>,
+    pub rivals: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Context {
     pub heading: Option<Vec3>,
     pub long_journey: bool,
+    pub rivals: Option<[u32; 2]>,
+    pub creatures: bool,
     pub scene: Option<Anchor>,
     pub repeat_family: Option<u64>,
     pub hostile: bool,
     pub friendly: bool,
     pub calm: u64,
-    pub light_combat: bool,
     pub split_capacity: usize,
     pub group: usize,
     pub patrol_group: usize,
@@ -48,6 +48,10 @@ pub(super) type Strategy = fn(&Context) -> Option<Proposal>;
 pub(super) const STRATEGIES: &[(&str, Strategy)] = &[
     ("passing_patrol", passing_patrol),
     ("friendly_patrol", friendly_patrol),
+    ("roadside_rest", roadside_rest),
+    ("search_party", search_party),
+    ("territorial_creature", territorial_creature),
+    ("rival_crossing", rival_crossing),
     ("local_lookout", local_lookout),
     ("investigate_aftermath", investigate_aftermath),
     ("break_pattern", break_pattern),
@@ -63,10 +67,10 @@ impl SceneIntent {
             members: 1,
             exact_formation: false,
             require_route: true,
-            during_combat: false,
             approach,
             focus: None,
             avoid_family: None,
+            rivals: None,
         }
     }
 
@@ -118,7 +122,7 @@ impl SceneIntent {
             && self.exact_formation == proposed.exact_formation
             && self.focus.map(focus_key) == proposed.focus.map(focus_key)
             && self.avoid_family == proposed.avoid_family
-            && self.during_combat == proposed.during_combat
+            && self.rivals == proposed.rivals
             && (!self.exact_formation
                 || (self.sites == proposed.sites && self.members == proposed.members))
     }
@@ -131,15 +135,7 @@ fn passing_patrol(context: &Context) -> Option<Proposal> {
         Band::Far
     };
     let mut scene = SceneIntent::new(Kind::Cross, Approach::Ahead(band));
-    scene.members = if context.light_combat {
-        1
-    } else {
-        context.patrol_group
-    };
-    if context.light_combat {
-        scene.approach = Approach::Exact(Band::VeryFar);
-        scene.during_combat = true;
-    }
+    scene.members = context.patrol_group;
     (context.hostile && context.heading.is_some()).then_some((NonZeroU16::new(8)?, scene))
 }
 
@@ -153,40 +149,66 @@ fn friendly_patrol(context: &Context) -> Option<Proposal> {
     scene.friendly = true;
     scene.members = context.group.min(2);
     let weight = if context.repeat_family.is_some() {
-        8
+        14
     } else {
-        4
+        9
     };
-    (context.friendly && !context.light_combat).then_some((NonZeroU16::new(weight)?, scene))
+    context
+        .friendly
+        .then_some((NonZeroU16::new(weight)?, scene))
 }
 
 fn local_lookout(context: &Context) -> Option<Proposal> {
     let mut scene = SceneIntent::new(Kind::Guard, Approach::Prefer(Band::Far));
     scene.members = context.group;
-    scene.require_route = false;
-    (context.hostile && context.calm != 0 && !context.light_combat)
-        .then_some((NonZeroU16::new(4)?, scene))
+    (context.hostile && context.calm != 0).then_some((NonZeroU16::new(4)?, scene))
 }
 
 fn investigate_aftermath(context: &Context) -> Option<Proposal> {
     let mut scene = SceneIntent::new(Kind::Investigate, Approach::Prefer(Band::Medium));
     scene.focus = Some(context.scene?);
-    (context.hostile && context.calm >= 12 && !context.light_combat)
-        .then_some((NonZeroU16::new(12)?, scene))
+    (context.hostile && context.calm >= 12).then_some((NonZeroU16::new(12)?, scene))
 }
 
 fn break_pattern(context: &Context) -> Option<Proposal> {
     let mut scene = SceneIntent::new(Kind::Patrol, Approach::Prefer(Band::Far));
     scene.members = context.patrol_group;
     scene.avoid_family = Some(context.repeat_family?);
-    (context.hostile && context.calm >= 5 && !context.light_combat)
-        .then_some((NonZeroU16::new(10)?, scene))
+    (context.hostile && context.calm >= 5).then_some((NonZeroU16::new(10)?, scene))
 }
 
 fn split_approach(context: &Context) -> Option<Proposal> {
     let mut scene = SceneIntent::new(Kind::Cross, Approach::Prefer(Band::Far));
     scene.sites = (2 + usize::from(context.repeat_family.is_some())).min(context.split_capacity);
     scene.exact_formation = true;
-    (context.hostile && scene.sites >= 2 && context.heading.is_some() && !context.light_combat)
+    (context.hostile && scene.sites >= 2 && context.heading.is_some())
         .then_some((NonZeroU16::new(1)?, scene))
+}
+
+fn roadside_rest(context: &Context) -> Option<Proposal> {
+    let mut scene = SceneIntent::new(Kind::Rest, Approach::Prefer(Band::Medium));
+    scene.friendly = true;
+    scene.members = context.group.min(2);
+    context.friendly.then_some((NonZeroU16::new(8)?, scene))
+}
+
+fn search_party(context: &Context) -> Option<Proposal> {
+    let mut scene = SceneIntent::new(Kind::Investigate, Approach::Prefer(Band::Medium));
+    scene.friendly = true;
+    scene.members = context.group.min(2);
+    scene.focus = Some(context.scene?);
+    (context.friendly && context.calm >= 12).then_some((NonZeroU16::new(16)?, scene))
+}
+
+fn territorial_creature(context: &Context) -> Option<Proposal> {
+    let scene = SceneIntent::new(Kind::Territory, Approach::Prefer(Band::Far));
+    (context.hostile && context.creatures).then_some((NonZeroU16::new(5)?, scene))
+}
+
+fn rival_crossing(context: &Context) -> Option<Proposal> {
+    let mut scene = SceneIntent::new(Kind::Rival, Approach::Prefer(Band::Medium));
+    scene.rivals = Some(context.rivals?);
+    scene.sites = 2;
+    scene.exact_formation = true;
+    (context.hostile && context.split_capacity >= 2).then_some((NonZeroU16::new(9)?, scene))
 }

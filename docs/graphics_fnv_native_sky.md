@@ -71,20 +71,35 @@ their existing paths. Zero thickness retains the explicit horizon/haze bypass.
 Custom sky multiplier still scales the whole sky; endpoint agreement is the
 neutral multiplier-one contract.
 
+FNV blends the current and previous weather bands and time samples before
+OMV reads upper and lower RGB. See `Sky::UpdateColors` and `Sky::SetColor`
+in `.research/fnv_decomp/src/fallout_shared/sky/sky.cpp`. The shared
+`directional_sky::clear_day_weight` uses those blended colors. It requires
+blue above red in the lower band and a stronger difference in the upper band.
+The response fades in above half daylight and stays zero indoors. For
+positive thickness, the lower band moves up to 65% toward the zenith in
+linear RGB before the horizon blend. The same weight drives flat cloud
+contrast through `c21.w` and the [volumetric airlight gradient](graphics_fnv_volumetric_fog_lighting_plan.md#default-height-medium-calibration).
+
+For dark exterior skies, frame preparation raises the lower sky color
+in linear RGB as daylight falls. The gain is at most three at full night
+and tapers quadratically to one by a peak channel of 1/32. This uses
+the existing lower sky constant and leaves black, geometric horizon,
+zenith, full daylight and zero thickness unchanged. The sky pair tests
+check the lower gradient at dusk and night in both depth modes.
+
 The existing `c22.w` slot carries profile normalization (zero for bypass), and
 `c23.w` carries reciprocal thickness. Preparation bounds the positive reciprocal
 at the smallest normal float so accepted subnormal widths cannot publish Inf.
 The eleven-vector payload and all serialized layouts stay unchanged.
 
-The sun shader previously used directional color regardless of the solar-color
-selector and applied another sunset gain after CPU sunset evaluation. It now
-shares `c30` with the atmosphere. Solar hue is normalized by its channel peak
-and glare controls gain separately; achromatic sources retain their overhead
-peak. Missing source RGB retains authored texture RGB. Texture RGB still owns
-emission coverage, and texture/vertex/property alpha still owns visibility.
-There is no new disk size, climate cutoff, opacity or screen-space source.
-Default 1.6.0 selects native disk color and keeps optional additive sunset RGB
-neutral; stored user settings remain explicit controls.
+The sun shader shares the atmosphere's evaluated solar color in `c30.rgb`.
+Frame preparation stores the reciprocal channel peak plus glare gain in
+`c30.w`. Zero signals missing weather color and preserves the original texture.
+The disk shader keeps full gain above 0.5 linear texture luminance and tapers
+to 35% toward the dim wings. The separate glare draw scales with glare gain.
+The moon retains its own variant. Native geometry, UVs and texture, vertex
+and property alpha still control size and visibility.
 
 The corrected boundary and solar selector each fail on the prior production
 pair in controlled D3D9 tests. Qualification also covers both depth modes,
@@ -118,6 +133,15 @@ multiplied them by two. It now evaluates the animated field once and uses
 remains spatially and temporally smooth. The compiled star shader falls from 282
 to 188 instruction tokens with the same texture sample, horizon fade, tint,
 strength, alpha, and exact sRGB transfer.
+
+OMV Default 1.16.0 uses star strength 1.45 for the existing alpha scale.
+Across presets, the star shader reserves three of the 150 peak gain units
+for a steady contribution weighted by the authored star luminance mask.
+The remaining animated gain is `98 * twinkle`. The maximum, twinkle rate,
+black texels and horizon fade stay unchanged. The star pair regressions
+check bright and faint texels and the alpha contribution at full, half
+and zero horizon visibility for both depth conventions. The native blend
+and actual night sky still require a playtest.
 
 Atmosphere and both cloud variants retain texture sample counts. The solar
 haze correction below replaces their broad angular glow and sky addition. In particular, OMV does not replace exact sRGB conversion with a
@@ -496,11 +520,15 @@ transport solver or a replacement for the game's sun geometry.
 The sky's solar haze blends its existing weather color toward the source color
 with a bounded weight instead of adding a broad RGB pedestal. Cloud solar
 scattering uses the same angular shape; cloud textures, opacity, normal mode,
-weather tint and native state/order remain. Neutral defaults are one for sky
-multiplier, solar strength, influence and cloud brightness. These are identity
-settings, not perceptually playtested exposure values. Native sun/glare texture
-coverage and geometry remain engine-owned. Directional/local atmosphere owns
-the existing volumetric transport; legacy Sunshafts adds only ray contrast.
+weather tint and native state/order remain.
+
+All three built-in presets at 1.16.0 keep sky multiplier, solar strength
+and cloud brightness at one. Sun influence 0.5 squares the angular weight, retaining its center
+and attenuating its wings. Thickness 0.47 narrows the horizon transition
+toward the same weather fog color. Glare 0.16 reduces the diagonal streaks
+in the glare artwork and the additional disk gain. The engine still owns
+coverage, geometry and weather color. Directional and local atmosphere own volumetric transport. The
+separate Sunshafts pass only adds ray contrast.
 
 The solar haze shape and bounded blend cost 20 extra instruction tokens for sky,
 14 for flat clouds and 15 for normal clouds, with no extra texture fetch or
@@ -508,6 +536,16 @@ pass. A larger power exponent would only narrow the old halo; it would retain
 unbounded additive weather lighting and a less faithful angular shape. The
 reference phase profile and source-color blend jointly address those contracts.
 Celestial, moon, star and vertex budgets remain unchanged.
+
+The daylight regression passes the FP16 sky draw into the production
+atmosphere integrator and composition pass. Inputs include NAM0 column 4
+and daytime fog distances from the installed PleasantWeather1 and
+CloudyWeather1 records. The clear case requires at least half the authored
+zenith blue-red separation at the elevated test ray. The cloudy case checks
+for a neutral response. Separate draws exercise decoded samples from
+`sun.dds`, `sunglare.dds` and the `test19.dds` cloud layer. These are
+controlled weather inputs. The active weather and final display response
+in the owner's noon frame still require in-game comparison.
 
 ## Cloud lighting and brightness
 
@@ -523,9 +561,12 @@ change normal decoding, the ambient/direct-light balance, authored texture
 detail, or opacity. Both cloud variants retain native texture blending,
 black-texture fallback, vertex tint, sunset tint, and alpha shaping.
 
-Flat clouds retain authored RGB as their detail source. At low sun angles,
+Flat clouds retain authored RGB as their detail source. On clear days their
+linear RGB gain ramps from 0.5 to 1.5 across texture luminance before tint
+and lighting. The curve uses the blended weather samples and leaves alpha
+and normal decoding alone. At low sun angles,
 a bounded blend between the existing upper-sky and sunlight colors supplies
-the tint; the overhead-sun result retains its identity response. The previous
+the tint. Overhead sunlight leaves the tint neutral. The previous
 fifth-power dark tint, extrapolating blend weights, and amplified solar
 addition are removed. The existing angular solar profile and coverage-dependent
 scattering remain. If the evaluated optional sunlight color is black, the
