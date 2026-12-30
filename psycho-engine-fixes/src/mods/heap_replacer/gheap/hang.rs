@@ -107,6 +107,15 @@ pub fn ai_join_enter() {
 /// Formats the engine diagnostics once the watchdog detects a stale heartbeat.
 pub(crate) type HangReporter = fn(now: u32, main_age: u32);
 
+// Replay the stale heartbeat from the transition report in the isolated
+// native pause fixture without delaying a real worker for 17 seconds.
+#[cfg(test)]
+pub(super) fn replay_stale_frame() {
+    let now = libpsycho::os::windows::winapi::get_tick_count();
+    LAST_MAIN_TICK_MS.store(now.wrapping_sub(17_370), Ordering::Release);
+    mark_main_site(Site::PostThreadsReturned);
+}
+
 pub(crate) fn log_if_main_stale(report: HangReporter) {
     let now = libpsycho::os::windows::winapi::get_tick_count();
     let last_main = LAST_MAIN_TICK_MS.load(Ordering::Acquire);
@@ -164,10 +173,9 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
         display,
     );
 
-    // A level transition can run outside the top-level save loader.
-    if (load.depth != 0 || loading)
-        && let Some(model) = model_loader_snapshot()
-    {
+    // IO completion also runs in ordinary frames with both loading flags
+    // clear. The stale heartbeat already limits the cost of these copies.
+    if let Some(model) = model_loader_snapshot() {
         log::warn!(
             "[HANG_LOAD] manager=0x{:08X} state={} active={} accepted_total={} counts={:?} completed_queues=0x{:08X} external_count=0x{:08X} completion_gate=0x{:08X} progress=0x{:08X} drain_complete={} completion_active={} dequeue_tid={} paused_workers={} pause_depth={}",
             model.manager,
@@ -194,7 +202,8 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
 fn model_loader_snapshot() -> Option<ModelLoaderSnapshot> {
     let singleton = || {
         let mut bytes = [0; 4];
-        read_current_process_memory(addr::IO_MANAGER_SINGLETON, &mut bytes).ok()?;
+        read_current_process_memory(globals::io_address(addr::IO_MANAGER_SINGLETON), &mut bytes)
+            .ok()?;
         Some(usize::from_le_bytes(bytes))
     };
     let manager = singleton()?;
@@ -220,8 +229,12 @@ fn model_loader_snapshot() -> Option<ModelLoaderSnapshot> {
         external_count: field(0x6C) as usize,
         completion_gate: field(0x74) as usize,
         progress_callback: field(0x78) as usize,
-        drain_complete: unsafe { (IO_DRAIN_COMPLETE_ADDR as *const u8).read_volatile() },
-        completion_active: unsafe { (IO_COMPLETION_ACTIVE_ADDR as *const u8).read_volatile() },
+        drain_complete: unsafe {
+            (globals::io_address(IO_DRAIN_COMPLETE_ADDR) as *const u8).read_volatile()
+        },
+        completion_active: unsafe {
+            (globals::io_address(IO_COMPLETION_ACTIVE_ADDR) as *const u8).read_volatile()
+        },
         counts: std::array::from_fn(|i| u32::from_le_bytes(buckets.as_chunks::<4>().0[i])),
     })
 }

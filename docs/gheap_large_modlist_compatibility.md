@@ -97,7 +97,9 @@ Source ownership:
 
 The Info command appends engine diagnostics to the allocator report on demand.
 Startup supplies a diagnostic callback when launching the existing watchdog
-after hook activation. The watchdog invokes it only for a stale heartbeat.
+after hook activation. Each five-second poll checks the main heartbeat.
+Only a stale heartbeat triggers the [IO stall report](parallel_io_engine_contract.md#diagnostics).
+The report never requests allocator recovery or changes worker ownership.
 
 Controller-sequence IDTag retirement is a separate engine-object contract, not
 an allocator policy. The August 17 report had ample VAS and an exact

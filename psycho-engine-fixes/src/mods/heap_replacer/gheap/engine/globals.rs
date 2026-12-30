@@ -21,6 +21,12 @@ use crate::mods::heap_replacer::game_heap::HEAP_SINGLETON;
 mod io_barrier;
 use io_barrier::{IoDequeueBarrier, acquire_io_dequeue_barrier};
 
+/// Resolve an IO watchdog global in the private retail image during tests.
+#[inline]
+pub(in super::super) fn io_address(va: usize) -> usize {
+    io_barrier::io_address(va)
+}
+
 // ---------------------------------------------------------------------------
 // Game state reads (all safe -- reading from known static addresses)
 // ---------------------------------------------------------------------------
@@ -31,7 +37,7 @@ use io_barrier::{IoDequeueBarrier, acquire_io_dequeue_barrier};
 /// The flag also reflects menu and Pip-Boy state.
 #[inline]
 pub fn is_loading() -> bool {
-    unsafe { *(addr::LOADING_FLAG as *const u8) != 0 }
+    unsafe { *(io_address(addr::LOADING_FLAG) as *const u8) != 0 }
 }
 
 /// HeapCompact stages. The game's HeapCompact dispatcher at Phase 6
@@ -58,7 +64,7 @@ pub enum HeapCompactStage {
 
 /// Read the current HeapCompact trigger value.
 pub fn heap_compact_trigger_value() -> u32 {
-    unsafe { *(addr::HEAP_COMPACT_TRIGGER as *const u32) }
+    unsafe { *(io_address(addr::HEAP_COMPACT_TRIGGER) as *const u32) }
 }
 
 /// Signal HeapCompact to run stages 0..=stage on the next frame.
@@ -144,7 +150,7 @@ pub fn pdd_queue_count(queue: PddQueue) -> u16 {
         PddQueue::Anim => addr::ANIM_QUEUE,
         PddQueue::Texture => addr::TEXTURE_QUEUE,
     };
-    unsafe { *((base + addr::PDD_QUEUE_COUNT_OFFSET) as *const u16) }
+    unsafe { *(io_address(base + addr::PDD_QUEUE_COUNT_OFFSET) as *const u16) }
 }
 
 // ---------------------------------------------------------------------------

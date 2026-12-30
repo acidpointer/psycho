@@ -291,12 +291,25 @@ fn watchdog_loop(run: Arc<AtomicBool>, report_hang: HangReporter) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn replay_stale_poll() {
+    super::hang::replay_stale_frame();
+    let info = MiMallocProcessInfo::get();
+    for poll in [1, 2] {
+        log_diagnostics(poll, &info, |_, age| {
+            super::hang::log_stale_snapshot(age, format_args!(""), format_args!(""));
+        });
+    }
+}
+
 fn log_diagnostics(poll_count: u32, info: &MiMallocProcessInfo, report_hang: HangReporter) {
+    // Check the heartbeat on the existing five-second poll. A transition
+    // can stall and the process can exit between minute-long detail polls.
+    super::hang::log_if_main_stale(report_hang);
+
     if !poll_count.is_multiple_of(DETAIL_INTERVAL) {
         return;
     }
-
-    super::hang::log_if_main_stale(report_hang);
 
     let vas = super::vas::sample();
     log_pressure(

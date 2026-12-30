@@ -1119,6 +1119,47 @@ after playtesting. For future regressions, repeat door transitions, fast
 travel and save reloads during an extended session. Check that loads finish,
 assets appear and play resumes.
 
+### Interior to exterior exit with a stale frame
+
+The December 30 [engine log](../.reports/psycho-engine-fixes-latest--parallel_io.log)
+confirms both IO workers and atomic start notifications. The last heartbeat
+was 17,370 ms old. The watchdog saw `post-threads-returned`, no top-level
+load, the loading flag clear, balanced AI and IO pause calls, an available
+primary assist budget and zero recorded start failures. The logged pool
+refusals used fallback allocation. Neither block nor virtual allocation
+reported a failure. The [CrashLogger file](../.reports/CrashLogger--parallel_io.log)
+contains its header alone. The reported process exit has no exception
+address or stack. No particular task, lock or allocator can be assigned
+as the cause from this sample.
+
+The [frame and dispatch instructions](../analysis/radare2/output/io_stale_frame_20261230.txt)
+show why a stale frame can involve IO even with both load flags clear.
+The marker follows the Main thiscall at `0x0086EE6A` and precedes
+Psycho's pressure check. The next ordinary frame can reach IOManager
+completion at `0x0086E897`, then the memory check at `0x0086EAC9`, before
+the next queue-drain heartbeat at `0x0086EADF`. The marker cannot
+distinguish these operations. See `Main::OnIdle` and
+`Main::OnIdle_PostThreadsProcess` in the supplied decompilation's
+`src/fallout/misc/main.cpp`.
+
+The [worker](../analysis/radare2/output/gheap_pause_order_20261226.txt#L607)
+holds its task through both manager calls and drops its reference at
+`0x00C412A4`. Manager slots +0x4C and +0x50 take ECX and one stack
+argument. The providers dispatch through the task vtable at +4 and +8.
+Phase two also removes the task. For example, the retail exterior-cell
+task constructor sets vtable `0x0102D028`, with `0x00527CB0` and
+`0x00527CE0` in those slots. The latter queues postprocessing, distinct
+from the subsequent attachment callback. This identifies the fixture
+task only. The supplied report predates task observations.
+
+The offline regression uses a retail worker and native pause with both
+loading flags clear. It checks that a stale frame reports the manager and
+dequeue owner on a regular watchdog poll and that a second immediate poll
+does not duplicate the report. A separate test samples a retail-constructed
+exterior task from another thread during each observation scope. The
+owner approved the diagnostic changes after playtesting. The cause of
+the reported exit remains unresolved.
+
 ## Diagnostics
 
 Startup must include lines equivalent to:
@@ -1130,15 +1171,24 @@ Startup must include lines equivalent to:
 [IO] Active parallel=true speedtree=true vertex_buffers=true model_postprocess=true
 ```
 
-The Gheap watchdog reports scheduler state on a stale heartbeat in
-`[HANG]`. `assist_tid` is zero when the supplemental worker is ineligible
-for advisory wakes. `assist` describes the primary task's budget. Neither
-field proves that a worker is waiting. During save loading or when the
-engine loading flag is set, `[HANG_LOAD]` includes the dequeue owner,
-paused-worker count and pause depth alongside the first 24 bucket counts.
-The flag can also cover menus. The watchdog discards incomplete manager
-or bucket copies and samples where the manager pointer changed. These
-observations never control scheduling or recovery.
+The Gheap watchdog checks the heartbeat on its existing five-second poll.
+The stale threshold and minimum report interval are both ten seconds.
+Expensive allocator detail sampling stays on its one-minute cadence.
+`[HANG]` includes the primary task's assist budget. `assist_tid` is zero
+when the supplemental worker is ineligible for advisory wakes.
+`primary_task` and `assist_task` show the phase followed by task address,
+vtable and virtual target. `none` means no observed phase in progress.
+It cannot establish that a worker is asleep. `changed` and `unreadable`
+indicate samples that cannot identify the dispatch target.
+
+The existing phase hooks publish and restore a numeric task address in
+per-worker atomic slots. They take no new lock, reference or timestamp.
+Only a stale report reads the task and vtable through guarded copies.
+Address reuse can escape the change check. `[HANG_LOAD]` now accompanies
+any stale heartbeat with a readable, stable manager pointer and readable
+bucket storage. It includes the dequeue owner, paused-worker count and
+pause depth alongside the first 24 bucket counts. These samples never
+control scheduling, task release, OOM admission or freed-memory retention.
 
 The helper dashboard's Runtime dashboard exposes the observed native worker
 count, bounded scheduling policy, rare fallback counts, and current LOD

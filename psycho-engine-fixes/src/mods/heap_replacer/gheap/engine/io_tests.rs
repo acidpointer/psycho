@@ -21,6 +21,45 @@ static MAIN: AtomicU32 = AtomicU32::new(0);
 static MAIN_WAIT: AtomicU32 = AtomicU32::new(0);
 static SPINS: AtomicU32 = AtomicU32::new(0);
 
+// Capture the watchdog's actual output in this isolated test process.
+struct Reports(std::sync::Mutex<Vec<String>>);
+static REPORTS: Reports = Reports(std::sync::Mutex::new(Vec::new()));
+
+impl log::Log for Reports {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        self.0.lock().unwrap().push(record.args().to_string());
+    }
+    fn flush(&self) {}
+}
+
+fn check_stale_frame_report(manager: usize) {
+    use crate::mods::heap_replacer::gheap::watchdog;
+
+    log::set_logger(&REPORTS).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+    watchdog::replay_stale_poll();
+    let output = REPORTS.0.lock().unwrap();
+    assert_eq!(
+        output
+            .iter()
+            .filter(|line| line.contains("load_depth=0") && line.contains("loading=false"))
+            .count(),
+        1,
+        "{output:?}"
+    );
+    let owner = winapi::get_current_thread_id();
+    assert!(
+        output.iter().any(
+            |line| line.contains(&format!("[HANG_LOAD] manager=0x{manager:08X}"))
+                && line.contains(&format!("dequeue_tid={owner} paused_workers=1"))
+        ),
+        "missing native queue state: {output:?}"
+    );
+}
+
 unsafe extern "system" fn observe_wait(handle: *mut c_void, timeout: u32) -> u32 {
     let gate = GATE.load(Ordering::Acquire) == handle as usize;
     let main = winapi::get_current_thread_id() == MAIN.load(Ordering::Acquire);
@@ -97,6 +136,8 @@ fn retail_pause_dequeue_progress() {
     let slot = ThreadLocalSlot::allocate().unwrap();
     let tls = [0, slot.index()];
     let buckets = [0usize; 10];
+    // IOManager allocates 120 counters separately from the map heads.
+    let counts = [0u32; 120];
     let mut manager = [0usize; 0x84 / 4];
     let mut worker = [0usize; 0x34 / 4];
     let start = winapi::create_semaphore(0, i32::MAX).unwrap();
@@ -117,6 +158,7 @@ fn retail_pause_dequeue_progress() {
     manager[5] = tls.as_ptr() as usize;
     manager[0x4c / 4] = 1;
     manager[0x50 / 4] = workers.as_ptr() as usize;
+    manager[0x54 / 4] = counts.as_ptr() as usize;
     GATE.store(worker[7], Ordering::Release);
     type WorkerMethod = unsafe extern "fastcall" fn(usize);
     unsafe {
@@ -186,6 +228,7 @@ fn retail_pause_dequeue_progress() {
         assert_eq!(manager[0x44 / 4], 1);
         assert_eq!(POLL.load(Ordering::Acquire), 0x102);
         assert_eq!(manager[8], MAIN.load(Ordering::Acquire) as usize);
+        check_stale_frame_report(manager_ptr);
         resume(manager_ptr);
         drop(barrier);
         worker_thread.join().unwrap();

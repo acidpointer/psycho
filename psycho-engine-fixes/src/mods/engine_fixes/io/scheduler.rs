@@ -35,6 +35,8 @@ use crate::mods::diagnostics::should_log_power_of_two;
 use super::super::{patching::verify_bytes, statics};
 use super::head_parts;
 
+mod active_tasks;
+
 const IO_THREAD_COUNT_OFFSET: usize = 0x4C;
 const IO_THREAD_ARRAY_OFFSET: usize = 0x50;
 const GAME_HEAP_ADDR: usize = 0x011F_6238;
@@ -172,6 +174,8 @@ static CACHE_FALLBACKS: AtomicU32 = AtomicU32::new(0);
 static IO_MANAGER: AtomicUsize = AtomicUsize::new(0);
 static PRIMARY_WORKER: AtomicUsize = AtomicUsize::new(0);
 static PRIMARY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static PRIMARY_TASKS: active_tasks::Tasks = active_tasks::Tasks::new();
+static SUPPLEMENTAL_TASKS: active_tasks::Tasks = active_tasks::Tasks::new();
 static PRIMARY_ASSIST: AtomicU8 = AtomicU8::new(PRIMARY_IDLE);
 static SUPPLEMENTAL_WORKER: AtomicUsize = AtomicUsize::new(0);
 static SUPPLEMENTAL_THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -712,10 +716,14 @@ unsafe extern "thiscall" fn hook_io_task_phase_one(manager: *mut c_void, task: *
             return;
         }
     };
-    if is_primary_worker(manager) {
+    let call = || unsafe { original(manager, task) };
+    let Some(worker) = current_worker(manager) else {
+        return call();
+    };
+    if ptr::eq(worker, &PRIMARY_TASKS) {
         PRIMARY_ASSIST.store(ASSIST_AVAILABLE, Ordering::Release);
     }
-    unsafe { original(manager, task) };
+    worker.run(task, call);
 }
 
 unsafe extern "thiscall" fn hook_io_task_phase_two(manager: *mut c_void, task: *mut c_void) {
@@ -726,15 +734,28 @@ unsafe extern "thiscall" fn hook_io_task_phase_two(manager: *mut c_void, task: *
             return;
         }
     };
-    unsafe { original(manager, task) };
-    if is_primary_worker(manager) {
+    let call = || unsafe { original(manager, task) };
+    let Some(worker) = current_worker(manager) else {
+        return call();
+    };
+    worker.finish(task, call);
+    if ptr::eq(worker, &PRIMARY_TASKS) {
         PRIMARY_ASSIST.store(PRIMARY_IDLE, Ordering::Release);
     }
 }
 
-fn is_primary_worker(manager: *mut c_void) -> bool {
-    manager as usize == IO_MANAGER.load(Ordering::Acquire)
-        && get_current_thread_id() == PRIMARY_THREAD_ID.load(Ordering::Acquire)
+fn current_worker(manager: *mut c_void) -> Option<&'static active_tasks::Tasks> {
+    if manager as usize != IO_MANAGER.load(Ordering::Acquire) {
+        return None;
+    }
+    let tid = get_current_thread_id();
+    if tid == PRIMARY_THREAD_ID.load(Ordering::Acquire) {
+        Some(&PRIMARY_TASKS)
+    } else if tid == SUPPLEMENTAL_THREAD_ID.load(Ordering::Acquire) {
+        Some(&SUPPLEMENTAL_TASKS)
+    } else {
+        None
+    }
 }
 
 // The displaced branch may overwrite ECX but must preserve every other
@@ -1029,7 +1050,7 @@ unsafe fn bsfile_raw_read(bsfile: *mut c_void, buffer: *mut c_void, size: u32) -
 
 /// Format existing scheduler state only when the watchdog reports a stall.
 /// The supplemental ID is zero if its priority setup failed, even if native
-/// resume can run that worker. No retained engine pointer is followed here.
+/// resume can run that worker.
 pub(in crate::mods::engine_fixes) struct WorkerStatus;
 
 impl std::fmt::Display for WorkerStatus {
@@ -1042,12 +1063,14 @@ impl std::fmt::Display for WorkerStatus {
         };
         write!(
             f,
-            "parallel={} primary_tid={} assist_tid={} assist={} start_failures={}",
+            "parallel={} primary_tid={} assist_tid={} assist={} start_failures={} primary_task={} assist_task={}",
             parallel_installed(),
             PRIMARY_THREAD_ID.load(Ordering::Acquire),
             SUPPLEMENTAL_THREAD_ID.load(Ordering::Acquire),
             assist,
             START_FAILURES.load(Ordering::Relaxed),
+            PRIMARY_TASKS,
+            SUPPLEMENTAL_TASKS,
         )
     }
 }
