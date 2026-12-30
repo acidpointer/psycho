@@ -6,16 +6,9 @@
 mod shader_tests;
 
 use crate::mods::heap_replacer::allocation_state::native_fixture::NativeImage;
+use crate::mods::perf::native::direct_calls::test_support::stop;
 use core::{arch::naked_asm, ffi::c_void, ptr};
-use libpsycho::os::windows::winapi::flush_instructions_cache;
 use std::time::Instant;
-
-fn stop(image: &NativeImage, address: usize, code: &[u8]) {
-    // Only this test thread owns the relocated RWX image, between calls.
-    let site = image.address(address);
-    unsafe { ptr::copy_nonoverlapping(code.as_ptr(), site.cast(), code.len()) };
-    flush_instructions_cache(site, code.len()).unwrap();
-}
 
 // The three fragments run with the owner's register inputs. ESP at CALL
 // points four bytes above the native fragment's ESP. The stack arguments
@@ -101,7 +94,7 @@ fn image() -> NativeImage {
 
 struct Commands {
     settings: [usize; 104],
-    groups: [[usize; 16]; 2],
+    groups: [[usize; 16]; 6],
     tls: [usize; 176],
     property: [usize; 16],
     dirty: [usize; 5],
@@ -112,7 +105,7 @@ impl Commands {
     fn new() -> Self {
         Self {
             settings: [0; 104],
-            groups: [[0; 16]; 2],
+            groups: [[0; 16]; 6],
             tls: [0; 176],
             property: [0; 16],
             dirty: [0; 5],
@@ -121,8 +114,9 @@ impl Commands {
     }
 
     fn run(&mut self, image: &NativeImage, count: Option<usize>, rounds: usize) -> usize {
-        self.settings[0x174 / 4] = self.groups[0].as_ptr() as usize;
-        self.settings[0x178 / 4] = self.groups[1].as_ptr() as usize;
+        for (i, group) in self.groups.iter().enumerate() {
+            self.settings[0x174 / 4 + i] = group.as_ptr() as usize;
+        }
         let items = [self.pass.as_ptr()];
         let list = [0, items.as_ptr() as usize, 0, 0, count.unwrap_or(0)];
         let sites = [image.address(0xb64161), image.address(0xb640a8)];
@@ -210,6 +204,23 @@ fn render_pass_native_equivalence() {
     let mut batch = Batch::new(17);
     let mut check = || {
         let mut commands = Vec::new();
+        // Only one group at a time is active. Compare the actual selection
+        // against retail for every group count and wrapped thread indices.
+        c.settings[0x84 / 4] = 0;
+        c.groups.fill([0; 16]);
+        for count in 1..=c.groups.len() {
+            c.settings[0x18c / 4] = count;
+            for active in 0..count {
+                c.groups[active][13..15].fill(1);
+                for index in [0, 1, 2, 3, 4, 5, count, count + 1, usize::MAX] {
+                    c.tls[0x2bc / 4] = index;
+                    c.property.fill(0);
+                    c.run(&image, Some(1), 1);
+                    commands.push((c.property, c.dirty));
+                }
+                c.groups[active].fill(0);
+            }
+        }
         for index in [0, 1, 2, 3] {
             for active in [0, 1, usize::MAX] {
                 for flags in 0..32 {
@@ -286,7 +297,6 @@ fn render_pass_conflict_is_local() {
 fn render_pass_native_benchmark() {
     let image = image();
     let mut c = Commands::new();
-    c.settings[0x18c / 4] = 1;
     c.property[15] = c.dirty.as_mut_ptr() as usize;
     let mut batch = Batch::new(4096);
     for patched in [false, true] {
@@ -294,7 +304,16 @@ fn render_pass_native_benchmark() {
             let sites = relocated(&image);
             assert_eq!(super::apply_sites(&sites), sites.len());
         }
-        for active in [0, 1] {
+        for (name, groups, index, active) in [
+            ("inactive", 1, 0, 0),
+            ("active", 1, 0, 1),
+            ("single wrapped", 1, 1, 1),
+            ("pair wrapped", 2, 2, 1),
+            ("triple wrapped", 3, 3, 1),
+            ("pair in range", 2, 0, 1),
+        ] {
+            c.settings[0x18c / 4] = groups;
+            c.tls[0x2bc / 4] = index;
             c.settings[0x84 / 4] = active << 8;
             c.groups[0][13] = active;
             c.groups[0][14] = active;
@@ -305,11 +324,7 @@ fn render_pass_native_benchmark() {
                 commands.push(start.elapsed().as_nanos() as f64 / 500_000.);
                 assert_eq!(pass, c.pass.as_ptr() as usize);
             }
-            report(
-                patched,
-                if active == 0 { "inactive" } else { "active" },
-                commands,
-            );
+            report(patched, name, commands);
         }
         let mut queues = Vec::new();
         for _ in 0..21 {

@@ -9950,10 +9950,11 @@ conventions and branch boundaries. All end addresses below are exclusive.
 B5761B takes the address of the cdecl command processor B64020. B64480 and
 B644A1 jump to it. The native code still performs the shadow and extra
 command checks. The first replacement, B640A8 through B64136, resolves
-EDI from the TLS vector and reads the thread index at +2BC. The unsigned
-remainder equals the index when it is below the group count at ESI+18C.
-Other indices take the native unsigned division, including the zero-divisor
-fault case. Group selection reads the pointer array at ESI+174. The group
+EDI from the TLS vector. If the group count at ESI+18C is one, select
+slot zero without reading the thread index at +2BC. Otherwise use the
+unsigned index directly when below the count and divide for the remainder
+in all other cases, including the zero-divisor fault case. Group
+selection reads the pointer array at ESI+174. The group
 is active when its signed +34 field is positive and its +38 byte is nonzero.
 The packet at [ESP+28] retains this state in bit 9 at +20. A transition
 clears the packet's +38 field and the optional +3C target's +10 field.
@@ -10293,9 +10294,12 @@ tree, billboard, sorting, depth and ordered nodes remain outside it.
   the first iteration and backedge. The store at `0x0096B375` leaves
   the next index in EDX. Reuse it and reload the index and object from
   the frame after a counter call. The low list uses manager +8 for the
-  pointer array and +0x30 for its end. The scan hints the two object fields
-  eight slots ahead only inside both saved and live bounds. Reload the
-  current slot each time. The object owns flags at +8, base process at
+  pointer array and +0x30 for its end. Read only the current slot.
+  Null object, null process and loading exits keep the index in EDX
+  from `0x0096B1F3` through the ADD at `0x0096B372`, skipping the reload
+  at `0x0096B36F`. These paths make no calls. The native frame keeps the
+  object at [EBP-20] and its process at [EBP-30] for later branches.
+  The object owns flags at +8, base process at
   +0x68 and the low-level flag at +0x87. The process owns the hour at
   +0x20 and level at +0x28. The checked windows at `0x0096B1ED` and
   `0x0096B26A` retain null, loading, disabled, deleted and level checks
@@ -10381,7 +10385,8 @@ at an unchanged address. No plugin executes in these tests.
 
 Seven alternating release trials on the retail and patched PE fragments
 gave the following elapsed milliseconds (median and range). The actor
-timing uses loading objects with the timer disabled. The scene batch
+timing predates the [scan revision](#actor-scan-and-render-group-selection)
+and uses loading objects with the timer disabled. The scene batch
 either skips dispatch or rejects on the indicated plane. Packet rows
 include the second caller's clean return. These are offline timings only.
 
@@ -10405,6 +10410,68 @@ fast travel, reload, exterior fades, interiors, occlusion and streaming
 geometry. Compare main-thread time over the same workload, including
 all modules running the operations. A smaller plugin sample share alone
 cannot establish a speedup.
+
+## Actor scan and render group selection
+
+The two most recent active captures show 134/4,234 and 137/3,940 main
+samples in UpdateLowProcesses. Of those, 84 and 82 land at 96B242,
+and 17 and 19 at 96B274. In the previous actor patch these branches
+follow comparisons of process +28 and object +87. Removing the lookahead
+moves the first comparison. Samples at a branch cannot
+prove cache misses, misprediction or which provider owned the bytes.
+Confirm active ownership before attributing runtime cost to this code.
+
+The read-only decompilation under `.research/fnv_decomp/src/` corroborates
+the loop and its locked caller in `fallout/ai/processlists.cpp` at lines
+1244 and 8440. In `staging/blk_00b60000_o2.cpp`, lines 8762 and 8963
+show the six group slots and the modulo selection in ProcessCommands.
+The [assembly and retail hour checks](../analysis/radare2/output/perf/fnv_actor_and_render_selection_20261230.txt)
+cover the two existing patch windows. Neither change adds a hook,
+changes verification or retains a pointer between calls.
+
+The [actor scan](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/windows.rs)
+removes two bounds checks, a future slot lookup and two prefetches from
+the long path. The [native comparison](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/tests.rs)
+now continues through the x87 rounding store and the hour checks to
+the reset, update or cursor boundary. The recent cases have distinct
+process records and equal last and current hours. Timings disable the
+timer for equal work. Separate cases check the expiry entry and cursor.
+
+Seven alternating release trials in the same private image gave these
+milliseconds per 1,638,400 entries (median and range). Both columns
+include the prior Psycho loop optimizations.
+
+| Actor workload | Previous | Revised |
+|---|---:|---:|
+| Loading, 100 x 16,384 | 4.099 (3.971-4.387) | 3.695 (3.573-4.861) |
+| Recent, 100 x 16,384 | 12.115 (11.797-13.526) | 11.922 (11.321-12.325) |
+| Recent, 102,400 x 16 | 9.695 (9.527-9.852) | 9.504 (8.886-10.573) |
+
+The clearest reduction occurs on the loading exit, before the two
+sampled comparisons. All ranges overlap. The recent cases give little
+evidence of a speedup at the sampled branches.
+
+The [render comparison](../psycho-engine-fixes/src/mods/perf/render_passes/tests.rs)
+exercises each active slot for group counts one through six, including
+wrapped indices and UINT_MAX. In separate release runs of 21 trials
+of 500,000 records, a single active group with thread index one took
+3.813 ns per record before and 3.288 ns after (medians). At index zero
+it took 3.336 and 3.301 ns. The wrapped two-group case took 3.806 and
+3.791 ns. A repeat of the revised one-group index-one case gave 3.425 ns.
+This measures selection and command list setup without drawing. The
+frequency of this case in game is unknown. A broader shortcut for two
+groups slowed the in-range case and was discarded.
+
+The owner approved both revisions after playtesting on 2026-12-30.
+For regression checks, compare the previous and revised builds with
+both settings enabled, using matching saves,
+mod lists, settings and camera paths in dense and sparse views. Compare
+median and p99 frame times, actor schedules and scripts across an hour
+boundary, and geometry and effects through reloads and cell changes.
+With a time budget the scan can complete more entries in the same time.
+For isolation, cold-start with `performance.low_process_actor_scan` or
+`performance.render_passes` disabled individually. Each switch controls
+the entire existing feature. Neither measurement establishes an FPS gain.
 
 ## Evidence ledger
 

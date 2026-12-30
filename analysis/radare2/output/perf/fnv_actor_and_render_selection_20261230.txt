@@ -1,0 +1,115 @@
+; FalloutNV 1.4.0.525 PE32, preferred base 0x00400000, no relocation.
+; SHA-256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+; NASM -f bin. Assemble the two blocks separately. Each replaces only the
+; payload in an existing verified window. Retail entry and branch evidence
+; in fnv_actor_scan_node_visibility_vertex_streams_20261229.txt and
+; fnv_render_pass_loops_20261224.txt. Additional r2 MCP output below.
+;
+; UpdateLowProcesses. QPC falls through the reload. Both non-QPC branches
+; target ready at 96B1F3. No call until EDX is consumed by the cursor ADD
+; or we leave via the existing removal or low-level gates.
+bits 32
+org 0x96b1ed
+mov edx,[ebp-0x3c]
+mov ecx,[ebp-0x20]
+ready:
+test ecx,ecx
+jz near 0x96b372
+mov eax,[ecx+0x68]
+mov [ebp-0x30],eax
+test eax,eax
+jz near 0x96b372
+mov ecx,[ecx+8]
+test ecx,0x200000
+jnz near 0x96b372
+test ecx,0x820
+jnz short 0x96b24a
+cmp dword [eax+0x28],3
+je short 0x96b25b
+jmp short 0x96b24a
+times 0x5d-($-$$) nop
+
+; ProcessCommands. EDI still holds the TLS pointer. A singleton always
+; selects group zero. The original DIV path also covers invalid count zero.
+bits 32
+org 0xb640a8
+mov edi,[ebp+edi*4]
+mov ebp,[esp+0x28]
+mov ecx,[esi+0x18c]
+mov ebx,[ebp+0x20]
+xor edx,edx
+cmp ecx,1
+je select
+mov eax,[edi+0x2bc]
+mov edx,eax
+cmp eax,ecx
+jae wrap
+select:
+mov edx,[esi+edx*4+0x174]
+cmp dword [edx+0x34],0
+jle inactive
+cmp byte [edx+0x38],0
+je inactive
+test bh,2
+jnz done
+mov dword [ebp+0x38],0
+or dword [ebp+0x20],0x200
+jmp invalidate
+clear:
+mov dword [ebp+0x38],0
+and dword [ebp+0x20],~0x200
+invalidate:
+mov eax,[ebp+0x3c]
+test eax,eax
+jz done
+mov dword [eax+0x10],0
+jmp done
+wrap:
+xor edx,edx
+div ecx
+jmp select
+times 135-($-$$) nop
+inactive:
+test bh,2
+jnz clear
+done:
+xor ebx,ebx
+
+; Retail elapsed-hour gates, radare2 MCP, stop before virtual dispatch
+0x0096b285      fstp dword [ebp - 0x48]
+0x0096b288      fld dword [ebp - 0x48]
+0x0096b28b      fcomp qword [0x101a6b0]
+0x0096b291      fnstsw ax
+; 68
+0x0096b293      test ah, 0x44
+   ; likely
+0x0096b296      jp 0x96b2a5
+0x0096b298      mov ecx, dword [ebp - 0x30]
+   ; 0x907650(0x0, 0x0, -1, 0x0)
+0x0096b29b      call 0x907650
+0x0096b2a0      jmp 0x96b365
+0x0096b2a5      fld dword [ebp - 0x14]
+0x0096b2a8      fsub dword [ebp - 0x48]
+0x0096b2ab      fstp dword [ebp - 0x4c]
+0x0096b2ae      fld dword [ebp - 0x4c]
+0x0096b2b1      fcomp qword [0x1012070]
+0x0096b2b7      fnstsw ax
+; 1
+0x0096b2b9      test ah, 1
+   ; likely
+0x0096b2bc      je 0x96b2e2
+0x0096b2be      fld dword [ebp - 0x4c]
+0x0096b2c1      fcomp qword [0x1012060]
+0x0096b2c7      fnstsw ax
+; 5
+0x0096b2c9      test ah, 5
+   ; unlikely
+0x0096b2cc      jnp 0x96b2e2
+0x0096b2ce      fld dword [ebp + 8]
+0x0096b2d1      fcomp qword [0x1012060]
+0x0096b2d7      fnstsw ax
+; 68
+0x0096b2d9      test ah, 0x44
+   ; unlikely
+0x0096b2dc      jnp 0x96b365
+0x0096b2e2      mov edx, dword [ebp - 0x30]

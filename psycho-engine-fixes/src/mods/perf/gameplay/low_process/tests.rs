@@ -30,6 +30,8 @@ unsafe extern "C" fn scan(
         "mov eax,[ebp+0x38]",
         "mov [ebp+0xc],eax",
         "mov byte ptr [ebp-0x35],0",
+        "mov dword ptr [ebp-0x14],0", // current game hour
+        "mov dword ptr [ebp+8],0",    // zero elapsed time
         "mov dword ptr [ebp-0x1c],0",
         "mov dword ptr [ebp-0x18],0",
         "call dword ptr [ebp+0x28]",
@@ -44,11 +46,10 @@ fn actors(img: &NativeImage, rounds: usize) -> Vec<usize> {
     stop(img, 0x96b380, &[0x8b, 0x45, 0xc4, 0xc3]); // next index
     stop(img, 0x96b24a, &[0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3]); // removal
     stop(img, 0x96b367, &[0x33, 0xc0, 0xc3]); // initialize time
-    stop(
-        img,
-        0x96b285,
-        &[0x59, 0x50, 0xd9, 0x1c, 0x24, 0x58, 0xff, 0xe1],
-    ); // ST0
+    // Execute the real x87 store, elapsed-hour and delta tests. Observe the
+    // rounded last hour at the update boundary, before virtual dispatch.
+    stop(img, 0x96b2e2, &[0x8b, 0x45, 0xb8, 0xc3]);
+    stop(img, 0x96b298, &[0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3]); // reset package
     unsafe { img.address(0x11e0e34).cast::<u8>().write(0) };
     let mut process = [0usize; 12];
     process[10] = 3;
@@ -77,6 +78,10 @@ fn actors(img: &NativeImage, rounds: usize) -> Vec<usize> {
     process[10] = 2;
     std::hint::black_box(&process);
     result.push(run(0, 1, 1));
+    process[10] = 3;
+    process[8] = (-1.0f32).to_bits() as usize;
+    mob[33] = 1 << 24;
+    assert_eq!(run(0, 1, 1), usize::MAX - 1);
     // Traverse a full array of distinct loading objects with a base process.
     let mut objects = vec![mob; list.len()];
     for (i, obj) in objects.iter_mut().enumerate() {
@@ -89,11 +94,27 @@ fn actors(img: &NativeImage, rounds: usize) -> Vec<usize> {
         result.push(run(start, list.len(), 0));
         result.push(unsafe { img.address(0x11e0e30).cast::<usize>().read() });
     }
-    let now = Instant::now();
-    for _ in 0..rounds {
-        assert_eq!(run(0, 16384, 1), 16384);
+    let measure = |kind: &str, count: usize| {
+        let now = Instant::now();
+        for _ in 0..rounds * (list.len() / count) {
+            assert_eq!(run(0, count, 1), count);
+        }
+        println!("low {kind} {:?} for {rounds} x 16384", now.elapsed());
+    };
+    measure("loading", list.len());
+    // Each object now reaches its own process level and recent-hour test.
+    // Keep both allocations fixed while the image borrows their addresses.
+    process[8] = 0;
+    let processes = vec![process; objects.len()];
+    for (obj, proc) in objects.iter_mut().zip(&processes) {
+        obj[2] = 0;
+        obj[26] = proc.as_ptr() as usize;
     }
-    println!("low list {:?} for {rounds} x 16384", now.elapsed());
+    measure("recent", list.len());
+    measure("short", 16);
+    // Expiry on the current actor must still publish the next cursor.
+    assert_eq!(run(5, list.len(), 0), 6);
+    assert_eq!(unsafe { img.address(0x11e0e30).cast::<usize>().read() }, 6);
     result
 }
 
