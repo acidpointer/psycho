@@ -159,28 +159,9 @@ pub(crate) fn dashboard_counters() -> DashboardCounters {
     }
 }
 
-struct IoHangSnapshot {
-    tree_started: u64,
-    tree_completed: u64,
-    transaction_waiters: u32,
-    active_scope: &'static str,
-    active_thread: u32,
-}
-
-fn io_hang_snapshot() -> IoHangSnapshot {
-    IoHangSnapshot {
-        tree_started: 0,
-        tree_completed: 0,
-        transaction_waiters: 0,
-        active_scope: "not-instrumented",
-        active_thread: 0,
-    }
-}
-
 /// Collect engine-owned diagnostics for the allocator watchdog.
 pub(crate) fn log_allocator_hang(now: u32, main_age: u32) {
     let display = display::diagnostic_snapshot();
-    let io = io_hang_snapshot();
     let display_age = if display.last_transition_ms != 0 {
         now.wrapping_sub(display.last_transition_ms)
     } else {
@@ -220,14 +201,7 @@ pub(crate) fn log_allocator_hang(now: u32, main_age: u32) {
             display.last_result,
             display.last_error,
         ),
-        format_args!(
-            "tree={}/{} speedtree_waiters={} speedtree_scope={} speedtree_tid={}",
-            io.tree_started,
-            io.tree_completed,
-            io.transaction_waiters,
-            io.active_scope,
-            io.active_thread,
-        ),
+        format_args!("{}", io::WorkerStatus),
     );
 }
 

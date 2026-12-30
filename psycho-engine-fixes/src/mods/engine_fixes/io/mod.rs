@@ -7,7 +7,7 @@ mod scheduler;
 mod speedtree_lifetime;
 mod vertex_buffers;
 
-pub(in crate::mods::engine_fixes) use scheduler::supplemental_priority_guard;
+pub(super) use scheduler::{WorkerStatus, supplemental_priority_guard};
 
 #[derive(Clone, Copy)]
 pub(super) struct SafetyStatus {

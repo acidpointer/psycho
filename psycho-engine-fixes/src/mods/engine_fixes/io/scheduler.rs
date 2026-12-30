@@ -11,7 +11,7 @@ use std::{
     ptr,
     sync::{
         LazyLock,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering},
     },
 };
 
@@ -23,8 +23,8 @@ use libpsycho::{
         patch::OwnedCodePatch,
         winapi::{
             BorrowedHandle, CurrentThreadPriorityGuard, ThreadPriority, get_current_thread_id,
-            get_last_error_code, set_borrowed_thread_priority, set_current_thread_priority_scoped,
-            set_last_error,
+            get_last_error_code, release_semaphore, set_borrowed_thread_priority,
+            set_current_thread_priority_scoped, set_last_error,
         },
     },
 };
@@ -53,6 +53,7 @@ const BSFILE_OPEN_OFFSET: usize = 0x2C;
 const BSFILE_SIZE_VTABLE_OFFSET: usize = 0x1C;
 const THREAD_HANDLE_OFFSET: usize = 0x04;
 const THREAD_ID_OFFSET: usize = 0x08;
+const START_SEMAPHORE_OFFSET: usize = 0x0C;
 const THREAD_MANAGER_OFFSET: usize = 0x30;
 const PRIMARY_THREAD_NUMBER: u32 = 2;
 const SUPPLEMENTAL_THREAD_NUMBER: u32 = 3;
@@ -61,6 +62,8 @@ const PARALLEL_WORKER_INSTRUCTION: [u8; 2] = [0x6A, 0x02];
 const VANILLA_SELECTOR: [u8; 4] = 0x008D_0560_u32.to_le_bytes();
 const SUBMISSION_WAKE_CALL: usize = 0x00C3_FC5F;
 const NATIVE_WAKE: usize = 0x0044_2600;
+const START_SIGNAL_CALL: usize = 0x0044_261C;
+const NATIVE_SIGNAL: usize = 0x0044_2550;
 const VANILLA_WAKE_CALL: [u8; 5] = [0xE8, 0x9C, 0x29, 0x80, 0xFF];
 const NATIVE_WAKE_BYTES: [u8; 37] = [
     0x55, 0x8B, 0xEC, 0x51, 0x89, 0x4D, 0xFC, 0x8B, 0x4D, 0xFC, 0x83, 0xC1, 0x0C, 0xE8, 0x3E, 0x6E,
@@ -76,6 +79,7 @@ const TESFILE_CURRENT_CHUNK: usize = 0x258;
 const XCLR: u32 = u32::from_le_bytes(*b"XCLR");
 
 type LoadExtraData = unsafe extern "thiscall" fn(*mut c_void, *mut c_void, *mut c_void);
+type Signal = unsafe extern "thiscall" fn(*mut u8) -> i32;
 
 const MAP_FAMILY_A: usize = 0;
 const MAP_FAMILY_B: usize = 1;
@@ -171,6 +175,8 @@ static PRIMARY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static PRIMARY_ASSIST: AtomicU8 = AtomicU8::new(PRIMARY_IDLE);
 static SUPPLEMENTAL_WORKER: AtomicUsize = AtomicUsize::new(0);
 static SUPPLEMENTAL_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static START_SIGNAL: Rel32CallHookContainer<Signal> = Rel32CallHookContainer::new();
+static START_FAILURES: AtomicU32 = AtomicU32::new(0);
 static PRIORITY_GUARD_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
 static CELL_EXTRA: Rel32CallHookContainer<LoadExtraData> = Rel32CallHookContainer::new();
 static REFERENCE_EXTRA: Rel32CallHookContainer<LoadExtraData> = Rel32CallHookContainer::new();
@@ -221,7 +227,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
             &VANILLA_SELECTOR,
         )
         .context("verify native primary selection")?;
-        verify_bytes(NATIVE_WAKE, &NATIVE_WAKE_BYTES).context("verify native wake provider")?;
+        prepare_start_signal(0).context("verify worker start semaphore")?;
         verify_bytes(
             0x00C3_FC53,
             &[
@@ -292,6 +298,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     transaction.enable_inline(&statics::IO_WORKER_CONSTRUCTOR_HOOK)?;
     transaction.enable_inline(&statics::IO_TASK_PHASE_ONE_HOOK)?;
     transaction.enable_inline(&statics::IO_TASK_PHASE_TWO_HOOK)?;
+    transaction.enable_callsite(&START_SIGNAL)?;
     transaction.apply_patch(&WAKE_PATCH)?;
     transaction.apply_patch(&QUANTUM_PATCH)?;
     head_parts::install(&mut transaction).context("guard head-part cleanup lock acquisition")?;
@@ -304,7 +311,7 @@ fn install_parallel_io_inner() -> anyhow::Result<()> {
     CACHE_FALLBACK_INSTALLED.store(true, Ordering::Release);
     CELL_LOADER_SERIALIZATION_INSTALLED.store(true, Ordering::Release);
     log::info!(
-        "[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, region lists, cell-owner, reference cell snapshot, AutoWater, BSTree TLS and BSFile cache fallback guarded"
+        "[IO] Two-worker IOManager active: atomic start notifications, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority; head-part cleanup, region lists, cell-owner, reference cell snapshot, AutoWater, BSTree TLS and BSFile cache fallback guarded"
     );
     Ok(())
 }
@@ -458,6 +465,112 @@ fn with_auto_water_transaction<T>(operation: impl FnOnce() -> T) -> T {
     let _priority = supplemental_priority_guard();
     let _guard = AUTO_WATER_LOCK.lock();
     operation()
+}
+
+// The supported image is fixed in production. The offline fixture relocates
+// both the code and the absolute kernel import references by the same delta.
+unsafe fn prepare_start_signal(delta: usize) -> anyhow::Result<()> {
+    let at = |va: usize| va.wrapping_add(delta);
+    unsafe {
+        verify_bytes(at(NATIVE_WAKE), &NATIVE_WAKE_BYTES)?;
+        // Require the native count load and single-token signal. Leave a
+        // modified provider alone if its accounting contract is unknown.
+        verify_bytes(
+            at(0x0055_9450),
+            &[
+                0x55, 0x8B, 0xEC, 0x51, 0x89, 0x4D, 0xFC, 0x8B, 0x45, 0xFC, 0x8B, 0x00, 0x8B, 0xE5,
+                0x5D, 0xC3,
+            ],
+        )?;
+        verify_bytes(
+            at(NATIVE_SIGNAL),
+            &[
+                0x55, 0x8B, 0xEC, 0x51, 0x89, 0x4D, 0xFC, 0x6A, 0, 0x6A, 1, 0x8B, 0x45, 0xFC, 0x8B,
+                0x48, 4, 0x51, 0xFF, 0x15,
+            ],
+        )?;
+        verify_bytes(at(0x0044_2564), &at(0x00FD_F1B4).to_le_bytes())?;
+        verify_bytes(
+            at(0x0044_2568),
+            &[
+                0x8B, 0x55, 0xFC, 0x52, 0xE8, 0xEF, 0x8E, 0xFC, 0xFF, 0x83, 0xC4, 4, 0x8B, 0xE5,
+                0x5D, 0xC3,
+            ],
+        )?;
+        // Constructor: +0x0C starts empty with LONG_MAX capacity, handle at +0x10.
+        verify_bytes(
+            at(0x00C4_2E01),
+            &[
+                0x8B, 0x4D, 0xE8, 0x83, 0xC1, 0x0C, 0x89, 0x4D, 0xF0, 0x8B, 0x55, 0xF0, 0xC7, 0x02,
+                0, 0, 0, 0, 0x8B, 0x45, 0xF0, 0xC7, 0x40, 0x08, 0xFF, 0xFF, 0xFF, 0x7F,
+            ],
+        )?;
+        verify_bytes(at(0x00C4_2E34), &[0x8B, 0x55, 0xF0, 0x89, 0x42, 0x04])?;
+        // Worker waits on the handle and consumes exactly one reservation
+        // with InterlockedDecrement before looking for work.
+        verify_bytes(
+            at(0x00C4_10F1),
+            &[
+                0x8B, 0x85, 0x78, 0xFF, 0xFF, 0xFF, 0x83, 0xC0, 0x0C, 0x89, 0x45, 0xC0, 0x6A, 0xFF,
+                0x8B, 0x4D, 0xC0, 0x8B, 0x51, 0x04, 0x52, 0xFF, 0x15,
+            ],
+        )?;
+        verify_bytes(at(0x00C4_1108), &at(0x00FD_F1C8).to_le_bytes())?;
+        verify_bytes(at(0x00C4_110C), &[0x8B, 0x45, 0xC0, 0x50, 0xFF, 0x15])?;
+        verify_bytes(at(0x00C4_1112), &at(0x00FD_F1C4).to_le_bytes())?;
+        START_SIGNAL.init(
+            "io_worker_start_signal",
+            at(START_SIGNAL_CALL) as *mut c_void,
+            signal_start,
+        )?;
+        ensure!(
+            START_SIGNAL.predecessor_address()? == at(NATIVE_SIGNAL),
+            "unexpected worker signal provider"
+        );
+    }
+    Ok(())
+}
+
+// ECX points to the embedded BSSemaphore. This shared callsite
+// receives submission, pause, resume and manager broadcasts. Forward other
+// receivers (including the clone thread) without inspecting their fields.
+unsafe extern "thiscall" fn signal_start(start: *mut u8) -> i32 {
+    let worker = (start as usize).wrapping_sub(START_SEMAPHORE_OFFSET);
+    if worker != PRIMARY_WORKER.load(Ordering::Acquire)
+        && worker != SUPPLEMENTAL_WORKER.load(Ordering::Acquire)
+    {
+        // The transaction requires a captured predecessor before activation.
+        return match START_SIGNAL.original() {
+            Ok(signal) => unsafe { signal(start) },
+            Err(_) => {
+                START_FAILURES.fetch_add(1, Ordering::Relaxed);
+                0
+            }
+        };
+    }
+
+    // The caller owns a live worker through this call. Its aligned LONG
+    // is shared with native InterlockedDecrement. The provider's preceding
+    // zero check is only a fast path: two senders can both have passed it.
+    let count = unsafe { AtomicI32::from_ptr(start.cast()) };
+    if let Err(pending) = count.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
+        return pending;
+    }
+    // Publish before releasing. The worker can consume the token and park
+    // again before ReleaseSemaphore returns. Never increment on return.
+    let raw = unsafe { start.add(4).cast::<*mut c_void>().read() };
+    if unsafe { BorrowedHandle::from_raw(raw) }
+        .and_then(|handle| release_semaphore(handle, 1))
+        .is_err()
+    {
+        // No token was issued. Leave the next notification eligible.
+        count.store(0, Ordering::Release);
+        START_FAILURES.fetch_add(1, Ordering::Relaxed);
+        return 0;
+    }
+    #[cfg(test)]
+    wake_tests::after_release();
+    1
 }
 
 unsafe extern "thiscall" fn wake_after_submission(primary: *mut c_void) {
@@ -914,6 +1027,31 @@ unsafe fn bsfile_raw_read(bsfile: *mut c_void, buffer: *mut c_void, size: u32) -
     unsafe { read.as_fn()(bsfile, buffer, size) }
 }
 
+/// Format existing scheduler state only when the watchdog reports a stall.
+/// The supplemental ID is zero if its priority setup failed, even if native
+/// resume can run that worker. No retained engine pointer is followed here.
+pub(in crate::mods::engine_fixes) struct WorkerStatus;
+
+impl std::fmt::Display for WorkerStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let assist = match PRIMARY_ASSIST.load(Ordering::Acquire) {
+            PRIMARY_IDLE => "idle",
+            ASSIST_AVAILABLE => "available",
+            ASSIST_ISSUED => "issued",
+            _ => "unknown",
+        };
+        write!(
+            f,
+            "parallel={} primary_tid={} assist_tid={} assist={} start_failures={}",
+            parallel_installed(),
+            PRIMARY_THREAD_ID.load(Ordering::Acquire),
+            SUPPLEMENTAL_THREAD_ID.load(Ordering::Acquire),
+            assist,
+            START_FAILURES.load(Ordering::Relaxed),
+        )
+    }
+}
+
 pub(super) fn snapshot() -> Snapshot {
     Snapshot {
         parallel_requested: PARALLEL_REQUESTED.load(Ordering::Acquire),
@@ -979,6 +1117,9 @@ pub(super) fn time_transaction(name: &str, operation: impl Fn()) {
         );
     }
 }
+
+#[cfg(test)]
+mod wake_tests;
 
 #[cfg(test)]
 mod tests {

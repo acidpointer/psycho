@@ -1054,16 +1054,91 @@ Runtime acceptance requires repeated fresh-process loads of the reported
 save with two active IO workers, followed by same-process reloads and
 normal head-part rendering through a cell transition.
 
+### Worker start notifications during level transitions
+
+A player reported a level transition that stopped after extended play with
+parallel IO enabled. There is no trace from the stalled session. The race
+below reproduces independently at the native notification boundary. The
+same native provider also exists with one worker. Attribution to that
+particular transition remains open.
+
+The retail decompilation in `.research/fnv_decomp/src` identifies
+`BSTaskThread::SignalSemaphore` and `BSSemaphore::Signal` in
+`fallout_shared/modelloader.cpp`, accepted publication in
+`fallout_shared/modelloader_ob1_variant.cpp`, and the start wait before
+queue traversal in `staging/blk_00c40000_od_ob1_variant.cpp`. The
+[retail instructions](../analysis/radare2/output/io_worker_start_20261230.txt)
+resolve the ambiguous pointer type in the decompiled zero check.
+
+* The constructor at `0x00C42DD0` creates an empty start semaphore with a
+  signed count at worker +0x0C, handle at +0x10 and maximum LONG_MAX at
+  +0x14. The binary iteration gate starts at +0x18.
+* Accepted submission at `0x00C3FC5F`, manager broadcast at `0x0044ADE2`
+  and [pause and resume](../analysis/radare2/output/gheap_pause_order_20261226.txt#L357)
+  at `0x00446F7A` and `0x00446FFA` all enter `0x00442600` with a live
+  worker in ECX. Its getter at `0x00559450` loads the count. Any nonzero
+  value skips the signal. The call at `0x0044261C` passes the embedded
+  semaphore in ECX, with no stack arguments.
+* Stock `0x00442550` releases the kernel token at `0x00442562` before
+  incrementing the count through `0x0040B460`. The worker can wake at
+  `0x00C41106`, decrement at `0x00C41110` and scan before the sender
+  increments. A second send during that interval sees -1 and skips the
+  release. The first sender then restores zero with no token outstanding.
+  If the worker has finished scanning, it can sleep until another wake.
+  Conversely, two senders can both observe zero and release duplicate
+  tokens before either increments the count.
+
+```text
+Before   check zero -> kernel release -> increment
+After    check zero -> reserve 0 to 1 atomically -> kernel release
+Worker   kernel wait -> decrement -> native scan
+```
+
+The two-worker transaction redirects only the call at `0x0044261C`.
+The scheduler matches the two constructor-published identities and forwards
+other receivers, including the clone thread, to the captured native method.
+The worker owns consumption. A successful sender never updates the count
+after release. A failed release cancels the reservation, increments
+`start_failures` and leaves the next wake eligible. This cannot repair
+an invalid OS handle. A signature mismatch leaves the one-worker topology.
+
+The common pending-token path retains the native read. A new token costs
+one compare-exchange in place of the later interlocked increment. Racing
+senders can coalesce without another kernel release or empty scan. No
+additional worker, allocation, queue lock or timer is required. Native
+task references, the supplemental quantum, OOM pause ownership, iteration
+gates and readable freed memory retain their existing contracts.
+
+The [offline regression](../psycho-engine-fixes/src/mods/engine_fixes/io/scheduler/wake_tests.rs)
+holds a sender after a real kernel release in a private retail image.
+It exercises the native start wait (`0x004424C0`), simultaneous senders,
+pause/resume and an unrelated receiver. A consumed start needs a new token.
+An unconsumed start needs exactly one pending token across both calls.
+The separate iteration gate must be returned. The owner approved the fix
+after playtesting. For future regressions, repeat door transitions, fast
+travel and save reloads during an extended session. Check that loads finish,
+assets appear and play resumes.
+
 ## Diagnostics
 
 Startup must include lines equivalent to:
 
 ```text
 [IO] BSTree materialization, SpeedTree Compute, and clone lifetime serialized; cache-hit lookup remains concurrent; native registry lock 0x011F8BC4
-[IO] Two-worker IOManager active: native primary wakes, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority
+[IO] Two-worker IOManager active: atomic start notifications, one supplemental wake per active primary task, one completed task per supplemental wake at below-normal priority
 [LOD] Demand-aware task priority installed: visible=0, Psycho-only speculative=native
 [IO] Active parallel=true speedtree=true vertex_buffers=true model_postprocess=true
 ```
+
+The Gheap watchdog reports scheduler state on a stale heartbeat in
+`[HANG]`. `assist_tid` is zero when the supplemental worker is ineligible
+for advisory wakes. `assist` describes the primary task's budget. Neither
+field proves that a worker is waiting. During save loading or when the
+engine loading flag is set, `[HANG_LOAD]` includes the dequeue owner,
+paused-worker count and pause depth alongside the first 24 bucket counts.
+The flag can also cover menus. The watchdog discards incomplete manager
+or bucket copies and samples where the manager pointer changed. These
+observations never control scheduling or recovery.
 
 The helper dashboard's Runtime dashboard exposes the observed native worker
 count, bounded scheduling policy, rare fallback counts, and current LOD

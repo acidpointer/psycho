@@ -5,15 +5,16 @@
 
 use std::{
     fmt::Arguments,
-    mem::size_of,
     sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use crate::mods::diagnostics;
-use libc::c_void;
-use libpsycho::os::windows::winapi::is_readable_ptr;
+use libpsycho::os::windows::guarded_memory::read_current_process_memory;
 
-use super::engine::globals::{self, PddQueue};
+use super::engine::{
+    addr,
+    globals::{self, PddQueue},
+};
 use super::game_guard;
 
 const STALE_MAIN_MS: u32 = 10_000;
@@ -42,7 +43,6 @@ static AI_START_CALLS: AtomicU64 = AtomicU64::new(0);
 static AI_JOIN_CALLS: AtomicU64 = AtomicU64::new(0);
 static LAST_STALE_REPORT_MS: AtomicU32 = AtomicU32::new(0);
 
-const IO_MANAGER_PTR_ADDR: usize = 0x01202D98;
 const IO_DRAIN_COMPLETE_ADDR: usize = 0x011AF70C;
 const IO_COMPLETION_ACTIVE_ADDR: usize = 0x01202DD8;
 
@@ -51,6 +51,9 @@ struct ModelLoaderSnapshot {
     state: u32,
     active: u32,
     accepted_total: u32,
+    dequeue_owner: u32,
+    paused_workers: u32,
+    pause_depth: u32,
     counts: [u32; 24],
     completed_queues: usize,
     external_count: usize,
@@ -129,10 +132,11 @@ pub(crate) fn log_if_main_stale(report: HangReporter) {
 pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Arguments<'_>) {
     let load = diagnostics::load_snapshot();
     let (pause, resume, requested) = game_guard::io_snapshot();
+    let loading = globals::is_loading();
     game_guard::report_stall();
 
     log::warn!(
-        "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} io_pause={} io_resume={} ai_active={} io_pause_requested={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} {}",
+        "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} io_pause={} io_resume={} ai_active={} io_pause_requested={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} {} {}",
         main_age,
         site_name(LAST_MAIN_SITE.load(Ordering::Acquire)),
         MAIN_HEARTBEATS.load(Ordering::Relaxed),
@@ -149,21 +153,23 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
         resume,
         game_guard::is_ai_active(),
         requested,
-        globals::is_loading(),
+        loading,
         globals::heap_compact_trigger_value(),
         globals::pdd_queue_count(PddQueue::NiNode),
         globals::pdd_queue_count(PddQueue::Form),
         globals::pdd_queue_count(PddQueue::Generic),
         globals::pdd_queue_count(PddQueue::Anim),
         globals::pdd_queue_count(PddQueue::Texture),
+        io,
         display,
     );
 
-    if load.depth != 0
+    // A level transition can run outside the top-level save loader.
+    if (load.depth != 0 || loading)
         && let Some(model) = model_loader_snapshot()
     {
         log::warn!(
-            "[HANG_LOAD] manager=0x{:08X} state={} active={} accepted_total={} counts={:?} completed_queues=0x{:08X} external_count=0x{:08X} completion_gate=0x{:08X} progress=0x{:08X} drain_complete={} completion_active={} {}",
+            "[HANG_LOAD] manager=0x{:08X} state={} active={} accepted_total={} counts={:?} completed_queues=0x{:08X} external_count=0x{:08X} completion_gate=0x{:08X} progress=0x{:08X} drain_complete={} completion_active={} dequeue_tid={} paused_workers={} pause_depth={}",
             model.manager,
             model.state,
             model.active,
@@ -175,39 +181,48 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
             model.progress_callback,
             model.drain_complete,
             model.completion_active,
-            io,
+            model.dequeue_owner,
+            model.paused_workers,
+            model.pause_depth,
         );
     }
 }
 
+// The watchdog cannot pin a manager or its bucket array. Copy each range
+// behind the process reader and discard incomplete or replaced snapshots.
+// These fields are observations only and need not be from the same instant.
 fn model_loader_snapshot() -> Option<ModelLoaderSnapshot> {
-    let manager = unsafe { (IO_MANAGER_PTR_ADDR as *const usize).read_volatile() };
-    if !unsafe { is_readable_ptr(manager as *const c_void, 0x84) } {
+    let singleton = || {
+        let mut bytes = [0; 4];
+        read_current_process_memory(addr::IO_MANAGER_SINGLETON, &mut bytes).ok()?;
+        Some(usize::from_le_bytes(bytes))
+    };
+    let manager = singleton()?;
+    let mut header = [0; 0x84];
+    read_current_process_memory(manager, &mut header).ok()?;
+    let words = header.as_chunks::<4>().0;
+    let field = |offset: usize| u32::from_le_bytes(words[offset / 4]);
+    let mut buckets = [0; 24 * 4];
+    read_current_process_memory(field(0x54) as usize, &mut buckets).ok()?;
+    if singleton()? != manager {
         return None;
-    }
-
-    let counts_ptr = unsafe { ((manager + 0x54) as *const usize).read_volatile() };
-    if !unsafe { is_readable_ptr(counts_ptr as *const c_void, 24 * size_of::<u32>()) } {
-        return None;
-    }
-
-    let mut counts = [0; 24];
-    for (index, value) in counts.iter_mut().enumerate() {
-        *value = unsafe { ((counts_ptr + index * size_of::<u32>()) as *const u32).read_volatile() };
     }
 
     Some(ModelLoaderSnapshot {
         manager,
-        active: unsafe { ((manager + 0x18) as *const u32).read_volatile() },
-        accepted_total: unsafe { ((manager + 0x58) as *const u32).read_volatile() },
-        completed_queues: unsafe { ((manager + 0x64) as *const usize).read_volatile() },
-        state: unsafe { ((manager + 0x68) as *const u32).read_volatile() },
-        external_count: unsafe { ((manager + 0x6C) as *const usize).read_volatile() },
-        completion_gate: unsafe { ((manager + 0x74) as *const usize).read_volatile() },
-        progress_callback: unsafe { ((manager + 0x78) as *const usize).read_volatile() },
+        active: field(0x18),
+        dequeue_owner: field(addr::IO_DEQUEUE_LOCK_OFFSET),
+        paused_workers: field(addr::IO_PAUSED_WORKERS),
+        pause_depth: field(addr::IO_PAUSE_DEPTH),
+        accepted_total: field(0x58),
+        completed_queues: field(0x64) as usize,
+        state: field(0x68),
+        external_count: field(0x6C) as usize,
+        completion_gate: field(0x74) as usize,
+        progress_callback: field(0x78) as usize,
         drain_complete: unsafe { (IO_DRAIN_COMPLETE_ADDR as *const u8).read_volatile() },
         completion_active: unsafe { (IO_COMPLETION_ACTIVE_ADDR as *const u8).read_volatile() },
-        counts,
+        counts: std::array::from_fn(|i| u32::from_le_bytes(buckets.as_chunks::<4>().0[i])),
     })
 }
 
