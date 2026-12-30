@@ -469,7 +469,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         "performance.texture_cache",
         "Texture cache",
         Rendering,
-        "Saves textures the game has to resize or add mipmaps to and reuses them on later loads. Saved textures are identical to rebuilt ones.",
+        "Reuses resized textures and generated mipmaps. The disk cache defaults to 256 MiB and evicts older results as needed.",
     ),
     feature(
         "performance.rng",

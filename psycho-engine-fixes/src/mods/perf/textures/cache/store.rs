@@ -1,202 +1,389 @@
-//! Cache directory and its single background writer.
-//!
-//! Layout: `<root>/<fingerprint>/<source hash>.ptc`, names in lowercase hex.
-//! Loading threads only read and, for a damaged or unreplayable entry,
-//! delete files. All writes happen on one detached writer thread, started
-//! when the cache opens. It exits with the process; Syringe keeps the module
-//! loaded until then.
-//!
-//! A job carries a producer that returns the encoded entry, or `None` to
-//! skip it: either an entry already copied on the loading thread, or a
-//! deferred D3DX generation (see `super`). Producers run on the writer
-//! thread, one at a time, only when the entry does not exist yet.
-//!
-//! On start the writer removes sibling fingerprint directories (results for
-//! a D3DX, runtime, or device that is no longer in use) and leftover
-//! temporary files, then measures the current directory. Each entry is
-//! written to a temporary file and renamed into place, so a reader sees
-//! either nothing or a complete file. An existing entry is never rewritten.
-//! An entry that would exceed the byte budget is dropped, as is a job
-//! submitted while queued jobs already hold `MAX_PENDING` bytes, so loading
-//! threads never wait for the writer and queued memory is bounded.
+//! One process-lifetime writer owns disk accounting, migration and eviction.
+//! Loading threads read completed entries. They never wait for a save, an
+//! eviction or another caller's pending D3DX work. A failed write only costs
+//! reuse. The selected directory can also contain unrelated user files.
 
+use super::entry;
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::SystemTime;
 
-/// Queued bytes above which new entries are dropped.
-const MAX_PENDING: usize = 256 << 20;
 const QUEUE_DEPTH: usize = 64;
-const ENTRY_EXTENSION: &str = "ptc";
-const TEMPORARY_EXTENSION: &str = "tmp";
+type Produce = Box<dyn FnOnce() -> Option<Vec<u8>> + Send>;
 
-/// Returns the encoded entry, or `None` when nothing should be saved.
-pub(super) type Produce = Box<dyn FnOnce() -> Option<Vec<u8>> + Send>;
+enum Work {
+    Save {
+        held: usize,
+        produce: Produce,
+        replace: bool,
+    },
+    Hit {
+        legacy: bool,
+    },
+}
 
 struct Job {
     path: PathBuf,
-    /// Bytes the producer holds until it runs.
-    held: usize,
-    produce: Produce,
+    work: Work,
 }
 
-/// Handle for submitting entries; cheap to call from any loading thread.
+#[derive(Default)]
+struct Pending {
+    bytes: usize,
+    paths: HashSet<PathBuf>,
+}
+
+/// Nonblocking submissions to the single owner of the on-disk inventory.
 pub(super) struct Writer {
     sender: SyncSender<Job>,
-    pending: Arc<AtomicUsize>,
+    pending: Arc<Mutex<Pending>>,
 }
 
-/// Name of the directory holding entries for `fingerprint`.
+/// Name of the directory holding entries for this device and runtime.
 pub(super) fn directory(root: &Path, fingerprint: u128) -> PathBuf {
     root.join(format!("{fingerprint:032x}"))
 }
 
-/// Path of the entry for `source_hash` in `directory`.
+/// Path of the single entry for these source bytes and floating-point state.
 pub(super) fn entry_path(directory: &Path, source_hash: u128) -> PathBuf {
-    directory.join(format!("{source_hash:032x}.{ENTRY_EXTENSION}"))
+    directory.join(format!("{source_hash:032x}.ptc"))
+}
+
+/// A damaged file must not size an unbounded allocation in a 32-bit game.
+/// Read from the same handle used to establish the size through a rename.
+pub(super) fn read(path: &Path) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > entry::MAX_FILE as u64 {
+        // Treat it like a truncated header. A plain miss would leave the
+        // bad file in place and prevent the writer from replacing it.
+        return Some(Vec::new());
+    }
+    let len = len as usize;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    bytes.resize(len, 0);
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 impl Writer {
-    /// Start the writer for `directory`, a child of the cache root.
+    /// Open the inventory asynchronously on the writer thread.
     pub fn start(directory: PathBuf, budget: u64) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(QUEUE_DEPTH);
-        let pending = Arc::new(AtomicUsize::new(0));
+        let pending = Arc::new(Mutex::new(Pending::default()));
         let queued = pending.clone();
         std::thread::Builder::new()
             .name("psycho-texture-cache".into())
-            .spawn(move || run(&directory, budget, &receiver, &queued))?;
+            .spawn(move || run(&directory, budget, receiver, &queued))?;
         Ok(Self { sender, pending })
     }
 
-    /// Queue a producer for `path` that holds `held` bytes, unless the
-    /// queue is saturated.
-    pub fn submit(&self, path: PathBuf, held: usize, produce: Produce) -> bool {
-        let len = held;
-        let admitted = self
-            .pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                pending
-                    .checked_add(len)
-                    .filter(|&total| total <= MAX_PENDING)
-            })
-            .is_ok();
-        if !admitted {
+    /// Reserve capacity before copying source bytes. A queued or running
+    /// job for this key already covers every caller with the same input.
+    pub fn submit(
+        &self,
+        path: PathBuf,
+        held: usize,
+        replace: bool,
+        make: impl FnOnce() -> Produce,
+    ) -> bool {
+        {
+            let Some(mut pending) = self.pending.try_lock() else {
+                return false;
+            };
+            if pending.paths.contains(&path) {
+                return true;
+            }
+            if held > entry::MAX_PAYLOAD - pending.bytes || pending.paths.len() >= QUEUE_DEPTH {
+                return false;
+            }
+            pending.bytes += held;
+            pending.paths.insert(path.clone());
+        }
+        let work = Work::Save {
+            held,
+            produce: make(),
+            replace,
+        };
+        if let Err(error) = self.sender.try_send(Job { path, work }) {
+            let path = match error {
+                mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job.path,
+            };
+            self.pending.lock().finish(&path, held);
             return false;
         }
-        match self.sender.try_send(Job {
-            path,
-            held,
-            produce,
-        }) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                self.pending.fetch_sub(len, Ordering::AcqRel);
-                false
-            }
-        }
+        true
+    }
+
+    /// Record successful replay without touching filesystem metadata here.
+    pub fn hit(&self, path: &Path, legacy: bool) {
+        let _ = self.sender.try_send(Job {
+            path: path.to_owned(),
+            work: Work::Hit { legacy },
+        });
     }
 }
 
-fn run(directory: &Path, budget: u64, receiver: &Receiver<Job>, pending: &AtomicUsize) {
-    let mut used = match prepare(directory) {
-        Ok(used) => used,
+impl Pending {
+    fn finish(&mut self, path: &Path, held: usize) {
+        self.paths.remove(path);
+        self.bytes -= held;
+    }
+}
+
+fn run(directory: &Path, budget: u64, receiver: Receiver<Job>, pending: &Mutex<Pending>) {
+    let mut files = match Inventory::open(directory, budget) {
+        Ok(files) => files,
         Err(error) => {
             log::warn!(
-                "[TEXTURE_CACHE] Cache directory {} unavailable; results are not saved: {error}",
+                "[TEXTURE_CACHE] Directory {} unavailable, saving disabled: {error}",
                 directory.display()
             );
-            // Keep draining so submitters release their pending bytes.
-            u64::MAX
+            return;
         }
     };
-    let mut budget_reported = false;
-    while let Ok(job) = receiver.recv() {
-        let Job {
-            path,
-            held,
-            produce,
-        } = job;
-        let bytes = (used != u64::MAX && used < budget && !path.exists())
-            .then(produce)
-            .flatten();
-        let full = used != u64::MAX && used >= budget;
-        if full && !budget_reported {
-            budget_reported = true;
-            log::warn!(
-                "[TEXTURE_CACHE] Size limit of {} MiB reached; new results are not saved",
-                budget >> 20
-            );
-        }
-        if let Some(bytes) = bytes {
-            let after = used.saturating_add(bytes.len() as u64);
-            if after > budget {
-                if !budget_reported {
-                    budget_reported = true;
-                    log::warn!(
-                        "[TEXTURE_CACHE] Size limit of {} MiB reached; new results are not saved",
-                        budget >> 20
-                    );
+    for Job { path, work } in receiver {
+        match work {
+            Work::Hit { legacy } => files.hit(&path, legacy),
+            Work::Save {
+                held,
+                produce,
+                replace,
+            } => {
+                if (replace || !path.exists())
+                    && let Some(bytes) = produce()
+                {
+                    files.save(&path, &bytes);
                 }
-            } else {
-                match publish(&path, &bytes) {
-                    Ok(()) => used = after,
-                    Err(error) => {
-                        log::warn!("[TEXTURE_CACHE] Could not save {}: {error}", path.display())
-                    }
-                }
+                pending.lock().finish(&path, held);
             }
         }
-        pending.fetch_sub(held, Ordering::AcqRel);
     }
 }
 
-/// Create `directory`, drop stale siblings and temporaries, and return the
-/// bytes its entries occupy.
-fn prepare(directory: &Path) -> io::Result<u64> {
-    fs::create_dir_all(directory)?;
-    if let Some(root) = directory.parent() {
-        for sibling in fs::read_dir(root)?.flatten() {
-            let name = sibling.file_name();
-            let stale = name.to_str().is_some_and(is_fingerprint_name)
-                && sibling.path() != directory
-                && sibling.file_type().is_ok_and(|kind| kind.is_dir());
-            if stale && let Err(error) = fs::remove_dir_all(sibling.path()) {
+/// Run the writer's real startup pass synchronously on a private fixture.
+#[cfg(test)]
+pub(super) fn migrate_fixture(directory: &Path, budget: u64) -> io::Result<()> {
+    Inventory::open(directory, budget).map(drop)
+}
+
+struct FileInfo {
+    size: u64,
+    used: SystemTime,
+    touched: bool,
+}
+
+struct Inventory {
+    fingerprint: u128,
+    files: HashMap<PathBuf, FileInfo>,
+    total: u64,
+    budget: u64,
+}
+
+impl Inventory {
+    fn open(directory: &Path, budget: u64) -> io::Result<Self> {
+        fs::create_dir_all(directory)?;
+        let fingerprint = hex_name(directory).ok_or(io::ErrorKind::InvalidInput)?;
+        if let Some(root) = directory.parent() {
+            for sibling in fs::read_dir(root)?.flatten() {
+                let path = sibling.path();
+                if path != directory
+                    && hex_name(&path).is_some()
+                    && sibling.file_type().is_ok_and(|k| k.is_dir())
+                {
+                    remove_stale(&path);
+                }
+            }
+        }
+        let mut inventory = Self {
+            fingerprint,
+            files: HashMap::new(),
+            total: 0,
+            budget,
+        };
+        for file in fs::read_dir(directory)? {
+            let file = file?;
+            let path = file.path();
+            if !file.file_type()?.is_file() || !cache_name(&path) {
+                continue;
+            }
+            if path.extension().is_some_and(|ext| ext == "tmp") {
+                let _ = fs::remove_file(path);
+                continue;
+            }
+            let metadata = file.metadata()?;
+            let size = metadata.len();
+            inventory.total = inventory.total.saturating_add(size);
+            inventory.files.insert(
+                path,
+                FileInfo {
+                    size,
+                    used: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    touched: false,
+                },
+            );
+        }
+        // A smaller budget should not cause a cold start. Try lossless
+        // conversion of old full-chain files before discarding any of them.
+        if inventory.total > budget {
+            for (path, info) in &mut inventory.files {
+                if let Some(size) = compact(path, fingerprint, info.size) {
+                    inventory.total -= info.size - size;
+                    info.size = size;
+                }
+            }
+            if !inventory.make_room(0, None) {
                 log::warn!(
-                    "[TEXTURE_CACHE] Could not remove outdated results {}: {error}",
-                    sibling.path().display()
+                    "[TEXTURE_CACHE] Could not trim all old entries to the configured disk budget"
                 );
             }
         }
+        Ok(inventory)
     }
-    let mut used = 0u64;
-    for file in fs::read_dir(directory)?.flatten() {
-        let path = file.path();
-        let extension = path.extension().and_then(|extension| extension.to_str());
-        if extension == Some(TEMPORARY_EXTENSION) {
-            let _ = fs::remove_file(&path);
-        } else if let Ok(metadata) = file.metadata() {
-            used = used.saturating_add(metadata.len());
+
+    fn hit(&mut self, path: &Path, legacy: bool) {
+        if let Some(info) = self.files.get_mut(path) {
+            info.used = SystemTime::now();
+            // Persist at most one hit per entry per run for the next launch.
+            if !info.touched {
+                // The initial pass can already have converted this hit.
+                // Check the current file on the writer instead of queuing
+                // the full decoded texture again during migration.
+                if legacy && let Some(size) = compact(path, self.fingerprint, info.size) {
+                    self.total -= info.size - size;
+                    info.size = size;
+                }
+                info.touched = true;
+                let _ = fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .and_then(|f| f.set_modified(info.used));
+            }
         }
     }
-    Ok(used)
+
+    fn save(&mut self, path: &Path, bytes: &[u8]) {
+        let size = bytes.len() as u64;
+        let old = self.files.get(path).map_or(0, |f| f.size);
+        if size > self.budget || !self.make_room(size.saturating_sub(old), Some(path)) {
+            return;
+        }
+        if let Err(error) = publish(path, bytes) {
+            log::warn!("[TEXTURE_CACHE] Could not save {}: {error}", path.display());
+            return;
+        }
+        self.total = self.total - old + size;
+        self.files.insert(
+            path.to_owned(),
+            FileInfo {
+                size,
+                used: SystemTime::now(),
+                touched: true,
+            },
+        );
+    }
+
+    fn make_room(&mut self, extra: u64, keep: Option<&Path>) -> bool {
+        if self.total <= self.budget - extra {
+            return true;
+        }
+        let mut oldest: Vec<_> = self
+            .files
+            .iter()
+            .filter(|(path, _)| Some(path.as_path()) != keep)
+            .map(|(path, info)| (info.used, path.clone()))
+            .collect();
+        oldest.sort_unstable();
+        for (_, path) in oldest {
+            if let Err(error) = fs::remove_file(&path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                continue;
+            }
+            if let Some(file) = self.files.remove(&path) {
+                self.total -= file.size;
+            }
+            if self.total <= self.budget - extra {
+                return true;
+            }
+        }
+        false
+    }
 }
 
-fn is_fingerprint_name(name: &str) -> bool {
-    name.len() == 32
-        && name
+fn hex_name(path: &Path) -> Option<u128> {
+    let s = path.file_name()?.to_str()?;
+    if s.len() != 32
+        || !s
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    u128::from_str_radix(s, 16).ok()
+}
+
+fn cache_name(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("ptc" | "tmp")
+    ) && path
+        .file_stem()
+        .is_some_and(|s| hex_name(Path::new(s)).is_some())
+}
+
+// Never recursively delete a configured path. Only remove cache files.
+fn remove_stale(directory: &Path) {
+    let Ok(files) = fs::read_dir(directory) else {
+        return;
+    };
+    for file in files.flatten() {
+        if file.file_type().is_ok_and(|k| k.is_file()) && cache_name(&file.path()) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+    let _ = fs::remove_dir(directory);
+}
+
+fn compact(path: &Path, fingerprint: u128, old: u64) -> Option<u64> {
+    if old > entry::MAX_FILE as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut magic = [0; 8];
+    file.read_exact(&mut magic).ok()?;
+    if magic != entry::LEGACY {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(old as usize).ok()?;
+    bytes.resize(old as usize, 0);
+    bytes.get_mut(..8)?.copy_from_slice(&magic);
+    file.read_exact(&mut bytes[8..]).ok()?;
+    drop(file);
+    let hash = hex_name(Path::new(path.file_stem()?))?;
+    let encoded = entry::upgrade(bytes, fingerprint, hash)?;
+    if encoded.len() as u64 >= old {
+        return None;
+    }
+    publish(path, &encoded).ok()?;
+    Some(encoded.len() as u64)
 }
 
 /// Write `bytes` to a temporary file and rename it to `path`.
 fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temporary = path.with_extension(TEMPORARY_EXTENSION);
+    let temporary = path.with_extension("tmp");
     // No flush to disk: a file torn by a crash fails its payload checksum
     // and is deleted by the next reader.
-    let written = fs::File::create(&temporary).and_then(|mut file| file.write_all(bytes));
+    let mut file = fs::File::create_new(&temporary)?;
+    let written = file.write_all(bytes);
+    drop(file);
     let result = written.and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);

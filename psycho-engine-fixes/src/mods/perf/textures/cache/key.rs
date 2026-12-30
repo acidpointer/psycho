@@ -32,7 +32,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use super::fpu::FloatState;
 
-/// Bumped whenever the entry encoding or the key composition changes.
+/// Version the key separately so encoding upgrades can reuse verified entries.
 const KEY_VERSION: u32 = 2;
 /// `D3DXIFF_DDS`.
 const FILE_FORMAT_DDS: u32 = 4;

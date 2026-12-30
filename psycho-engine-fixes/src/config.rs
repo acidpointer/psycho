@@ -301,7 +301,7 @@ pub struct PerformanceConfig {
     /// Texture cache directory, relative to the game directory or absolute.
     pub texture_cache_path: String,
     /// Disk budget of the texture cache in MiB (64 to 65536).
-    pub texture_cache_max_mib: u32,
+    pub texture_cache_limit_mib: u32,
     /// Inject occlusion planes for cells without authored data.
     pub occlusion_planes: bool,
     /// Maximum injected occlusion planes. Candidates from the loaded neighbor
@@ -362,7 +362,7 @@ impl Default for PerformanceConfig {
             parallel_texture_creation: true,
             texture_cache: true,
             texture_cache_path: DEFAULT_TEXTURE_CACHE_PATH.to_string(),
-            texture_cache_max_mib: 4096,
+            texture_cache_limit_mib: 256,
             occlusion_planes: true,
             occlusion_planes_max_per_cell: 128,
             occlusion_planes_grid_radius: 0,
@@ -431,9 +431,12 @@ impl PerformanceConfig {
                 .unwrap_or(default.parallel_texture_creation),
             texture_cache: raw.texture_cache.unwrap_or(default.texture_cache),
             texture_cache_path: raw.texture_cache_path.unwrap_or(default.texture_cache_path),
-            texture_cache_max_mib: raw
-                .texture_cache_max_mib
-                .unwrap_or(default.texture_cache_max_mib)
+            // Upgrade the old shipped 4 GiB budget. The new key also
+            // permits a deliberate 4 GiB choice without ambiguity.
+            texture_cache_limit_mib: raw
+                .texture_cache_limit_mib
+                .or(raw.texture_cache_max_mib.filter(|&mib| mib != 4096))
+                .unwrap_or(default.texture_cache_limit_mib)
                 .clamp(64, 65_536),
             occlusion_planes: raw.occlusion_planes.unwrap_or(default.occlusion_planes),
             occlusion_planes_max_per_cell: raw
@@ -855,6 +858,7 @@ struct RawPerformanceConfig {
     texture_cache: Option<bool>,
     texture_cache_path: Option<String>,
     texture_cache_max_mib: Option<u32>,
+    texture_cache_limit_mib: Option<u32>,
     occlusion_planes: Option<bool>,
     occlusion_planes_max_per_cell: Option<u16>,
     occlusion_planes_grid_radius: Option<u8>,
@@ -1044,6 +1048,29 @@ mod tests {
             assert_eq!(
                 saved["performance"]["audio_voice_updates"].as_bool(),
                 Some(voices)
+            );
+        }
+    }
+
+    #[test]
+    fn texture_cache_budget_migrates_the_previous_default() {
+        for (source, expected) in [
+            ("", 256),
+            (include_str!("../config/psycho_engine_fixes.toml"), 256),
+            ("[performance]\ntexture_cache_max_mib=4096", 256),
+            ("[performance]\ntexture_cache_max_mib=512", 512),
+            (
+                "[performance]\ntexture_cache_max_mib=512\ntexture_cache_limit_mib=4096",
+                4096,
+            ),
+            ("[performance]\ntexture_cache_limit_mib=1", 64),
+        ] {
+            let cfg: PsychoConfig = toml::from_str(source).unwrap();
+            let saved = toml::to_string(&cfg).unwrap();
+            let restored: PsychoConfig = toml::from_str(&saved).unwrap();
+            assert_eq!(
+                restored.performance.texture_cache_limit_mib, expected,
+                "{source}"
             );
         }
     }

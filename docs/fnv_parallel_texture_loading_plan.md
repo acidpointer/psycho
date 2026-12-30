@@ -4,8 +4,9 @@ Status: Stage 1 implemented and enabled by default at the user's request
 (`performance.parallel_texture_creation = true`). Its audits are closed (section 6.1)
 and it is offline-qualified. Stages 2 and 3 are superseded (section 4.7). The
 D3DX result cache (Appendix A, `performance.texture_cache = true`) is
-implemented and offline-qualified. User runtime acceptance of both is pending;
-runtime benefit is unproven until the user measures it.
+enabled by default. The user approved the compact cache after runtime
+testing on 2026-12-30. Stage 1 acceptance remains separate and pending.
+In-game timing gains have not been measured.
 
 Goal (user, 2026-12-11): parallelize texture creation itself. One engine
 function, `NiDX9SourceTextureData_Create`, dominates the work. The upper-level
@@ -855,9 +856,9 @@ accepted when it is never slower, shows no difference, and adds no crash.
 
 ## Appendix A: D3DX result cache (implemented 2026-12-11)
 
-Chosen by the user after section 4.7 showed that asynchronous creation cannot
-overlap. It is independent of Stage 1 and makes every creation shorter
-instead of running more of them at once.
+The cache is independent of Stage 1. A hit avoids repeating expensive
+generation. A cold miss still runs the original creation call and can
+also require a verification pass or a second generation on the writer.
 
 Module: `psycho-engine-fixes/src/mods/perf/textures/cache/`
 (`mod` hook, lookup, save and replay paths, `key` fingerprint and
@@ -865,7 +866,12 @@ eligibility, `fpu` floating-point state, `entry` file format and replay DDS,
 `d3d` texture description and readback, `store` directory and writer,
 `tests`). Configuration: `performance.texture_cache` (default `true`),
 `texture_cache_path` (default `syringe/psycho_texture_cache`, relative to the
-game folder), `texture_cache_max_mib` (default 4096, clamped to 64..65536).
+game folder) and `texture_cache_limit_mib` (default 256, clamped to
+64..65536). The new limit takes precedence. The old
+`texture_cache_max_mib` still supplies a custom limit except for the
+old shipped 4096, which migrates to 256. To deliberately keep 4 GiB,
+set `texture_cache_limit_mib = 4096`. Configuration remains read-only
+in the core.
 
 **Engine contract (radare2, 1.4.0.525).** `LoadFromFilename` (`0x00E68A80`)
 reads the file, calls `D3DXGetImageInfoFromFileInMemory` (`0x00E68BCD`), and
@@ -916,10 +922,10 @@ fingerprint directory that hashes the D3DX module file holding the export,
 the module file holding the device's vtable (the D3D9 runtime or a wrapper
 such as DXVK), the creation adapter's driver and description strings,
 driver version and PCI IDs, the device type and `D3DCAPS9`, and the adapter
-display format. A change to any of them starts an empty directory; the
-writer deletes the outdated sibling directories. Not covered: a library that
-D3DX itself calls changing its output without the D3DX or D3D9 file
-changing.
+display format. A change to any of them starts an empty directory. The
+writer removes stale cache files in old fingerprint directories. A change
+to a library used internally by D3DX can escape detection if the D3DX
+and D3D9 files stay the same.
 
 **Replay shape.** D3DX implementations differ when loading small
 block-compressed levels (measured on 300x200, 700x500, and 1920x1080 noise
@@ -940,27 +946,61 @@ builtin D3DX generates differently per pool even without the cache, so with a
 default-pool replacement the stored managed-pool output can differ from what
 that replacement would generate under Wine's D3DX.
 
-**Files.** One file per source and floating-point state: header (magic,
-fingerprint, source hash and length, layout, payload length, payload
-XXH3-64, replay level count) and packed rows of every level. Readers reject
-any mismatch, delete the file, and fall back to D3DX, which stores a fresh
-entry. One detached writer thread runs deferred generations, renames complete
-temporary files into place, never rewrites an existing entry, and drops
-entries beyond the disk budget or beyond 256 MiB of queued data. Loading
-threads never wait for it.
+**Compact storage.** Version 4 retains each version 3 fingerprint and
+filename. One source and floating-point state still have one file.
 
-**Startup footprint.** One call patch at the pre-CRT barrier, three
-configuration fields, and new pure-Rust dependencies (`xxhash-rust`, and
-`windows` used directly). The core DLL import table is unchanged and `.tls`
-is unchanged. The first texture creation, before DeferredInit, resolves the
-D3DX export, reads the D3DX and D3D9 module files once, and starts the writer
-thread; this needs the user's Proton load-to-gameplay check per
-`nvse_startup_phase_safety.md`.
+```text
+v3    cached full mip chain --------------------> replay DDS
+v4    matching levels from the original DDS --+
+      cached suffix (literal or DEFLATE) -----+--> verified replay DDS
+```
 
-**Offline evidence.** Real D3D9 HAL device created with
-`D3DCREATE_MULTITHREADED`; all tests pass with Wine's D3DX and D3D9, with
-Microsoft's `d3dx9_38.dll` on DXVK 3.1.1 `d3d9.dll`, and with Microsoft's
-`d3dx9_38.dll` on Wine's D3D9:
+The cache compares packed mip levels with bytes following the source DDS
+header. Only complete, byte-identical leading levels are omitted. A resize,
+format conversion or changed pitch can leave the full chain to store.
+The writer uses Sirocco raw DEFLATE at the fastest level when it saves
+at least 25% of the remaining bytes. Otherwise it writes literal bytes
+to avoid decompression on every subsequent load.
+The 80-byte header binds the fingerprint, source hash and length, layout,
+decoded length, shared byte count and verified replay level count to an
+XXH3-64 checksum of the header fields and complete reconstructed chain.
+
+A reader checks lengths against the layout and the 256 MiB expanded
+payload ceiling, copies the shared bytes and decodes straight into the
+DDS. It requires exact stream consumption, output size and checksum.
+Only the verified levels go to the original import. A damaged result
+falls back to native creation. A version 3 hit can be rewritten in
+place after successful replay. A compressed full chain can shrink again
+when the original DDS becomes available.
+
+**Disk budget and queue.** A single writer inventories the active
+fingerprint directory. If already over budget, it tries lossless
+conversion of the old entries before eviction, without needing the
+sources or a D3D device. Reads can continue during conversion. The
+writer evicts least recently used entries to make room and skips an
+entry larger than the budget. The limit applies to completed file bytes.
+Filesystem allocation overhead, a temporary file during atomic replacement,
+a folder still being migrated and files that cannot be removed can put
+physical usage above the limit. Access updates are best effort. The
+writer records each processed hit in memory and persists at most one
+timestamp update per existing entry per run.
+
+Loading threads reserve pending keys before copying deferred inputs.
+A matching job already queued or running needs no second copy or writer
+generation. A caller that arrives before publication still has to create
+its own native texture. The queue admits up to 64 jobs and 256 MiB of
+pending inputs. Saturation can defer a save to a later load. Compression,
+migration and eviction run on the existing writer.
+
+**Startup footprint.** The call site, first-device fingerprint and
+writer launch remain at the original boundaries. The raw TOML reader
+accepts an additional optional limit, the published limit remains a
+u32, and the writer owns the inventory and pending keys. See the
+[startup contract](nvse_startup_phase_safety.md).
+
+**Original offline evidence.** The original tests used a D3D9 HAL device
+created with `D3DCREATE_MULTITHREADED`. Configurations included Wine's
+D3DX and D3D9, and Microsoft's `d3dx9_38.dll` on DXVK 3.1.1 or Wine's D3D9.
 
 - `reused_texture_is_identical_to_d3dx_output`: a single-level 1920x1080
   DXT1 source; every level equals D3DX's output on the generating call, on
@@ -984,14 +1024,38 @@ Microsoft's `d3dx9_38.dll` on DXVK 3.1.1 `d3d9.dll`, and with Microsoft's
   generation 1.53 s (DXT1), 2.00 s (DXT5), 0.24 s (A8R8G8B8); loading the
   replay DDS 3 ms, 6 ms, 24 ms. This is not a load-time claim.
 
-**Runtime acceptance (user).** Launch twice to the main menu and load a save.
-The log shows `[TEXTURE_CACHE] Active` and `Using <dir>`. The first launch
-reports `generated` with `stored` (direct D3DX) or `deferred` (slot
-replacement) and the cache folder fills; the second reports mostly `reused`,
-with `reuse_ms` far below the first launch's `generate_ms`. Loading screens,
-menus, the world map, and distant mip levels look identical.
-`texture_cache = false` restores the unchanged D3DX path; deleting the cache
-folder is always safe.
+**Compact cache qualification.** The December 30 folder held 627 valid
+version 3 files. Only two repeated a full payload with the same layout.
+A private copy shrank from 575.36 to 194.44 MiB under the 256 MiB budget
+with all 627 entries retained. Every decoded chain and verified replay
+level count matched the original. The D3DX tests also exercise omitted
+source levels, reopening, damaged entries, both pool routes, concurrent
+requests sharing an entry and eviction after a hit. The format comparisons
+passed with Microsoft's D3DX on Wine D3D9. In a full run with Wine's builtin
+D3DX, two bytes of the smallest DXT1 mip differed on initial generation.
+The original cache and repeated direct D3DX calls without cache access
+reproduced the same discrepancy. The precise cause remains unknown.
+
+The four-texture release benchmark uses single-level DXT1 (1920x1080),
+DXT5 (1024x1024 and 2048x1024) and A8R8G8B8 (1024x1024). Five default-pool
+rounds with Wine's builtin D3DX measured calling-thread time for each batch.
+The original format took a median 18.3 ms on replay (16.8 to 36.0 ms).
+Compressing for any saving took 26.3 ms (25.3 to 27.0 ms). The 25% cutoff
+avoided decompression for this batch and took 19.9 ms (14.5 to 112.9 ms).
+It cost 10.33 MiB on the captured folder. Empty-cache times (1.27 to
+1.71 s) overlapped native generation (1.27 to 1.62 s). The spread prevents
+a speedup claim over the old cache. In-game timings remain unverified.
+
+**Runtime acceptance.** The user approved the compact cache on 2026-12-30.
+For repeat checks, leave the existing cache in place.
+Cold-start with the normal mod list, reach gameplay and quickload.
+With the same device and runtime, verify `[TEXTURE_CACHE] Using`,
+check that the folder settles within budget and repeat the route after
+restart. Compare the time to menu and to gameplay separately. Check
+`reused` on eligible loads and compare loading screens, menus, the world
+map and distant mip levels. A genuine fingerprint change starts a new
+cache. The restart switch `texture_cache = false` restores the original
+creation path.
 
 **First playtest (2026-12-11): empty cache, root cause.** The cache opened
 and found 256 eligible textures (`generate_ms` 13.5 s) but saved none. The

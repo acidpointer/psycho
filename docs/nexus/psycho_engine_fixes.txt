@@ -22,7 +22,7 @@ Fewer crashes, faster loading, smoother frame pacing.[/center]
 [*][b]Occlusion planes[/b] help the game skip objects hidden behind walls and buildings. Outdoors, single-threaded rendering can skip fully hidden static objects earlier in the frame.[/*]
 [*][b]OnHitWith scripts[/b] check long weapon lists faster. Gas traps are one example.[/*]
 [*][b]Faster loading[/b]: two loading workers, faster decompression of saves and archives, and textures created on several threads.[/*]
-[*][b]Texture cache[/b]: textures the game has to resize or rebuild mipmaps for are cached on disk, so later loads skip that work.[/*]
+[*][b]Texture cache[/b]: reuse generated mipmaps and resized textures on later loads. The compact cache defaults to 256 MiB and evicts older results as needed.[/*]
 [*][b]LOD streaming[/b]: distant terrain, objects and trees load earlier and are no longer unloaded while still needed. Less pop-in, no stale LOD.[/*]
 [*][b]Audio and radio[/b]: faster WAV loading and sound updates, less CPU work for radio station scans, and repeating or missing radio music fixed.[/*]
 [/list]
@@ -424,14 +424,13 @@ light_membership_index = true
 # Loaded textures are unchanged. Set false to restore one-at-a-time creation.
 parallel_texture_creation = true
 
-# Save textures the game has to resize or add mipmaps to, and reuse them on
-# later loads instead of rebuilding them. Saved textures are identical to
-# rebuilt ones. A new driver, GPU, or graphics runtime starts a fresh cache.
+# Reuse verified texture levels on later loads. Matching levels come from
+# the source DDS. The cache stores the rest with lossless compression.
 texture_cache = true
 # Cache folder, relative to the game folder or absolute.
 texture_cache_path = "syringe/psycho_texture_cache"
-# Disk space limit in MiB (64 to 65536). When full, new textures are not saved.
-texture_cache_max_mib = 4096
+# Disk budget in MiB (64 to 65536). Older, less recently used entries go first.
+texture_cache_limit_mib = 256
 
 # Generate occlusion planes from solid surfaces. With single-thread rendering,
 # also skip exterior static objects completely hidden behind an admitted plane.

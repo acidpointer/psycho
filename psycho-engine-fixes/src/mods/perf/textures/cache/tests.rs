@@ -248,7 +248,10 @@ fn stored(cache: &Cache, source: &[u8]) -> Option<Entry> {
         hash: key::source_hash(source, FloatState::current()),
         len: source.len() as u32,
     };
-    entry::decode(key, bytes).map(|stored| stored.entry)
+    entry::decode(key, bytes, source).map(|stored| Entry {
+        layout: stored.layout,
+        payload: stored.payload().to_vec(),
+    })
 }
 
 #[test]
@@ -341,6 +344,34 @@ impl<'a> Shared<'a> {
     fn parts(self) -> (&'a Fixture, &'a Cache) {
         (self.0, self.1)
     }
+}
+
+#[test]
+fn concurrent_loads_share_one_reusable_entry() {
+    let fixture = Fixture::new("concurrent", default_pool_create);
+    let source = noise(DXT1, 1920, 1080);
+    let expected = fixture.reference(&source);
+    let cache = fixture.open();
+    let state = FloatState::current();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let shared = Shared(&fixture, &cache);
+            let (source, start) = (source.as_slice(), &start);
+            let expected = expected.layout;
+            scope.spawn(move || {
+                let (fixture, cache) = shared.parts();
+                start.wait();
+                state.run(|| assert_eq!(layout(&fixture.through(cache, source)), expected));
+            });
+        }
+    });
+    wait_for(&entry_file(&cache, &source), |path| path.exists());
+    assert_eq!(stored(&cache, &source), Some(expected));
+    assert_eq!(std::fs::read_dir(&cache.directory).unwrap().count(), 1);
+    let reopened = fixture.open();
+    drop(fixture.through(&reopened, &source));
+    assert_eq!(reopened.stats.reused.load(Ordering::Relaxed), 1);
 }
 
 /// D3DX's texels differ between threads with different floating-point
@@ -500,11 +531,11 @@ fn stored_replays_do_not_depend_on_the_pool() {
                 hash: key::source_hash(&source, FloatState::current()),
                 len: source.len() as u32,
             };
-            let stored = entry::decode(key, bytes).unwrap();
-            let dds = entry::dds(&stored.entry, stored.supplied).unwrap();
+            let stored = entry::decode(key, bytes, &source).unwrap();
+            let dds = stored.replay();
             // D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DPOOL_SCRATCH
             for pool in [1, 2, 3] {
-                let loaded = contents(&create_in_pool(&fixture, &dds, pool));
+                let loaded = contents(&create_in_pool(&fixture, dds, pool));
                 assert_eq!(
                     loaded, expected,
                     "format {format:#x} {width}x{height}, pool {pool}"
@@ -541,4 +572,212 @@ fn reuse_versus_generation_benchmark() {
         u64::from(ROUNDS)
     );
     println!("1920x1080 DXT1, {ROUNDS} rounds: D3DX {generation:?}, replay {reuse:?}");
+}
+
+/// Alternate native generation and cold creation, then replay the same
+/// inputs once publication has finished. Keep writer time separate.
+#[test]
+#[ignore = "release D3D9 texture batch benchmark"]
+fn cold_dds_batch() {
+    let dxt5 = u32::from_le_bytes(*b"DXT5");
+    let images = [
+        noise(DXT1, 1920, 1080),
+        noise(dxt5, 1024, 1024),
+        noise(21, 1024, 1024),
+        noise(dxt5, 2048, 1024),
+    ];
+    for (label, create) in [
+        ("managed", d3dx_create()),
+        ("default", default_pool_create as CreateFn),
+    ] {
+        let fixture = Fixture::new(label, create);
+        let direct = || {
+            for image in &images {
+                drop(fixture.call(create, image));
+            }
+        };
+        direct();
+        for round in 0..5 {
+            let root = fixture.root.join(round.to_string());
+            for original in [round % 2 == 0, round % 2 != 0] {
+                let started = Instant::now();
+                if original {
+                    direct();
+                    println!("{label} native {:?} batch", started.elapsed());
+                } else {
+                    let cache = unsafe {
+                        Cache::open(&root, 1 << 30, fixture.device.as_raw(), d3dx_create())
+                    }
+                    .unwrap();
+                    for image in &images {
+                        drop(fixture.through(&cache, image));
+                    }
+                    let wall = started.elapsed();
+                    assert_eq!(
+                        cache.stats.generated.load(Ordering::Relaxed),
+                        images.len() as u64
+                    );
+                    for image in &images {
+                        wait_for(&entry_file(&cache, image), |p| p.exists());
+                    }
+                    let disk = std::fs::read_dir(&cache.directory)
+                        .unwrap()
+                        .map(|f| f.unwrap().metadata().unwrap().len())
+                        .sum::<u64>();
+                    let drained = started.elapsed();
+                    let start = Instant::now();
+                    for image in &images {
+                        drop(fixture.through(&cache, image));
+                    }
+                    let warm = start.elapsed();
+                    assert_eq!(
+                        cache.stats.reused.load(Ordering::Relaxed),
+                        images.len() as u64
+                    );
+                    println!(
+                        "{label} cache {wall:?} batch {drained:?} drained {disk} bytes {warm:?} warm"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_mips_reuse_the_original_dds_levels() {
+    let fixture = Fixture::new("missing-levels", d3dx_create());
+    let chain = fixture.reference(&noise(DXT1, 512, 512));
+    for supplied in [1, 2] {
+        let source = entry::dds(&chain, supplied).unwrap();
+        let expected = fixture.reference(&source);
+        let cache = fixture.open();
+        let path = entry_file(&cache, &source);
+        assert_eq!(contents(&fixture.through(&cache, &source)), expected);
+        wait_for(&path, |p| p.exists());
+        let first = std::fs::metadata(&path).unwrap().len() as usize;
+        let missing = expected.payload.len() - (source.len() - 128);
+        assert!(
+            first <= 80 + missing,
+            "{first} bytes for {missing} missing bytes"
+        );
+        drop(cache);
+        let reopened = fixture.open();
+        assert_eq!(contents(&fixture.through(&reopened, &source)), expected);
+        assert_eq!(reopened.stats.reused.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
+fn folder_evicts_the_cold_entry_and_reuses_the_recent_hit() {
+    let fixture = Fixture::new("eviction", d3dx_create());
+    let a = noise(DXT1, 256, 256);
+    let mut b = a.clone();
+    let mut c = a.clone();
+    for byte in &mut b[128..] {
+        *byte ^= 0x55;
+    }
+    for byte in &mut c[128..] {
+        *byte ^= 0xaa;
+    }
+    let cache = fixture.open();
+    for image in [&a, &b] {
+        drop(fixture.through(&cache, image));
+        wait_for(&entry_file(&cache, image), |p| p.exists());
+    }
+    let size = |image: &[u8]| std::fs::metadata(entry_file(&cache, image)).unwrap().len();
+    let budget = size(&a) + size(&b) + 512;
+    drop(cache);
+    let cache = unsafe {
+        Cache::open(
+            &fixture.root,
+            budget,
+            fixture.device.as_raw(),
+            d3dx_create(),
+        )
+    }
+    .unwrap();
+    assert_eq!(
+        contents(&fixture.through(&cache, &a)),
+        fixture.reference(&a)
+    );
+    drop(fixture.through(&cache, &c));
+    wait_for(&entry_file(&cache, &c), |p| p.exists());
+    assert!(!entry_file(&cache, &b).exists());
+    for image in [&a, &c] {
+        assert_eq!(
+            contents(&fixture.through(&cache, image)),
+            fixture.reference(image)
+        );
+    }
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 3);
+    let bytes: u64 = std::fs::read_dir(&cache.directory)
+        .unwrap()
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(bytes <= budget);
+}
+
+/// Run against a copy of a single version 3 fingerprint directory under
+/// DDS_LEGACY. The test owns a second copy and checks each decoded level.
+#[test]
+#[ignore = "requires the captured December 30 version 3 cache fixture"]
+fn legacy_folder() {
+    use std::{fs, path::Path};
+    let root = std::env::var("DDS_LEGACY").unwrap();
+    let original = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+    let fp = u128::from_str_radix(original.file_name().unwrap().to_str().unwrap(), 16).unwrap();
+    let temp = std::env::temp_dir().join(format!("psycho-legacy-{}", std::process::id()));
+    let dir = store::directory(&temp, fp);
+    fs::create_dir_all(&dir).unwrap();
+    let files: Vec<_> = fs::read_dir(&original)
+        .unwrap()
+        .map(|f| f.unwrap().file_name())
+        .collect();
+    for file in &files {
+        fs::copy(original.join(file), dir.join(file)).unwrap();
+    }
+    let start = Instant::now();
+    store::migrate_fixture(&dir, 256 << 20).unwrap();
+    let elapsed = start.elapsed();
+    let mut total = 0u64;
+    let mut kept = 0;
+    let mut converted = None;
+    for file in &files {
+        let old = fs::read(original.join(file)).unwrap();
+        let source = entry::Source {
+            fingerprint: fp,
+            hash: u128::from_str_radix(Path::new(file).file_stem().unwrap().to_str().unwrap(), 16)
+                .unwrap(),
+            len: u32::from_le_bytes(old[40..44].try_into().unwrap()),
+        };
+        if let Ok(new) = fs::read(dir.join(file)) {
+            if new.len() < old.len() {
+                converted = Some(file);
+            }
+            total += new.len() as u64;
+            kept += 1;
+            assert_eq!(
+                entry::decode(source, old, &[]).unwrap(),
+                entry::decode(source, new, &[]).unwrap()
+            );
+        }
+    }
+    println!(
+        "legacy {kept}/{} bytes={total} upgrade={elapsed:?}",
+        files.len()
+    );
+    assert_eq!(kept, files.len());
+    assert!(total <= 256 << 20);
+
+    // Below budget, a legacy hit should compact just that file on the
+    // writer, with the same result as the bulk conversion.
+    let name = converted.unwrap();
+    let path = dir.join(name);
+    let expected = fs::read(&path).unwrap();
+    fs::copy(original.join(name), &path).unwrap();
+    let writer = store::Writer::start(dir, 1 << 30).unwrap();
+    writer.hit(&path, true);
+    wait_for(&path, |p| fs::read(p).is_ok_and(|bytes| bytes == expected));
+    drop(writer);
+    fs::remove_dir_all(temp).unwrap();
 }

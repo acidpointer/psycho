@@ -336,14 +336,13 @@ light_membership_index = true
 # Loaded textures are unchanged. Set false to restore one-at-a-time creation.
 parallel_texture_creation = true
 
-# Save textures the game has to resize or add mipmaps to, and reuse them on
-# later loads instead of rebuilding them. Saved textures are identical to
-# rebuilt ones. A new driver, GPU, or graphics runtime starts a fresh cache.
+# Reuse verified texture levels on later loads. Matching levels come from
+# the source DDS. The cache stores the rest with lossless compression.
 texture_cache = true
 # Cache folder, relative to the game folder or absolute.
 texture_cache_path = "syringe/psycho_texture_cache"
-# Disk space limit in MiB (64 to 65536). When full, new textures are not saved.
-texture_cache_max_mib = 4096
+# Disk budget in MiB (64 to 65536). Older, less recently used entries go first.
+texture_cache_limit_mib = 256
 
 # Generate occlusion planes from solid surfaces. With single-thread rendering,
 # also skip exterior static objects completely hidden behind an admitted plane.

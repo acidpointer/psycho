@@ -401,6 +401,17 @@ extent and callback counts with changed image layout. There is no new
 worker, TLS owner, helper registration or startup phase. The owner
 approved the playtest on 2026-12-30.
 
+The [compact D3DX cache](fnv_parallel_texture_loading_plan.md#appendix-a-d3dx-result-cache-implemented-2026-12-11)
+adds an optional budget field to the raw configuration reader. The core
+still publishes one u32 limit and patches the same call at the pre-CRT
+barrier. The first texture creation with a device starts one writer before
+DeferredInit. It now tracks pending saves, inventories completed entries
+and can compact an oversized directory during loading. The helper changes
+the dashboard description only. The core and helper retain the same
+imported symbols per library, exports and TLS footprint. Import order and
+image layout changed. The user approved the compact cache after runtime
+testing on 2026-12-30.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

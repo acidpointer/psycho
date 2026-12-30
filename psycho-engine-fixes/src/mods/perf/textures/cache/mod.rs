@@ -6,7 +6,9 @@
 //! part of its mip chain, D3DX decodes, resizes, filters, and re-encodes
 //! texels; the retained profile measured about one second per large texture
 //! for this work. The result is the same on every launch, so the first
-//! launch stores it and later loads replay it.
+//! launch stores verified differences and later loads replay them. Matching
+//! DDS levels come from the original input. The writer compresses the rest,
+//! upgrades old files and evicts the least recently used entries first.
 //!
 //! Behavior: the call site is redirected to
 //! [`create_texture_from_file_in_memory`], which has the D3DX signature and
@@ -27,7 +29,7 @@
 //!   engine received.
 //!
 //! An output is saved only after D3DX was seen to recreate it bit for bit
-//! from a replay DDS (`encode_verified`); the entry records which replay
+//! from a replay DDS (`verified_levels`); the entry records which replay
 //! shape did. D3DX implementations differ in how they load small
 //! block-compressed levels, so no fixed shape is exact everywhere. The check
 //! uses D3DX's managed pool; a slot replacement that creates the texture in
@@ -44,9 +46,9 @@
 //! that passes a device: it resolves D3DX's export from the module the
 //! executable imports, fingerprints that module and the device, and starts
 //! the writer. A later call with another device bypasses the cache. Calls
-//! arrive concurrently from every loading thread; the cache holds no lock,
-//! and each call touches only its own entry file. Deferred generation holds
-//! a device reference until it finishes and runs only on a device created
+//! arrive concurrently from loading threads. Only the bounded save queue
+//! shares pending keys. No lock spans file or device work. Deferred generation
+//! holds a device reference until it finishes and runs only on a device created
 //! with `D3DCREATE_MULTITHREADED`, as the engine's is.
 //!
 //! Failure: an unusable fingerprint or a missing D3DX export disables the
@@ -57,8 +59,8 @@
 //! Performance: an eligible miss adds one hash and either one texel copy
 //! plus one or two verifying D3DX loads, or one deferred generation with its
 //! verification on the writer thread. A hit replaces generation with one
-//! file read and one D3DX load of the replay DDS. Ineligible sources add one
-//! `D3DXGetImageInfoFromFileInMemory` call, a header parse.
+//! file read, lossless decoding into the replay DDS and one D3DX load.
+//! Ineligible sources add one `D3DXGetImageInfoFromFileInMemory` header parse.
 
 mod d3d;
 mod entry;
@@ -480,7 +482,7 @@ impl Cache {
             len: size,
         };
         let path = store::entry_path(&self.directory, source.hash);
-        if let Some(replayed) = unsafe { self.replay(chain, device, &path, source) } {
+        if let Some(replayed) = unsafe { self.replay(chain, device, &path, source, bytes) } {
             unsafe { *texture = replayed.into_raw() };
             self.stats
                 .record(None, started.elapsed().as_micros() as u64);
@@ -522,20 +524,26 @@ impl Cache {
             // The slot holds D3DX itself: the result is D3DX's output.
             // Verified here: this thread already calls D3DX with this device
             // under the engine's floating-point state.
-            let encoded = match unsafe { d3d::capture(created) } {
+            let captured = match unsafe { d3d::capture(created) } {
                 Err(refusal) => return Generated::Refused(refusal, Some(layout)),
-                Ok(captured) => unsafe {
-                    encode_verified(device, self.generate, source, &captured)
-                },
+                Ok(captured) => captured,
             };
-            let Some(encoded) = encoded else {
+            let Some(supplied) = (unsafe { verified_levels(device, self.generate, &captured) })
+            else {
                 return Generated::Inexact;
             };
-            let held = encoded.len();
-            return if self
-                .writer
-                .submit(path, held, Box::new(move || Some(encoded)))
-            {
+            let prefix = entry::shared_prefix(layout, &captured.payload, bytes);
+            return if self.writer.submit(path, captured.payload.len(), false, || {
+                Box::new(move || {
+                    Some(entry::encode(
+                        source,
+                        layout,
+                        &captured.payload,
+                        supplied,
+                        prefix,
+                    ))
+                })
+            }) {
                 Generated::Stored
             } else {
                 Generated::Queue
@@ -550,10 +558,10 @@ impl Cache {
             return Generated::Refused(Refusal::Level, Some(layout));
         };
         let generate = self.generate;
-        let source_bytes = bytes.to_vec();
-        let produce =
-            Box::new(move || regenerate(&shared, generate, &source_bytes, source, state, layout));
-        if self.writer.submit(path, bytes.len(), produce) {
+        if self.writer.submit(path, bytes.len(), false, || {
+            let source_bytes = bytes.to_vec();
+            Box::new(move || regenerate(&shared, generate, &source_bytes, source, state, layout))
+        }) {
             Generated::Deferred
         } else {
             Generated::Queue
@@ -571,17 +579,19 @@ impl Cache {
         device: *mut c_void,
         path: &Path,
         source: Source,
+        input: &[u8],
     ) -> Option<IDirect3DTexture9> {
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = store::read(path)?;
         let discard = |why: &str| {
             log::warn!("[TEXTURE_CACHE] Discarding {} ({why})", path.display());
             let _ = std::fs::remove_file(path);
         };
-        let Some(stored) = entry::decode(source, bytes) else {
+        let legacy = bytes.starts_with(&entry::LEGACY);
+        let Some(stored) = entry::decode(source, bytes, input) else {
             discard("unreadable");
             return None;
         };
-        let dds = entry::dds(&stored.entry, stored.supplied)?;
+        let dds = stored.replay();
         let len = u32::try_from(dds.len()).ok()?;
         let mut created = null_mut();
         let result = unsafe { (chain.create)(device, dds.as_ptr().cast(), len, &mut created) };
@@ -589,9 +599,17 @@ impl Cache {
             return None;
         }
         let replayed = unsafe { IDirect3DTexture9::from_raw(created) };
-        if unsafe { d3d::describe(replayed.as_raw()) } != Some(stored.entry.layout) {
+        if unsafe { d3d::describe(replayed.as_raw()) } != Some(stored.layout) {
             discard("replayed with a different layout");
             return None;
+        }
+        if let Some(prefix) = stored.replacement_prefix(input) {
+            self.writer
+                .submit(path.to_owned(), stored.payload().len(), true, || {
+                    Box::new(move || Some(stored.repack(source, prefix)))
+                });
+        } else {
+            self.writer.hit(path, legacy);
         }
         Some(replayed)
     }
@@ -632,30 +650,31 @@ fn regenerate(
             }
             return None;
         }
-        let encoded = unsafe { encode_verified(device, generate, source, &captured) };
-        if encoded.is_none() && !INEXACT_REPORTED.swap(true, Ordering::Relaxed) {
+        let supplied = unsafe { verified_levels(device, generate, &captured) };
+        if supplied.is_none() && !INEXACT_REPORTED.swap(true, Ordering::Relaxed) {
             log::info!(
                 "[TEXTURE_CACHE] Not saving a {:?}: D3DX does not recreate it exactly from its levels",
                 captured.layout
             );
         }
-        encoded
+        let supplied = supplied?;
+        let prefix = entry::shared_prefix(captured.layout, &captured.payload, bytes);
+        Some(entry::encode(source, captured.layout, &captured.payload, supplied, prefix))
     })
 }
 
-/// Encode `captured` if D3DX (`generate`) recreates it exactly from a replay
+/// Accept `captured` if D3DX (`generate`) recreates it exactly from a replay
 /// DDS, recording how many levels that DDS supplies. The complete chain is
 /// tried first, then only the whole-block levels.
 ///
 /// # Safety
 /// `device` is a live device that the calling thread may use; the thread has
 /// the floating-point state `source` was keyed with.
-unsafe fn encode_verified(
+unsafe fn verified_levels(
     device: *mut c_void,
     generate: CreateFn,
-    source: Source,
     captured: &Entry,
-) -> Option<Vec<u8>> {
+) -> Option<u32> {
     let layout = captured.layout;
     let whole_blocks = layout.whole_block_levels();
     let candidates = [layout.levels, whole_blocks];
@@ -675,6 +694,6 @@ unsafe fn encode_verified(
         let texture = unsafe { IDirect3DTexture9::from_raw(created) };
         let exact =
             unsafe { d3d::capture(texture.as_raw()) }.is_ok_and(|replayed| replayed == *captured);
-        exact.then(|| entry::encode(source, captured, supplied))
+        exact.then_some(supplied)
     })
 }

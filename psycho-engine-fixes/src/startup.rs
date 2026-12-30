@@ -286,7 +286,7 @@ fn install_runtime_hooks(
         let settings =
             std::path::absolute(&performance.texture_cache_path).map(|root| TextureCacheSettings {
                 root,
-                budget: u64::from(performance.texture_cache_max_mib) << 20,
+                budget: u64::from(performance.texture_cache_limit_mib) << 20,
             });
         let installed = settings
             .map_err(anyhow::Error::from)
