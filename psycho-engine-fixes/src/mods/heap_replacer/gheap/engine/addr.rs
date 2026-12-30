@@ -79,6 +79,23 @@ pub const IO_MANAGER_SINGLETON: usize = 0x01202D98;
 // Offsets within IOManager:
 pub const IO_DEQUEUE_LOCK_OFFSET: usize = 0x20;
 pub const IO_DEQUEUE_LOCK_COUNTER_OFFSET: usize = 0x24;
+pub(super) const IO_STOPPING: usize = 0x40;
+pub(super) const IO_PAUSED_WORKERS: usize = 0x44;
+pub(super) const IO_PAUSE_DEPTH: usize = 0x48;
+pub(super) const IO_PAUSE_CALLBACK: usize = 0x7C;
+pub(super) const IO_RESUME_CALLBACK: usize = 0x80;
+pub(super) const CLONE_PAUSE: usize = 0x00446F10;
+pub(super) const CLONE_RESUME: usize = 0x00446F90;
+pub(super) const MODEL_LOADER_CLONE: usize = 0x28;
+pub(super) const BST_THREAD_ID: usize = 0x08;
+pub(super) const BST_START_HANDLE: usize = 0x10;
+pub(super) const BST_MANAGER: usize = 0x30;
+
+/// TES::LockHavokUpdateMT uses this process-lifetime critical section.
+pub(super) const HAVOK_UPDATE_SECTION: usize = 0x011C3D84;
+
+/// Recursive spin try-lock. ECX = lock, AL = success, plain RET.
+pub(super) const SPIN_LOCK_TRY: usize = 0x0078D200;
 
 /// BSTaskManager_ctor (FUN_00c3e4f0) stores num_threads at +0x4c and the
 /// dynamically allocated thread-pointer array (count*4 bytes) at +0x50.
@@ -171,23 +188,6 @@ pub const SPIN_LOCK_ACQUIRE: usize = 0x0040FBF0;
 /// the lock pointer; the function preserves nested depth and publishes owner
 /// zero only for the outermost release.
 pub const SPIN_LOCK_RELEASE: usize = 0x0040FBA0;
-
-// ---------------------------------------------------------------------------
-// Game functions -- BSTaskManagerThread semaphore management (OOM Stage 8)
-// ---------------------------------------------------------------------------
-
-/// FUN_00866DA0: get owner thread ID of BSTaskManagerThread semaphore.
-/// fastcall: ECX = IOManager, EDX = thread index (0 or 1).
-/// Returns thread ID that owns the semaphore, or 0 if unowned.
-pub const BSTASK_GET_OWNER: usize = 0x00866DA0;
-
-/// FUN_00866DC0: release BSTaskManagerThread semaphore.
-/// fastcall: ECX = IOManager, EDX = thread index (0 or 1).
-pub const BSTASK_RELEASE_SEM: usize = 0x00866DC0;
-
-/// FUN_00866DE0: signal BSTaskManagerThread idle semaphore.
-/// fastcall: ECX = IOManager, EDX = thread index (0 or 1).
-pub const BSTASK_SIGNAL_IDLE: usize = 0x00866DE0;
 
 // ---------------------------------------------------------------------------
 // Game functions -- unused but documented (from Ghidra analysis)

@@ -10,9 +10,9 @@
 //!   - AI start / AI join sync flags
 //!   - native OOM retry with safe BSTaskManagerThread semaphore release
 //!
-//! The AI and IO counters are diagnostic. The pressure call runs before
-//! the frame's AI join on the multi-threaded path. Neither the IO guard
-//! nor the native scene setup establishes AI or Havok quiescence.
+//! The common post-threads continuation services preventive pressure.
+//! An outstanding linear dispatch vetoes admission even if a frame branch
+//! skipped its wait. Native scene setup does not join AI jobs.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{mem::size_of, ptr};
@@ -20,7 +20,7 @@ use std::{mem::size_of, ptr};
 use libc::c_void;
 use libpsycho::os::windows::winapi::is_readable_ptr;
 
-use super::engine::globals;
+use super::engine::{globals, memory_check};
 use super::game_guard;
 use super::hang::{self, Site};
 use super::pressure::PressureRelief;
@@ -111,14 +111,10 @@ pub unsafe extern "thiscall" fn hook_main_loop_maintenance(this: *mut c_void) {
 
     if let Ok(original) = statics::MAIN_LOOP_MAINTENANCE_HOOK.original() {
         unsafe { original(this) };
+        hang::mark_main_site(Site::PostSwapReturned);
     }
-
-    {
-        if let Some(pr) = PressureRelief::instance() {
-            pr.calibrate_baseline();
-            pr.relieve_pending_vas_pressure();
-        }
-        super::memory_lifecycle::on_main_thread_frame();
+    if let Some(pr) = PressureRelief::instance() {
+        pr.calibrate_baseline();
     }
 
     {
@@ -126,6 +122,21 @@ pub unsafe extern "thiscall" fn hook_main_loop_maintenance(this: *mut c_void) {
         super::vanilla_large_heap::poll_default_tail_contract();
     }
     hang::mark_main(Site::Phase10Exit);
+}
+
+/// Main::OnIdle calls this once after non-render-safe AI updates.
+/// Finish delayed scripts, native task queues and menu work before testing
+/// eligibility. No other caller of the native routine is redirected.
+pub unsafe extern "thiscall" fn hook_post_threads(this: *mut c_void) {
+    let Ok(original) = statics::POST_THREADS_HOOK.original() else {
+        return;
+    };
+    hang::mark_main_site(Site::PostThreads);
+    unsafe { original(this) };
+    hang::mark_main_site(Site::PostThreadsReturned);
+    if let Some(pressure) = PressureRelief::instance() {
+        pressure.relieve_pending_vas_pressure();
+    }
 }
 
 /// Reconcile stale serialized radio forms at the load boundary. The caller at
@@ -210,14 +221,13 @@ pub unsafe extern "fastcall" fn hook_ai_thread_join(mgr: *mut c_void) {
     hang::ai_join_enter();
     if let Ok(original) = statics::AI_THREAD_JOIN_HOOK.original() {
         unsafe { original(mgr) };
+        game_guard::clear_ai_active();
     }
-    game_guard::clear_ai_active();
 }
 
 // ---- IOManager pause and resume hooks ----
 
 pub unsafe extern "fastcall" fn hook_io_manager_pause(this: *mut c_void) {
-    hang::io_pause_enter();
     game_guard::mark_io_pause();
     if let Ok(original) = statics::IO_MANAGER_PAUSE_HOOK.original() {
         unsafe { original(this) };
@@ -225,7 +235,7 @@ pub unsafe extern "fastcall" fn hook_io_manager_pause(this: *mut c_void) {
 }
 
 pub unsafe extern "fastcall" fn hook_io_manager_resume(this: *mut c_void) {
-    hang::io_resume_enter();
+    game_guard::io_resume_enter();
     if let Ok(original) = statics::IO_MANAGER_RESUME_HOOK.original() {
         unsafe { original(this) };
     }
@@ -267,22 +277,25 @@ pub unsafe extern "thiscall" fn hook_oom_stage_exec(
     done: *mut u8,
 ) -> i32 {
     if (0..=6).contains(&stage) {
-        if !super::engine::globals::is_main_thread_by_tid() {
-            let trigger = unsafe { (heap_singleton as *const u8).add(0x134) } as *mut i32;
-            let pending = unsafe { trigger.read_volatile() };
-            if pending < 6 {
-                unsafe { trigger.write_volatile(6) };
-            }
+        // Retail writes the allow-system-allocation byte before dispatch,
+        // including paths that perform no cleanup. Direct callers consume
+        // the next pass. CheckMemoryLevel instead increments its own index.
+        unsafe { *done = 1 };
+        if !globals::is_main_thread_by_tid() {
+            unsafe { memory_check::request(heap_singleton) };
             return stage + 1;
         }
-        if let Ok(original) = statics::OOM_STAGE_EXEC_HOOK.original() {
-            let guarded = unsafe {
+        if !memory_check::refused()
+            && let Ok(original) = statics::OOM_STAGE_EXEC_HOOK.original()
+            && let Some(next) = unsafe {
                 super::memory_lifecycle::run_guarded_oom_stage(stage, || {
                     original(heap_singleton, primary_heap, stage, done)
                 })
-            };
-            return guarded.unwrap_or(stage + 1);
+            }
+        {
+            return next;
         }
+        unsafe { memory_check::defer(heap_singleton) };
         return stage + 1;
     }
 
@@ -293,25 +306,18 @@ pub unsafe extern "thiscall" fn hook_oom_stage_exec(
         return stage + 1;
     }
 
-    let is_main = super::engine::globals::is_main_thread_by_tid();
-    if is_main {
-        let trigger = unsafe { (heap_singleton as *const u8).add(0x134) } as *mut i32;
-        unsafe { trigger.write_volatile(6) };
+    unsafe { memory_check::request(heap_singleton) };
+    if globals::is_main_thread_by_tid() {
         unsafe { *done = 1 };
         return stage + 1;
     }
 
-    let trigger = unsafe { (heap_singleton as *const u8).add(0x134) } as *mut i32;
-    unsafe { trigger.write_volatile(6) };
-
-    const SLEEP_COUNTER_ADDR: usize = 0x011DE70C;
-    let counter = SLEEP_COUNTER_ADDR as *mut i32;
-    let count = unsafe { counter.read_volatile() };
-
-    if count < 15000 {
-        unsafe { super::engine::globals::release_bstask_sems_if_owned() };
-        libpsycho::os::windows::winapi::sleep(1);
-        unsafe { counter.write_volatile(count + 1) };
+    if unsafe { globals::claim_worker_retry() } {
+        if !unsafe { super::engine::globals::worker_retry_delay() } {
+            log::error!("[BSTASK] Iteration handoff failed, stopping native recovery");
+            unsafe { *done = 1 };
+            return stage + 1;
+        }
         return stage;
     }
 

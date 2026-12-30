@@ -3,6 +3,9 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static PERF_FREQUENCY: AtomicU64 = AtomicU64::new(0);
+/// Published by the outer save owner through native release/promotion.
+/// Preventive heap cleanup observes it only when pressure is pending.
+pub(super) static SAVE_OWNER_THREAD: AtomicU32 = AtomicU32::new(0);
 static LOAD_DEPTH: AtomicU32 = AtomicU32::new(0);
 static LOAD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static LOAD_SITE: AtomicU32 = AtomicU32::new(0);

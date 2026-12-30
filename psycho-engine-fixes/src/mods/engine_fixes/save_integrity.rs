@@ -68,7 +68,7 @@ use libpsycho::{
 use parking_lot::Mutex;
 
 use super::{actor_container_guard, patching};
-use crate::mods::diagnostics::{self, Stopwatch};
+use crate::mods::diagnostics::{self, SAVE_OWNER_THREAD, Stopwatch};
 
 const SAVE_FACTORY_ADDR: usize = 0x0085_0030;
 const SAVE_OWNER_ADDR: usize = 0x0085_03B0;
@@ -232,7 +232,6 @@ static ACTIVE_SAVE_MANAGER: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_BSFILE: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_FILE_STREAM: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SAVE_THREAD: AtomicU32 = AtomicU32::new(0);
-static SAVE_OWNER_THREAD: AtomicU32 = AtomicU32::new(0);
 static SAVE_FAILURES: AtomicU32 = AtomicU32::new(0);
 static RELEASE_ALREADY_DONE: AtomicUsize = AtomicUsize::new(0);
 static SAVE_RESULT_PREDECESSOR: AtomicUsize = AtomicUsize::new(0);

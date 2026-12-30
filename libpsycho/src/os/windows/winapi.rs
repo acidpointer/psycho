@@ -644,6 +644,15 @@ impl BorrowedCriticalSection {
         CriticalSectionGuard { section: self }
     }
 
+    /// Acquire one recursion level without waiting for another owner.
+    pub fn try_enter(self) -> Option<CriticalSectionGuard> {
+        use windows::Win32::System::Threading::TryEnterCriticalSection;
+        // The borrowed section stays initialized for the guard's lifetime.
+        unsafe { TryEnterCriticalSection(self.ptr.as_ptr().cast()) }
+            .as_bool()
+            .then(|| CriticalSectionGuard { section: self })
+    }
+
     /// How many times the calling thread currently owns this section.
     ///
     /// Reads the public `RTL_CRITICAL_SECTION` owner and recursion fields with
@@ -1849,6 +1858,16 @@ pub fn wait_for_single_object(handle: BorrowedHandle, timeout_ms: u32) -> WaitRe
         0x102 => WaitResult::Timeout,  // WAIT_TIMEOUT
         _ => WaitResult::Failed(unsafe { GetLastError().0 }),
     }
+}
+
+/// Create an unnamed semaphore. The caller owns the returned handle.
+/// Resolve this offline fixture dependency without adding a loader import.
+pub fn create_semaphore(initial: i32, maximum: i32) -> WinapiResult<Handle> {
+    type Create = unsafe extern "system" fn(*const c_void, i32, i32, *const u8) -> *mut c_void;
+    let address = get_proc_address_in_dll("kernel32.dll", "CreateSemaphoreA")?;
+    // Kernel32 remains loaded. Null security attributes and name are valid.
+    let create: Create = unsafe { std::mem::transmute(address) };
+    unsafe { Handle::new(create(std::ptr::null(), initial, maximum, std::ptr::null())) }
 }
 
 /// Release a semaphore, incrementing its count by `release_count`.

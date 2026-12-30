@@ -105,6 +105,11 @@ impl ThreadLocalSlot {
         })
     }
 
+    /// Process-lifetime slot index for native consumers of TlsGetValue.
+    pub fn index(self) -> u32 {
+        self.index
+    }
+
     /// Read the current thread's opaque value, or NULL when it has none.
     #[inline]
     pub fn get(self) -> *mut c_void {

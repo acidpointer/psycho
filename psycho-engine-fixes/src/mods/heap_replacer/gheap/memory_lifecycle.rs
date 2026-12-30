@@ -6,47 +6,36 @@
 //! does not run a periodic or unconditional post-load PDD purge.
 //!
 //! Final main-thread allocator failure calls the native stage executor with
-//! the IO barrier and native scene setup active. The existing call order has
-//! no verified AI/Havok barrier. Workers retain the native stage-8
-//! publish/wait/retry contract. A process-wide owner prevents cleanup
+//! the IO barrier, Havok update section and native scene setup active.
+//! This does not join the frame's AI jobs. Workers publish stage 8 and
+//! retry after yielding. A process-wide owner prevents cleanup
 //! allocations from recursively entering another destruction transaction.
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use libc::c_void;
 
 use super::block;
 use super::engine::globals::{self, Destruction};
 use super::engine::recovery_log;
+use super::game_guard::{self, Boundary, Reason};
 
-static PRESSURE_REQUEST: AtomicU64 = AtomicU64::new(0);
-static PRESSURE_HANDLED: AtomicU64 = AtomicU64::new(0);
 static RECOVERY_OWNER_THREAD: AtomicU32 = AtomicU32::new(0);
 
-/// Publish a pressure generation for main-thread native memory reclamation.
-pub(crate) fn request_pressure(generation: u64) {
-    PRESSURE_REQUEST.fetch_max(generation, Ordering::Release);
-}
-
-/// Consume pending pressure reclamation at Phase 10.
-///
-/// The caller is the established main-thread maintenance hook. Existing
-/// behavior defers cleanup while the player's heartbeat sound handle is active.
-pub(crate) fn on_main_thread_frame() {
-    if !globals::is_main_thread_by_tid() {
-        return;
+/// Only the post-threads frame continuation can admit preventive work.
+/// A missed frame leaves ownership with the watchdog mailbox.
+pub(super) fn try_pressure_cleanup() -> bool {
+    if !globals::is_main_thread_by_tid()
+        || game_guard::is_ai_active()
+        || crate::mods::diagnostics::load_active()
+        || crate::mods::diagnostics::SAVE_OWNER_THREAD.load(Ordering::Acquire) != 0
+        || globals::is_loading()
+        || globals::heartbeat_handle_blocks_pressure()
+    {
+        return false;
     }
-
-    let pressure = PRESSURE_REQUEST.load(Ordering::Acquire);
-    let pressure_pending = pressure > PRESSURE_HANDLED.load(Ordering::Acquire);
-    if !pressure_pending || globals::heartbeat_handle_blocks_pressure() {
-        return;
-    }
-
-    if unsafe { run_native_memory_free("vas-pressure") } {
-        PRESSURE_HANDLED.store(pressure, Ordering::Release);
-    }
+    unsafe { run_native_memory_free("vas-pressure") }
 }
 
 /// Recover one final allocator failure through the native retry lifecycle.
@@ -80,7 +69,9 @@ pub(crate) unsafe fn recover_allocation(retry: impl FnMut() -> *mut c_void) -> *
         return null_mut();
     }
 
+    game_guard::begin(thread, Reason::Allocation, 0);
     let result = unsafe { recover_main_allocation(retry) };
+    game_guard::end();
     RECOVERY_OWNER_THREAD.store(0, Ordering::Release);
     result
 }
@@ -106,6 +97,7 @@ pub(crate) unsafe fn run_guarded_oom_stage(stage: i32, call: impl FnOnce() -> i3
     {
         return None;
     }
+    game_guard::begin(thread, Reason::NativeStage, stage as u8);
     let sample = recovery_log::native_stage(stage);
     let result = unsafe { run_guarded_oom_stage_owned(call) };
     if let Some(sample) = sample
@@ -113,37 +105,44 @@ pub(crate) unsafe fn run_guarded_oom_stage(stage: i32, call: impl FnOnce() -> i3
     {
         sample.finish();
     }
+    game_guard::end();
     RECOVERY_OWNER_THREAD.store(0, Ordering::Release);
     result
 }
 
 unsafe fn run_guarded_oom_stage_owned(call: impl FnOnce() -> i32) -> Option<i32> {
     let _destruction = unsafe { Destruction::begin(500)? };
+    game_guard::mark(Boundary::Cleanup);
     let next = call();
+    game_guard::mark(Boundary::Retirement);
     let _ = block::retire_empty_after_engine_cleanup();
     Some(next)
 }
 
 unsafe fn recover_main_allocation(mut retry: impl FnMut() -> *mut c_void) -> *mut c_void {
     let sample = recovery_log::main_retry();
-    let Some(mut destruction) = (unsafe { Destruction::begin(500) }) else {
+    let Some(destruction) = (unsafe { Destruction::begin(500) }) else {
         return null_mut();
     };
 
     let mut stage = 0i32;
     let mut result = null_mut();
     while stage <= 6 {
+        game_guard::stage(stage);
         stage = unsafe { destruction.run_oom_stage(stage) };
+        game_guard::mark(Boundary::Retry);
         result = retry();
         if !result.is_null() {
             break;
         }
     }
+    game_guard::mark(Boundary::Retirement);
     let retired = block::retire_empty_after_engine_cleanup();
     if result.is_null() && retired.slots_retired > 0 {
+        game_guard::mark(Boundary::Retry);
         result = retry();
     }
-    destruction.restore();
+    drop(destruction);
     if let Some(sample) = sample {
         sample.finish();
     }
@@ -184,7 +183,9 @@ unsafe fn run_native_memory_free(reason: &'static str) -> bool {
     {
         return false;
     }
+    game_guard::begin(thread, Reason::Pressure, 0);
     let result = unsafe { run_native_memory_free_owned(reason) };
+    game_guard::end();
     RECOVERY_OWNER_THREAD.store(0, Ordering::Release);
     result
 }
@@ -192,15 +193,18 @@ unsafe fn run_native_memory_free(reason: &'static str) -> bool {
 unsafe fn run_native_memory_free_owned(reason: &'static str) -> bool {
     // Transition pressure is preventative, not an allocation emergency. Never
     // add a frame hitch waiting for active streaming; preserve the request and
-    // retry at a later Phase 10 when all native workers are already idle.
-    let Some(mut destruction) = (unsafe { Destruction::begin(0) }) else {
+    // retry on a later frame when all native workers are already idle.
+    let start = libpsycho::os::windows::winapi::get_tick_count();
+    let Some(destruction) = (unsafe { Destruction::begin(0) }) else {
         return false;
     };
 
-    let sample = recovery_log::pressure_cleanup();
+    let sample = recovery_log::pressure_cleanup(start);
+    game_guard::mark(Boundary::Cleanup);
     destruction.cleanup_deferred();
+    game_guard::mark(Boundary::Retirement);
     let retired = block::retire_empty_after_engine_cleanup();
-    destruction.restore();
+    drop(destruction);
     sample.finish();
 
     log::info!(

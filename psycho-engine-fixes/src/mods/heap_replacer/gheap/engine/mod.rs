@@ -10,4 +10,5 @@
 
 pub mod addr;
 pub mod globals;
+pub(crate) mod memory_check;
 pub(super) mod recovery_log;

@@ -4,12 +4,12 @@
 //! This module provides:
 //!   - baseline commit calibration;
 //!   - an allocation-free watchdog-to-main-thread pressure mailbox; and
-//!   - pressure forwarding to the coordinated engine-memory lifecycle.
+//!   - a single acknowledgement after successful cleanup.
 //!
 //! # Hook positions
 //!
-//!   Phase 10 (hook_main_loop_maintenance): baseline calibration and pressure
-//!   request consumption.
+//!   Phase 10 calibrates the baseline. Only the post-threads continuation
+//!   consumes requests, after the original task and menu processing.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 pub struct PressureRelief {
     /// Commit at first tick. Used by watchdog for threshold computation.
     baseline_commit: AtomicUsize,
-    request_generation: AtomicU64,
-    handled_generation: AtomicU64,
+    sequence: AtomicU64,
+    pending: AtomicU64,
     request_total_free: AtomicUsize,
     request_largest_free: AtomicUsize,
 }
@@ -44,8 +44,8 @@ impl PressureRelief {
 
         Self {
             baseline_commit: AtomicUsize::new(0),
-            request_generation: AtomicU64::new(0),
-            handled_generation: AtomicU64::new(0),
+            sequence: AtomicU64::new(0),
+            pending: AtomicU64::new(0),
             request_total_free: AtomicUsize::new(0),
             request_largest_free: AtomicUsize::new(0),
         }
@@ -97,44 +97,56 @@ impl PressureRelief {
         });
         if emergency || excess_retention {
             self.publish_vas_pressure(total_free, largest_free);
+        } else if reclaimable_reserved.is_some() {
+            // A complete healthy sample supersedes even a deferred request.
+            self.pending.store(0, Ordering::Release);
         }
     }
 
-    /// Publish one watchdog sample requiring coordinated VAS relief.
-    ///
-    /// The sampled values are stored before the release publication of the
-    /// generation, so Phase 10 observes a coherent request after its acquire
-    /// load. The watchdog is the only publisher.
-    pub(crate) fn publish_vas_pressure(&self, total_free: usize, largest_free: usize) {
-        self.request_total_free.store(total_free, Ordering::Relaxed);
+    // The watchdog is the sole producer. Invalidate the old generation
+    // before replacing either value. The consumer never spins on the writer.
+    fn publish_vas_pressure(&self, total_free: usize, largest_free: usize) {
+        let generation = self
+            .sequence
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.pending.store(0, Ordering::SeqCst);
+        self.request_total_free.store(total_free, Ordering::SeqCst);
         self.request_largest_free
-            .store(largest_free, Ordering::Relaxed);
-        self.request_generation.fetch_add(1, Ordering::Release);
-    }
-
-    /// Forward one proven VAS-pressure sample at the Phase 10 main-thread
-    /// boundary. The lifecycle controller retains the request until native
-    /// IO, scene, and Havok destruction barriers can be acquired.
-    pub(crate) fn relieve_pending_vas_pressure(&self) {
-        let Some(request) = self.pending_request() else {
-            return;
-        };
-
-        super::memory_lifecycle::request_pressure(request.generation);
-        self.handled_generation
-            .store(request.generation, Ordering::Release);
+            .store(largest_free, Ordering::SeqCst);
+        self.pending.store(generation, Ordering::SeqCst);
     }
 
     fn pending_request(&self) -> Option<PressureRequest> {
-        let generation = self.request_generation.load(Ordering::Acquire);
-        if generation == 0 || generation == self.handled_generation.load(Ordering::Acquire) {
+        let generation = self.pending.load(Ordering::Acquire);
+        if generation == 0 {
             return None;
         }
-        Some(PressureRequest {
+        let request = PressureRequest {
             generation,
-            total_free: self.request_total_free.load(Ordering::Relaxed),
-            largest_free: self.request_largest_free.load(Ordering::Relaxed),
-        })
+            total_free: self.request_total_free.load(Ordering::SeqCst),
+            largest_free: self.request_largest_free.load(Ordering::SeqCst),
+        };
+        (self.pending.load(Ordering::SeqCst) == generation).then_some(request)
+    }
+
+    fn acknowledge(&self, request: PressureRequest) {
+        // Never erase a new sample published during native cleanup.
+        let _ = self.pending.compare_exchange(
+            request.generation,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// Called on the main frame continuation after native post-thread work.
+    pub(super) fn relieve_pending_vas_pressure(&self) {
+        if let Some(request) = self.pending_request()
+            && super::memory_lifecycle::try_pressure_cleanup()
+        {
+            self.acknowledge(request);
+        }
     }
 
     /// Get the global singleton (lazily initialized).
@@ -161,9 +173,7 @@ mod tests {
             pressure.observe_vas(free * mb, hole * mb, Some(empty * mb));
             let request = pressure.pending_request().expect("excess empty retention");
             assert_eq!(request.total_free, free * mb);
-            pressure
-                .handled_generation
-                .store(request.generation, Ordering::Release);
+            pressure.acknowledge(request);
         }
         pressure.observe_vas(422 * mb, 283 * mb, Some(0));
         pressure.observe_vas(422 * mb, 283 * mb, None);
@@ -173,21 +183,33 @@ mod tests {
     }
 
     #[test]
+    fn deferred_pressure_survives_a_missed_sample_but_clears_on_recovery() {
+        let pressure = PressureRelief::new();
+        let mb = super::super::vas::MB;
+        pressure.observe_vas(406 * mb, 309 * mb, Some(314 * mb));
+        let pending = pressure.pending_request().unwrap();
+        pressure.observe_vas(969 * mb, 637 * mb, None);
+        assert_eq!(pressure.pending_request(), Some(pending));
+        pressure.observe_vas(969 * mb, 637 * mb, Some(38 * mb));
+        assert_eq!(pressure.pending_request(), None);
+    }
+
+    #[test]
     fn mailbox_keeps_the_latest_unhandled_vas_sample() {
         let pressure = PressureRelief::new();
         assert_eq!(pressure.pending_request(), None);
 
         pressure.publish_vas_pressure(180 * super::super::vas::MB, 80 * super::super::vas::MB);
+        let first = pressure.pending_request().unwrap();
         pressure.publish_vas_pressure(43 * super::super::vas::MB, super::super::vas::MB);
 
+        pressure.acknowledge(first);
         let request = pressure.pending_request().expect("pending request");
         assert_eq!(request.generation, 2);
         assert_eq!(request.total_free, 43 * super::super::vas::MB);
         assert_eq!(request.largest_free, super::super::vas::MB);
 
-        pressure
-            .handled_generation
-            .store(request.generation, Ordering::Release);
+        pressure.acknowledge(request);
         assert_eq!(pressure.pending_request(), None);
     }
 }

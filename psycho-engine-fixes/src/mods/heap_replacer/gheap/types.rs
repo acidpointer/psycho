@@ -122,24 +122,6 @@ pub type GetThreadIdFn = unsafe extern "C" fn() -> u32;
 /// FUN_0044edb0: get main thread ID from TES object (fastcall, TES ptr in ECX).
 pub type GetMainThreadIdFn = unsafe extern "fastcall" fn(*mut c_void) -> u32;
 
-// ---- BSTaskManagerThread semaphore management (OOM Stage 8) ----
-
-/// FUN_00866DA0: get owner thread ID of BSTaskManagerThread semaphore.
-/// thiscall: ECX = IOManager (this), stack = thread index (0 or 1).
-/// Returns thread ID that owns the semaphore, or 0 if unowned.
-/// Ghidra: void __thiscall FUN_00866da0(void *this, int param_1)
-pub type BstaskGetOwnerFn = unsafe extern "thiscall" fn(*mut c_void, u32) -> u32;
-
-/// FUN_00866DC0: release BSTaskManagerThread semaphore.
-/// thiscall: ECX = IOManager (this), stack = thread index (0 or 1).
-/// Ghidra: void __thiscall FUN_00866dc0(void *this, int param_1)
-pub type BstaskReleaseSemFn = unsafe extern "thiscall" fn(*mut c_void, u32);
-
-/// FUN_00866DE0: signal BSTaskManagerThread idle semaphore.
-/// thiscall: ECX = IOManager (this), stack = thread index (0 or 1).
-/// Ghidra: void __thiscall FUN_00866de0(void *this, int param_1)
-pub type BstaskSignalIdleFn = unsafe extern "thiscall" fn(*mut c_void, u32);
-
 // ---- Havok broadphase synchronization ----
 
 pub type HavokAddEntityFn = unsafe extern "thiscall" fn(*mut c_void, i32, i32, i32);

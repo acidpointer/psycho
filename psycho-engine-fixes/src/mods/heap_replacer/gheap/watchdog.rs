@@ -14,7 +14,7 @@
 //!
 //! The watchdog never performs engine cleanup or allocator mutation. A
 //! detailed sample that proves pressure or excess empty retention publishes an atomic
-//! request; the existing Phase 10 main-thread boundary may then release only
+//! request. The post-threads frame continuation may then release only
 //! fully empty allocator-owned VirtualAlloc blocks.
 
 use std::sync::Arc;

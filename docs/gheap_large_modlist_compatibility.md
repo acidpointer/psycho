@@ -4,8 +4,9 @@
 
 The [gheap audit and fix plan](gheap_decomp_audit_and_fix_plan.md) records a
 correction to the earlier destruction analysis below. Recovery no longer
-calls `FalloutRadio::SetRadioEnabled`. AI/Havok exclusion remains unverified.
-The IOManager pause/resume hooks record diagnostics only.
+calls `FalloutRadio::SetRadioEnabled`. The [recovery fix](#native-cleanup-and-retry-contract)
+moves preventive cleanup past the AI waits. Synchronous failure still runs
+in the allocating context. The IOManager hooks record diagnostics only.
 
 This audit covers `psycho-engine-fixes` allocator mode `2` on Fallout: New
 Vegas 1.4.0.525 under Proton/Wine, with emphasis on large texture packs and
@@ -1172,46 +1173,102 @@ space is never independently released.
 The supported executable's `GameHeap::Allocate` at `0x00AA3E40` owns a
 synchronous allocate/cleanup/retry loop through the stage executor at
 `0x00866A90`. Replacing that entry with pure tier dispatch had removed the
-engine recovery policy. The stage executor is shared by GameHeap, the
-per-frame HeapCompact consumer at `0x00878080`, and two other native heap
-paths, so the correction remains at this shared provider boundary rather than
-patching consumers or identifying mods.
+engine recovery policy. Gheap retries the original request after each native
+stage 0 through 6, preserves stage 5 repeats and retries after emergency
+extent retirement. A process-wide owner prevents recursive destruction.
+The shared stage hook uses its captured predecessor. The ordinary allocation
+and free paths have no new checks.
 
-Final gheap failure now retries the allocation after each native main-thread
-stage 0 through 6. Stage 5 may repeat while native cell eviction succeeds.
-Worker failures retain native stage 8: publish trigger 6 for the main thread,
-perform the worker semaphore handoff, sleep, and retry. The native retry
-counter leaves time in the semaphore wait unbounded. A process-wide owner
-prevents cleanup allocations from recursively starting another recovery.
-The shared stage hook calls its captured predecessor after acquiring the
-recovery owner and entering the destruction transaction.
+#### IO and physics ownership
 
-The current destruction transaction has the following order:
+The [worker and pause instructions](../analysis/radare2/output/gheap_pause_order_20261226.txt)
+and [constructor and fixture evidence](../analysis/radare2/output/gheap_pause_fixture_20261230.txt)
+apply to the supported 1.4.0.525 i386 executable identified above. A worker
+can hold its iteration token at +0x1C while waiting in GetNext for the
+manager lock at +0x20. Returning a probed token while retaining that lock
+allowed an outer native pause to wait forever on that worker.
 
-1. acquire the IOManager dequeue lock at `+0x20` with the engine's reentrant
-   lock ABI (`0x0040FBF0`/`0x0040FBA0`). This acquisition can block;
-2. probe each native IO worker and BackgroundCloneThread iteration semaphore.
-   Pressure reclamation uses zero wait budget for these probes. Final
-   allocation failure shares a 500 ms polling budget across the workers;
-3. enter `BeginMemoryFree` at `0x00878160` for native IO pause, scene setup
-   and FaceGen try-lock;
-4. run the native OOM stage or `FreeReleasedObjects` at `0x00878250`, then
-   retire wholly empty gheap extents;
-5. call `EndMemoryFree` at `0x00878200` and release the IO dequeue lock.
+1. [Admission](../psycho-engine-fixes/src/mods/heap_replacer/gheap/engine/io_barrier.rs)
+   rejects shutdown, self ownership, missing workers, mismatched clone
+   callbacks, an existing pause and incomplete resume. It reserves each
+   worker token and the ModelLoader +0x28 clone token, when present, with
+   zero-time kernel waits. It then tries the TES Havok update section
+   at `0x011C3D84` and the native dequeue try-lock at `0x0078D200`
+   (ECX lock, AL success, plain RET). Refusal unwinds owned resources.
+   Preventive work makes one attempt. Emergency admission retries busy
+   resources for up to 500 ms, with no partial reservation held on sleep.
+2. A successful depth transition from zero to one commits the reservation.
+   Each acquired token transfers once to native resume. The manager's
+   paused count includes IO workers only. The clone uses its paired callback.
+   The 12-byte state from `BeginMemoryFree` at `0x00878160` stays live
+   through `EndMemoryFree` at `0x00878200`. Their nested pause goes from
+   one to two and back to one without waiting on an owned token.
+3. The native stage or `FreeReleasedObjects` and empty-extent retirement
+   finish before restoration. The guard releases the dequeue lock and
+   Havok section before the outer resume returns worker and clone tokens.
+   Unrelated pauses keep their native path.
 
-This order permits a circular wait. After step 2 a worker can reacquire
-its semaphore and block on the dequeue lock held since step 1. Native
-pause in step 3 then waits for that same semaphore. The
-[recovery plan](gheap_decomp_audit_and_fix_plan.md#13-recovery-without-circular-waits)
-documents the instruction sequence and the limits of the freeze evidence.
+Stage 8 publishes pass 6. A recognized IO worker outside the dequeue and
+physics locks yields its iteration token, sleeps for the retry interval and
+reacquires that same token before resuming. A submission wake on +0x10
+cannot authorize task execution during cleanup. Other callers sleep without
+a token transfer. The worker claims its attempt atomically before yielding.
+The native stage-0 reset at `0x00866AD6` therefore survives a suspended
+worker's return. The shared 15,000-attempt policy gives no elapsed-time
+guarantee. A worker cannot resume a live task on a timeout.
 
-A detailed watchdog sample at or below the established VAS thresholds forwards
-one request to this transaction at Phase 10. `FreeReleasedObjects` clears
-garbage queues and unused models, processes queued lights and cleans up
-unused textures. Phase 10 precedes the frame's AI waits. The
-[D-02 plan](gheap_decomp_audit_and_fix_plan.md#b-establish-the-destruction-contract-d-02-d-12-and-section-47)
-records the common post-wait continuation and the independent stage callers
-whose ownership must be verified before changing cleanup scheduling.
+#### Main-thread admission and acknowledgement
+
+The [retail frame and memory-check disassembly](../analysis/radare2/output/gheap_memory_check_20261230.txt)
+covers the following mode-2 CALL sites. They install with the gheap
+transaction at the pre-CRT barrier. There is no new thread, TLS owner,
+configuration field or helper callback.
+
+- Phase 10 retains baseline calibration. The frame ends parallel update
+  when active at `0x0086ED66`. Swap waits for rendering at `0x00870426`
+  and releases the renderer at `0x00870594`. Both AI wait paths and
+  skipped AI converge at `0x0086EE5F`. After non-render-safe AI work,
+  the `0x0086EE6A` bridge calls the captured post-threads routine once
+  (Main in ECX, no arguments, plain RET). Queued work and menu processing
+  return before preventive cleanup. The following call overwrites EAX.
+- The watchdog owns a single pending pressure generation. A complete
+  healthy sample cancels it. An unavailable extent snapshot preserves it
+  unless virtual address space alone warrants a new request. The main
+  thread defers on active linear AI, tracked save/load, the loading/menu
+  flag, a missing player or the existing heartbeat sound filter. Only the
+  generation actually serviced is acknowledged. The sound is independent
+  of cell ownership. Preventive work never requests stage 5 cell eviction.
+- The frame at `0x0086EAC9` and loading callback at `0x00446EAC` both
+  reach CheckMemoryLevel. It tries its own section at +0x14, reads
+  MemoryManager +0x134, iterates inclusively, ignores the stage return
+  and resets the signal. The [paired bridges](../psycho-engine-fixes/src/mods/heap_replacer/gheap/engine/memory_check.rs)
+  at `0x008780A4` and `0x008780F3` require the retail read and reset
+  targets (ECX manager, EAX result, plain RET). Nested, non-main and
+  active linear AI checks leave the signal pending. The first refusal
+  suppresses further waits and the reset for that pass. A later check
+  can repeat earlier stages. A racing worker publication survives reset.
+  Direct allocation callers consume the next stage. The allocator at
+  `0x00AA3FE6` also reads the byte permitting system allocation. On
+  refusal the hook sets that byte and publishes work for a later check.
+
+The isolated i686 test `retail_pause_dequeue_progress` uses a relocated
+private image and kernel semaphores. It covers native dequeue, nested
+pause, two workers and clone, contention rollback, refusal through both
+memory check arguments, a concurrent publication, and stage-0 reset
+during a worker yield. The watchdog measures admitted pressure work from
+before admission through resume. Its recovery marker distinguishes
+admission, setup, cleanup, retry, retirement, restore and resume.
+
+Deferral trades temporary VAS headroom for reader exclusion. Empty
+extent eligibility, zombie readability and reuse order are unchanged.
+A busy admission can defer repeatedly. Synchronous allocation failure
+cannot wait for a later frame, and the Havok section alone does not prove
+every AI, plugin or suspended-task reference safe. The offline fixture
+does not exercise full scene teardown, transition callbacks or actual
+queued asset delivery. The December 25 wait site remains unattributed.
+The owner confirmed playtest acceptance of the recovery fix on 2026-12-30.
+The [pressure and transition workload](gheap_decomp_audit_and_fix_plan.md#release-qualification)
+remains the regression scenario for future changes.
 
 ### Radio ownership during recovery
 
@@ -1238,7 +1295,8 @@ and admitted pressure cleanup on each five-second poll. `started_ms_ago`
 is relative to reporting. `elapsed_ms` uses the Windows tick clock and
 saturates at `65535+`. The two radio values sample the enable byte
 `0x011DD434` at the interval endpoints. A failed read gives `unknown`.
-Pressure sampling starts after setup to avoid probing on deferred frames.
+Pressure timing includes admission and restore. Radio sampling starts after
+setup to avoid probing on deferred frames.
 The audio worker match uses the recorded thread ID at `0x011F6EF0 + 0x138`
 from `0x00AD9F91`. Thread IDs can be reused. These observations do not
 establish sound playback or identify the cause of an audible event.
@@ -1278,8 +1336,9 @@ whether the worker fell behind or whether allocation delayed it.
   can release empty extents before an external consumer exhausts the process.
 - **UAF:** ordinary pool and medium frees still leave payload readable. Empty
   medium mappings become unreadable inside the IO and scene transaction.
-  AI/Havok exclusion remains unverified. Pool slabs and Default-tail extents
-  retain their existing lifetime rules.
+  Preventive work follows the AI waits. The TES Havok section covers
+  destruction, but synchronous recovery still lacks a general AI join.
+  Pool slabs and Default-tail extents retain their existing lifetime rules.
 - **Performance:** small-pool hot allocation still begins at one class hint;
   medium allocation takes one shard lock and bounded bitmap/list work, and
   pointer dispatch is constant-time. The costs are more lazy 1 MiB OS

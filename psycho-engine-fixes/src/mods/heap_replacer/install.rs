@@ -40,6 +40,12 @@ pub fn prepare_gheap_hooks(hook_realloc_1: bool) -> anyhow::Result<bool> {
             MAIN_LOOP_MAINTENANCE_ADDR as *mut c_void,
             gheap::hooks::hook_main_loop_maintenance,
         )?;
+        POST_THREADS_HOOK.init(
+            "gheap_post_threads",
+            POST_THREADS_CALL as *mut c_void,
+            gheap::hooks::hook_post_threads,
+        )?;
+        gheap::engine::memory_check::prepare(0)?;
         AI_THREAD_START_HOOK.init(
             "ai_thread_start",
             AI_THREAD_START_ADDR as *mut c_void,
@@ -403,6 +409,8 @@ fn enable_gheap_lifecycle_hooks(transaction: &mut ModificationTransaction) -> an
     use gheap::statics::*;
 
     transaction.enable_inline(&MAIN_LOOP_MAINTENANCE_HOOK)?;
+    transaction.enable_callsite(&POST_THREADS_HOOK)?;
+    gheap::engine::memory_check::enable(transaction)?;
     transaction.enable_inline(&AI_THREAD_START_HOOK)?;
     transaction.enable_inline(&AI_THREAD_JOIN_HOOK)?;
     transaction.enable_inline(&MODEL_TASK_DTOR_HOOK)?;

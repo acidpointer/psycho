@@ -6,14 +6,20 @@
 
 use std::sync::LazyLock;
 
+use libpsycho::os::windows::hook::callsite::Rel32CallHookContainer;
 use libpsycho::os::windows::hook::inline::inlinehook::InlineHookContainer;
 
 use super::types::*;
 
 // ---- Main loop / frame hooks ----
 
-/// Post-render hook position. After render pipeline finishes with all
-/// scene graph data, safe to unload cells.
+/// Frame continuation after linear, alternate and skipped AI waits.
+/// OnIdle_PostThreadsProcess takes Main in ECX and returns with plain RET.
+pub const POST_THREADS_CALL: usize = 0x0086_EE6A;
+pub static POST_THREADS_HOOK: Rel32CallHookContainer<MainLoopMaintenanceFn> =
+    Rel32CallHookContainer::new();
+
+/// Post-swap calibration and diagnostics precede the AI waits.
 pub const MAIN_LOOP_MAINTENANCE_ADDR: usize = 0x008705D0;
 
 /// FUN_00836660: resolves one serialized registered-radio wrapper during load.
@@ -74,7 +80,7 @@ pub static MODEL_TASK_DTOR_HOOK: LazyLock<InlineHookContainer<ModelTaskDtorFn>> 
 /// FUN_00866a90: OOM stage executor. Called by GameHeap retry loop,
 /// periodic cleanup, and SBM heap resize. Case 8 hardcodes BSTaskManagerThread
 /// indices 0/1 without bounds check -- crashes when thread_count==1.
-/// We hook at entry to intercept case 8 and use release_bstask_sems_if_owned()
+/// We hook at entry to intercept case 8 and use worker_retry_delay()
 /// which validates the thread array before accessing slots.
 pub const OOM_STAGE_EXEC_HOOK_ADDR: usize = 0x00866A90;
 

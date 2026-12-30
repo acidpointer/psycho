@@ -69,9 +69,13 @@ pub(in super::super) fn main_retry() -> Option<Sample> {
     (current_mode() == Some(AllocatorMode::GheapAndScrapHeap)).then(|| Sample::begin(&MAIN_RETRY))
 }
 
-/// The gheap pressure consumer samples only after admission succeeds.
-pub(in super::super) fn pressure_cleanup() -> Sample {
-    Sample::begin(&PRESSURE)
+/// Include admission time but avoid reading radio state on refused frames.
+pub(in super::super) fn pressure_cleanup(start: u32) -> Sample {
+    Sample {
+        slot: &PRESSURE,
+        start,
+        radio: radio_state(),
+    }
 }
 
 /// Measure only final allocation recovery on the recorded audio worker.

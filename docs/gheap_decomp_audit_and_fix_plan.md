@@ -13,9 +13,11 @@ split checks, and the absent-heap VAS sampling change. It also adds a
 1 MiB spill growth. The model-task guard now takes a single locked snapshot
 of freed-cell metadata and its vtable. The shared destruction path no longer
 changes radio playback. See the [current recovery contract](gheap_large_modlist_compatibility.md#radio-ownership-during-recovery)
-for the independent native callers and remaining limits. Destruction
-scheduling, worker retry policy, and native identity at model-task dispatch
-remain open. Runtime acceptance remains pending and user-owned.
+for the independent native callers and remaining limits. The
+[recovery fix](gheap_large_modlist_compatibility.md#native-cleanup-and-retry-contract)
+implements the IO ordering, post-threads scheduling and signal fixes.
+The owner approved the recovery fix after playtesting. Native identity
+at model-task dispatch remains open.
 
 Scope: `psycho-engine-fixes/src/mods/heap_replacer` in full:
 
@@ -287,7 +289,7 @@ The previous “AI+IO drain” analysis misread radio media handles as IO queues
 0x86EE4E  AILinearTaskThreadManager::WaitForThreads
 ```
 
-Periodic pressure cleanup is attached to the post-swap call. The
+Baseline pressure cleanup was attached to the post-swap call. The
 multi-threaded AI path can have active work at this point, and the frame
 loop also has a single-threaded AI completion branch and branches that
 skip AI work. The radio calls contribute no AI/Havok exclusion. The
@@ -1721,11 +1723,15 @@ no new faults and repeatable improvement without losing VAS headroom.
 
 ## 13. Recovery without circular waits
 
-**Decision.** Fix the order in which recovery acquires IO resources first.
-Keep preventive reclamation, synchronous allocation recovery and the
-engine's own stage calls distinct. Keep ordinary allocation and free out
-of this change. This is a research and implementation plan. The existing
-binary still has the risk. No runtime fix has been accepted.
+**Implementation status.** The [current recovery contract](gheap_large_modlist_compatibility.md#native-cleanup-and-retry-contract)
+supersedes the baseline descriptions and proposed designs below. The
+fix reserves worker and clone tokens before the dequeue lock, runs
+preventive cleanup on the post-threads return, cancels stale requests and
+preserves refused stages through the native signal reset. Worker retries
+reacquire their own iteration token and cannot overwrite a newer stage-0
+reset. The owner confirmed playtest acceptance on 2026-12-30. The exact
+wait site in the December 25 incident remains unknown. The following
+baseline and investigation order explain the evidence behind those decisions.
 
 ### What stopped on December 25
 
@@ -1794,7 +1800,7 @@ array. G starts with one token and has a maximum of one.
    profile cannot rule this out.
 
 ```text
-Possible today
+Baseline
   main    owns Q -> probes and returns G -> wakes worker -> waits for G
   worker                                    takes G      -> waits for Q
 

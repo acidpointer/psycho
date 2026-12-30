@@ -25,7 +25,10 @@ pub enum Site {
     Phase7Enter = 1,
     Phase7Exit = 4,
     Phase10Enter = 5,
+    PostSwapReturned = 6,
     Phase10Exit = 8,
+    PostThreads = 9,
+    PostThreadsReturned = 10,
 }
 
 static LAST_MAIN_TICK_MS: AtomicU32 = AtomicU32::new(0);
@@ -37,8 +40,6 @@ static PHASE10_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 static AI_START_CALLS: AtomicU64 = AtomicU64::new(0);
 static AI_JOIN_CALLS: AtomicU64 = AtomicU64::new(0);
-static IO_PAUSE_CALLS: AtomicU64 = AtomicU64::new(0);
-static IO_RESUME_CALLS: AtomicU64 = AtomicU64::new(0);
 static LAST_STALE_REPORT_MS: AtomicU32 = AtomicU32::new(0);
 
 const IO_MANAGER_PTR_ADDR: usize = 0x01202D98;
@@ -57,6 +58,12 @@ struct ModelLoaderSnapshot {
     progress_callback: usize,
     drain_complete: u8,
     completion_active: u8,
+}
+
+/// Refine the last heartbeat without taking a clock or advancing the frame.
+#[inline]
+pub(super) fn mark_main_site(site: Site) {
+    LAST_MAIN_SITE.store(site as usize, Ordering::Release);
 }
 
 #[inline]
@@ -94,16 +101,6 @@ pub fn ai_join_enter() {
     AI_JOIN_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
-#[inline]
-pub fn io_pause_enter() {
-    IO_PAUSE_CALLS.fetch_add(1, Ordering::Relaxed);
-}
-
-#[inline]
-pub fn io_resume_enter() {
-    IO_RESUME_CALLS.fetch_add(1, Ordering::Relaxed);
-}
-
 /// Formats the engine diagnostics once the watchdog detects a stale heartbeat.
 pub(crate) type HangReporter = fn(now: u32, main_age: u32);
 
@@ -131,6 +128,8 @@ pub(crate) fn log_if_main_stale(report: HangReporter) {
 /// Emit allocator and engine telemetry for the reported heartbeat.
 pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Arguments<'_>) {
     let load = diagnostics::load_snapshot();
+    let (pause, resume, requested) = game_guard::io_snapshot();
+    game_guard::report_stall();
 
     log::warn!(
         "[HANG] main-loop heartbeat stale: age={}ms main_site={} main_seq={} main_tid={} phase7={} phase10={} load_seq={} load_depth={} load_site={} load_tid={} ai_start={} ai_join={} io_pause={} io_resume={} ai_active={} io_pause_requested={} loading={} heap_trigger={} pddq={}/{}/{}/{}/{} {}",
@@ -146,10 +145,10 @@ pub(crate) fn log_stale_snapshot(main_age: u32, display: Arguments<'_>, io: Argu
         load.thread_id,
         AI_START_CALLS.load(Ordering::Relaxed),
         AI_JOIN_CALLS.load(Ordering::Relaxed),
-        IO_PAUSE_CALLS.load(Ordering::Relaxed),
-        IO_RESUME_CALLS.load(Ordering::Relaxed),
+        pause,
+        resume,
         game_guard::is_ai_active(),
-        game_guard::io_pause_requested(),
+        requested,
         globals::is_loading(),
         globals::heap_compact_trigger_value(),
         globals::pdd_queue_count(PddQueue::NiNode),
@@ -217,6 +216,9 @@ fn site_name(site: usize) -> &'static str {
         x if x == Site::Phase7Enter as usize => "phase7-enter",
         x if x == Site::Phase7Exit as usize => "phase7-exit",
         x if x == Site::Phase10Enter as usize => "phase10-enter",
+        x if x == Site::PostSwapReturned as usize => "post-swap-returned",
+        x if x == Site::PostThreads as usize => "post-threads-enter",
+        x if x == Site::PostThreadsReturned as usize => "post-threads-returned",
         x if x == Site::Phase10Exit as usize => "phase10-exit",
         _ => "none",
     }

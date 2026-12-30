@@ -9,44 +9,17 @@
 
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use libc::c_void;
 
 use libpsycho::ffi::fnptr::FnPtr;
-use libpsycho::os::windows::winapi::{self, BorrowedHandle, WaitResult};
 
-use super::super::types;
+use super::super::{game_guard, types};
 use super::addr;
 use crate::mods::heap_replacer::game_heap::HEAP_SINGLETON;
 
-static IO_BARRIER_LAYOUT_FAILURES: AtomicU32 = AtomicU32::new(0);
-static IO_BARRIER_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
-const IO_BARRIER_LABEL: &[u8] = b"Psycho memory lifecycle\0";
-
-type EngineSpinLockFn = unsafe extern "thiscall" fn(*mut c_void, *const u8);
-type EngineSpinUnlockFn = unsafe extern "fastcall" fn(*mut c_void);
-
-/// Exclusive IO dequeue barrier used by coordinated engine destruction.
-///
-/// The native reentrant lock at `IOManager+0x20` prevents a worker from
-/// starting another task while the current iterations are drained. Dropping
-/// the guard performs the native lock's proven counter/owner release sequence.
-struct IoDequeueBarrier {
-    lock: Option<*mut u32>,
-}
-
-impl Drop for IoDequeueBarrier {
-    fn drop(&mut self) {
-        let Some(lock) = self.lock else {
-            return;
-        };
-        let release =
-            unsafe { FnPtr::<EngineSpinUnlockFn>::from_address_unchecked(addr::SPIN_LOCK_RELEASE) }
-                .as_fn();
-        unsafe { release(lock.cast()) };
-    }
-}
+#[path = "io_barrier.rs"]
+mod io_barrier;
+use io_barrier::{IoDequeueBarrier, acquire_io_dequeue_barrier};
 
 // ---------------------------------------------------------------------------
 // Game state reads (all safe -- reading from known static addresses)
@@ -221,87 +194,35 @@ pub fn is_main_thread_by_tid() -> bool {
 // BSTaskManagerThread semaphore management (OOM Stage 8)
 // ---------------------------------------------------------------------------
 
-/// Release BSTaskManagerThread semaphores if the current thread owns them.
-///
-/// Mirrors vanilla OOM Stage 8 (FUN_00866a90 case 8) but validates the
-/// IOManager thread-array layout before each call:
-///   [io+0x4c] = thread count (whatever BSTaskManager_ctor was given)
-///   [io+0x50] = ptr to count*4 bytes of BSTaskManagerThread*
-/// Vanilla hardcodes indices 0 and 1, which is unsafe when count==1
-/// (single IO worker on lower core counts). FUN_00866da0 dereferences
-/// [array + idx*4] with no bounds check -- we hit AV at 0x0044ddc0
-/// because the OOB read picked up a NULL slot.
-///
-/// Returns `true` if any semaphore was released.
+/// Shared retry count reset by native stage 0 at 0x866AD6.
+fn retry_counter() -> *mut i32 {
+    io_barrier::io_address(0x011DE70C) as *mut i32
+}
+
+/// Claim one of the native worker attempts before yielding the iteration.
+/// Stage 0 may reset the aligned LONG while the worker is parked. Never
+/// write a count captured before that reset back over the new interval.
 ///
 /// # Safety
-/// Calls game code. Safe to call from any thread during OOM recovery.
-pub unsafe fn release_bstask_sems_if_owned() -> bool {
-    let io_manager = match unsafe { *(addr::IO_MANAGER_SINGLETON as *const *mut c_void) } {
-        ptr if !ptr.is_null() => ptr,
-        _ => {
-            log::error!("[BSTASK] IOManager singleton is null, cannot release semaphores");
-            return false;
-        }
-    };
+/// The supported executable and its writable counter must be mapped.
+pub(crate) unsafe fn claim_worker_retry() -> bool {
+    let counter = unsafe { std::sync::atomic::AtomicI32::from_ptr(retry_counter()) };
+    counter
+        .fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |count| (count < 15_000).then(|| count + 1),
+        )
+        .is_ok()
+}
 
-    // Validate thread-array layout. Bail out cleanly on anything weird --
-    // we are in OOM recovery, the worst we can do is take down the game.
-    let thread_count =
-        unsafe { *((io_manager as *const u8).add(addr::IO_THREAD_COUNT_OFFSET) as *const u32) };
-    if !(1..=8).contains(&thread_count) {
-        log::error!(
-            "[BSTASK] implausible thread count {}, skipping release",
-            thread_count
-        );
-        return false;
-    }
-    let thread_array = unsafe {
-        *((io_manager as *const u8).add(addr::IO_THREAD_ARRAY_OFFSET) as *const *const *mut c_void)
-    };
-    if thread_array.is_null() {
-        log::error!("[BSTASK] IOManager thread array is null, skipping release");
-        return false;
-    }
-
-    let get_owner =
-        unsafe { FnPtr::<types::BstaskGetOwnerFn>::from_address_unchecked(addr::BSTASK_GET_OWNER) }
-            .as_fn();
-    let release_sem = unsafe {
-        FnPtr::<types::BstaskReleaseSemFn>::from_address_unchecked(addr::BSTASK_RELEASE_SEM)
-    }
-    .as_fn();
-    let signal_idle = unsafe {
-        FnPtr::<types::BstaskSignalIdleFn>::from_address_unchecked(addr::BSTASK_SIGNAL_IDLE)
-    }
-    .as_fn();
-
-    let current_tid = libpsycho::os::windows::winapi::get_current_thread_id();
-    let mut released = false;
-
-    for idx in 0..thread_count {
-        // Read slot directly. If a teardown nulled it (or the slot never
-        // existed), skip -- FUN_00866da0 has no NULL guard internally.
-        let slot = unsafe { *thread_array.add(idx as usize) };
-        if slot.is_null() {
-            continue;
-        }
-
-        let owner = unsafe { get_owner(io_manager, idx) };
-        if owner != current_tid {
-            continue;
-        }
-
-        log::debug!(
-            "[BSTASK] Thread {} semaphore owned by current thread, releasing...",
-            idx
-        );
-        unsafe { release_sem(io_manager, idx) };
-        unsafe { signal_idle(io_manager, idx) };
-        released = true;
-    }
-
-    released
+/// Sleep for the native retry interval and return with the worker's
+/// iteration ownership restored. A failed handoff cannot authorize retry.
+///
+/// # Safety
+/// Only the stage-8 hook on a non-main thread may yield its own iteration.
+pub(crate) unsafe fn worker_retry_delay() -> bool {
+    unsafe { io_barrier::worker_retry_delay() }
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +257,7 @@ pub unsafe fn run_single_oom_stage(stage: i32) -> (i32, bool) {
 ///
 /// # Safety
 /// Stages 0 through 6 require the main thread and the complete native
-/// destruction transaction: IO dequeue barrier, drained AI/Havok task groups,
+/// destruction transaction: IO dequeue barrier, Havok update section,
 /// and paired pre/post scene ownership. The caller must preserve those
 /// conditions for the complete retry sequence.
 unsafe fn run_original_oom_stage(stage: i32) -> i32 {
@@ -457,154 +378,8 @@ pub unsafe fn pdd_purge() {
     unsafe { purge(0) }; // blocking purge
 }
 
-/// Prevent new IO dequeues and wait for active BSTaskManagerThread iterations.
-///
-/// Probes each thread's iter_sem (BSTaskManagerThread+0x1C) with a zero-
-/// timeout WaitForSingleObject. WAIT_TIMEOUT means the thread is processing a
-/// task. `wait_limit_ms` is one aggregate budget shared by every worker and
-/// the background-clone thread. Zero performs a nonblocking acquisition.
-///
-/// Must be called from the main thread before Stage 5 cell unload.
-/// Without this barrier, IO threads and BackgroundCloneThread read
-/// freed cell data -> UAF crash (see crash_root_cause_io_thread_uaf.md).
-///
-/// # Safety
-///
-/// The executable identity and IOManager layouts must match the validated
-/// addresses in [`addr`]. The caller must be the main thread and must retain
-/// the returned guard across the complete destruction transaction.
-unsafe fn acquire_io_dequeue_barrier(wait_limit_ms: u32) -> Option<IoDequeueBarrier> {
-    let io_mgr = unsafe { *(addr::IO_MANAGER_SINGLETON as *const *mut c_void) };
-    if io_mgr.is_null() {
-        return Some(IoDequeueBarrier { lock: None });
-    }
-
-    let lock = unsafe {
-        (io_mgr.cast::<u8>())
-            .add(addr::IO_DEQUEUE_LOCK_OFFSET)
-            .cast::<u32>()
-    };
-    let acquire =
-        unsafe { FnPtr::<EngineSpinLockFn>::from_address_unchecked(addr::SPIN_LOCK_ACQUIRE) }
-            .as_fn();
-    unsafe { acquire(lock.cast(), IO_BARRIER_LABEL.as_ptr()) };
-    let barrier = IoDequeueBarrier { lock: Some(lock) };
-
-    let thread_count =
-        unsafe { *((io_mgr as *const u8).add(addr::IO_THREAD_COUNT_OFFSET) as *const u32) };
-    if !(1..=8).contains(&thread_count) {
-        IO_BARRIER_LAYOUT_FAILURES.fetch_add(1, Ordering::Relaxed);
-        log::error!(
-            "[IO_BARRIER] Implausible IO worker count {}, skipping worker barrier",
-            thread_count
-        );
-        return None;
-    }
-
-    let thread_array = unsafe {
-        *((io_mgr as *const u8).add(addr::IO_THREAD_ARRAY_OFFSET) as *const *const *mut c_void)
-    };
-    if thread_array.is_null() {
-        IO_BARRIER_LAYOUT_FAILURES.fetch_add(1, Ordering::Relaxed);
-        log::error!("[IO_BARRIER] IO worker array is null, skipping worker barrier");
-        return None;
-    }
-
-    let mut wait_budget_ms = wait_limit_ms;
-    for index in 0..thread_count {
-        let thread = unsafe { *thread_array.add(index as usize) };
-        if !thread.is_null()
-            && !unsafe { wait_for_bstask_thread(thread, Some(index), &mut wait_budget_ms) }
-        {
-            return None;
-        }
-    }
-
-    if !unsafe { wait_for_background_clone_thread(&mut wait_budget_ms) } {
-        return None;
-    }
-    Some(barrier)
-}
-
-unsafe fn wait_for_background_clone_thread(wait_budget_ms: &mut u32) -> bool {
-    let model_loader = unsafe { *(addr::MODEL_LOADER as *const *mut c_void) };
-    if model_loader.is_null() {
-        return true;
-    }
-    let thread = unsafe { *((model_loader as *const u8).add(0x28) as *const *mut c_void) };
-    if thread.is_null() {
-        true
-    } else {
-        unsafe { wait_for_bstask_thread(thread, None, wait_budget_ms) }
-    }
-}
-
-unsafe fn wait_for_bstask_thread(
-    thread: *mut c_void,
-    index: Option<u32>,
-    wait_budget_ms: &mut u32,
-) -> bool {
-    let sem_raw = unsafe {
-        *((thread as *const u8).add(addr::BST_ITER_SEM_HANDLE_OFFSET) as *const *mut c_void)
-    };
-    if sem_raw.is_null() {
-        return false;
-    }
-    let Ok(sem) = (unsafe { BorrowedHandle::from_raw(sem_raw) }) else {
-        return false;
-    };
-
-    let mut waited = 0u32;
-    loop {
-        match winapi::wait_for_single_object(sem, 0) {
-            WaitResult::Signaled => {
-                let _ = winapi::release_semaphore(sem, 1);
-                break;
-            }
-            WaitResult::Timeout => {
-                if *wait_budget_ms == 0 {
-                    if waited == 0 {
-                        return false;
-                    }
-                    IO_BARRIER_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
-                    match index {
-                        Some(index) => log::warn!(
-                            "[IO_BARRIER] Worker {} still busy after aggregate wait budget expired; memory cleanup deferred",
-                            index,
-                        ),
-                        None => log::warn!(
-                            "[IO_BARRIER] Background clone thread still busy after aggregate wait budget expired; memory cleanup deferred"
-                        ),
-                    }
-                    return false;
-                }
-                waited += 1;
-                *wait_budget_ms -= 1;
-                winapi::sleep(1);
-            }
-            _ => return false,
-        }
-    }
-
-    if waited > 0 {
-        match index {
-            Some(index) => {
-                log::debug!("[IO_BARRIER] Worker {} idle after {}ms", index, waited)
-            }
-            None => log::debug!(
-                "[IO_BARRIER] Background clone thread idle after {}ms",
-                waited
-            ),
-        }
-    }
-    true
-}
-
 pub fn io_barrier_diagnostic_counts() -> (u64, u64) {
-    (
-        u64::from(IO_BARRIER_LAYOUT_FAILURES.load(Ordering::Relaxed)),
-        u64::from(IO_BARRIER_TIMEOUTS.load(Ordering::Relaxed)),
-    )
+    io_barrier::diagnostic_counts()
 }
 
 /// Owns the IO barrier and native scene teardown interval.
@@ -614,7 +389,7 @@ pub fn io_barrier_diagnostic_counts() -> (u64, u64) {
 /// enable a station the player left off. It supplies no worker exclusion.
 pub(crate) struct Destruction {
     _io_barrier: IoDequeueBarrier,
-    state: Option<[u8; 12]>,
+    state: [u8; 12],
 }
 
 impl Destruction {
@@ -624,10 +399,11 @@ impl Destruction {
     /// The caller owns the recovery transaction on the engine main thread.
     pub(crate) unsafe fn begin(wait_limit_ms: u32) -> Option<Self> {
         let io_barrier = unsafe { acquire_io_dequeue_barrier(wait_limit_ms)? };
+        game_guard::mark(game_guard::Boundary::Setup);
         let state = unsafe { pre_destruction_setup() };
         Some(Self {
             _io_barrier: io_barrier,
-            state: Some(state),
+            state,
         })
     }
 
@@ -636,28 +412,20 @@ impl Destruction {
     /// # Safety
     /// The interval is active and `stage` is a native main-thread stage.
     pub(crate) unsafe fn run_oom_stage(&self, stage: i32) -> i32 {
-        debug_assert!(self.state.is_some());
         unsafe { run_original_oom_stage(stage) }
     }
 
     /// Run the deferred cleanup sequence using the native setup byte.
     pub(crate) fn cleanup_deferred(&self) {
-        if let Some(state) = &self.state {
-            unsafe { deferred_cleanup_small(state[5]) };
-        }
-    }
-
-    /// Restore scene state and resume IO. The dequeue guard remains owned
-    /// until drop so callers can finish the transaction's diagnostics.
-    pub(crate) fn restore(&mut self) {
-        if let Some(mut state) = self.state.take() {
-            unsafe { post_destruction_restore(&mut state) };
-        }
+        unsafe { deferred_cleanup_small(self.state[5]) };
     }
 }
 
 impl Drop for Destruction {
     fn drop(&mut self) {
-        self.restore();
+        // EndMemoryFree only unnests its own pause. The barrier fields
+        // release the locks before the outer resume wakes any worker.
+        game_guard::mark(game_guard::Boundary::Restore);
+        unsafe { post_destruction_restore(&mut self.state) };
     }
 }
