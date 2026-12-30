@@ -4,8 +4,14 @@ begin Function { int atomFirstMod, int atomFirstLocal, int atomSecondMod, int at
     if eval (IsFormValid atomFirst) && (IsFormValid atomSecond) && atomFirst != atomSecond
         if eval !(atomFirst.GetDead) && !(atomFirst.GetDisabled) && !(atomFirst.GetPlayerTeammate)
             if eval !(atomSecond.GetDead) && !(atomSecond.GetDisabled) && !(atomSecond.GetPlayerTeammate)
-                if eval (atomFirst.GetShouldAttack atomSecond) > 0 && (atomSecond.GetShouldAttack atomFirst) > 0
+                let int atomForward := atomFirst.GetShouldAttack atomSecond
+                let int atomReverse := atomSecond.GetShouldAttack atomFirst
+                if eval atomForward > 0 && atomReverse > 0
                     SetFunctionValue 1
+                    Return
+                endif
+                if eval atomForward == 0 && atomReverse == 0
+                    SetFunctionValue 2
                     Return
                 endif
             endif

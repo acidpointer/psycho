@@ -220,6 +220,36 @@ impl Population {
         roster.cursor = (roster.cursor + 1) % count;
     }
 
+    /// Only a matching live observation or a recent confirmation of the
+    /// exact base can waive cover for a provisional placement.
+    pub(super) fn verified_witnesses(
+        &self,
+        world: u32,
+        nearby: &[Actor],
+        roster: &[Actor],
+        accepts_side: impl Fn(bool) -> bool,
+    ) -> BTreeSet<(u32, u32)> {
+        let live_witnesses: BTreeSet<_> = nearby
+            .iter()
+            .filter(|actor| {
+                actor.world == world
+                    && accepts_side(actor.friendly)
+                    && actor.eligible()
+                    && !actor.dead
+                    && !actor.inferred_variant()
+            })
+            .map(|actor| (actor.base, actor.id))
+            .collect();
+        let mut verified = live_witnesses;
+        verified.extend(
+            roster
+                .iter()
+                .filter(|actor| self.reaction_verified(actor.base, actor.friendly))
+                .map(|actor| (actor.base, actor.id)),
+        );
+        verified
+    }
+
     /// An unobserved base remains provisional. A contrary observation expires.
     pub(super) fn reaction_allowed(&self, base: u32, friendly: bool) -> bool {
         self.reactions

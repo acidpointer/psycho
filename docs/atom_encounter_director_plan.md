@@ -588,9 +588,19 @@ After quiet travel, the inclusive MCM draw opens the normal opportunity
 window. One pacing roll chooses quiet or permits one weighted selection.
 The [strategies](../atom/src/encounters/director/strategies.rs) propose a
 goal, cast, formation and approach. They include friendly and hostile
-patrols, roadside rests, search parties, territorial creatures, sentries,
-aftermath investigations, changes after repeated fights, rival crossings
-and rare split approaches. All use the same pacing policy.
+patrols, passing travelers, roadside rests, search parties, territorial
+creatures, sentries, aftermath investigations, changes after repeated
+fights, rival crossings and rare split approaches.
+
+A change from a hostile sentry to a hostile patrol used to count as
+variety even when both went straight for the party. The director now
+also considers the latest committed outcome in this world. After an
+ordinary hostile encounter, a new draw with eligible alternatives
+chooses among peaceful scenes and rival crossings. This preference
+expires after the maximum configured interval plus 240 gameplay seconds.
+Without alternatives the ordinary hostile strategies remain eligible.
+The quiet roll, recovery and activity checks still apply. An available
+source is not a guarantee of a safe site or a successful commit.
 A failed placement search or a momentarily empty cast roster keeps the
 intent and level draw within the current 90-second retry window. A
 separate spatial seed allows new probes without changing the draw. An
@@ -602,13 +612,18 @@ still change the next cast. Area spacing and elite spacing still apply.
 Automatic pacing treats a surviving hostile encounter as current pressure
 while it targets the party or has a live member within 4,096 units.
 An actor pending retirement still contributes pressure while it targets
-the party. Manual requests continue to use their own pacing rules.
+the party. Active peaceful travelers reserve the same local radius for
+friendly admission. A patrol left behind elsewhere in the world no
+longer blocks every friendly proposal. Manual requests continue to use
+their own pacing rules.
 
 Encounter Size selects Solo, Pairs, Mixed, or Squads. In Mixed, lookouts
 can use pairs, passing patrols and changes after repeated fights can use
 three actors, and investigations can use a solo. Rare split approaches
-use distinct sites. Formation checks use individually probed offsets
-and share one level budget. Support can use a different reusable actor
+use distinct sites. Mixed and Squads can also send two opposing pairs
+on a [rival crossing](#p2-give-actors-a-reason-to-be-there).
+Formation checks use individually probed offsets. All hostile members
+share one level budget. Support can use a different reusable actor
 base when the authored pool or family gives a connection and the native
 base factions and aggression agree. Each group counts as one spot.
 Automatic actors require a full goal. A flexible formation can shrink
@@ -728,9 +743,11 @@ variants using the same model share repetition history.
 and [GECK aggression levels](https://geckwiki.com/index.php/AI_Data_Tab).
 
 Friendly actors keep their native levels and use a separate actor-count
-budget of up to two compatible members with a verified Cross or Patrol
-route. `atom friendly` requests this encounter through the existing
-command slot. Quiet automatic opportunities can also choose one when a
+budget of up to two compatible members. Passing travelers cross to one
+stop before departure, while patrols have an additional waypoint. Rest
+and Investigate use their own holds. Each requires a complete route.
+`atom friendly` requests a patrol through the existing command slot.
+Quiet automatic opportunities can also choose one when a
 friendly scene is locally supported. A peaceful active patrol can coexist
 with a hostile encounter. ATOM leaves faction memberships, reputation,
 and combat decisions to the game.
@@ -898,8 +915,14 @@ and [world camera and axis evidence](graphics_fnv_omv_ao_blink_research_plan.md)
 The native coordinate path uses the internal placement operation called
 by vanilla PlaceAtMe. ATOM records the native ID on return, verifies the actual
 actor, and checks that XYZ resolves to the planned unowned exterior cell.
-Automatic goals can travel laterally. Manual distant approaches retain
-their nearer waypoint test.
+Automatic goals can travel laterally. When traveling alone, automatic
+hostile and rival starts and waypoint targets stay at least 3,000
+horizontal units from the player's sampled position. The two distant
+bands split the original total ground probe budget. Peaceful travel
+can still use nearer terrain. These are planning distances. Neither
+movement during the encounter nor native detection has a fixed radius
+under ATOM's control. Manual distant approaches retain their nearer
+waypoint test.
 When a nearby living teammate is present, an ordinary hostile start
 must instead be at least 4,500 horizontal units from the player and
 each sampled teammate. Placement gives priority to points at least 6,500
@@ -1033,7 +1056,7 @@ acceptance.
 Co-save records are versioned and preserve the random stream, interval,
 cooldowns, spots, contact history, and active members. The expanded record
 uses the existing one-byte count for up to 255 tracked actors and reads
-versions 1 through 9. Version 3 adds the legacy pending level draw, elite spacing,
+versions 1 through 10. Version 3 adds the legacy pending level draw, elite spacing,
 last contact goal, and each approved member's level, starting health,
 goal route, and phase. Version 4 adds the actor's role and the extra
 Patrol waypoint. Version 5 adds the committed Investigate goal. Version 6
@@ -1042,10 +1065,13 @@ base reconstruction and deletion tracking. Version 8 saves the eight most
 recent committed scene profiles and the timestamp of the last fight episode.
 Version 9 adds Rest, Territory and Rival routes, the last issued inventory
 generation and one serial for each tracked member when a director exists.
-Older rows keep zero inventory authority. Loading preserves history and
-starts fresh admission timing. Profiles contain actual cast keys, goal,
-allegiance, site and member counts,
-and the lead's distance band. Confirmed party contact also updates the
+Version 10 expands each history row from three to four family slots for
+opposed patrols. Actor rows are unchanged. Versions before 9 keep zero
+inventory authority. Older DLLs reject version 10, so use a separate
+save for testing and keep the original save and co-save together.
+Loading preserves history and starts fresh admission timing. Profiles
+contain actual cast keys, goal, whether the entire scene was friendly,
+site and member counts, and the lead's distance band. Confirmed party contact also updates the
 existing cast and goal history. A pending strategy uses fresh observations
 after a load. A missing route reference
 on load keeps the actor in the ownership record for safe retirement. If a
@@ -1277,14 +1303,46 @@ pause with a location check. It does not use furniture or add animations.
 The director can also choose a friendly patrol. Neither a recent fight nor
 a friendly observation guarantees another encounter.
 
-Mixed size permits two rival actors. At most six local witness pairs are
-tested for [mutual hostility](../atom/src/encounters/scripts/rivals.gek).
-Witnesses must be living, eligible and from different families. A retry
-must preserve both identities. The starts are separated, stops converge
-to within 256 to 768 units and exits diverge. The shared budget, bypass and
-two-site spacing still apply. Native hostility is rechecked on the copies.
-A partial pair orders withdrawal. Loss or serious injury can also cause
-withdrawal after combat. Detection, engagement and the winner remain native.
+Mixed permits a duel between two player-hostile witnesses. Mixed and
+Squads can also pair a player-friendly patrol with a hostile patrol.
+The original shared 1,800-second split cooldown excluded duels after
+any split. Rival crossings now use 240 seconds of same-world
+history independently of the split cooldown. Spot spacing still applies.
+
+At most six local witness pairs are tested for
+[mutual hostility](../atom/src/encounters/scripts/rivals.gek) per search.
+The first four probes favor opposing patrols and the other two favor
+duels. Either can use unused probes. The two witnesses must be living,
+eligible, observed locally and from different families. Neither can be
+fighting or talking at selection. A retry
+must preserve their identities and sides. Each patrol uses its own
+witness for its lead and support. A patrol crossing needs four free
+slots, the usual two-person peaceful budget and a legal non-elite
+hostile pair. Solo and Pairs do not request patrol battles.
+
+The first stop needs a possible second start and meeting point before
+spending native queries on the stop. Starts remain separated, stops converge
+to within 256 to 768 units and exits diverge. Both groups need full
+routes and a common bypass. ATOM places the friendly side first and
+rechecks both witnesses before each placement. Every new copy must
+match its expected reaction to the player. Both native attack decisions
+must be positive across sides and zero between squadmates. Missing or
+one-way evidence fails verification. A full four-actor commit adds up
+to four witness rechecks and six copy-pair checks after selection.
+A partial crossing orders withdrawal. Each patrol responds to its own
+losses. Duels retain shared withdrawal. Combat interrupts Travel and
+Fallout chooses detection, engagement and the winner.
+
+The user confirmed playtest acceptance of the encounter variety and
+opposing patrol changes on 2026-12-30.
+
+For regression checks, repeat a long exterior route at the same pace and
+intervals, alone and with a companion. Check automatic commits in
+`atom-latest.log` against `atom roster` and `atom status`. Look for passing
+travelers, rest and patrol routes, and a `rival_crossing` with
+`allegiance=mixed`, two sites and four approved actors. Observe the
+approach without intervening, then save and reload during travel and
+check that both groups retain their sides and leave or retire safely.
 Compare the first observed combat target with each spawned ID. A planned
 waypoint or attack prediction cannot establish the actual opponent.
 

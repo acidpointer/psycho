@@ -3,7 +3,7 @@
 use std::num::NonZeroU16;
 
 use crate::camera::third_person::Vec3;
-use crate::encounters::{Anchor, Band, Request, goal::Kind};
+use crate::encounters::{Anchor, Band, Request, engine::Rivals, goal::Kind};
 
 #[derive(Clone, Copy)]
 pub(in crate::encounters) enum Approach {
@@ -23,14 +23,14 @@ pub(in crate::encounters) struct SceneIntent {
     pub approach: Approach,
     pub focus: Option<Anchor>,
     pub avoid_family: Option<u64>,
-    pub rivals: Option<[u32; 2]>,
+    pub rivals: Option<Rivals>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Context {
     pub heading: Option<Vec3>,
     pub long_journey: bool,
-    pub rivals: Option<[u32; 2]>,
+    pub rivals: Option<Rivals>,
     pub creatures: bool,
     pub scene: Option<Anchor>,
     pub repeat_family: Option<u64>,
@@ -48,6 +48,7 @@ pub(super) type Strategy = fn(&Context) -> Option<Proposal>;
 pub(super) const STRATEGIES: &[(&str, Strategy)] = &[
     ("passing_patrol", passing_patrol),
     ("friendly_patrol", friendly_patrol),
+    ("passing_travelers", passing_travelers),
     ("roadside_rest", roadside_rest),
     ("search_party", search_party),
     ("territorial_creature", territorial_creature),
@@ -72,6 +73,16 @@ impl SceneIntent {
             avoid_family: None,
             rivals: None,
         }
+    }
+
+    /// Keep each site on its elected side through planning and commit.
+    pub(in crate::encounters) fn friendly_at(self, site: usize) -> bool {
+        self.friendly || (site == 0 && matches!(self.rivals, Some(Rivals::Patrols(_))))
+    }
+
+    /// Only opposed patrols can draw witnesses from both rosters.
+    pub(in crate::encounters) fn accepts_side(self, friendly: bool) -> bool {
+        self.friendly == friendly || matches!(self.rivals, Some(Rivals::Patrols(_)))
     }
 
     /// Console requests describe a scene without opening an automatic window.
@@ -137,6 +148,13 @@ fn passing_patrol(context: &Context) -> Option<Proposal> {
     let mut scene = SceneIntent::new(Kind::Cross, Approach::Ahead(band));
     scene.members = context.patrol_group;
     (context.hostile && context.heading.is_some()).then_some((NonZeroU16::new(8)?, scene))
+}
+
+fn passing_travelers(context: &Context) -> Option<Proposal> {
+    let mut scene = SceneIntent::new(Kind::Cross, Approach::Ahead(Band::Far));
+    scene.friendly = true;
+    scene.members = context.group.min(2);
+    (context.friendly && context.heading.is_some()).then_some((NonZeroU16::new(8)?, scene))
 }
 
 fn friendly_patrol(context: &Context) -> Option<Proposal> {
@@ -206,9 +224,17 @@ fn territorial_creature(context: &Context) -> Option<Proposal> {
 }
 
 fn rival_crossing(context: &Context) -> Option<Proposal> {
-    let mut scene = SceneIntent::new(Kind::Rival, Approach::Prefer(Band::Medium));
-    scene.rivals = Some(context.rivals?);
+    let rivals = context.rivals?;
+    let mut scene = SceneIntent::new(Kind::Rival, Approach::Prefer(Band::Far));
+    scene.rivals = Some(rivals);
     scene.sites = 2;
     scene.exact_formation = true;
-    (context.hostile && context.split_capacity >= 2).then_some((NonZeroU16::new(9)?, scene))
+    let weight = match rivals {
+        Rivals::Patrols(_) => {
+            scene.members = 2;
+            16
+        }
+        Rivals::Duel(_) => 9,
+    };
+    context.hostile.then_some((NonZeroU16::new(weight)?, scene))
 }

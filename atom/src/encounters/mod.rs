@@ -36,7 +36,7 @@ pub(crate) use config::publish_config;
 pub use config::{EncounterConfig, EncounterConfigError};
 use cosave::MAX_OWNED;
 use director::{Director, SceneRecord, Situation};
-use engine::{Actor, EngineResult, Game, Interfaces};
+use engine::{Actor, EngineResult, Game, Interfaces, Rivals};
 use population::{append_pool_variants, live_pool_source, remember_roster};
 use threat::Budget;
 
@@ -45,7 +45,10 @@ const RETAINED_SAVES: usize = 8;
 const REACTION_RETRIES: usize = 3;
 const LIVE_PRESSURE_RADIUS: f32 = 4096.0;
 const SAMPLE_ERROR_DELAY: Duration = Duration::from_secs(10);
+// Ordinary groups and split sites stay capped at three. Only two opposed
+// patrols can use the fourth slot, with two actors on each side.
 const MAX_MEMBERS: usize = 3;
+const MAX_SCENE_MEMBERS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -756,7 +759,7 @@ impl Session {
             return Ok(());
         }
         let already_owned = self.owned.len();
-        let member_limit = (MAX_OWNED - already_owned).min(MAX_MEMBERS);
+        let member_limit = (MAX_OWNED - already_owned).min(MAX_SCENE_MEMBERS);
         let activity = if automatic_busy {
             "live_encounter"
         } else if member_limit == 0 {
@@ -780,6 +783,27 @@ impl Session {
         let (mut roster, friendly_sources) = world_roster
             .resident
             .candidates(&world_roster.hostile, &world_roster.friendly);
+        let friendly_available = !live.friendly && !friendly_sources.is_empty();
+        let patrols = friendly_available
+            && member_limit >= MAX_SCENE_MEMBERS
+            && matches!(config.size(), 2 | 3);
+        let duels = member_limit >= 2 && config.size() == 2;
+        let rivals = if !manual
+            && complete
+            && !live.hostile
+            && (patrols || duels)
+            && director.rivals_due(player.world)
+        {
+            engine.rivals(
+                game,
+                &roster,
+                if patrols { &friendly_sources } else { &[] },
+                nearby,
+                duels,
+            )
+        } else {
+            None
+        };
         let Some(opportunity) = director.opportunity(
             config,
             request,
@@ -793,19 +817,10 @@ impl Session {
                     || nearby
                         .iter()
                         .any(|actor| live_pool_source(actor, player.world).is_some()),
-                friendly: !live.friendly && !friendly_sources.is_empty(),
+                friendly: friendly_available,
                 scene,
                 creatures: roster.iter().any(|a| native::creature(a.base)),
-                rivals: if !manual
-                    && complete
-                    && !live.hostile
-                    && member_limit >= 2
-                    && config.size() == 2
-                {
-                    engine.rivals(game, &roster, nearby)
-                } else {
-                    None
-                },
+                rivals,
             },
         ) else {
             return Ok(());
@@ -884,48 +899,43 @@ impl Session {
             roster.retain(|a| native::creature(a.base));
         }
         if let Some(pair) = scene_intent.rivals {
-            roster.retain(|a| pair.contains(&a.id) && !a.inferred_variant());
+            roster.retain(|a| {
+                pair.witnesses().contains(&a.id) && !a.inferred_variant() && !a.resident_source
+            });
         }
         let challenge = challenge.for_roster(
             roster
                 .iter()
                 .filter_map(|actor| challenge.planned_level(actor.level, actor.scalable, false)),
         );
-        let allowance = if friendly {
+        if friendly {
             roster = friendly_sources;
-            Budget::Friendly
-        } else {
-            Budget::Hostile(challenge)
-        };
-        let live_witnesses: BTreeSet<_> = nearby
-            .iter()
-            .filter(|actor| {
-                actor.world == player.world
-                    && actor.friendly == friendly
-                    && actor.eligible()
-                    && !actor.dead
-                    && !actor.inferred_variant()
-            })
-            .map(|actor| (actor.base, actor.id))
-            .collect();
-        let mut verified = live_witnesses;
-        verified.extend(
-            roster
-                .iter()
-                .filter(|actor| {
-                    world_roster
-                        .resident
-                        .reaction_verified(actor.base, friendly)
-                })
-                .map(|actor| (actor.base, actor.id)),
-        );
+        } else if let Some(Rivals::Patrols([first, _])) = scene_intent.rivals {
+            roster.extend(
+                friendly_sources
+                    .into_iter()
+                    .filter(|a| a.id == first && !a.inferred_variant() && !a.resident_source),
+            );
+        }
+        let verified =
+            world_roster
+                .resident
+                .verified_witnesses(player.world, nearby, &roster, |side| {
+                    scene_intent.accepts_side(side)
+                });
         let scans = self.scans.get_or_insert_with(Box::default);
         let Some(mut commit) = scans.survey(engine, game, manual, player, &cells, nearby) else {
             director.yield_to_activity("incomplete_landscape");
             return Ok(());
         };
         let trigger = request.map_or("automatic", Request::name);
-        let allegiance = if friendly { "friendly" } else { "hostile" };
+        let allegiance = if matches!(scene_intent.rivals, Some(Rivals::Patrols(_))) {
+            "mixed"
+        } else if friendly {
+            "friendly"
+        } else {
+            "hostile"
+        };
         let (scaling_status, scaling_mismatch) = scaling.err().unwrap_or(("active", 0));
         let travel_mismatch = native::travel_incompatible_entry().unwrap_or_default();
         let plan = commit.plan(
@@ -935,7 +945,7 @@ impl Session {
                 intent: scene_intent,
                 manual,
                 member_limit,
-                budget: allowance,
+                challenge,
                 heading: opportunity.heading,
                 seed: opportunity.seed,
                 teammates: &teammates,
@@ -964,12 +974,13 @@ impl Session {
             for actor in roster.iter().filter(|actor| actor.world == player.world) {
                 scalable += usize::from(actor.scalable);
                 if scaling.is_ok()
-                    && !friendly
+                    && !actor.friendly
                     && !actor.scalable
                     && let Some(reason) = actor_scaling::source_rejection(actor.base)
                 {
                     *scaling_rejected.entry(reason).or_insert(0) += 1;
                 }
+                let allowance = Budget::for_side(challenge, actor.friendly);
                 within_level += usize::from(allowance.planned_cost(actor, false).is_some());
                 *roster_levels.entry(actor.level as i64).or_insert(0) += 1;
             }
@@ -1005,7 +1016,7 @@ impl Session {
         }
         let mut occupied = [false; MAX_MEMBERS];
         let mut approved = 0;
-        let mut cast = [0; MAX_MEMBERS];
+        let mut cast = [0; MAX_SCENE_MEMBERS];
         let mut first_goal = None;
         let mut first_band = Band::Medium;
         let mut goal_actors = 0;
@@ -1015,11 +1026,11 @@ impl Session {
         let mut reaction_rejections = 0;
         let mut reaction_unverified = 0;
         let mut reaction_retries = 0;
-        let mut committed_cost = 0;
+        let mut spent = [0u16; 2];
         let mut elite = false;
         let mut fight_scene = plan.fight_scene;
         let mut pending = VecDeque::from(plan.members);
-        let mut first_rival = None;
+        let mut rival_actors = [None; MAX_SCENE_MEMBERS];
         let mut refresh = false;
         let mut leads = [None::<Actor>; MAX_MEMBERS];
         let mut stale_sources = BTreeSet::new();
@@ -1041,9 +1052,17 @@ impl Session {
                 }
                 refresh = false;
                 let mut intent = planned_intent;
-                if scene_intent.rivals.is_some() && intent.site != approved {
+                // A missing rival cannot be replaced by a different source
+                // or silently turn a crossing into an ordinary hostile spawn.
+                if scene_intent.rivals.is_some()
+                    && intent.site * scene_intent.members + usize::from(intent.support) != approved
+                {
                     break;
                 }
+                let friendly = scene_intent.friendly_at(intent.site);
+                let allegiance = if friendly { "friendly" } else { "hostile" };
+                let allowance = Budget::for_side(challenge, friendly);
+                let committed_cost = spent[usize::from(friendly)];
                 let lead = leads[intent.site];
                 if intent.support && lead.is_none() {
                     continue;
@@ -1158,7 +1177,8 @@ impl Session {
                     continue;
                 };
                 if let Some(pair) = scene_intent.rivals
-                    && (live_side != Some(false) || !engine.opposed(game, pair))
+                    && (live_side != Some(friendly)
+                        || engine.opposed(game, pair.witnesses()) != Some(true))
                 {
                     break;
                 }
@@ -1286,16 +1306,17 @@ impl Session {
                 } else if !allegiance_verified {
                     stale_sources.insert(intent.witness.provenance());
                 }
-                let opposed =
-                    first_rival.is_none_or(|first| engine.opposed(game, [first, actor.id]));
-                if !opposed {
+                let sides_verified = rival_actors.iter().flatten().all(|&(site, other)| {
+                    engine.opposed(game, [other, actor.id]) == Some(site != intent.site)
+                });
+                if !sides_verified {
                     log::debug!(
-                        "[ENCOUNTERS] Rival hostility not confirmed ref={:08X}",
+                        "[ENCOUNTERS] Rival sides not confirmed ref={:08X}",
                         actor.id
                     );
                 }
                 if !pose_verified
-                    || !opposed
+                    || !sides_verified
                     || !allegiance_verified
                     || (actor.source_base.is_some() && placed.level != level)
                     || cost.is_none_or(|cost| committed_cost + cost > allowance.limit())
@@ -1322,7 +1343,7 @@ impl Session {
                     continue;
                 }
                 if scene_intent.rivals.is_some() {
-                    first_rival = Some(actor.id);
+                    rival_actors[approved] = Some((intent.site, actor.id));
                 }
                 if !intent.support {
                     leads[intent.site] = Some(intent.witness);
@@ -1338,7 +1359,7 @@ impl Session {
                 member.retiring = false;
                 member.stock = director.allocate_stock();
                 member.publish_stock();
-                committed_cost += cost.unwrap_or_default();
+                spent[usize::from(friendly)] += cost.unwrap_or_default();
                 elite |= !friendly && challenge.elite(placed.level);
                 member.actor.point = [x, y, z];
                 member.level = Some(placed.level as u32);
@@ -1348,10 +1369,11 @@ impl Session {
                 if let Some(route) = intent.goal {
                     goal_actors += 1;
                     member.goal = Some(goal::Progress::new(
-                        // The two rivals share a loss response, never an AI faction.
+                        // Duels share a loss response. Each patrol handles
+                        // its own casualties independently of its opponent.
                         group_base
                             + 1
-                            + if scene_intent.rivals.is_some() {
+                            + if matches!(scene_intent.rivals, Some(Rivals::Duel(_))) {
                                 0
                             } else {
                                 intent.site as u64
@@ -1417,7 +1439,7 @@ impl Session {
             }
             Ok(())
         })();
-        if scene_intent.rivals.is_some() && approved != 2 {
+        if scene_intent.rivals.is_some() && approved != planned {
             for member in &mut self.owned[already_owned..] {
                 if let Some(goal) = &mut member.goal {
                     goal.withdraw();
@@ -1436,7 +1458,7 @@ impl Session {
                 SceneRecord {
                     world: player.world,
                     goal: first_goal,
-                    friendly,
+                    friendly: spent[0] == 0,
                     sites: committed.len() as u8,
                     members: approved as u8,
                     band: first_band,
@@ -1666,10 +1688,9 @@ impl Session {
             if same_world && !placed.dead && !placed.disabled {
                 if placed.party_target {
                     live.hostile = true;
-                } else if !member.retiring && member.friendly {
-                    live.friendly = true;
                 } else if !member.retiring && distance <= LIVE_PRESSURE_RADIUS {
-                    live.hostile = true;
+                    live.friendly |= member.friendly;
+                    live.hostile |= !member.friendly;
                 }
             }
             index += 1;

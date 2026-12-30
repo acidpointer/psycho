@@ -9,7 +9,7 @@ use super::director::{CastRank, Director, roll};
 use super::engine::{Actor, EngineResult, Game, Interfaces, Player};
 use super::goal;
 use super::goal::{Landscape, avoids};
-use super::threat::Budget;
+use super::threat::{Budget, Challenge};
 use super::{Anchor, Band, MAX_MEMBERS, Member, MemberPlan, native};
 use crate::camera::third_person::{Vec3, encounter_has_cover, encounter_room};
 
@@ -109,7 +109,7 @@ pub(super) struct Opportunity<'a> {
     pub intent: SceneIntent,
     pub manual: bool,
     pub member_limit: usize,
-    pub budget: Budget,
+    pub challenge: Challenge,
     pub heading: Option<Vec3>,
     pub seed: u64,
     pub teammates: &'a [Vec3],
@@ -119,19 +119,25 @@ pub(super) struct Opportunity<'a> {
 #[derive(Clone, Copy)]
 struct Arrival<'a> {
     player: Anchor,
+    solo_buffer: bool,
     teammates: &'a [Vec3],
 }
 
 impl Arrival<'_> {
     fn party_clear(self, point: Vec3, minimum: f32) -> bool {
-        self.teammates.is_empty()
+        (!self.solo_buffer && self.teammates.is_empty())
             || std::iter::once(self.player.point)
                 .chain(self.teammates.iter().copied())
                 .all(|member| (point - member).horizontal_length() >= minimum)
     }
 
     fn start(self, point: Vec3) -> bool {
-        self.party_clear(point, BANDS[Band::VeryFar as usize].0)
+        let band = if self.teammates.is_empty() {
+            Band::Far
+        } else {
+            Band::VeryFar
+        };
+        self.party_clear(point, BANDS[band as usize].0)
     }
 
     fn waypoint(self, point: Vec3) -> bool {
@@ -196,10 +202,11 @@ fn select(
     };
     let arrival = Arrival {
         player: player_anchor,
+        solo_buffer: !opportunity.manual && !opportunity.intent.friendly,
         teammates: opportunity.teammates,
     };
     let party_buffer = !arrival.teammates.is_empty();
-    let allowance = opportunity.budget;
+    let challenge = opportunity.challenge;
     let verified = |actor: &Actor| opportunity.verified.contains(&(actor.base, actor.id));
     let intent = opportunity.intent;
     let manual = opportunity.manual;
@@ -210,7 +217,7 @@ fn select(
     let goal_required = intent.require_route;
     let sites = intent.sites.min(opportunity.member_limit);
     let per_site = opportunity.member_limit / sites.max(1);
-    let group = if matches!(allowance, Budget::Hostile(challenge) if challenge.elite_window()) {
+    let group = if !intent.friendly && challenge.elite_window() {
         1
     } else {
         intent.members.min(per_site)
@@ -231,6 +238,12 @@ fn select(
     };
     if let Some(band) = band.as_ref() {
         bands = std::slice::from_ref(band);
+    } else if arrival.solo_buffer {
+        bands = if preferred == Band::VeryFar {
+            &[2, 1]
+        } else {
+            &[1, 2]
+        };
     }
     let mut fight_scene = intent.focus.filter(|scene| {
         markers.iter().any(|anchor| {
@@ -253,11 +266,10 @@ fn select(
     let mut candidates: Vec<_> = roster
         .iter()
         .filter(|actor| {
-            actor.eligible()
-                && actor.world == player.world
-                && actor.friendly == allowance.friendly()
+            actor.eligible() && actor.world == player.world && intent.accepts_side(actor.friendly)
         })
         .filter_map(|actor| {
+            let allowance = Budget::for_side(challenge, actor.friendly);
             let score = director.candidate_score(actor, allowance, intent, group, false)?;
             Some((score, actor))
         })
@@ -303,7 +315,7 @@ fn select(
     if party_buffer
         || (band.is_none()
             && !scene_required
-            && !allowance.friendly()
+            && !intent.friendly
             && outer_band_available(
                 player.point,
                 nearby
@@ -321,7 +333,7 @@ fn select(
     sample_ground(
         &mut random,
         player,
-        band,
+        bands,
         ranges,
         nearby,
         &mut plan,
@@ -363,19 +375,19 @@ fn select(
     }
 
     let mut bypasses = None;
-    let mut budget = allowance.limit();
+    let mut spent = [0u16; 2];
     let mut hazards = Vec::with_capacity(MAX_MEMBERS * 4);
-    let lead_priority = |actor: &Actor| match allowance {
-        Budget::Hostile(challenge) => allowance
+    let lead_priority = |actor: &Actor| match Budget::for_side(challenge, actor.friendly) {
+        allowance @ Budget::Hostile(challenge) => allowance
             .planned_level(actor, false)
             .filter(|&level| challenge.native_fallback(level))
             .map_or(u32::MAX, |level| level as u32),
         Budget::Friendly => u32::MAX,
     };
-    let best_lead = candidates
-        .first()
-        .map_or(0, |(_, actor)| lead_priority(actor));
     for site in 0..sites {
+        let friendly = intent.friendly_at(site);
+        let allowance = Budget::for_side(challenge, friendly);
+        let budget = allowance.limit() - spent[usize::from(friendly)];
         let used_waypoints: BTreeSet<_> = plan.members.iter().flat_map(route_waypoints).collect();
         let new_family = |actor: &Actor| {
             plan.members
@@ -384,11 +396,14 @@ fn select(
         };
         let mut leads: Vec<_> = candidates.iter().map(|(_, actor)| *actor).collect();
         if let Some(pair) = intent.rivals {
-            leads.retain(|actor| pair.get(site) == Some(&actor.id));
+            leads.retain(|actor| {
+                actor.friendly == friendly && pair.witnesses().get(site) == Some(&actor.id)
+            });
         }
         if site != 0 {
             leads.sort_by_key(|actor| (Reverse(lead_priority(actor)), !new_family(actor)));
         }
+        let best_lead = leads.first().map_or(0, |actor| lead_priority(actor));
         // Each site gets a bounded search. A successful first approach can
         // spend its entire band budget without starving later split sites.
         let route_limit = ROUTE_QUERIES / bands.len();
@@ -404,11 +419,15 @@ fn select(
         let mut group_routes = BANDS.map(|_| routes((!manual).then_some(player.point)));
         let mut group_probes = [FORMATION_PROBES * BANDS.len() / bands.len(); BANDS.len()];
         let mut fallback: Vec<MemberPlan> = Vec::new();
-        let goal_choice = if intent.rivals.is_some() && site > 0 {
-            plan.members
-                .first()
-                .and_then(|member| member.goal)
-                .map(GoalChoice::Rival)
+        let goal_choice = if intent.rivals.is_some() {
+            if site == 0 {
+                Some(GoalChoice::FirstRival(&points))
+            } else {
+                plan.members
+                    .first()
+                    .and_then(|member| member.goal)
+                    .map(GoalChoice::Rival)
+            }
         } else if scene_required {
             fight_scene.map(GoalChoice::Investigate)
         } else {
@@ -456,10 +475,9 @@ fn select(
                     break;
                 }
                 let overlaps = if intent.rivals.is_some() {
-                    plan.sites.iter().any(|&other| {
-                        !(SITE_SEPARATION..=2.0 * GOAL_APPROACH)
-                            .contains(&(anchor.point - other).length())
-                    })
+                    plan.sites
+                        .iter()
+                        .any(|&other| !rival_spacing(anchor.point, other))
                 } else {
                     !distinct_approach(player.point, anchor.point, &plan.sites)
                 };
@@ -577,6 +595,9 @@ fn select(
                 }
                 if members.len() < group {
                     *plan.rejected.entry("formation_unavailable").or_default() += 1;
+                    if required_shape.is_some() {
+                        continue;
+                    }
                 }
                 if manual
                     && !scene_required
@@ -675,7 +696,7 @@ fn select(
         }
         plan.sites.push(lead.anchor.point);
         hazards.extend(activity_points(&fallback));
-        budget -= fallback
+        spent[usize::from(friendly)] += fallback
             .iter()
             .filter_map(|member| allowance.planned_cost(&member.witness, member.support))
             .sum::<u16>();
@@ -710,7 +731,7 @@ pub(super) fn band_at(distance: f32) -> Band {
 fn sample_ground(
     random: &mut u64,
     player: Player,
-    requested_band: Option<usize>,
+    bands: &[usize],
     ranges: [(f32, f32); BANDS.len()],
     nearby: &[Actor],
     plan: &mut Plan,
@@ -726,7 +747,7 @@ fn sample_ground(
     witnesses.dedup_by_key(|(id, _)| *id);
     let mut sectors = Vec::with_capacity(witnesses.len() + 1);
     for (band_index, band) in ranges.into_iter().enumerate() {
-        if requested_band.is_some_and(|requested| requested != band_index) {
+        if !bands.contains(&band_index) {
             continue;
         }
         sectors.clear();
@@ -743,10 +764,12 @@ fn sample_ground(
             far: band.1,
         });
         let start = (roll(random) % sectors.len() as u64) as usize;
-        let probes = if requested_band.is_some() || band_index == 0 {
-            NEAR_PROBES
-        } else {
-            PROBES_PER_BAND
+        let probes = match bands.len() {
+            1 => NEAR_PROBES,
+            // Redistribute the solo hostile search across both distant bands.
+            2 => (NEAR_PROBES + 2 * PROBES_PER_BAND) / 2,
+            _ if band_index == 0 => NEAR_PROBES,
+            _ => PROBES_PER_BAND,
         };
         for index in 0..probes {
             let selection = if index == 0 {
@@ -1138,10 +1161,19 @@ fn approach(
 }
 
 #[derive(Clone, Copy)]
-enum GoalChoice {
+enum GoalChoice<'a> {
     Investigate(Anchor),
+    FirstRival(&'a [Anchor]),
     Rival(goal::Route),
     Routine(goal::Kind),
+}
+
+fn rival_spacing(a: Vec3, b: Vec3) -> bool {
+    (SITE_SEPARATION..=2.0 * GOAL_APPROACH).contains(&(a - b).length())
+}
+
+fn meeting_distance(a: Vec3, b: Vec3) -> bool {
+    (CLEARANCE..=BYSTANDER_RADIUS).contains(&(a - b).length())
 }
 
 fn goal_routes_for_group(
@@ -1149,7 +1181,7 @@ fn goal_routes_for_group(
     arrival: Arrival<'_>,
     members: &[MemberPlan],
     markers: &[Anchor],
-    choice: GoalChoice,
+    choice: GoalChoice<'_>,
     used: &BTreeSet<u32>,
 ) -> Option<Vec<goal::Route>> {
     if routes.remaining < 2 || !native::travel_available() {
@@ -1171,7 +1203,7 @@ fn goal_routes_for_group(
             (goal::Kind::Investigate, Some(scene))
         }
         GoalChoice::Routine(kind) => (kind, None),
-        GoalChoice::Rival(_) => (goal::Kind::Rival, None),
+        GoalChoice::FirstRival(_) | GoalChoice::Rival(_) => (goal::Kind::Rival, None),
     };
     let guards = matches!(kind, goal::Kind::Guard | goal::Kind::Rest);
     let patrol = kind == goal::Kind::Patrol;
@@ -1200,7 +1232,7 @@ fn goal_routes_for_group(
     let mut best_reused = usize::MAX;
     for &stop in &waypoints {
         if let GoalChoice::Rival(first) = choice
-            && !(CLEARANCE..=BYSTANDER_RADIUS).contains(&(stop.point - first.stop.point).length())
+            && !meeting_distance(stop.point, first.stop.point)
         {
             continue;
         }
@@ -1220,8 +1252,25 @@ fn goal_routes_for_group(
                     })
             };
             let connect = scene.or(approach.map(|_| player));
-            if !geometry_ok
-                || routes.remaining < later + 1 + usize::from(connect.is_some())
+            if !geometry_ok {
+                continue;
+            }
+            // Do not spend the first group's route budget on an isolated
+            // stop. The second group still has to prove its entire route.
+            if let GoalChoice::FirstRival(starts) = choice
+                && !waypoints.iter().any(|other| {
+                    meeting_distance(stop.point, other.point)
+                        && starts.iter().any(|start| {
+                            arrival.start(start.point)
+                                && rival_spacing(start.point, member.anchor.point)
+                                && (500.0..=GOAL_APPROACH)
+                                    .contains(&(start.point - other.point).length())
+                        })
+                })
+            {
+                continue;
+            }
+            if routes.remaining < later + 1 + usize::from(connect.is_some())
                 || !routes.connects(member.anchor, stop)
                 || connect.is_some_and(|endpoint| !routes.connects(stop, endpoint))
             {
@@ -1556,9 +1605,24 @@ mod tests {
             cell: 0x0600_0B68,
             point: Vec3::default(),
         };
+        let solo = Arrival {
+            player,
+            teammates: &[],
+            solo_buffer: true,
+        };
+        let close = Vec3::new(2000.0, 0.0, 0.0);
+        assert!(!solo.start(close) && !solo.waypoint(close));
+        assert!(solo.start(Vec3::new(3500.0, 0.0, 0.0)));
+        let peaceful = Arrival {
+            solo_buffer: false,
+            ..solo
+        };
+        assert!(peaceful.start(close) && peaceful.waypoint(close));
+
         let teammates = [Vec3::new(1000.0, 0.0, 0.0)];
         let arrival = Arrival {
             player,
+            solo_buffer: false,
             teammates: &teammates,
         };
         assert!(!arrival.start(Vec3::new(4107.0, 0.0, 0.0)));

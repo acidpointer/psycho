@@ -7,11 +7,11 @@ pub(super) mod strategies;
 use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::engine::{Actor, Player};
+use super::engine::{Actor, Player, Rivals};
 use super::goal;
 use super::threat::{Budget, Challenge, ELITE_MIN, LevelDraw};
-use super::wire::{Reader, Writer};
-use super::{Anchor, Band, EncounterConfig, MAX_MEMBERS, Request};
+use super::wire::{Reader, Writer, cast_slots};
+use super::{Anchor, Band, EncounterConfig, MAX_MEMBERS, MAX_SCENE_MEMBERS, Request};
 use crate::camera::third_person::Vec3;
 use strategies::{Approach, Context, STRATEGIES, SceneIntent};
 
@@ -41,7 +41,7 @@ pub(super) struct Situation {
     pub hostile: bool,
     pub friendly: bool,
     pub scene: Option<Anchor>,
-    pub rivals: Option<[u32; 2]>,
+    pub rivals: Option<Rivals>,
     pub creatures: bool,
 }
 
@@ -76,7 +76,7 @@ pub(super) struct SceneRecord {
     pub sites: u8,
     pub members: u8,
     pub band: Band,
-    pub cast: [u64; MAX_MEMBERS],
+    pub cast: [u64; MAX_SCENE_MEMBERS],
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +414,16 @@ impl Director {
             .map(|(family, _)| family)
     }
 
+    /// Rival crossings have their own local spacing. A multi-direction
+    /// ambush spends the longer split cooldown independently.
+    pub(super) fn rivals_due(&self, world: u32) -> bool {
+        !self.recent_scenes.iter().any(|(at, scene)| {
+            scene.world == world
+                && scene.goal == Some(goal::Kind::Rival)
+                && self.seconds - at < LOCAL_COOLDOWN
+        })
+    }
+
     fn context(&self, config: EncounterConfig, sample: Situation) -> Context {
         let group = match config.size() {
             0 => 1,
@@ -426,7 +436,18 @@ impl Director {
             }),
             long_journey: self.journey_progress() >= AREA_DISTANCE,
             scene: sample.scene,
-            rivals: sample.rivals,
+            rivals: sample.rivals.filter(|pair| {
+                sample.complete
+                    && self.rivals_due(sample.player.world)
+                    && match pair {
+                        Rivals::Patrols(_) => {
+                            sample.friendly
+                                && sample.member_limit >= MAX_SCENE_MEMBERS
+                                && matches!(config.size(), 2 | 3)
+                        }
+                        Rivals::Duel(_) => config.size() == 2 && sample.member_limit >= 2,
+                    }
+            }),
             creatures: sample.creatures,
             repeat_family: self.repeat_family(config),
             hostile: sample.hostile,
@@ -551,13 +572,27 @@ impl Director {
             }
             pending
         } else {
+            // Count outcomes, not just repeated goals. A guard, a hunt and
+            // a split are all pressure on the party. Give other available
+            // scenes the next draw without changing the quiet roll.
+            let vary_pressure = (context.friendly || context.rivals.is_some())
+                && self
+                    .recent_scenes
+                    .iter()
+                    .rev()
+                    .find(|(_, scene)| scene.world == sample.player.world)
+                    .is_some_and(|(at, scene)| {
+                        !scene.friendly
+                            && scene.goal != Some(goal::Kind::Rival)
+                            && self.seconds - at <= u64::from(interval.limits.1) + LOCAL_COOLDOWN
+                    });
             let mut proposals = [(0u64, None); STRATEGIES.len()];
             let mut total = 0;
             for (index, &(_, strategy)) in STRATEGIES.iter().enumerate() {
                 let Some((weight, intent)) = strategy(&context) else {
                     continue;
                 };
-                if !settled {
+                if !settled || (vary_pressure && !intent.friendly && intent.rivals.is_none()) {
                     continue;
                 }
                 let weight =
@@ -682,7 +717,7 @@ impl Director {
             })
             .map(|(_, scene)| {
                 let same_shape = (usize::from(scene.sites), usize::from(scene.members))
-                    == (intent.sites, intent.members);
+                    == (intent.sites, intent.sites * intent.members);
                 2 + u64::from(same_shape) + u64::from(scene.band == preferred)
             })
             .sum();
@@ -958,7 +993,7 @@ impl Director {
     }
 
     pub(super) fn record_encounter(&mut self, scene: SceneRecord, elite: bool) {
-        if scene.sites > 1 {
+        if scene.sites > 1 && scene.goal != Some(goal::Kind::Rival) {
             self.split_after = self.seconds + REUSE_COOLDOWN;
         }
         if self.recent_scenes.len() == RECENT_SCENES {
@@ -1047,7 +1082,7 @@ impl Director {
         // consuming the legacy optional draw on read.
         output.u8(0);
         if version >= 8 {
-            self.save_scenes(output);
+            self.save_scenes(output, version);
         }
         if version >= 9 {
             output.u32(self.last_stock);
@@ -1171,7 +1206,7 @@ impl Director {
             director.load_challenge(input)?;
         }
         if version >= 8 {
-            director.load_scenes(input)?;
+            director.load_scenes(input, version)?;
         }
         if version >= 9 {
             director.last_stock = input.u32()?;
@@ -1183,7 +1218,7 @@ impl Director {
         roll(&mut self.random)
     }
 
-    fn save_scenes(&self, output: &mut Writer) {
+    fn save_scenes(&self, output: &mut Writer, version: u32) {
         output.u64(self.recent_fight_at);
         output.u8(self.recent_scenes.len() as u8);
         for &(at, scene) in &self.recent_scenes {
@@ -1194,13 +1229,13 @@ impl Director {
             output.u8(scene.sites);
             output.u8(scene.members);
             output.u8(scene.band as u8);
-            for family in scene.cast {
+            for &family in &scene.cast[..cast_slots(version)] {
                 output.u64(family);
             }
         }
     }
 
-    fn load_scenes(&mut self, input: &mut Reader<'_>) -> Option<()> {
+    fn load_scenes(&mut self, input: &mut Reader<'_>, version: u32) -> Option<()> {
         self.recent_fight_at = input.u64()?;
         let count = usize::from(input.u8()?);
         if self.recent_fight_at > self.seconds || count > RECENT_SCENES {
@@ -1220,12 +1255,14 @@ impl Director {
             if at > self.seconds
                 || sites == 0
                 || sites > members
-                || usize::from(members) > MAX_MEMBERS
+                || usize::from(members) > cast_slots(version)
+                || (usize::from(members) > MAX_MEMBERS
+                    && (goal != Some(goal::Kind::Rival) || sites != 2 || friendly))
             {
                 return None;
             }
-            let mut cast = [0; MAX_MEMBERS];
-            for family in &mut cast {
+            let mut cast = [0; MAX_SCENE_MEMBERS];
+            for family in &mut cast[..cast_slots(version)] {
                 let key = input.u64()?;
                 *family = if key == 0 {
                     0
@@ -1530,10 +1567,12 @@ mod tests {
         assert!(!director.consider(config));
     }
 
+    mod variety;
+
     #[test]
     fn a_rival_draw_requires_the_same_live_pair_on_retry() {
         let (mut director, config, mut scene) = scenario();
-        scene.rivals = Some([0x6000001, 0x6000002]);
+        scene.rivals = Some(Rivals::Duel([0x6000001, 0x6000002]));
         for _ in 0..45 {
             sample(&mut director, config, scene);
         }
@@ -1688,7 +1727,7 @@ mod tests {
                 sites: 1,
                 members: intent.members as u8,
                 band: Band::Far,
-                cast: [FAMILY, FAMILY, 0],
+                cast: [FAMILY, FAMILY, 0, 0],
             },
             false,
         );
@@ -1721,7 +1760,7 @@ mod tests {
                 sites: 1,
                 members: 1,
                 band: Band::VeryFar,
-                cast: [FAMILY, 0, 0],
+                cast: [FAMILY, 0, 0, 0],
             },
             false,
         );
@@ -1752,7 +1791,7 @@ mod tests {
                     sites: 1,
                     members: 1,
                     band: Band::Far,
-                    cast: [FAMILY, 0, 0],
+                    cast: [FAMILY, 0, 0, 0],
                 },
                 false,
             );
@@ -1788,7 +1827,7 @@ mod tests {
                 sites: 1,
                 members: 1,
                 band: Band::Far,
-                cast: [FAMILY, 0, 0],
+                cast: [FAMILY, 0, 0, 0],
             },
             false,
         );
@@ -1871,7 +1910,7 @@ mod tests {
                 sites: 1,
                 members: 1,
                 band: Band::Far,
-                cast: [FAMILY, 0, 0],
+                cast: [FAMILY, 0, 0, 0],
             },
             false,
         );

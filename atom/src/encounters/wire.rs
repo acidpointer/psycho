@@ -1,6 +1,18 @@
 //! Bounded primitive encoding for the versioned encounter record.
 
+use super::{MAX_MEMBERS, MAX_SCENE_MEMBERS};
 use crate::camera::third_person::Vec3;
+
+pub(super) const PATROLS_VERSION: u32 = 10;
+
+/// Scene history had three fixed family slots through record version 9.
+pub(super) fn cast_slots(version: u32) -> usize {
+    if version >= PATROLS_VERSION {
+        MAX_SCENE_MEMBERS
+    } else {
+        MAX_MEMBERS
+    }
+}
 
 pub(super) struct Writer(pub(super) Vec<u8>);
 

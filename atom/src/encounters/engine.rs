@@ -22,6 +22,22 @@ const MAX_ACTORS: u32 = 96;
 
 pub(super) type EngineResult<T> = Result<T, &'static str>;
 
+/// A patrol crossing starts with the peaceful side. A duel has two
+/// player-hostile leads. Both require live opposition in both directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rivals {
+    Duel([u32; 2]),
+    Patrols([u32; 2]),
+}
+
+impl Rivals {
+    pub(super) fn witnesses(self) -> [u32; 2] {
+        match self {
+            Self::Duel(pair) | Self::Patrols(pair) => pair,
+        }
+    }
+}
+
 /// Reaction values returned by Fallout's script commands.
 #[derive(Debug)]
 pub(super) struct Reaction {
@@ -671,25 +687,27 @@ impl Interfaces {
             .transpose()
     }
 
-    /// Ask both native actors. Neither hostility to the party nor different
-    /// factions alone prove that two actors will fight one another.
-    pub(super) fn opposed(&self, game: &Game, [a, b]: [u32; 2]) -> bool {
+    /// Ask both native actors. Invalid or one-way evidence cannot establish
+    /// either mutual hostility or a peaceful pair of squadmates.
+    pub(super) fn opposed(&self, game: &Game, [a, b]: [u32; 2]) -> Option<bool> {
         let [am, al] = split(a);
         let [bm, bl] = split(b);
-        matches!(
-            self.call(&game.rivals, &[am, al, bm, bl]),
-            Ok(Value::Number(1.0))
-        )
+        match self.call(&game.rivals, &[am, al, bm, bl]) {
+            Ok(Value::Number(1.0)) => Some(true),
+            Ok(Value::Number(2.0)) => Some(false),
+            _ => None,
+        }
     }
 
     /// Probe only live local witnesses and bound script work per draw.
     pub(super) fn rivals(
         &self,
         game: &Game,
-        sources: &[Actor],
+        hostile: &[Actor],
+        friendly: &[Actor],
         current: &[Actor],
-    ) -> Option<[u32; 2]> {
-        let mut probes = 0;
+        allow_duel: bool,
+    ) -> Option<Rivals> {
         let local = |a: &&Actor| {
             !a.dead
                 && a.ground_witness
@@ -697,25 +715,32 @@ impl Interfaces {
                 && !a.activity.talking
                 && !a.resident_source
                 && a.eligible()
-                && current
-                    .iter()
-                    .any(|seen| seen.id == a.id && seen.base == a.base)
+                && current.iter().any(|seen| {
+                    seen.id == a.id && seen.base == a.base && seen.friendly == a.friendly
+                })
         };
-        for (index, a) in sources.iter().enumerate().filter(|(_, actor)| local(actor)) {
-            for b in sources[index + 1..].iter().filter(local) {
-                if a.family == b.family || a.base == b.base {
-                    continue;
-                }
-                if probes == 6 {
-                    return None;
-                }
-                probes += 1;
-                if self.opposed(game, [a.id, b.id]) {
-                    return Some([a.id, b.id]);
-                }
-            }
-        }
-        None
+        let enemies: Vec<_> = hostile.iter().filter(local).collect();
+        let distinct = |a: &Actor, b: &Actor| a.family != b.family && a.base != b.base;
+        let crossings = friendly.iter().filter(local).flat_map(|a| {
+            enemies
+                .iter()
+                .filter_map(move |b| distinct(a, b).then_some(Rivals::Patrols([a.id, b.id])))
+        });
+        let duels = enemies.iter().enumerate().flat_map(|(index, a)| {
+            enemies[index + 1..]
+                .iter()
+                .filter_map(move |b| distinct(a, b).then_some(Rivals::Duel([a.id, b.id])))
+        });
+        // Keep the six-call bound and leave room for the original duels.
+        let duels = duels.take(if allow_duel { 6 } else { 0 });
+        crossings
+            .clone()
+            .take(4)
+            .chain(duels.clone().take(2))
+            .chain(crossings.skip(4))
+            .chain(duels.skip(2))
+            .take(6)
+            .find(|pair| self.opposed(game, pair.witnesses()) == Some(true))
     }
 
     fn call(&self, script: &CompiledScript, args: &[u32]) -> EngineResult<Value> {

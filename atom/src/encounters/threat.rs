@@ -205,8 +205,13 @@ pub(super) enum Budget {
 }
 
 impl Budget {
-    pub(super) fn friendly(self) -> bool {
-        matches!(self, Self::Friendly)
+    /// Rival patrols use the existing independent budgets, one per side.
+    pub(super) fn for_side(challenge: Challenge, friendly: bool) -> Self {
+        if friendly {
+            Self::Friendly
+        } else {
+            Self::Hostile(challenge)
+        }
     }
 
     pub(super) fn limit(self) -> u16 {

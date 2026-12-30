@@ -4,7 +4,7 @@
 use libnvse::plugin::cosave::{LoadReader, Record, SaveWriter};
 
 use super::director::Director;
-use super::wire::{Reader, Writer};
+use super::wire::{PATROLS_VERSION, Reader, Writer};
 use super::{
     Anchor, Binding, Member, Owned, Runtime, Snapshot, actor_reference, actor_scaling, goal,
 };
@@ -20,7 +20,7 @@ const FRIENDLY_VERSION: u32 = 6;
 const PRIVATE_BASE_VERSION: u32 = 7;
 const HISTORY_VERSION: u32 = 8;
 const STOCK_VERSION: u32 = 9;
-const VERSION: u32 = STOCK_VERSION;
+const VERSION: u32 = PATROLS_VERSION;
 // Each of the 255 members takes at most 178 bytes. The director's bounded
 // history, including scene profiles, must fit the rest of the record budget.
 pub(super) const MAX_OWNED: usize = u8::MAX as usize;
@@ -57,6 +57,7 @@ fn read(reader: &LoadReader<'_>, info: &Record) -> Result<Snapshot, String> {
         | FRIENDLY_VERSION
         | PRIVATE_BASE_VERSION
         | HISTORY_VERSION
+        | STOCK_VERSION
         | VERSION => MAX_OWNED,
         _ => 0,
     };
@@ -587,6 +588,66 @@ mod tests {
         let decoded = decode(&data.0, MAX_OWNED, HISTORY_VERSION, Some).unwrap();
         assert_eq!(decoded.owned[0].stock, 0);
         assert_eq!(decoded.director.unwrap().allocate_stock(), 1);
+    }
+
+    #[test]
+    fn opposing_patrols_restore_both_groups_and_scene_spacing() {
+        use crate::encounters::{Band, director::SceneRecord};
+
+        let mut director = Director::default();
+        let cast = [0x06000010, 0x06000010, 0x06000011, 0x06000011];
+        director.record_encounter(
+            SceneRecord {
+                world: WORLD,
+                goal: Some(goal::Kind::Rival),
+                friendly: false,
+                sites: 2,
+                members: 4,
+                band: Band::Far,
+                cast,
+            },
+            false,
+        );
+        let mut owned = Vec::new();
+        for (i, family) in cast.into_iter().enumerate() {
+            let mut actor = member(0xff005921 + i as u32, family as u32);
+            actor.friendly = i < 2;
+            actor.stock = director.allocate_stock();
+            let stop = actor.destination.take().unwrap();
+            actor.goal = Some(goal::Progress::new(
+                1 + (i / 2) as u64,
+                goal::Route {
+                    kind: goal::Kind::Rival,
+                    role: if i % 2 == 0 {
+                        goal::Role::Lead
+                    } else {
+                        goal::Role::Support
+                    },
+                    stop,
+                    next: None,
+                    exit: Anchor {
+                        id: stop.id + 1,
+                        ..stop
+                    },
+                },
+            ));
+            owned.push(actor);
+        }
+        let bytes = encode(&Snapshot {
+            director: Some(director),
+            owned,
+        });
+        let restored = decode(&bytes, MAX_OWNED, VERSION, Some).unwrap();
+        assert!(!restored.director.unwrap().rivals_due(WORLD));
+        let groups: Vec<_> = restored
+            .owned
+            .iter()
+            .map(|m| (m.friendly, m.goal.unwrap().group, m.stock))
+            .collect();
+        assert_eq!(
+            groups,
+            [(true, 1, 1), (true, 1, 2), (false, 2, 3), (false, 2, 4)]
+        );
     }
 
     #[test]
