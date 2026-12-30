@@ -16,11 +16,19 @@ use std::time::SystemTime;
 const QUEUE_DEPTH: usize = 64;
 type Produce = Box<dyn FnOnce() -> Option<Vec<u8>> + Send>;
 
+/// A miss may race a successful publication. Only a failed replay or an
+/// intentional upgrade can replace an existing file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WriteMode {
+    Create,
+    Replace,
+}
+
 enum Work {
     Save {
         held: usize,
         produce: Produce,
-        replace: bool,
+        mode: WriteMode,
     },
     Hit {
         legacy: bool,
@@ -90,8 +98,8 @@ impl Writer {
         &self,
         path: PathBuf,
         held: usize,
-        replace: bool,
-        make: impl FnOnce() -> Produce,
+        mode: WriteMode,
+        make: impl FnOnce() -> Option<Produce>,
     ) -> bool {
         {
             let Some(mut pending) = self.pending.try_lock() else {
@@ -106,10 +114,14 @@ impl Writer {
             pending.bytes += held;
             pending.paths.insert(path.clone());
         }
+        let Some(produce) = make() else {
+            self.pending.lock().finish(&path, held);
+            return false;
+        };
         let work = Work::Save {
             held,
-            produce: make(),
-            replace,
+            produce,
+            mode,
         };
         if let Err(error) = self.sender.try_send(Job { path, work }) {
             let path = match error {
@@ -154,9 +166,9 @@ fn run(directory: &Path, budget: u64, receiver: Receiver<Job>, pending: &Mutex<P
             Work::Save {
                 held,
                 produce,
-                replace,
+                mode,
             } => {
-                if (replace || !path.exists())
+                if (mode == WriteMode::Replace || !path.exists())
                     && let Some(bytes) = produce()
                 {
                     files.save(&path, &bytes);
@@ -380,7 +392,7 @@ fn compact(path: &Path, fingerprint: u128, old: u64) -> Option<u64> {
 fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
     // No flush to disk: a file torn by a crash fails its payload checksum
-    // and is deleted by the next reader.
+    // and can be replaced after native regeneration.
     let mut file = fs::File::create_new(&temporary)?;
     let written = file.write_all(bytes);
     drop(file);

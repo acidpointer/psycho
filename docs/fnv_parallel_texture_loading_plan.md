@@ -4,8 +4,9 @@ Status: Stage 1 implemented and enabled by default at the user's request
 (`performance.parallel_texture_creation = true`). Its audits are closed (section 6.1)
 and it is offline-qualified. Stages 2 and 3 are superseded (section 4.7). The
 D3DX result cache (Appendix A, `performance.texture_cache = true`) is
-enabled by default. The user approved the compact cache after runtime
-testing on 2026-12-30. Stage 1 acceptance remains separate and pending.
+enabled by default. The user approved the compact cache and the follow-up
+memory pressure changes after playtesting on 2026-12-30. Stage 1 acceptance
+remains separate and pending.
 In-game timing gains have not been measured.
 
 Goal (user, 2026-12-11): parallelize texture creation itself. One engine
@@ -895,8 +896,8 @@ the calling thread's floating-point state and looks for an entry:
 
 - Hit: the thunk receives a power-of-two DDS holding the entry's leading
   levels, which D3DX loads instead of generating. The result must have the
-  entry's format, size, and level count, or the entry is deleted and the
-  original bytes are used.
+  entry's format, size, and level count. On a mismatch the original bytes
+  are used and a verified result can replace the old entry atomically.
 - Miss: the thunk runs with the original bytes. When the slot holds D3DX's
   own export (resolved from the loaded `d3dx9_38.dll`, compared at each
   call), the result is D3DX's output; it is read back on the loading thread.
@@ -968,7 +969,10 @@ XXH3-64 checksum of the header fields and complete reconstructed chain.
 A reader checks lengths against the layout and the 256 MiB expanded
 payload ceiling, copies the shared bytes and decodes straight into the
 DDS. It requires exact stream consumption, output size and checksum.
-Only the verified levels go to the original import. A damaged result
+Only the complete chain or the whole-block count is accepted for replay.
+Version 3 checksummed the texels alone, so damage that changes one valid
+shape into another cannot be detected by that checksum. A shared prefix
+must end at a packed level boundary within the source DDS. A damaged result
 falls back to native creation. A version 3 hit can be rewritten in
 place after successful replay. A compressed full chain can shrink again
 when the original DDS becomes available.
@@ -992,8 +996,24 @@ its own native texture. The queue admits up to 64 jobs and 256 MiB of
 pending inputs. Saturation can defer a save to a later load. Compression,
 migration and eviction run on the existing writer.
 
+**Memory pressure.** A standalone 32-bit process with fragmented address
+space aborted in three optional cache operations before these changes.
+The failed allocations were a packed readback, a deferred source copy and
+the compression output. Texture-sized buffers and encoder tables now use
+fallible reservations. Failure skips the affected work. The queue returns
+the pending key and bytes when it cannot copy the input. The compressor
+writes directly into the entry buffer, switching to literal bytes if it
+cannot finish within the 75% allowance.
+
+Verification releases its DDS after the synchronous creation call, then
+compares the locked rows directly with the captured bytes. The lock is
+released on mismatch too. Readers never delete a cache file because a
+decode could not allocate memory. A successful native reload can replace
+it. Small allocations, the D3D runtime and the game still require memory.
+
 **Startup footprint.** The call site, first-device fingerprint and
-writer launch remain at the original boundaries. The raw TOML reader
+writer launch remain at the original boundaries. Module hashing streams the
+same length-prefixed bytes in 64 KiB chunks. The raw TOML reader
 accepts an additional optional limit, the published limit remains a
 u32, and the writer owns the inventory and pending keys. See the
 [startup contract](nvse_startup_phase_safety.md).
@@ -1046,8 +1066,19 @@ It cost 10.33 MiB on the captured folder. Empty-cache times (1.27 to
 1.71 s) overlapped native generation (1.27 to 1.62 s). The spread prevents
 a speedup claim over the old cache. In-game timings remain unverified.
 
-**Runtime acceptance.** The user approved the compact cache on 2026-12-30.
-For repeat checks, leave the existing cache in place.
+**Menu crash report and acceptance.** The December 30 report identifies
+base revision `cdb2d2aa`. Its precise local changes are unknown. It reached
+engine ready, recorded 127 hits in 128 lookups, declined an inexact
+2048x1024 DXT5 save and continued logging. The separate texture creation
+hook recorded 995 parallel requests out of 1024. There is no exception
+record or proof that the process ran out of address space. The cause of
+the reported crash remains unknown.
+
+The user approved the cache hardening after playtesting on 2026-12-30.
+For repeat checks, keep the normal mod list and
+parallel creation setting fixed. Test the original cache first, a separate
+empty cache path next, and then the same path after a restart. Compare with
+only `texture_cache` switched off if the crash recurs. Preserve both logs.
 Cold-start with the normal mod list, reach gameplay and quickload.
 With the same device and runtime, verify `[TEXTURE_CACHE] Using`,
 check that the folder settles within budget and repeat the route after

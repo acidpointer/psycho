@@ -781,3 +781,154 @@ fn legacy_folder() {
     drop(writer);
     fs::remove_dir_all(temp).unwrap();
 }
+
+/// Leave no texture-sized free range in this standalone 32-bit process.
+/// Reservations consume virtual addresses only and never commit pages.
+fn with_fragmented_address_space<T>(size: usize, work: impl FnOnce() -> T) -> T {
+    use libpsycho::os::windows::winapi::{virtual_release, virtual_reserve};
+    struct Reservations(Vec<*mut c_void>);
+    impl Drop for Reservations {
+        fn drop(&mut self) {
+            for block in self.0.drain(..) {
+                // SAFETY: release each successful reservation exactly once.
+                unsafe { virtual_release(block) }.unwrap();
+            }
+        }
+    }
+    let mut blocks = Reservations(Vec::with_capacity(4096));
+    loop {
+        // SAFETY: let the OS pick a new, disjoint range.
+        let block = unsafe { virtual_reserve(None, size) };
+        if block.is_null() {
+            break;
+        }
+        blocks.0.push(block);
+    }
+    work()
+}
+
+#[test]
+#[ignore = "run alone, reserves the process's free address ranges"]
+fn pressure_capture_declines_large_readback() {
+    let fixture = Fixture::new("pressure-read", d3dx_create());
+    let image = noise(21, 2048, 1024);
+    let texture = fixture.call(d3dx_create(), &image);
+    let mut expected = fixture.reference(&image);
+    let raw = texture.as_raw();
+    // SAFETY: the test owns the texture and holds no other locks on it.
+    let (capture, exact) = with_fragmented_address_space(4 << 20, || unsafe {
+        (d3d::capture(raw), d3d::matches(raw, &expected))
+    });
+    assert!(matches!(capture, Err(d3d::Refusal::Memory)));
+    assert!(exact);
+    for index in [0, expected.payload.len() - 1] {
+        expected.payload[index] ^= 1;
+        assert!(!unsafe { d3d::matches(raw, &expected) });
+        expected.payload[index] ^= 1;
+        // Early rejection must also unlock the mismatching level.
+        assert!(unsafe { d3d::matches(raw, &expected) });
+    }
+    assert_eq!(contents(&texture), expected);
+}
+
+#[test]
+#[ignore = "run alone, reserves the process's free address ranges"]
+fn pressure_writer_declines_large_save() {
+    let fixture = Fixture::new("pressure-write", d3dx_create());
+    let image = noise(21, 2048, 1024);
+    let cache = fixture.open();
+    let entry = fixture.reference(&image);
+    let source = entry::Source {
+        fingerprint: cache.fingerprint,
+        hash: key::source_hash(&image, FloatState::current()),
+        len: image.len() as u32,
+    };
+    let encoded = with_fragmented_address_space(4 << 20, || {
+        entry::encode(source, entry.layout, &entry.payload, entry.layout.levels, 0)
+    });
+    assert!(encoded.is_none());
+}
+
+#[test]
+#[ignore = "run alone, reserves the process's free address ranges"]
+fn pressure_replay_keeps_verified_file() {
+    let fixture = Fixture::new("pressure-replay", d3dx_create());
+    let mut image = noise(21, 2048, 1024);
+    image[128..].fill(128);
+    let cache = fixture.open();
+    drop(fixture.through(&cache, &image));
+    let path = entry_file(&cache, &image);
+    wait_for(&path, |file| file.exists());
+    let source = entry::Source {
+        fingerprint: cache.fingerprint,
+        hash: key::source_hash(&image, FloatState::current()),
+        len: image.len() as u32,
+    };
+    assert!(std::fs::metadata(&path).unwrap().len() < 4 << 20);
+    let replay = with_fragmented_address_space(4 << 20, || unsafe {
+        cache.replay(
+            fixture.chain,
+            fixture.device.as_raw(),
+            &path,
+            source,
+            &image,
+        )
+    });
+    assert!(replay.is_err());
+    assert!(
+        path.exists(),
+        "memory pressure discarded a valid cached texture"
+    );
+    assert_eq!(
+        contents(&fixture.through(&cache, &image)),
+        fixture.reference(&image)
+    );
+    assert_eq!(cache.stats.reused.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+#[ignore = "run alone, reserves the process's free address ranges"]
+fn pressure_deferred_copy_releases_reservation() {
+    let fixture = Fixture::new("pressure-deferred", default_pool_create);
+    let image = noise(21, 2048, 1024);
+    let cache = fixture.open();
+    let texture = fixture.call(default_pool_create, &image);
+    let path = entry_file(&cache, &image);
+    let state = FloatState::current();
+    let source = entry::Source {
+        fingerprint: cache.fingerprint,
+        hash: key::source_hash(&image, state),
+        len: image.len() as u32,
+    };
+    let result = with_fragmented_address_space(4 << 20, || unsafe {
+        cache.save(
+            fixture.chain,
+            fixture.device.as_raw(),
+            texture.as_raw(),
+            &image,
+            source,
+            state,
+            path.clone(),
+            store::WriteMode::Create,
+        )
+    });
+    assert!(!matches!(result, super::Generated::Deferred));
+    drop(fixture.through(&cache, &image));
+    wait_for(&path, |p| p.exists());
+    assert_eq!(stored(&cache, &image), Some(fixture.reference(&image)));
+}
+
+#[test]
+#[ignore = "run alone, reserves the process's free address ranges"]
+fn pressure_fingerprint_does_not_require_a_module_sized_buffer() {
+    let fixture = Fixture::new("pressure-fingerprint", d3dx_create());
+    let fingerprint = || unsafe {
+        key::fingerprint(
+            fixture.device.as_raw(),
+            fixture.chain.create as *const c_void,
+        )
+    };
+    let expected = fingerprint().unwrap();
+    let actual = with_fragmented_address_space(1 << 20, fingerprint);
+    assert_eq!(actual.unwrap(), expected);
+}

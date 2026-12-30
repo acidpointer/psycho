@@ -412,6 +412,14 @@ imported symbols per library, exports and TLS footprint. Import order and
 image layout changed. The user approved the compact cache after runtime
 testing on 2026-12-30.
 
+The follow-up texture cache changes stream module bytes for the first
+device fingerprint and make large texture allocations fallible. They
+retain the existing hook, writer, configuration, helper and lifecycle
+boundaries. Compared with the deployed core, the offline build retains
+the same imported symbols, exports, delay imports and TLS footprint.
+Import order and image layout changed. The user approved the cache
+hardening after playtesting on 2026-12-30.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

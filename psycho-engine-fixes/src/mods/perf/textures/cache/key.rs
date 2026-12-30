@@ -12,7 +12,7 @@
 //! - a fingerprint of everything outside the bytes that can change the
 //!   result: the D3DX and D3D9 module files actually executing, the creation
 //!   adapter's identity and driver version, the device capabilities, the
-//!   adapter display format, and the entry format version.
+//!   adapter display format, and the key version.
 //!
 //! A changed D3DX, D3D9 runtime or wrapper, driver, GPU, or device
 //! capability yields a new fingerprint and an empty cache, so stale results
@@ -20,6 +20,7 @@
 
 use core::ffi::c_void;
 use core::mem::size_of;
+use std::io::Read;
 
 use anyhow::{Context, Result, ensure};
 use libpsycho::os::windows::winapi::{HModule, get_module_file_name_w, virtual_query};
@@ -136,8 +137,24 @@ fn hash_module(hasher: &mut Xxh3, address: *const c_void) -> Result<()> {
     ensure!(!region.allocation_base.is_null(), "address is not mapped");
     let module = unsafe { HModule::new(region.allocation_base) }?;
     let path = get_module_file_name_w(Some(module))?;
-    let bytes = std::fs::read(&path).with_context(|| path.clone())?;
-    hasher.update(&(bytes.len() as u64).to_le_bytes());
-    hasher.update(&bytes);
+    // Keep the same length-prefixed digest without requiring a contiguous
+    // allocation for each graphics DLL during the first texture load.
+    let mut file = std::fs::File::open(&path).with_context(|| path.clone())?;
+    let len = file.metadata()?.len();
+    hasher.update(&len.to_le_bytes());
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(64 << 10)?;
+    buffer.resize(64 << 10, 0);
+    let mut remaining = len;
+    while remaining > 0 {
+        let chunk = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..chunk])?;
+        hasher.update(&buffer[..chunk]);
+        remaining -= chunk as u64;
+    }
+    ensure!(
+        file.read(&mut buffer[..1])? == 0,
+        "module grew during fingerprinting"
+    );
     Ok(())
 }

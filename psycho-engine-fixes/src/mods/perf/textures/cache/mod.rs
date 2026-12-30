@@ -53,8 +53,8 @@
 //!
 //! Failure: an unusable fingerprint or a missing D3DX export disables the
 //! cache for the process; an unusable directory disables saving; a damaged
-//! or mismatched entry is deleted and regenerated. None of these change what
-//! the engine receives.
+//! or mismatched entry is replaced only after successful regeneration.
+//! Failed large allocations skip optional work and preserve the native result.
 //!
 //! Performance: an eligible miss adds one hash and either one texel copy
 //! plus one or two verifying D3DX loads, or one deferred generation with its
@@ -103,7 +103,7 @@ use d3d::Refusal;
 use entry::{Entry, Layout, Source};
 use fpu::FloatState;
 use key::ImageInfo;
-use store::Writer;
+use store::{WriteMode, Writer};
 
 /// `D3DXCreateTextureFromFileInMemory(device, data, size, texture)`.
 type CreateFn = unsafe extern "system" fn(*mut c_void, *const c_void, u32, *mut *mut c_void) -> i32;
@@ -294,7 +294,7 @@ enum Generated {
 
 /// Status-line names of the reasons a texture was not saved, indexed by
 /// `Generated::reason`.
-const NOT_SAVED: [&str; 7] = [
+const NOT_SAVED: [&str; 8] = [
     "d3dx_failed",
     "layout",
     "level",
@@ -302,6 +302,7 @@ const NOT_SAVED: [&str; 7] = [
     "inexact_replay",
     "single_threaded_device",
     "queue",
+    "memory",
 ];
 
 impl Generated {
@@ -315,6 +316,7 @@ impl Generated {
             Self::Inexact => 4,
             Self::SingleThreaded => 5,
             Self::Queue => 6,
+            Self::Refused(Refusal::Memory, _) => 7,
         })
     }
 }
@@ -466,7 +468,12 @@ impl Cache {
         texture: *mut *mut c_void,
     ) -> i32 {
         let call = || unsafe { (chain.create)(device, data, size, texture) };
-        if device as usize != self.device || data.is_null() || size == 0 || texture.is_null() {
+        if device as usize != self.device
+            || data.is_null()
+            || size == 0
+            || size as usize > isize::MAX as usize
+            || texture.is_null()
+        {
             return call();
         }
         let mut info = ImageInfo::default();
@@ -482,18 +489,21 @@ impl Cache {
             len: size,
         };
         let path = store::entry_path(&self.directory, source.hash);
-        if let Some(replayed) = unsafe { self.replay(chain, device, &path, source, bytes) } {
-            unsafe { *texture = replayed.into_raw() };
-            self.stats
-                .record(None, started.elapsed().as_micros() as u64);
-            return 0;
-        }
+        let mode = match unsafe { self.replay(chain, device, &path, source, bytes) } {
+            Ok(replayed) => {
+                unsafe { *texture = replayed.into_raw() };
+                self.stats
+                    .record(None, started.elapsed().as_micros() as u64);
+                return 0;
+            }
+            Err(mode) => mode,
+        };
         let result = call();
-        let created = unsafe { *texture };
-        let generated = if result < 0 || created.is_null() {
+        // A failed provider call need not initialize the output slot.
+        let generated = if result < 0 || unsafe { (*texture).is_null() } {
             Generated::Failed
         } else {
-            unsafe { self.save(chain, device, created, bytes, source, state, path) }
+            unsafe { self.save(chain, device, *texture, bytes, source, state, path, mode) }
         };
         self.stats
             .record(Some(generated), started.elapsed().as_micros() as u64);
@@ -513,6 +523,7 @@ impl Cache {
         source: Source,
         state: FloatState,
         path: PathBuf,
+        mode: WriteMode,
     ) -> Generated {
         let Some(layout) = (unsafe { d3d::describe(created) }) else {
             return Generated::Refused(Refusal::Level, None);
@@ -533,16 +544,10 @@ impl Cache {
                 return Generated::Inexact;
             };
             let prefix = entry::shared_prefix(layout, &captured.payload, bytes);
-            return if self.writer.submit(path, captured.payload.len(), false, || {
-                Box::new(move || {
-                    Some(entry::encode(
-                        source,
-                        layout,
-                        &captured.payload,
-                        supplied,
-                        prefix,
-                    ))
-                })
+            return if self.writer.submit(path, captured.payload.len(), mode, || {
+                Some(Box::new(move || {
+                    entry::encode(source, layout, &captured.payload, supplied, prefix)
+                }))
             }) {
                 Generated::Stored
             } else {
@@ -558,9 +563,13 @@ impl Cache {
             return Generated::Refused(Refusal::Level, Some(layout));
         };
         let generate = self.generate;
-        if self.writer.submit(path, bytes.len(), false, || {
-            let source_bytes = bytes.to_vec();
-            Box::new(move || regenerate(&shared, generate, &source_bytes, source, state, layout))
+        if self.writer.submit(path, bytes.len(), mode, || {
+            let mut source_bytes = Vec::new();
+            source_bytes.try_reserve_exact(bytes.len()).ok()?;
+            source_bytes.extend_from_slice(bytes);
+            Some(Box::new(move || {
+                regenerate(&shared, generate, &source_bytes, source, state, layout)
+            }))
         }) {
             Generated::Deferred
         } else {
@@ -568,8 +577,9 @@ impl Cache {
         }
     }
 
-    /// The engine's texture made from the entry at `path`, or `None` when
-    /// there is no usable entry. A damaged or mismatched entry is deleted.
+    /// Replay or return the publication policy for a native result.
+    /// Never unlink a file here. A transient allocation failure can prevent
+    /// decoding a good entry, and the writer may already have replaced it.
     ///
     /// # Safety
     /// `device` is the live device of this cache.
@@ -580,38 +590,32 @@ impl Cache {
         path: &Path,
         source: Source,
         input: &[u8],
-    ) -> Option<IDirect3DTexture9> {
-        let bytes = store::read(path)?;
-        let discard = |why: &str| {
-            log::warn!("[TEXTURE_CACHE] Discarding {} ({why})", path.display());
-            let _ = std::fs::remove_file(path);
-        };
+    ) -> Result<IDirect3DTexture9, WriteMode> {
+        let bytes = store::read(path).ok_or(WriteMode::Create)?;
         let legacy = bytes.starts_with(&entry::LEGACY);
-        let Some(stored) = entry::decode(source, bytes, input) else {
-            discard("unreadable");
-            return None;
-        };
+        let stored = entry::decode(source, bytes, input).ok_or(WriteMode::Replace)?;
         let dds = stored.replay();
-        let len = u32::try_from(dds.len()).ok()?;
+        let len = u32::try_from(dds.len()).map_err(|_| WriteMode::Replace)?;
         let mut created = null_mut();
         let result = unsafe { (chain.create)(device, dds.as_ptr().cast(), len, &mut created) };
         if result < 0 || created.is_null() {
-            return None;
+            return Err(WriteMode::Create);
         }
         let replayed = unsafe { IDirect3DTexture9::from_raw(created) };
         if unsafe { d3d::describe(replayed.as_raw()) } != Some(stored.layout) {
-            discard("replayed with a different layout");
-            return None;
+            return Err(WriteMode::Replace);
         }
         if let Some(prefix) = stored.replacement_prefix(input) {
-            self.writer
-                .submit(path.to_owned(), stored.payload().len(), true, || {
-                    Box::new(move || Some(stored.repack(source, prefix)))
-                });
+            self.writer.submit(
+                path.to_owned(),
+                stored.payload().len(),
+                WriteMode::Replace,
+                || Some(Box::new(move || stored.repack(source, prefix))),
+            );
         } else {
             self.writer.hit(path, legacy);
         }
-        Some(replayed)
+        Ok(replayed)
     }
 }
 
@@ -659,7 +663,7 @@ fn regenerate(
         }
         let supplied = supplied?;
         let prefix = entry::shared_prefix(captured.layout, &captured.payload, bytes);
-        Some(entry::encode(source, captured.layout, &captured.payload, supplied, prefix))
+        entry::encode(source, captured.layout, &captured.payload, supplied, prefix)
     })
 }
 
@@ -692,8 +696,9 @@ unsafe fn verified_levels(
             return None;
         }
         let texture = unsafe { IDirect3DTexture9::from_raw(created) };
-        let exact =
-            unsafe { d3d::capture(texture.as_raw()) }.is_ok_and(|replayed| replayed == *captured);
+        // D3DX has consumed the synchronous input. Free it before locking.
+        drop(dds);
+        let exact = unsafe { d3d::matches(texture.as_raw(), captured) };
         exact.then_some(supplied)
     })
 }

@@ -220,7 +220,7 @@ impl Stored {
     }
 
     /// Reuse the original verification when compacting an existing hit.
-    pub fn repack(&self, source: Source, prefix: usize) -> Vec<u8> {
+    pub fn repack(&self, source: Source, prefix: usize) -> Option<Vec<u8>> {
         encode(source, self.layout, self.payload(), self.supplied, prefix)
     }
 }
@@ -262,22 +262,16 @@ pub(super) fn encode(
     payload: &[u8],
     supplied: u32,
     prefix: usize,
-) -> Vec<u8> {
-    let suffix = &payload[prefix..];
-    let compressed = sirocco::compress(
-        sirocco::Format::Deflate,
-        sirocco::deflate::Level::FASTEST,
-        suffix,
-    );
-    // Avoid inflating nearly literal blocks on every load. A quarter saved
-    // kept the captured folder under budget and skipped inflate on all four
-    // inputs in the replay benchmark. MAX_PAYLOAD bounds the multiplication.
-    let body = if compressed.len() <= suffix.len() * 3 / 4 {
-        &compressed[..]
-    } else {
-        suffix
-    };
-    let mut bytes = Vec::with_capacity(HEADER_LEN + body.len());
+) -> Option<Vec<u8>> {
+    use sirocco::deflate::{Encoder, Flush, Level, TABLES_LEN};
+
+    let suffix = payload.get(prefix..)?;
+    // Both large allocations must be fallible in the 32-bit address space.
+    // Write directly after the header so even literal blocks need one buffer.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(HEADER_LEN.checked_add(suffix.len())?)
+        .ok()?;
     bytes.extend_from_slice(&MAGIC);
     bytes.extend_from_slice(&source.fingerprint.to_le_bytes());
     bytes.extend_from_slice(&source.hash.to_le_bytes());
@@ -295,8 +289,27 @@ pub(super) fn encode(
     }
     let checksum = xxh3_64_with_seed(payload, xxh3_64(&bytes));
     bytes.extend_from_slice(&checksum.to_le_bytes());
-    bytes.extend_from_slice(body);
-    bytes
+
+    // Only use DEFLATE if it saves at least a quarter. Stop as soon as
+    // the encoder fills that allowance and fall back to the literal suffix.
+    let limit = suffix.len().checked_mul(3)? / 4;
+    if limit > 0 {
+        let mut tables = Vec::new();
+        tables.try_reserve_exact(TABLES_LEN).ok()?;
+        tables.resize(TABLES_LEN, 0u16);
+        let mut encoder =
+            Encoder::with_tables(sirocco::Format::Deflate, Level::FASTEST, &mut tables[..]);
+        bytes.resize(HEADER_LEN + limit, 0);
+        let result = encoder.compress(suffix, &mut bytes[HEADER_LEN..], Flush::Finish);
+        if result.done {
+            let len = result.output.len();
+            bytes.truncate(HEADER_LEN + len);
+            return Some(bytes);
+        }
+        bytes.truncate(HEADER_LEN);
+    }
+    bytes.extend_from_slice(suffix);
+    Some(bytes)
 }
 
 /// A legacy file can be compacted without its original source. A later
@@ -311,7 +324,7 @@ pub(super) fn upgrade(bytes: Vec<u8>, fingerprint: u128, hash: u128) -> Option<V
         len: u32::from_le_bytes(bytes.get(40..44)?.try_into().ok()?),
     };
     let stored = decode(source, bytes, &[])?;
-    Some(stored.repack(source, 0))
+    stored.repack(source, 0)
 }
 
 /// Validate layout and allocation size before expanding the stored suffix.
@@ -335,7 +348,11 @@ pub(super) fn decode(source: Source, bytes: Vec<u8>, input: &[u8]) -> Option<Sto
         levels: field(56)?,
     };
     let supplied = field(if legacy { 76 } else { 68 })?;
-    if !layout.replayable() || !(1..=layout.levels).contains(&supplied) {
+    // Version 3 did not checksum the replay count. Neither version can
+    // legitimately specify any other count than the two verified shapes.
+    if !layout.replayable()
+        || (supplied != layout.levels && supplied != layout.whole_block_levels())
+    {
         return None;
     }
     let rows = layout.rows()?;
@@ -345,14 +362,29 @@ pub(super) fn decode(source: Source, bytes: Vec<u8>, input: &[u8]) -> Option<Sto
     }
     let shared = field(64)? as usize;
     let suffix = expected.checked_sub(shared)?;
+    // Reject impossible source slices before reserving the decoded chain.
+    let prefix = if shared == 0 {
+        &[][..]
+    } else {
+        let texels = input.get(DDS_HEADER..DDS_HEADER + shared)?;
+        let mut remaining = shared;
+        for row in &rows {
+            remaining = remaining.checked_sub(row.bytes.checked_mul(row.count)?)?;
+            if remaining == 0 {
+                break;
+            }
+        }
+        if !input.starts_with(b"DDS ") || remaining != 0 {
+            return None;
+        }
+        texels
+    };
     let body = &bytes[HEADER_LEN..];
     if body.len() > suffix || legacy && (shared != 0 || body.len() != expected) {
         return None;
     }
     let mut dds = dds_header(layout, supplied, &rows, expected)?;
-    if shared != 0 {
-        dds.extend_from_slice(input.get(DDS_HEADER..DDS_HEADER + shared)?);
-    }
+    dds.extend_from_slice(prefix);
     if body.len() == suffix {
         dds.extend_from_slice(body);
     } else {
@@ -457,18 +489,18 @@ mod tests {
         let (source, entry) = sample();
         let decoded = decode(
             source,
-            encode(source, entry.layout, &entry.payload, 2, 0),
+            encode(source, entry.layout, &entry.payload, 1, 0).unwrap(),
             &[],
         )
         .unwrap();
         assert_eq!(decoded.payload(), entry.payload);
-        assert_eq!(decoded.replay(), dds(&entry, 2).unwrap());
+        assert_eq!(decoded.replay(), dds(&entry, 1).unwrap());
     }
 
     #[test]
     fn damaged_or_foreign_entries_are_rejected() {
         let (source, entry) = sample();
-        let bytes = encode(source, entry.layout, &entry.payload, 2, 0);
+        let bytes = encode(source, entry.layout, &entry.payload, 1, 0).unwrap();
 
         let mut flipped = bytes.clone();
         *flipped.last_mut().unwrap() ^= 1;
@@ -488,15 +520,33 @@ mod tests {
             assert_eq!(decode(other, bytes.clone(), &[]), None);
         }
 
-        for supplied in [0, 5] {
+        for supplied in [0, 2, 3, 5] {
             assert_eq!(
                 decode(
                     source,
-                    encode(source, entry.layout, &entry.payload, supplied, 0),
+                    encode(source, entry.layout, &entry.payload, supplied, 0).unwrap(),
                     &[]
                 ),
                 None
             );
         }
+    }
+
+    #[test]
+    fn legacy_replay_count_must_be_a_verified_shape() {
+        // Captured from the version 3 writer (d750c9d2^), using sample().
+        let mut bytes = vec![
+            80, 83, 89, 84, 88, 67, 0, 3, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 68, 88, 84, 49, 8, 0, 0, 0, 4, 0,
+            0, 0, 4, 0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 60, 146, 97, 19, 131, 153, 176, 205, 4, 0,
+            0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+            23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+        ];
+        let (source, entry) = sample();
+        let original = decode(source, bytes.clone(), &[]).unwrap();
+        assert_eq!(original.replay(), dds(&entry, 4).unwrap());
+        bytes[76] = 2;
+        assert!(decode(source, bytes.clone(), &[]).is_none());
+        assert!(upgrade(bytes, source.fingerprint, source.hash).is_none());
     }
 }
