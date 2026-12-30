@@ -1,4 +1,5 @@
-//! Exact native-code admission for performance optimizations.
+//! Shared x86 branch encoding, native signatures and direct call installation.
+//! Feature owners select their own engine operations and startup policy.
 //!
 //! Signatures are bounded extracts of FNV 1.4.0.525 or explicitly verified pure
 //! alternatives. Each signature covers the complete operation it admits.
@@ -10,6 +11,8 @@
 //! no allocation, locks, WinAPI calls, or logging. A matching signature does
 //! not synchronize concurrent code writers or establish engine object lifetime.
 //! Those unresolved candidate conditions are recorded in the owning audit.
+
+pub(super) mod direct_calls;
 
 use std::sync::OnceLock;
 
@@ -233,17 +236,16 @@ pub(super) unsafe fn word(base: usize, offset: usize) -> u32 {
 
 macro_rules! native_range {
     ($name:ident, $address:expr, $file:literal) => {
-        static $name: super::lighting_contract::NativeRange =
-            super::lighting_contract::NativeRange::new(
-                stringify!($name),
-                $address,
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/src/mods/perf/lighting_signatures/",
-                    $file,
-                    ".bin"
-                )),
-            );
+        static $name: super::native::NativeRange = super::native::NativeRange::new(
+            stringify!($name),
+            $address,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/mods/perf/lighting_signatures/",
+                $file,
+                ".bin"
+            )),
+        );
     };
 }
 pub(super) use native_range;

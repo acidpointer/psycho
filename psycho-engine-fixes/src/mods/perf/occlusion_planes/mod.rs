@@ -56,6 +56,7 @@ mod runtime_generate;
 #[path = "tests.rs"]
 mod tests;
 mod visibility;
+pub(super) use visibility::PARENT as EXTERIOR_PARENT;
 
 use crate::config::PerformanceConfig;
 

@@ -108,10 +108,12 @@ transition, which occlusion already handles as it does in gameplay.
   window retry; the LowProcess first observation; occlusion activation, which
   records the main thread ID. The
   [OnHitWith index](fnv_location_performance_static_audit.md#onhitwith-action-index)
-  records the main thread and checks its preinstalled caller last among
-  performance subscribers. Each indexed run rechecks the code and clears its
-  entries before handing control back to the native loop.
-- `WorldFrame`: the occlusion frame tick.
+  records the main thread and checks its preinstalled caller. Each indexed
+  run rechecks the code and clears its entries before handing control back
+  to the native loop. The core publishes node visibility slots and checks
+  [actor scan, node visibility and vertex stream ownership](fnv_location_performance_static_audit.md#actor-scans-node-visibility-and-vertex-streams).
+- `WorldFrame`: the occlusion frame tick and a post-join check of up to 14
+  published visibility slots. Each slot can be recovered once.
 - `StandaloneMenuFrame`: occlusion world invalidation (atomics only).
 - `WorldUnload`: light index revocation, occlusion world invalidation and a cache-save request.
 

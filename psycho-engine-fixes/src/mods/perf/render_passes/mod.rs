@@ -7,6 +7,7 @@
 //! render pass section of docs/fnv_location_performance_static_audit.md.
 
 mod shader_windows;
+pub(super) mod streams;
 mod windows;
 
 use libpsycho::os::windows::patch::OwnedCodePatch;

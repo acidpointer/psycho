@@ -4,6 +4,7 @@
 
 use crate::{config::PerformanceConfig, events::EngineEvent};
 
+pub(super) mod low_process;
 mod on_hit;
 mod pathing;
 mod post_load;

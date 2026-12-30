@@ -267,6 +267,7 @@ fn install_runtime_hooks(
     }
 
     crate::mods::perf::install_render_passes(performance);
+    crate::mods::perf::install_direct_calls(performance);
     install_object_lighting(performance);
     install_scene(performance);
 

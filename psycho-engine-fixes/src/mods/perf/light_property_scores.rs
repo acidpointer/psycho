@@ -21,7 +21,7 @@ use libpsycho::os::windows::hook::{
     callsite::Rel32CallHookContainer, transaction::ModificationTransaction,
 };
 
-use super::lighting_contract::{NativeRange, branch, native_range, word};
+use super::native::{NativeRange, branch, native_range, word};
 
 type Sort = unsafe extern "thiscall" fn(*mut c_void, *const c_void);
 static HOOKS: [Rel32CallHookContainer<Sort>; 3] = [const { Rel32CallHookContainer::new() }; 3];

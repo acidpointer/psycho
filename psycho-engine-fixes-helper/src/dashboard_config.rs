@@ -156,6 +156,12 @@ pub(crate) struct EditableConfig {
     pub pathing_search: bool,
     /// Prefetch child objects and remove redundant scene transform copies.
     pub scene_updates: bool,
+    /// Scan low-process actors in the native manager loop.
+    pub low_process_actor_scan: bool,
+    /// Accelerate scene node traversal and sphere tests.
+    pub node_visibility: bool,
+    /// Validate every vertex stream before geometry packing.
+    pub vertex_stream_validation: bool,
 }
 
 impl Default for EditableConfig {
@@ -246,6 +252,9 @@ impl Default for EditableConfig {
             shader_setup: true,
             pathing_search: true,
             scene_updates: true,
+            low_process_actor_scan: true,
+            node_visibility: true,
+            vertex_stream_validation: true,
         }
     }
 }
@@ -253,6 +262,7 @@ impl Default for EditableConfig {
 impl EditableConfig {
     fn from_document(doc: &DocumentMut) -> Self {
         let defaults = Self::default();
+        let legacy_actor_visibility_streams = read_bool(doc, "performance", "engine_hot_paths");
         let legacy_heap = read_bool(doc, "memory", "heap_replacer");
         let legacy_light = read_bool(doc, "memory", "light_mode");
         let allocator = read_i64(doc, "memory", "allocator")
@@ -713,6 +723,24 @@ impl EditableConfig {
                 defaults.pathing_search,
             ),
             scene_updates: bool_or(doc, "performance", "scene_updates", defaults.scene_updates),
+            low_process_actor_scan: bool_or(
+                doc,
+                "performance",
+                "low_process_actor_scan",
+                legacy_actor_visibility_streams.unwrap_or(defaults.low_process_actor_scan),
+            ),
+            node_visibility: bool_or(
+                doc,
+                "performance",
+                "node_visibility",
+                legacy_actor_visibility_streams.unwrap_or(defaults.node_visibility),
+            ),
+            vertex_stream_validation: bool_or(
+                doc,
+                "performance",
+                "vertex_stream_validation",
+                legacy_actor_visibility_streams.unwrap_or(defaults.vertex_stream_validation),
+            ),
         }
         .sanitized()
     }
@@ -1096,6 +1124,20 @@ fn write_document(doc: &mut DocumentMut, config: &EditableConfig) {
     setting!("performance", "scene_updates", scene_updates);
     setting!(
         "performance",
+        "low_process_actor_scan",
+        low_process_actor_scan
+    );
+    setting!("performance", "node_visibility", node_visibility);
+    setting!(
+        "performance",
+        "vertex_stream_validation",
+        vertex_stream_validation
+    );
+    if let Some(performance) = doc.get_mut("performance").and_then(Item::as_table_mut) {
+        performance.remove("engine_hot_paths");
+    }
+    setting!(
+        "performance",
         "inverse_world_index_setup",
         inverse_world_index_setup
     );
@@ -1182,7 +1224,7 @@ fn path_cstring(path: &Path) -> Result<CString> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigEditor, EditableConfig, parse_document, write_document};
+    use super::{ConfigEditor, EditableConfig, parse_document, read_bool, write_document};
     use std::path::PathBuf;
 
     #[test]
@@ -1249,6 +1291,9 @@ mod_owned_key = "untouched"
         config.render_passes = false;
         config.shader_setup = false;
         config.scene_updates = false;
+        config.low_process_actor_scan = false;
+        config.node_visibility = false;
+        config.vertex_stream_validation = false;
         config.inverse_world_index_setup = false;
         config.occlusion_planes = false;
         config.occlusion_planes_max_per_cell = 64;
@@ -1305,6 +1350,9 @@ mod_owned_key = "untouched"
         assert!(!EditableConfig::from_document(&reparsed).render_passes);
         assert!(!EditableConfig::from_document(&reparsed).shader_setup);
         assert!(!EditableConfig::from_document(&reparsed).scene_updates);
+        assert!(!EditableConfig::from_document(&reparsed).low_process_actor_scan);
+        assert!(!EditableConfig::from_document(&reparsed).node_visibility);
+        assert!(!EditableConfig::from_document(&reparsed).vertex_stream_validation);
         assert!(!EditableConfig::from_document(&reparsed).inverse_world_index_setup);
         assert!(!EditableConfig::from_document(&reparsed).occlusion_planes);
         assert_eq!(
@@ -1397,6 +1445,9 @@ mod_owned_key = "untouched"
         config.shader_setup = !config.shader_setup;
         config.pathing_search = !config.pathing_search;
         config.scene_updates = !config.scene_updates;
+        config.low_process_actor_scan = !config.low_process_actor_scan;
+        config.node_visibility = !config.node_visibility;
+        config.vertex_stream_validation = !config.vertex_stream_validation;
         config.inverse_world_index_setup = !config.inverse_world_index_setup;
         config.lighting_matrix_copies = !config.lighting_matrix_copies;
         config.light_membership_index = !config.light_membership_index;
@@ -1437,6 +1488,29 @@ mod_owned_key = "untouched"
         assert!(editor.draft.input_system_key_passthrough);
         editor.draft.debug_log = !editor.draft.debug_log;
         assert!(editor.is_dirty());
+    }
+
+    #[test]
+    fn actor_visibility_and_stream_settings_keep_opt_out_on_save() {
+        let mut doc =
+            parse_document("[performance]\nengine_hot_paths = false\nnode_visibility = true")
+                .unwrap();
+        let config = EditableConfig::from_document(&doc);
+        write_document(&mut doc, &config);
+        let saved = parse_document(&doc.to_string()).unwrap();
+        assert_eq!(
+            read_bool(&saved, "performance", "low_process_actor_scan"),
+            Some(false)
+        );
+        assert_eq!(
+            read_bool(&saved, "performance", "node_visibility"),
+            Some(true)
+        );
+        assert_eq!(
+            read_bool(&saved, "performance", "vertex_stream_validation"),
+            Some(false)
+        );
+        assert!(read_bool(&saved, "performance", "engine_hot_paths").is_none());
     }
 
     #[test]

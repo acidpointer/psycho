@@ -28,7 +28,7 @@ use libpsycho::os::windows::{
     patch::OwnedCodePatch,
 };
 
-use super::lighting_contract::{NativeRange, branch, native_range, word};
+use super::native::{NativeRange, branch, native_range, word};
 
 /// Whether the sequential light scan is admitted.
 pub(super) fn is_live() -> bool {

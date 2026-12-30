@@ -29,7 +29,7 @@ use libpsycho::os::windows::{
     patch::{CodeSignature, OwnedCodePatch},
 };
 
-use super::super::lighting_contract::{branch, word};
+use super::super::native::{branch, word};
 
 const LOOKUP_ADDRESS: usize = 0x00B63170;
 const INSERT_ADDRESS: usize = 0x00A5D320;

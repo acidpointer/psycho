@@ -2236,7 +2236,7 @@ Immutable bytes in
 were extracted from the verified executable above. Runtime expectations
 overlay only the candidate's owned CALL/JMP windows; an arbitrary current body
 is never learned as a native contract. The local
-[lighting_contract.rs](../psycho-engine-fixes/src/mods/perf/lighting_contract.rs)
+[native code checks](../psycho-engine-fixes/src/mods/perf/native/mod.rs)
 validates mappings at preparation and uses integer volatile byte/DWORD
 comparisons without hot allocation, locks, WinAPI queries, or diagnostics.
 These are exact code checks, not module/version detection.
@@ -3132,7 +3132,7 @@ Additional focused disassembly is retained in
 [durable design evidence](../analysis/radare2/output/fnv_location_durable_optimization_plan_contract_20261007.txt).
 The executable SHA-256 was reverified against the identity above. Current
 production integration was checked in `perf/mod.rs`, `startup.rs`,
-`config.rs`, `light_property_scores.rs`, and `lighting_contract.rs`.
+`config.rs`, `light_property_scores.rs`, and `perf/native/mod.rs`.
 
 The [additional static closure](#implementation-contracts-additional-static-closure)
 below amends this design with pre-write finite-result admission, exact pass
@@ -5180,7 +5180,7 @@ writers plus a caller list do not prove that interval. Arbitrary installed
 providers cannot inherit the supported executable's purity by resemblance.
 Those designs cannot honestly be marked implementation-ready on this evidence.
 The existing
-[`NativeRange` admission](../psycho-engine-fixes/src/mods/perf/lighting_contract.rs)
+[`NativeRange` admission](../psycho-engine-fixes/src/mods/perf/native/mod.rs)
 explicitly separates matching code bytes from object lifetime and concurrent
 writer exclusion. Adding more byte ranges does not close these data-ownership
 gaps. The available xNVSE `NiCullingProcess` declaration supplies layout and
@@ -8296,7 +8296,7 @@ nodes at property +0x68 or for an x87 control word other than 0x027F. The
 count read requires a valid native receiver. Larger lists still require an
 empty, valid x87 stack, matching code, consistent links and the
 [finite-result bounds](#property-sorting-qualify-finite-results-before-the-prepass).
-The [shared code check](../psycho-engine-fixes/src/mods/perf/lighting_contract.rs)
+The [shared code check](../psycho-engine-fixes/src/mods/perf/native/mod.rs)
 compares complete ranges in unaligned 16-byte SSE2 blocks. Its last block
 ends exactly at the range boundary. This also applies to scene-light scans.
 No guard is cached across invocations.
@@ -10230,6 +10230,181 @@ check the F10 Scene updates status with the helper after mods load.
 Verify actor motion, weapon attachments, collision, visibility, cell
 transitions and reloads. Compare median and p99 frame times on the same
 save and camera path, changing only this setting between restarts.
+
+## Actor scans, node visibility and vertex streams
+
+Three independent `[performance]` settings default on and apply at restart.
+Each can supersede another implementation of that operation, including
+changes to its semantics. Disable just the affected setting to preserve
+the previous routing. The IO allocation and publication guard has its
+own prerequisites.
+
+| Setting | Engine operation | Log tag |
+|---|---|---|
+| `low_process_actor_scan` | Low-process actor list and eligibility checks | `[LOW_PROCESS_ACTOR_SCAN]` |
+| `node_visibility` | Node traversal, multibound visits and sphere tests | `[NODE_VISIBILITY]` |
+| `vertex_stream_validation` | Vertex buffers for all streams before packing | `[VERTEX_STREAM_VALIDATION]` |
+
+The December 29 main-thread recording had 4,242 samples. Matching the
+mapped plugin's debug symbols and local source checksums attributed 163
+self samples to low-process scanning, 121 to ordinary node traversal,
+88 to stream validation, 63 to sphere tests and 19 to multibound nodes.
+The later 19:32 UTC capture had 4,234 main-thread samples, of which
+315 landed in Psycho. The three largest self counts were 59 for
+`on_visible`, 57 for `sphere` and 55 for `pack_b` at the second stream
+caller. These samples include work transferred from the game. They establish
+neither the cost of removing the plugin nor the caller of every sample.
+
+### Ownership and installation
+
+The [retail disassembly and vtable cells](../analysis/radare2/output/perf/fnv_actor_scan_node_visibility_vertex_streams_20261229.txt)
+cover 1.4.0.525, x86 PE32, base `0x00400000`, SHA-256
+`42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c`.
+All 16 probes in `.research/fnv_decomp/build/image_check.json` at
+`091be58e3187654bc499bb8827dd26da43e92f06` matched this executable.
+The reconstruction corroborates the call relationships below. The
+disassembly determines the addresses, register contracts and x87 order.
+
+The supported [startup barrier](nvse_startup_phase_safety.md) is the only
+code writer. The [direct call installer](../psycho-engine-fixes/src/mods/perf/native/direct_calls.rs)
+verifies each group's original argument setups, CALL
+opcodes, continuations and relevant helper signatures. Only the four
+displacement bytes of each bypassed CALL may vary. A mismatch in any
+required signature refuses that group. On failure the transaction restores acquired writes
+where still owned.
+
+Each jump starts in an engine basic block before the original CALL.
+Its bridge supplies the displaced inputs and resumes past the CALL or at
+the original early exit. The dormant CALL remains intact. Rewriting only
+its displacement before or after the barrier cannot redirect this path.
+Psycho never invokes the displaced target or selects behavior by plugin.
+At Ready the core checks all three groups and reports incomplete
+ownership. A later rewrite of a jump or a new class or caller can still
+bypass the optimization. In particular, ownership covers the three direct
+fade calls below. Nine other direct calls to NiNode from shadow, face,
+tree, billboard, sorting, depth and ordered nodes remain outside it.
+
+- [Actor processing](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/mod.rs)
+  takes the setup at `0x0096DA3D` before `0x0096DA48`. It calls the native
+  `0x0096B050` thiscall method with ECX from the manager frame and both
+  arguments zero (RET 8). The game retains SEH, the counter deadline, game
+  time, script and combat dispatch, removal list, and ownership of the
+  cursor at `0x011E0E30`. Entries at `0x0096B180` and `0x0096B182` retain
+  the first iteration and backedge. The store at `0x0096B375` leaves
+  the next index in EDX. Reuse it and reload the index and object from
+  the frame after a counter call. The low list uses manager +8 for the
+  pointer array and +0x30 for its end. The scan hints the two object fields
+  eight slots ahead only inside both saved and live bounds. Reload the
+  current slot each time. The object owns flags at +8, base process at
+  +0x68 and the low-level flag at +0x87. The process owns the hour at
+  +0x20 and level at +0x28. The checked windows at `0x0096B1ED` and
+  `0x0096B26A` retain null, loading, disabled, deleted and level checks
+  in native priority. The timer still checks indices divisible by five
+  and processes the current entry on expiry. This differs from providers
+  using an eight-on, eight-off time check or a private cursor.
+- [Scene visibility](../psycho-engine-fixes/src/mods/perf/scene/visibility/traversal.rs)
+  takes the two ordinary sphere routes at `0x00C4EF7E` and `0x00A69671`.
+  The compound branch stays native. Enumerate only active low bits of
+  culler +0x8C in ascending plane order. Preserve the x87 dot and
+  distance rounding stores, radius comparisons and unordered outcomes
+  from `0x004B6100`, `0x004B6160` and `0x004B6190`. The distance is
+  already rounded at `0x004B617B`, so omit the second store of the
+  identical float at `0x004B6115`. As in `globalfunc.cpp` and
+  `nicullingprocess.cpp`, reject on distance <= -radius before testing
+  distance >= radius to clear a plane. FCOMIP compares in the order
+  that sets carry on failure, including unordered inputs. Save the complete mask
+  on this invocation's stack, expose reduced bits to object slot +0xD4,
+  and restore after recursion. Three direct fade paths use the same node
+  visitor at `0x00B4E552`, `0x00B4E9D8` and `0x00B4EA03`.
+- At [Ready](core_engine_lifecycle.md), the core rechecks adjacent methods
+  and atomically exchanges the 14 aligned EXE slots listed in the
+  [visibility installer](../psycho-engine-fixes/src/mods/perf/scene/visibility/mod.rs).
+  Retail targets are `0x00A5DBE0` or `0x00C46F60`. Earlier replacements
+  are eligible when the neighboring methods still identify the slot.
+  Current executable targets are retained only for rollback. A slot
+  failure leaves the independent direct branches active. The thiscall visitors pop one
+  culler pointer, read the live array at +0xA0, skip holes and APP_CULLED,
+  and dispatch through the current culler slot +0x44. Ordinary nodes
+  snapshot +0xA6. As in `ninode.cpp` and `niavobject.cpp`, this count
+  includes holes. Reload the array for every index. Only a dispatched
+  child triggers a prefetch eight slots ahead, inside both saved and
+  live limits. A scoped exterior parent uses the original traversal
+  to preserve the EDI/ESI admission hook. Multibound nodes check +0xA8,
+  reload +0xA6 after callbacks, retain the shape +0x9C virtual, reload
+  the shape before publishing its result, and restore the original mode.
+  No object or culler pointer survives the synchronous visit.
+- Only a committed slot group enables recovery. On the main thread after
+  the rendering task join, WorldFrame reads up to 14 aligned pointers.
+  Matching slots require no allocation, lock or protection change. For a
+  displaced slot, recheck both neighbors and executable memory, then
+  compare and exchange the observed pointer once. A race, failed check
+  or second replacement leaves the competing owner in place. The
+  dashboard reads actual ownership. A replacement can run before the
+  next join. No code is rewritten during play.
+- [Stream validation](../psycho-engine-fixes/src/mods/perf/render_passes/streams/mod.rs)
+  covers `0x00E6D7A3`, `0x00E72003`, `0x00E7298E`, `0x00E72AD6`,
+  `0x00E74CD6` and `0x00E7CADC`. Preserve the register and stack setup
+  of each caller, including the loop backedge to `0x00E72AD1`. Return
+  validity in AL as in `0x00E8EEB0`. A nonzero stream count at +0x20
+  requires a live array at +0x28. Check every chip and its +8 buffer,
+  including streams after zero. Read each chip once. Never cache a
+  successful result across retirement or deferred packing. The original
+  [lifetime guard](parallel_io_engine_contract.md#static-vertex-buffer-lifetime)
+  still owns synchronization and retry.
+- `niconsolerenderer.cpp` identifies `0x00E71FE0` as
+  `PrepareGeometryPacket`. At `0x00E72003` the packet is in EDI
+  and the source in ESI. At startup, verify the surrounding prologue
+  and the entire clean return through `0x00E72036`. With those bytes
+  intact, return true directly only if all streams validate, the force
+  byte at `[ESP+0x40]` is zero and the dirty word at `[ESI+0x0E]`
+  satisfies `(dirty & 0x7000) == 0x4000`. Restore EDI and ESI, drop
+  0x24 and execute RET 0x14.
+  All other validation results resume at `0x00E72008`. Even forced
+  repacks need the cached byte to decide whether to release old streams.
+  A mismatch limited to the extra signatures keeps validation and
+  leaves the return decision to the caller. A later change to that
+  decision can be bypassed on clean hits until the switch is disabled.
+
+### Offline evidence and game acceptance
+
+The ignored `low_process_actor_scan_matches_native`,
+`node_visibility_matches_native` and `vertex_stream_validation_matches_native`
+tests execute retail and patched fragments in separate isolated mappings. They exercise stock and retargeted
+CALLs, trap the bypassed instructions and compare actor exits, cursor and
+expiry, all stream decisions, ordered visibility callbacks, masks and
+multibound cache state. They also exercise changed setup and opcode
+refusal, early and late visitor replacement, bounded recovery, changed
+neighbors and rollback. The packet test runs through the actual clean
+return and observes the saved validity at the repack boundary. It
+includes changed dirty criteria, forced repacking and buffer retirement
+at an unchanged address. No plugin executes in these tests.
+
+Seven alternating release trials on the retail and patched PE fragments
+gave the following elapsed milliseconds (median and range). The actor
+timing uses loading objects with the timer disabled. The scene batch
+either skips dispatch or rejects on the indicated plane. Packet rows
+include the second caller's clean return. These are offline timings only.
+
+| Offline workload | Retail | Psycho |
+|---|---:|---:|
+| 100 x 16,384 actor entries | 16.48 (16.34-16.81) | 4.02 (3.98-4.15) |
+| 100 x 8,192 children, APP_CULLED | 1.34 (1.30-1.41) | 0.81 (0.78-0.94) |
+| 100 x 8,192 children, plane 1 | 18.48 (17.95-18.70) | 8.91 (8.76-9.13) |
+| 100 x 8,192 children, plane 6 | 80.89 (79.31-82.22) | 24.02 (23.84-24.81) |
+| 5,000,000 clean packets, one stream | 18.71 (18.24-19.09) | 15.39 (13.29-15.75) |
+| 5,000,000 clean packets, two streams | 21.61 (19.64-21.65) | 18.02 (16.17-18.45) |
+
+The owner approved the playtest on 2026-12-30. The approval does not
+establish a frame-time gain or coverage of every mod combination.
+
+For regression checks, compare disabled and enabled cold
+starts with the same save, route and settings, with and without other
+providers. Check all three startup groups and the Ready slot message,
+the dashboard, actor schedules and scripts over an hour transition,
+fast travel, reload, exterior fades, interiors, occlusion and streaming
+geometry. Compare main-thread time over the same workload, including
+all modules running the operations. A smaller plugin sample share alone
+cannot establish a speedup.
 
 ## Evidence ledger
 

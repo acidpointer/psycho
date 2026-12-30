@@ -238,7 +238,7 @@ fn scene_late_providers_retain_native_callers() {
 }
 
 fn check_late_providers(float_entry: usize, prefix_len: usize, float_caller: usize) {
-    use crate::mods::perf::lighting_contract::branch;
+    use crate::mods::perf::native::branch;
     use libpsycho::os::windows::winapi::{
         flush_instructions_cache, virtual_alloc_rwx, virtual_release,
     };

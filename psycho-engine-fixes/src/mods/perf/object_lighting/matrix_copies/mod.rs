@@ -4,7 +4,7 @@
 //! copy changes. No pass decisions, shared scratch, per-draw validation,
 //! allocation or engine state. See docs/fnv_location_performance_static_audit.md.
 
-use super::super::lighting_contract::branch;
+use super::super::native::branch;
 use anyhow::{Result, ensure};
 use core::arch::global_asm;
 use libpsycho::os::windows::{

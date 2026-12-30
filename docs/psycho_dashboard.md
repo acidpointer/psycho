@@ -137,6 +137,19 @@ A live row with no increase means no checks have been skipped in that
 interval. Hits, new registrations and the last check still run in the game.
 See the [engine contract](fnv_location_performance_static_audit.md#onhitwith-action-index).
 
+Three independent [performance switches](fnv_location_performance_static_audit.md#actor-scans-node-visibility-and-vertex-streams)
+apply at restart. Disable one to keep another provider's handling of that operation.
+
+| Category | Dashboard label | Performance key | Live requires |
+|---|---|---|---|
+| Speed | Low-process actor scan | `low_process_actor_scan` | Manager branch and all three loop patches |
+| Rendering | Node visibility | `node_visibility` | Both sphere routes, three fade calls and all 14 node slots |
+| Rendering | Vertex stream checks | `vertex_stream_validation` | All six validation branches |
+
+An existing `performance.engine_hot_paths` value supplies the default for
+each missing key. Explicit choices win. Saving in the dashboard writes
+the individual values and removes the old key.
+
 **Path request search** in Speed sets `performance.pathing_search` for the
 next restart. Live means that the [native path iterator and comparison code](fnv_location_performance_static_audit.md#pending-path-requests)
 match after engine readiness. The engine still handles marked nodes and

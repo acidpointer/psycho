@@ -4,7 +4,7 @@
 //! Keep x87 evaluation order and f32 rounding. Publish only complete products.
 //! See the scene update section of docs/fnv_location_performance_static_audit.md.
 
-use crate::mods::perf::lighting_contract::{branch, matches_code};
+use crate::mods::perf::native::{branch, matches_code};
 use anyhow::{Result, ensure};
 use libpsycho::os::windows::{
     hook::transaction::ModificationTransaction,

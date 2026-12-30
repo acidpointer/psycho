@@ -6,7 +6,7 @@
 //! registering misses and the decision to continue after every such check.
 //! See the location performance audit for the ABI and offline measurements.
 
-use super::super::lighting_contract::{NativeRange, branch, word};
+use super::super::native::{NativeRange, branch, word};
 use crate::{events::EngineEvent, mods::feature_probe::Evidence};
 use anyhow::{Result, ensure};
 use libpsycho::os::windows::{

@@ -418,6 +418,18 @@ pub(crate) static FEATURES: &[Feature] = &[
         "Prefetches child objects and speeds up transforms and float comparisons. Keeps update order, animation and bounds calculations.",
     ),
     feature(
+        "performance.node_visibility",
+        "Node visibility",
+        Rendering,
+        "Speeds up scene node traversal and sphere visibility tests. Can replace other mods' handling of these checks. Restart required.",
+    ),
+    feature(
+        "performance.vertex_stream_validation",
+        "Vertex stream checks",
+        Rendering,
+        "Checks every vertex buffer before packing geometry. Can replace other mods' stream checks. Restart required.",
+    ),
+    feature(
         "performance.render_passes",
         "Render pass speedup",
         Rendering,
@@ -482,6 +494,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         "OnHitWith script index",
         Speed,
         "Speeds up scripts that check long weapon lists, including gas traps. The counter shows repeated action searches avoided. Disable if scripted hits behave differently.",
+    ),
+    feature(
+        "performance.low_process_actor_scan",
+        "Low-process actor scan",
+        Speed,
+        "Speeds up the scan of low-process actors while keeping the game's update timer. Can replace another mod's scan. Restart required.",
     ),
     feature(
         "performance.pathing_search",

@@ -385,6 +385,22 @@ buffers to gameplay and restored the earlier allocation size. The user
 confirmed playtest acceptance on 2026-12-28. The precise coupling to the
 invalid worldspace pointer remains unknown.
 
+The [actor scan, node visibility and vertex stream settings](fnv_location_performance_static_audit.md#actor-scans-node-visibility-and-vertex-streams)
+add three independent default-on restart switches to the core and helper. At
+the pre-CRT barrier, after render passes and before object lighting, the
+core prepares three independent transactions with static descriptors and
+branch displacements. The stream group selects its packet bridge once
+in a const-initialized OnceLock. Two extra signature reads decide whether
+the caller frame and return path allow a direct clean return.
+At Ready it publishes the verified node slots and
+checks ownership. Only committed slots qualify for one recovery attempt
+each on a subsequent post-join check. Code writes end at the barrier.
+The helper edits each setting through its existing configuration path.
+The December 29 offline comparison found unchanged imports, exports, TLS
+extent and callback counts with changed image layout. There is no new
+worker, TLS owner, helper registration or startup phase. The owner
+approved the playtest on 2026-12-30.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

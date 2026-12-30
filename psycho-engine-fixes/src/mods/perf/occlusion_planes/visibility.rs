@@ -43,7 +43,7 @@ static NATIVE_CULL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static OWNER: AtomicU32 = AtomicU32::new(0);
 static STORAGE: AtomicPtr<Frame> = AtomicPtr::new(ptr::null_mut());
 static PENDING: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static PARENT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+pub(in crate::mods::perf) static PARENT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static REJECTED: AtomicU64 = AtomicU64::new(0);
 
 struct Cone {

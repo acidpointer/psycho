@@ -5,7 +5,7 @@
 //! No node survives a call. Marked or unstable links restart in native code
 //! so that only the game can unlink, retire or reclaim a node.
 
-use super::super::lighting_contract::{NativeRange, branch};
+use super::super::native::{NativeRange, branch};
 use crate::events::EngineEvent;
 use anyhow::{Result, ensure};
 use libpsycho::os::windows::{hook::callsite::Rel32CallHook, memory::validate_memory_range};

@@ -308,6 +308,16 @@ scene_root_admission = true
 # Prefetch child objects and speed up transforms and shared float comparisons.
 # Keeps every child update in order. Restart after changing this setting.
 scene_updates = true
+
+# Each of the next three settings can supersede other mods at the same
+# engine sites. Disable the relevant setting and restart to keep their changes.
+# Scan low-process actors using the game's timer and list position.
+low_process_actor_scan = true
+# Speed up scene node traversal and sphere visibility tests.
+node_visibility = true
+# Check all vertex streams before geometry packing.
+vertex_stream_validation = true
+
 # Speed up render pass setup and queue processing. Keeps all draws in order.
 # Independent of MT rendering. Restart the game after changing this setting.
 render_passes = true

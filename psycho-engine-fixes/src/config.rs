@@ -336,6 +336,12 @@ pub struct PerformanceConfig {
     pub pathing_search: bool,
     /// Prefetch child objects and accelerate transform and float magnitude math.
     pub scene_updates: bool,
+    /// Scan low-process actors in the native manager loop.
+    pub low_process_actor_scan: bool,
+    /// Accelerate scene node traversal and sphere tests.
+    pub node_visibility: bool,
+    /// Validate every vertex stream before geometry packing.
+    pub vertex_stream_validation: bool,
 }
 
 impl Default for PerformanceConfig {
@@ -371,6 +377,9 @@ impl Default for PerformanceConfig {
             shader_setup: true,
             pathing_search: true,
             scene_updates: true,
+            low_process_actor_scan: true,
+            node_visibility: true,
+            vertex_stream_validation: true,
         }
     }
 }
@@ -456,6 +465,18 @@ impl PerformanceConfig {
             shader_setup: raw.shader_setup.unwrap_or(default.shader_setup),
             pathing_search: raw.pathing_search.unwrap_or(default.pathing_search),
             scene_updates: raw.scene_updates.unwrap_or(default.scene_updates),
+            low_process_actor_scan: raw
+                .low_process_actor_scan
+                .or(raw.legacy_actor_visibility_streams)
+                .unwrap_or(default.low_process_actor_scan),
+            node_visibility: raw
+                .node_visibility
+                .or(raw.legacy_actor_visibility_streams)
+                .unwrap_or(default.node_visibility),
+            vertex_stream_validation: raw
+                .vertex_stream_validation
+                .or(raw.legacy_actor_visibility_streams)
+                .unwrap_or(default.vertex_stream_validation),
         }
     }
 }
@@ -848,6 +869,12 @@ struct RawPerformanceConfig {
     shader_setup: Option<bool>,
     pathing_search: Option<bool>,
     scene_updates: Option<bool>,
+    low_process_actor_scan: Option<bool>,
+    node_visibility: Option<bool>,
+    vertex_stream_validation: Option<bool>,
+    // Preserve an explicit opt-out until each operation has its own value.
+    #[serde(rename = "engine_hot_paths")]
+    legacy_actor_visibility_streams: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1018,6 +1045,48 @@ mod tests {
                 saved["performance"]["audio_voice_updates"].as_bool(),
                 Some(voices)
             );
+        }
+    }
+
+    #[test]
+    fn actor_visibility_and_stream_settings_round_trip_independently() {
+        for (source, expected) in [
+            ("", [true; 3]),
+            (
+                include_str!("../config/psycho_engine_fixes.toml"),
+                [true; 3],
+            ),
+            (
+                "[performance]\nlow_process_actor_scan = false",
+                [false, true, true],
+            ),
+            (
+                "[performance]\nnode_visibility = false",
+                [true, false, true],
+            ),
+            (
+                "[performance]\nvertex_stream_validation = false",
+                [true, true, false],
+            ),
+            (
+                "[performance]\nengine_hot_paths = false\nnode_visibility = true",
+                [false, true, false],
+            ),
+        ] {
+            let config: PsychoConfig = toml::from_str(source).unwrap();
+            let saved: toml::Table = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+            let perf = &saved["performance"];
+            let keys = [
+                "low_process_actor_scan",
+                "node_visibility",
+                "vertex_stream_validation",
+            ];
+            assert_eq!(
+                keys.map(|k| perf.get(k).and_then(toml::Value::as_bool)),
+                expected.map(Some),
+                "{source}"
+            );
+            assert!(perf.get("engine_hot_paths").is_none());
         }
     }
 

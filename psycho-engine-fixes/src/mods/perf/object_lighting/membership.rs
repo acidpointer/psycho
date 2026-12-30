@@ -9,7 +9,7 @@
 
 mod unfenced;
 
-use super::super::lighting_contract::branch;
+use super::super::native::branch;
 use crate::events::EngineEvent;
 use anyhow::{Result, ensure};
 use libpsycho::os::windows::{

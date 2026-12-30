@@ -2105,6 +2105,7 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         post_load_reconciliation_prepass,
         on_hit_with_index,
         pathing_search,
+        low_process_actor_scan,
         mt_rendering,
         light_property_score_reuse,
         scene_light_sequential_scan,
@@ -2113,6 +2114,8 @@ fn draw_configuration(ui: &mut Ui<'_>, editor: &mut ConfigEditor, pending_reload
         multibound_loop_bookkeeping,
         scene_root_admission,
         scene_updates,
+        node_visibility,
+        vertex_stream_validation,
         render_passes,
         shader_setup,
         inverse_world_index_setup,
@@ -2422,6 +2425,9 @@ mod tests {
             "Multithreaded rendering",
             "Parallel loading",
             "Radio fixes",
+            "Low-process actor scan",
+            "Node visibility",
+            "Vertex stream checks",
         ] {
             assert!(text.contains(label), "{label} missing from Configuration");
         }
