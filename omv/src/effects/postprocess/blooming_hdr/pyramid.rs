@@ -94,6 +94,9 @@ impl BloomPyramid {
         let knee = source_option_float(source, "soft_knee", 0.28).clamp(0.02, 0.65);
         let radius = source_option_float(source, "radius_pixels", 2.8).clamp(0.5, 7.0);
         let wide = source_option_float(source, "atmosphere", 0.24).clamp(0.0, 1.0);
+        // At full daylight start the soft transition at the configured
+        // threshold, keeping diffuse sky out of the strongest bloom band.
+        let threshold = (threshold + knee * exterior_daylight(inputs).unwrap_or(0.0)).min(0.95);
         let linear_threshold = threshold.powf(2.2);
         let linear_knee = linear_threshold - (threshold - knee).max(0.0).powf(2.2);
         let footprint = targets.core.extent.map(|size| size as f32);

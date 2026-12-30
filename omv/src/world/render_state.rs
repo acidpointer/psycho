@@ -394,105 +394,167 @@ fn restore_target(
     }
 }
 
-/// Persistent fullscreen vertex stream for OMV screen passes.
-///
-/// `DrawPrimitiveUP` performs a driver upload allocation per call (measured
-/// ~11-25 us per submission under DXVK); one dynamic buffer with a discard
-/// lock uploads the same four vertices without that per-call cost. The
-/// buffer is default-pool owned: it is released on device reset and
-/// re-created from its generation marker at the next submission.
+/// Default-pool geometry is private to one device generation. Allocate the
+/// slots on first draw and retire them together before Reset.
 static FULLSCREEN_STREAM: Mutex<Option<FullscreenStream>> = Mutex::new(None);
+
+const SCREEN_VERTEX_BYTES: usize = size_of::<ScreenVertex>();
+const _: () = assert!(SCREEN_VERTEX_BYTES == 6 * size_of::<f32>());
+
+// Keep the recurring fullscreen triangles and strips across resolution changes
+// within a frame. Variable point-light batches use one separate growing buffer.
+const FULLSCREEN_SHAPES: usize = 16;
 
 struct FullscreenStream {
     device: usize,
     generation: u32,
-    capacity_vertices: usize,
-    buffer: VertexBuffer9,
+    next: usize,
+    slots: Box<[Option<ScreenGeometry>; FULLSCREEN_SHAPES + 1]>,
 }
 
-const SCREEN_VERTEX_BYTES: usize = size_of::<ScreenVertex>();
+/// A private stream and its last successful upload, owned by the caller's
+/// device resources. Drop before Reset and on device changes.
+pub(crate) struct ScreenGeometry {
+    buffer: VertexBuffer9,
+    bytes: Box<[u8]>,
+}
 
-/// Minimum stream capacity: one four-vertex strip, the most common shape.
-const FULLSCREEN_STREAM_MIN_VERTICES: usize = 4;
+#[cfg(test)]
+pub(crate) static VERTEX_UPLOADS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 
-/// Submit fullscreen geometry through the persistent vertex stream.
-///
-/// `vertices` is the exact geometry the caller's shader expects, in
-/// `ScreenVertex` layout; `primitive_type` and `primitive_count` describe the
-/// same submission the caller would have issued with `draw_primitive_up`.
-/// The stream source is rebound to this buffer for the submission; the
-/// caller's state transaction restores the native binding. Contentions or
-/// stream-creation failures fall back to the caller-owned single `UP` draw
-/// instead of blocking. The buffer grows to fit the largest shape seen and is
-/// re-created from its generation marker after a device reset.
+impl FullscreenStream {
+    fn select(&mut self, vertices: &[ScreenVertex]) -> usize {
+        let bytes = vertex_bytes(vertices);
+        if bytes.len() > 4 * SCREEN_VERTEX_BYTES {
+            return FULLSCREEN_SHAPES;
+        }
+        let shapes = &self.slots[..FULLSCREEN_SHAPES];
+        if let Some(index) = shapes.iter().position(|slot| {
+            slot.as_ref()
+                .is_some_and(|geometry| geometry.bytes.starts_with(bytes))
+        }) {
+            return index;
+        }
+        let index = self.next;
+        self.next = (index + 1) % FULLSCREEN_SHAPES;
+        index
+    }
+}
+
+/// Submit the current primitive range, reusing only identical vertex bytes.
+/// Each draw still binds stream zero. The enclosing transaction restores it.
+/// Contention or buffer creation failure falls back to one immediate draw.
 ///
 /// # Safety
 ///
-/// The FVF/declaration at submission time must accept `ScreenVertex`.
+/// The FVF must accept ScreenVertex and the primitive range must fit vertices.
 pub(crate) unsafe fn draw_fullscreen_vertices(
     device: &Device9Ref<'_>,
     vertices: &[ScreenVertex],
     primitive_type: D3DPRIMITIVETYPE,
     primitive_count: u32,
 ) -> Direct3DResult<()> {
-    let needed = vertices.len().max(FULLSCREEN_STREAM_MIN_VERTICES);
-    if let Some(mut slot) = FULLSCREEN_STREAM.try_lock() {
+    if let Some(mut owner) = FULLSCREEN_STREAM.try_lock() {
         let generation = crate::lifecycle::d3d_device_generation();
-        let reusable = slot.as_ref().is_some_and(|stream| {
-            stream.device == device.as_raw() as usize
-                && stream.generation == generation
-                && stream.capacity_vertices >= needed
-        });
-        if !reusable {
-            *slot = None;
-            match device.create_dynamic_vertex_buffer(
-                (needed * SCREEN_VERTEX_BYTES) as u32,
-                ScreenVertex::FVF,
-            ) {
-                Ok(buffer) => {
-                    *slot = Some(FullscreenStream {
-                        device: device.as_raw() as usize,
-                        generation,
-                        capacity_vertices: needed,
-                        buffer,
-                    });
-                }
-                // Creation failure keeps this submission on the UP fallback;
-                // the next submission retries the stream.
-                Err(_) => {}
-            }
+        let identity = device.as_raw() as usize;
+        if owner
+            .as_ref()
+            .is_some_and(|s| s.device != identity || s.generation != generation)
+        {
+            *owner = None;
         }
-        if let Some(stream) = slot.as_ref() {
-            // SAFETY: vertices are exactly the repr(C) layout
-            // ScreenVertex::FVF describes.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    vertices.as_ptr() as *const u8,
-                    vertices.len() * SCREEN_VERTEX_BYTES,
-                )
-            };
-            // A failed submission must not leave the cached buffer in place:
-            // a device recreated underneath the stream would otherwise poison
-            // every later fullscreen pass for the device's lifetime. Drop the
-            // stream so the next submission re-creates it.
-            let submission = (|| -> Direct3DResult<()> {
-                stream.buffer.replace_discard(bytes)?;
-                unsafe {
-                    device.set_raw_stream_source(
-                        0,
-                        stream.buffer.as_raw(),
-                        0,
-                        SCREEN_VERTEX_BYTES as u32,
-                    )?;
-                }
-                device.draw_primitive(primitive_type, 0, primitive_count)
-            })();
-            if submission.is_err() {
-                *slot = None;
-            }
-            return submission;
+        let stream = owner.get_or_insert_with(|| FullscreenStream {
+            device: identity,
+            generation,
+            next: 0,
+            slots: Box::new(std::array::from_fn(|_| None)),
+        });
+        let index = stream.select(vertices);
+        return unsafe {
+            draw_cached_vertices(
+                &mut stream.slots[index],
+                device,
+                vertices,
+                primitive_type,
+                primitive_count,
+            )
+        };
+    }
+    unsafe { draw_immediate(device, vertices, primitive_type, primitive_count) }
+}
+
+fn vertex_bytes(vertices: &[ScreenVertex]) -> &[u8] {
+    // SAFETY: ScreenVertex is six repr(C) floats with no padding.
+    unsafe { std::slice::from_raw_parts(vertices.as_ptr().cast::<u8>(), size_of_val(vertices)) }
+}
+
+/// Bind and draw one geometry slot, replacing the upload only on a miss.
+/// The caller owns stream restoration and the slot's device lifetime.
+///
+/// # Safety
+///
+/// The FVF must accept ScreenVertex and the primitive range must fit vertices.
+pub(crate) unsafe fn draw_cached_vertices(
+    slot: &mut Option<ScreenGeometry>,
+    device: &Device9Ref<'_>,
+    vertices: &[ScreenVertex],
+    primitive_type: D3DPRIMITIVETYPE,
+    primitive_count: u32,
+) -> Direct3DResult<()> {
+    let bytes = vertex_bytes(vertices);
+    let mut upload = true;
+    if slot.as_ref().is_none_or(|g| g.bytes.len() < bytes.len()) {
+        *slot = device
+            .create_dynamic_vertex_buffer(bytes.len() as u32, ScreenVertex::FVF)
+            .ok()
+            .map(|buffer| ScreenGeometry {
+                buffer,
+                bytes: bytes.into(),
+            });
+    } else if let Some(geometry) = slot {
+        // A shorter batch only reads the prefix. Keep the CPU mirror of
+        // the entire allocation exact even across shorter discard writes.
+        upload = !geometry.bytes.starts_with(bytes);
+        if upload {
+            geometry.bytes[..bytes.len()].copy_from_slice(bytes);
         }
     }
+    if let Some(geometry) = slot {
+        let submission = (|| {
+            if upload {
+                #[cfg(test)]
+                VERTEX_UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                geometry.buffer.replace_discard(&geometry.bytes)?;
+            }
+            // SAFETY: the owning slot holds this buffer throughout the draw.
+            unsafe {
+                device.set_raw_stream_source(
+                    0,
+                    geometry.buffer.as_raw(),
+                    0,
+                    SCREEN_VERTEX_BYTES as u32,
+                )?;
+            }
+            device.draw_primitive(primitive_type, 0, primitive_count)
+        })();
+        if submission.is_err() {
+            // A failed upload invalidates the mirror as well as the handle.
+            *slot = None;
+        }
+        return submission;
+    }
+    unsafe { draw_immediate(device, vertices, primitive_type, primitive_count) }
+}
+
+unsafe fn draw_immediate(
+    device: &Device9Ref<'_>,
+    vertices: &[ScreenVertex],
+    primitive_type: D3DPRIMITIVETYPE,
+    primitive_count: u32,
+) -> Direct3DResult<()> {
+    #[cfg(test)]
+    VERTEX_UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     unsafe { device.draw_primitive_up(primitive_type, primitive_count, vertices) }
 }
 

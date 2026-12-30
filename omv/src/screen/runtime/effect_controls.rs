@@ -6,6 +6,7 @@ pub(super) fn draw_global_config(
     ui: &mut psycho_imgui::Ui<'_>,
     config: &mut GraphicsMenuConfig,
     depth_status: backend::DepthResolveStatus,
+    msaa: &mut Option<crate::config::Msaa>,
 ) -> bool {
     let mut changed = false;
 
@@ -20,6 +21,8 @@ pub(super) fn draw_global_config(
         "global.screen_space_shaders",
         &mut config.screen_space_shaders,
     );
+
+    *msaa = draw_msaa(ui);
 
     // Session-only performance profiler: not part of the saved config, never
     // armed by default, and the checkbox is the only activation path. The
@@ -116,6 +119,41 @@ fn draw_menu_keybind_control(ui: &mut psycho_imgui::Ui<'_>, key: &mut u32) -> bo
     }
 
     changed
+}
+
+fn draw_msaa(ui: &mut psycho_imgui::Ui<'_>) -> Option<crate::config::Msaa> {
+    use crate::config::Msaa;
+
+    menu_section(ui, "WORLD MSAA");
+    let requested = Msaa::requested();
+    let mut change = None;
+    for (mode, label) in [
+        (Msaa::Off, c"Off##msaa"),
+        (Msaa::X2, c"2x##msaa"),
+        (Msaa::X4, c"4x##msaa"),
+        (Msaa::X8, c"8x##msaa"),
+    ] {
+        if mode != Msaa::Off {
+            ui.same_line();
+        }
+        if ui.button(label) && requested != mode {
+            change = Some(mode);
+        }
+    }
+    let status = backend::msaa_status();
+    ui.text_colored(
+        MENU_MUTED_TEXT,
+        &cstring(format!("Requested {}  |  {}", requested.label(), status)),
+    );
+    ui.text_colored(
+        MENU_MUTED_TEXT,
+        c"More samples smooth edges and use more GPU memory.",
+    );
+    ui.text_colored(
+        MENU_MUTED_TEXT,
+        c"Overrides FalloutPrefs.ini. TAA stays independent.",
+    );
+    change
 }
 
 fn draw_depth_provider_config(

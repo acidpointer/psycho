@@ -271,12 +271,8 @@ fn material_saturation_applies_to_object_direct_and_ambient_albedo() {
 
 #[test]
 fn object_halfway_vector_is_continuous_when_view_opposes_light() {
-    assert!(NVR_PBR_INCLUDE_SOURCE.contains("float3 StableHalfway("));
-    assert_eq!(NVR_PBR_INCLUDE_SOURCE.matches("StableHalfway(").count(), 8);
-    assert!(NVR_PBR_INCLUDE_SOURCE.contains("return halfway * rsqrt(max(lengthSquared, 1e-8));"));
-    assert!(!NVR_PBR_INCLUDE_SOURCE.contains("SafeNormalize(eyeDir + lightDir, normal)"));
-    assert!(!NVR_PBR_INCLUDE_SOURCE.contains("SafeNormalize(eyeDir + sunDir, normal)"));
-
+    // The compiled shader checks for opposition and zero-length directions
+    // live in object_shader_behavior. Keep the subpixel numerical sweep here.
     fn fresnel(cosine: f32) -> f32 {
         let one_minus_cosine = 1.0 - cosine;
         0.04 + 0.96 * one_minus_cosine.powi(5)
@@ -612,18 +608,6 @@ fn bounded_object_brdf_is_finite_bounded_and_fade_monotonic() {
             }
         }
     }
-}
-
-#[test]
-fn pbr_light_directions_are_zero_safe() {
-    assert!(!NVR_PBR_INCLUDE_SOURCE.contains("lightDir = normalize(lightDir);"));
-    assert_eq!(
-        NVR_PBR_INCLUDE_SOURCE
-            .matches("lightDir = StableNormalize(lightDir);")
-            .count(),
-        7
-    );
-    assert!(NVR_PBR_INCLUDE_SOURCE.contains("return value * rsqrt(max(lengthSquared, 1e-8));"));
 }
 
 #[test]
@@ -1105,6 +1089,11 @@ fn all_registered_pbr_shader_variants_compile() {
 #[test]
 fn every_object_shader_stays_within_static_gpu_budget() {
     let representative_limits = [
+        ("SLS2000_p", 1_200, 50, 2),
+        ("SLS2011_p_lights2", 1_600, 75, 2),
+        ("SLS2029_p_lights9", 3_200, 175, 2),
+        ("SLS2031_p_lights4", 2_600, 135, 2),
+        ("SLS2032_p_lights4_opt", 2_600, 135, 2),
         ("SLS2017_p_specular", 2_204, 115, 2),
         ("SLS2034_p_specular_lights4", 5_320, 322, 2),
         ("SLS2035_p_specular_lights4_opt", 5_192, 320, 2),

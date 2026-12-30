@@ -12,6 +12,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 
 pub(crate) const LUT_DIRECTORY: &str = "Data/NVSE/plugins/omv/luts";
+/// Daylight compensation is authored for this exact low-light curve.
+pub(crate) const MOJAVE_LIGHT_FILE: &str = "42_mojave_light.cube";
+pub(crate) const MOJAVE_LIGHT_REVISION: u64 = 0xa868_e8fe_c5f7_bb27;
 pub(crate) const MIN_LUT_SIZE: u32 = 2;
 pub(crate) const MAX_LUT_SIZE: u32 = 64;
 const MAX_LUT_FILE_BYTES: u64 = 64 * 1024 * 1024;

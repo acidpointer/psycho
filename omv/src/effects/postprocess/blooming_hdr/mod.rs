@@ -1387,7 +1387,12 @@ impl ColorGradeSettings {
 
     #[cfg(test)]
     fn from_source(source: Option<&ScreenShaderSource>, frame_inputs: &FrameInputs) -> Self {
-        Self::from_source_with_metadata(source, frame_inputs, Some((32.0, [0.0; 3], [1.0; 3])))
+        Self::from_source_with_metadata(
+            source,
+            frame_inputs,
+            Some((32.0, [0.0; 3], [1.0; 3])),
+            false,
+        )
     }
 
     fn from_source_with_lut(
@@ -1395,10 +1400,17 @@ impl ColorGradeSettings {
         frame_inputs: &FrameInputs,
         selected_lut: Option<&LutAsset>,
     ) -> Self {
+        let mojave_light = selected_lut.is_some_and(|lut| {
+            lut.revision == crate::luts::MOJAVE_LIGHT_REVISION
+                && lut
+                    .file_name
+                    .eq_ignore_ascii_case(crate::luts::MOJAVE_LIGHT_FILE)
+        });
         Self::from_source_with_metadata(
             source,
             frame_inputs,
             selected_lut.map(|lut| (lut.size as f32, lut.domain_min, lut.domain_max)),
+            mojave_light,
         )
     }
 
@@ -1406,6 +1418,7 @@ impl ColorGradeSettings {
         source: Option<&ScreenShaderSource>,
         frame_inputs: &FrameInputs,
         lut_metadata: Option<(f32, [f32; 3], [f32; 3])>,
+        mojave_light: bool,
     ) -> Self {
         let Some(source) = source else {
             return Self::disabled();
@@ -1419,11 +1432,30 @@ impl ColorGradeSettings {
         let lut_enabled = source_option_bool(source, "lut_enabled", false)
             && lut_metadata.is_some()
             && configured_lut_strength > 1.0e-5;
-        let lut_strength = if lut_enabled {
+        let mut lut_strength = if lut_enabled {
             configured_lut_strength * (1.0 + (environment_weight - 1.0) * environment_response)
         } else {
             0.0
         };
+        let mut exposure = source_option_float(source, "exposure", 0.0).clamp(-1.5, 1.5);
+        if mojave_light && lut_enabled {
+            let state = frame_inputs.material_state;
+            if state.exterior_known && !state.is_exterior {
+                lut_strength *= 1.0 - 0.60 * environment_response;
+            } else if let Some(daylight) = exterior_daylight(frame_inputs) {
+                // Daylight reserves highlight headroom. At night only taper
+                // the LUT's shadow lift, leaving exposure and emitters alone.
+                let response = environment_response * daylight;
+                exposure = (exposure - 0.95 * response * lut_strength).max(-1.5);
+                let t = (1.0 - 2.0 * daylight).max(0.0);
+                let night = t * t * (3.0 - 2.0 * t);
+                let day_lift = 1.0 - 0.60 * response;
+                // Half response halves the lift. Even full response keeps
+                // one third of the grade for low-light color separation.
+                let night_lift = 1.0 / (1.0 + 2.0 * environment_response);
+                lut_strength *= day_lift + night * (night_lift - day_lift);
+            }
+        }
         let (lut_size, lut_domain_min, lut_domain_max) =
             lut_metadata.unwrap_or((2.0, [0.0; 3], [1.0; 3]));
 
@@ -1431,7 +1463,7 @@ impl ColorGradeSettings {
             enabled: source.enabled,
             strength: source_option_float(source, "strength", 0.0).clamp(0.0, 1.0),
             color_grading_enabled: source_option_bool(source, "color_grading_enabled", false),
-            exposure: source_option_float(source, "exposure", 0.0).clamp(-1.5, 1.5),
+            exposure,
             contrast: source_option_float(source, "contrast", 0.0).clamp(-0.5, 0.5),
             saturation: source_option_float(source, "saturation", 1.0)
                 .clamp(0.0, crate::config::ColorGradeConfig::MAX_SATURATION),
@@ -1441,7 +1473,7 @@ impl ColorGradeSettings {
             black_fade: source_option_float(source, "black_fade", 0.0).clamp(0.0, 1.0),
             highlight_rolloff: source_option_float(source, "highlight_rolloff", 0.0)
                 .clamp(0.0, 1.0),
-            lut_enabled,
+            lut_enabled: lut_enabled && lut_strength > 0.0,
             lut_strength,
             deband_enabled: source_option_bool(source, "deband_enabled", false),
             deband: source_option_float(source, "deband", 0.0).clamp(0.0, 1.0),
@@ -1612,13 +1644,20 @@ fn native_environment_weight(frame_inputs: &FrameInputs) -> f32 {
         return 0.70;
     }
 
-    let daylight = frame_inputs
+    0.78 + 0.22 * exterior_daylight(frame_inputs).unwrap_or(0.0)
+}
+
+fn exterior_daylight(frame_inputs: &FrameInputs) -> Option<f32> {
+    if !frame_inputs.material_state.exterior_known || !frame_inputs.material_state.is_exterior {
+        return None;
+    }
+    // The projected sun vanishes when the camera turns away. Only the
+    // native climate ramp is independent of visibility.
+    frame_inputs
         .sky
-        .map(|sky| sky.daylight)
-        .filter(|daylight| daylight.is_finite())
-        .unwrap_or(frame_inputs.sun.daylight)
-        .clamp(0.0, 1.0);
-    0.78 + 0.22 * daylight
+        .as_ref()
+        .filter(|sky| sky.is_exterior && sky.daylight.is_finite())
+        .map(|sky| sky.daylight.clamp(0.0, 1.0))
 }
 
 fn draw_quad(device: &Device9Ref<'_>, width: u32, height: u32) -> Direct3DResult<()> {

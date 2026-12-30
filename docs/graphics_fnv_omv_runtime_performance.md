@@ -53,6 +53,36 @@ Offline checks cover the capture requests and Present queries. The effect
 on laptop frame times and visual continuity across live toggles requires
 in-game confirmation.
 
+### Shared geometry and world color
+
+The master bypasses fullscreen submission. Individual effects share the
+stream in `world/render_state.rs`. Rewriting the same vertices with
+`D3DLOCK_DISCARD` used to occur even on identical draws. The local DXVK
+reference (`src/d3d9/d3d9_device.cpp`, `LockBuffer`) can allocate a new
+mapping slice and enqueue buffer invalidation on this path. It also reports
+unsupported sharing if `CreateVertexBuffer` receives a handle pointer.
+OMV requests private buffers with a null pointer. Neither observation
+establishes the cause of a particular driver's frame-time loss.
+
+The device generation owns up to 16 recurring triangle or strip buffers
+with FIFO replacement and one variable point-light batch buffer. At four
+vertices per small buffer and 16 six-vertex lights this bounds the vertex
+payload at 3,840 bytes plus an equal CPU mirror, excluding driver overhead.
+The depth service separately owns one three-vertex buffer per snapshot
+target so its independent release retires every default-pool reference.
+Hits require equal bytes across the entire submitted range, including
+cropped UVs. Each draw still binds stream zero. A miss rewrites the entire
+allocation, a failed submission retires the slot, and contention or
+creation failure uses the immediate draw. No pixels are reused.
+
+The [TAA resolve](graphics_fnv_temporal_aa_contract.md) can omit one
+full-resolution FP16 input transfer on verified texture-backed targets.
+The output copy, projection, filters, effect settings and depth routes stay
+unchanged. Compare the same stationary view with TAA on and off separately
+from the all-off check. Check changing first-person coverage and resizing
+for stale pixels or lost resources. The offline upload and copy budgets do
+not predict how much of a gameplay frame these operations occupy.
+
 This contract addresses reports ranging from roughly half the expected frame
 rate to single-digit frame rates. Static code inspection proved a
 machine-sensitive render-thread I/O defect and several unnecessary disabled
@@ -884,12 +914,9 @@ records `MenuFrame` counters, `fallback_commit` counts, reliability lines,
 and per-family drew rates, which will discriminate between a wrong native
 image rectangle (cropped phase path), a stuck menu/diagnostics overlay
 (the second capture's `menu_frames=9-10` section shows the menu was open
-for minutes mid-session), and a present-path stall. One deliberate
-non-fix note: `draw_fullscreen_vertices` uploads fewer bytes than the
-stream buffer holds for the 3-vertex triangle case, violating the
-`replace_discard` documented byte-count contract while remaining benign
-(draws read exactly the uploaded count); the contract should be narrowed
-or the buffer sized exactly in a future cleanup.
+for minutes mid-session), and a present-path stall. The shared geometry
+path now supplies the full allocation on every discard, including when a
+triangle replaces a strip.
 
 ### Root cause and fix: SMAA stale-image rectangle (2026-09-27)
 

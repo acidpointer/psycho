@@ -1519,13 +1519,66 @@ pub(crate) fn load_menu_config_from_disk() -> Result<GraphicsMenuConfig> {
     Ok(GraphicsMenuConfig::from(&config))
 }
 
-/// Load the Shadows table without adding it to the plugin-load config graph.
+/// Sample counts supported by the native world target factory (B6D170).
+/// Stored outside the startup and shareable preset graphs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Msaa {
+    #[default]
+    Off = 0,
+    X2 = 2,
+    X4 = 4,
+    X8 = 8,
+}
+
+// The worker and UI only exchange a requested count. The render thread
+// admits it independently, so a device fallback never overwrites the choice.
+static REQUESTED_MSAA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl Msaa {
+    pub(crate) fn from_samples(samples: u8) -> Self {
+        match samples {
+            2 => Self::X2,
+            4 => Self::X4,
+            8 => Self::X8,
+            _ => Self::Off,
+        }
+    }
+
+    /// Current machine preference, first published at DeferredInit.
+    pub(crate) fn requested() -> Self {
+        Self::from_samples(REQUESTED_MSAA.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Publish without touching native state from ImGui or the IO worker.
+    pub(crate) fn request(self) {
+        REQUESTED_MSAA.store(self as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::X2 => "2x",
+            Self::X4 => "4x",
+            Self::X8 => "8x",
+        }
+    }
+}
+
+/// Machine settings owned by the deferred renderer and Current Look worker.
+#[derive(Default)]
+pub(crate) struct DeferredGraphics {
+    pub(crate) shadows: NativeShadowsConfig,
+    pub(crate) msaa: Msaa,
+}
+
+/// Load deferred settings without widening the plugin-load config graph.
 ///
 /// Callers must run at or after `DeferredInit`, or on an already-established
 /// persistence worker. Keeping this parser separate is a startup-safety
 /// requirement: BaseObjectSwapper is sensitive to otherwise harmless changes
 /// in OMV's values and publications while xNVSE is still loading plugin data.
-pub(crate) fn load_native_shadows_config_from_disk() -> Result<NativeShadowsConfig> {
+pub(crate) fn load_deferred_graphics() -> Result<DeferredGraphics> {
     let content = match fs::read_to_string(CONFIG_PATH) {
         Ok(content) => content,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1544,10 +1597,15 @@ pub(crate) fn load_native_shadows_config_from_disk() -> Result<NativeShadowsConf
             return Err(err).with_context(|| format!("failed to read {CONFIG_PATH}"));
         }
     };
-    parse_native_shadows_config(&content)
+    parse_deferred_graphics(&content)
 }
 
+#[cfg(test)]
 fn parse_native_shadows_config(content: &str) -> Result<NativeShadowsConfig> {
+    Ok(parse_deferred_graphics(content)?.shadows)
+}
+
+fn parse_deferred_graphics(content: &str) -> Result<DeferredGraphics> {
     let value = content
         .parse::<toml::Value>()
         .context("configuration is not valid TOML")?;
@@ -1567,17 +1625,28 @@ fn parse_native_shadows_config(content: &str) -> Result<NativeShadowsConfig> {
         version => anyhow::bail!("configuration schema {version} has no registered migration"),
     }
 
-    let Some(shadows) = value
-        .get("graphics")
-        .and_then(|graphics| graphics.get("native_shadows"))
-    else {
-        return Ok(NativeShadowsConfig::default());
+    let Some(graphics) = value.get("graphics") else {
+        return Ok(DeferredGraphics::default());
     };
-    shadows
-        .clone()
-        .try_into::<NativeShadowsConfig>()
-        .map(NativeShadowsConfig::sanitized)
-        .context("graphics.native_shadows does not match schema one")
+    let msaa = match graphics.get("msaa_samples") {
+        None => Msaa::Off,
+        Some(value) => match value.as_integer() {
+            Some(count @ (0 | 2 | 4 | 8)) => Msaa::from_samples(count as u8),
+            _ => {
+                log::warn!("[MSAA] Invalid graphics.msaa_samples, using Off");
+                Msaa::Off
+            }
+        },
+    };
+    let shadows = match graphics.get("native_shadows") {
+        Some(table) => table
+            .clone()
+            .try_into::<NativeShadowsConfig>()
+            .context("graphics.native_shadows does not match schema one")?
+            .sanitized(),
+        None => NativeShadowsConfig::default(),
+    };
+    Ok(DeferredGraphics { shadows, msaa })
 }
 
 fn load_startup_config() -> PsychoGraphicsConfig {

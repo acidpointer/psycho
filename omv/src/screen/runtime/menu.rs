@@ -232,6 +232,7 @@ pub(super) enum MenuAction {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MenuFrameResult {
+    pub(super) msaa: Option<crate::config::Msaa>,
     pub(super) changed: bool,
     pub(super) action: MenuAction,
     pub(super) diagnostics_visible: bool,
@@ -469,6 +470,7 @@ pub(super) fn draw_shader_menu(
                     selected_item,
                     sidebar_width,
                     feature_status,
+                    &mut result.msaa,
                 );
             }
         }
@@ -559,6 +561,7 @@ fn draw_configuration_tab(
     selected_item: &mut MenuSelection,
     sidebar_width: &mut f32,
     feature_status: EngineFeatureStatus,
+    msaa: &mut Option<crate::config::Msaa>,
 ) -> bool {
     let mut changed = false;
     clamp_menu_selection(sources, selected_item);
@@ -592,7 +595,7 @@ fn draw_configuration_tab(
         if child.is_visible() {
             match *selected_item {
                 MenuSelection::General => {
-                    changed |= draw_global_config(ui, menu_config, feature_status.depth);
+                    changed |= draw_global_config(ui, menu_config, feature_status.depth, msaa);
                     let sources_changed = draw_render_stack_config(ui, sources);
                     if sources_changed {
                         shaders::sync_embedded_effect_config(

@@ -627,7 +627,7 @@ pub(crate) fn fnv_motion_blur_retry_matches(
     }
     let provider = backend::active_depth_provider();
     let rendered_texture_target =
-        backend::rendered_texture_color_surface(provider, rendered_texture)
+        backend::rendered_texture_draw_surface(provider, rendered_texture)
             .map(|surface| surface as usize)
             .unwrap_or(0);
     let current_target = current_render_target_identity(device_ptr).unwrap_or(0);

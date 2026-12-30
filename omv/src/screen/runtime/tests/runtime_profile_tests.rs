@@ -92,8 +92,9 @@ fn builtin_activation_disables_debugging_and_persists_it() {
         0.37
     );
     assert!(
-        !crate::config::load_native_shadows_config_from_disk()
+        !crate::config::load_deferred_graphics()
             .unwrap()
+            .shadows
             .debug_logging
     );
     assert!(!log::log_enabled!(log::Level::Debug));
@@ -1174,4 +1175,47 @@ fn native_shadow_preferences_apply_without_modifying_the_active_preset() {
     assert_eq!(crate::effects::shadows::runtime_config().enabled, !before);
     assert!(!runtime.preset_ui.active.as_ref().unwrap().modified);
     assert!(runtime.current_look_autosave.is_dirty());
+}
+
+#[test]
+fn msaa_changes_live_and_survives_current_look_autosave() {
+    let Some(_workspace) =
+        isolated("runtime::profile_tests::msaa_changes_live_and_survives_current_look_autosave")
+    else {
+        return;
+    };
+    let mut runtime = runtime();
+    create(&mut runtime, "Cinema");
+    crate::config::save_menu_config(
+        &runtime.settings.menu_config,
+        crate::effects::shadows::runtime_config,
+    )
+    .unwrap();
+    runtime.current_look_service = Some(CurrentLookService::start().unwrap());
+    let mut context = psycho_imgui::test_support::TestContext::default();
+    workbench_frame(&mut context, &mut runtime);
+    workbench_frame(&mut context, &mut runtime);
+    click_workbench(&mut context, &mut runtime, c"Customize");
+    workbench_frame(&mut context, &mut runtime);
+    for (button, samples) in [
+        (c"2x##msaa", 2),
+        (c"4x##msaa", 4),
+        (c"8x##msaa", 8),
+        (c"Off##msaa", 0),
+    ] {
+        click_workbench(&mut context, &mut runtime, button);
+        assert_eq!(crate::config::Msaa::requested() as i64, samples);
+        assert!(!runtime.preset_ui.active.as_ref().unwrap().modified);
+        wait_for_durable(&mut runtime);
+        let saved: toml::Value =
+            toml::from_str(&fs::read_to_string(crate::config::CONFIG_PATH).unwrap()).unwrap();
+        assert_eq!(
+            saved["graphics"]["msaa_samples"].as_integer(),
+            Some(samples)
+        );
+        assert_eq!(
+            crate::config::load_deferred_graphics().unwrap().msaa as i64,
+            samples
+        );
+    }
 }

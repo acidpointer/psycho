@@ -62,6 +62,16 @@ fn snapshot_restores_empty_and_occupied_texture_bindings() {
 /// descriptor/container/level-zero/compatibility queries or empty unbinds.
 #[test]
 fn snapshot_warm_capture_avoids_immutable_queries_and_empty_unbinds() {
+    warm_capture();
+}
+
+#[test]
+#[ignore = "process-wide fullscreen stream budget, run with --test-threads=1"]
+fn warm_vertex_uploads_depth_snapshot() {
+    assert_eq!(warm_capture(), 0);
+}
+
+fn warm_capture() -> u32 {
     let _owner = SNAPSHOT_TEST_OWNER.lock().unwrap();
     assert!(depth_snapshot::release());
     depth_snapshot::prepare().unwrap();
@@ -89,12 +99,14 @@ fn snapshot_warm_capture_avoids_immutable_queries_and_empty_unbinds() {
     device.begin_scene().unwrap();
     depth_snapshot::capture(&device, &surface, DepthResolveSlot::World, [32, 24]).unwrap();
     depth_snapshot::take_work();
+    crate::render_state::VERTEX_UPLOADS.store(0, Ordering::Relaxed);
     device
         .clear_attachments(D3DCLEAR_ZBUFFER as u32, 0, 0.625, 0)
         .unwrap();
     let pointer =
         depth_snapshot::capture(&device, &surface, DepthResolveSlot::World, [32, 24]).unwrap();
     let work = depth_snapshot::take_work();
+    let uploads = crate::render_state::VERTEX_UPLOADS.load(Ordering::Relaxed);
     device.end_scene().unwrap();
     let captured = unsafe { Texture9::retain_raw(pointer as *mut c_void) }.unwrap();
     let readback = device
@@ -110,6 +122,7 @@ fn snapshot_warm_capture_avoids_immutable_queries_and_empty_unbinds() {
         work, [0; 5],
         "warm capture still repeats immutable queries/empty sampler clears"
     );
+    uploads
 }
 
 /// Actual resource changes and release must invalidate immutable caches while
@@ -542,6 +555,11 @@ fn texture_backed_depth_publishes_stable_raw_snapshot() {
             NvapiDepthResolve::load().is_err(),
             "vendor copy API must be absent in this qualification run"
         );
+        let mut resolver = FnvDepthResolve::default();
+        assert!(matches!(
+            resolver.prepare_msaa_depth(&device),
+            Err(FnvDepthResolveError::Unavailable(_))
+        ));
     }
     let texture = device
         .create_depth_stencil_texture(32, 24, D3DFMT_INTZ)
@@ -1163,4 +1181,140 @@ fn snapshot_shader_has_one_sample_and_bounded_sm3_bytecode() {
         instructions <= 6,
         "{instructions} instructions exceed the snapshot budget"
     );
+}
+
+#[test]
+#[ignore = "requires a 4x FP16/D24S8 HAL and an operational hardware depth resolve"]
+fn msaa4_world_resolves_fresh_depth_only_for_the_matching_color_attachment() {
+    use crate::config::Msaa;
+    let _owner = SNAPSHOT_TEST_OWNER.lock().unwrap();
+    depth_snapshot::prepare().unwrap();
+    let owner = create_direct3d9()
+        .unwrap()
+        .create_windowed_device(get_desktop_window().unwrap(), 64, 40, D3DDEVTYPE_HAL)
+        .unwrap();
+    let d = owner.as_ref();
+    let mut resolver = FnvDepthResolve::default();
+    for mode in [Msaa::X2, Msaa::X8, Msaa::X4] {
+        // Verify optional modes against actual surface creation on this HAL.
+        // 4x remains mandatory for this hardware qualification.
+        let samples = D3DMULTISAMPLE_TYPE(mode as i32);
+        let available = d
+            .create_depth_stencil_surface(64, 40, D3DFMT_D24S8, samples, 0, false)
+            .is_ok()
+            && [D3DFMT_A16B16G16R16F, D3DFMT_A8R8G8B8]
+                .into_iter()
+                .all(|format| {
+                    d.create_render_target_surface(64, 32, format, samples, 0, false)
+                        .is_ok()
+                });
+        let admission = owned_depth::check_msaa_targets(&d, mode);
+        if !available && mode != Msaa::X4 {
+            assert!(admission.is_err());
+            continue;
+        }
+        admission.unwrap();
+        resolver.prepare_msaa_depth(&d).unwrap();
+        verify_msaa_captures(&d, &mut resolver, samples);
+    }
+    assert!(depth_snapshot::release());
+}
+
+fn verify_msaa_captures(
+    d: &Device9Ref<'_>,
+    resolver: &mut FnvDepthResolve,
+    samples: D3DMULTISAMPLE_TYPE,
+) {
+    let depth = d
+        .create_depth_stencil_surface(64, 40, D3DFMT_D24S8, samples, 0, false)
+        .unwrap();
+    let color = d
+        .create_render_target_surface(64, 32, D3DFMT_A16B16G16R16F, samples, 0, false)
+        .unwrap();
+    let resolved = d
+        .create_render_target_texture(64, 32, D3DFMT_A16B16G16R16F)
+        .unwrap()
+        .surface_level(0)
+        .unwrap();
+    d.set_depth_stencil_surface(None).unwrap();
+    d.set_render_target(0, &color).unwrap();
+    d.set_depth_stencil_surface(Some(&depth)).unwrap();
+    let camera = CameraFrame {
+        available: true,
+        near_z: 5.0,
+        far_z: 353840.0,
+        aspect_ratio: 2.0,
+        frustum_left: -1.5,
+        frustum_right: 1.5,
+        frustum_bottom: -0.75,
+        frustum_top: 0.75,
+        ..CameraFrame::default()
+    };
+    resolver.begin_epoch(1);
+    let capture = |resolver: &mut FnvDepthResolve, target: &Surface9, stage| {
+        d.begin_scene().unwrap();
+        let result = unsafe {
+            resolver.resolve_from_surface(
+                d,
+                d.as_raw(),
+                depth.as_raw(),
+                target.as_raw(),
+                DepthResolveSlot::World,
+                stage,
+                Some(camera),
+                "world MSAA",
+                "native world",
+            )
+        };
+        d.end_scene().unwrap();
+        result
+    };
+    for (stage, value) in [
+        (DepthResolveStage::PreAlphaWorld, 0.25),
+        (DepthResolveStage::CoherentWorld, 0.75),
+    ] {
+        d.clear_attachments(D3DCLEAR_ZBUFFER as u32, 0, value, 0)
+            .unwrap();
+        capture(resolver, &color, stage).unwrap();
+        assert!(
+            !depth_snapshot::is_current(),
+            "cropping must not report the MSAA transport as single-sample"
+        );
+        assert_eq!(d.render_target(0).unwrap().as_raw(), color.as_raw());
+        assert_eq!(
+            d.depth_stencil_surface().unwrap().unwrap().as_raw(),
+            depth.as_raw()
+        );
+        let frame = resolver.depth_frame_at_stage(stage);
+        assert!(frame.is_available());
+        assert_eq!(
+            frame.world_projection.image.color_surface,
+            color.as_raw() as usize
+        );
+        assert_eq!(frame.world_projection.image.viewport, [0, 0, 64, 32]);
+        let snapshot =
+            unsafe { Texture9::retain_raw(resolver.world_capture.texture_ptr as *mut c_void) }
+                .unwrap();
+        let readback = d.create_system_memory_surface(64, 32, D3DFMT_R32F).unwrap();
+        d.copy_render_target_data(&snapshot.surface_level(0).unwrap(), &readback)
+            .unwrap();
+        assert!(
+            readback
+                .read_r32f()
+                .unwrap()
+                .iter()
+                .all(|v| (v - value).abs() < 2.0 / 16777215.0)
+        );
+    }
+    owned_depth::check_msaa_targets(d, crate::config::Msaa::Off).unwrap();
+    resolver.invalidate_source();
+    assert!(!resolver.depth_frame().is_available());
+    assert!(resolver.temporal_depth_epoch(d.as_raw(), 64, 32).is_none());
+    resolver.begin_epoch(2);
+    let mismatch = capture(resolver, &resolved, DepthResolveStage::CoherentWorld);
+    assert!(
+        mismatch.is_err(),
+        "single-sample texture level cannot identify the MSAA draw"
+    );
+    assert!(!resolver.depth_frame().is_available());
 }

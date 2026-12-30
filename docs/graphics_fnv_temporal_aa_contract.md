@@ -27,24 +27,36 @@ atmosphere:
    external Depth Resolve provider supplies world depth only. See the
    [final-color contract](graphics_fnv_color_grading.md).
 
-The engine world target is `D3DFMT_A16B16G16R16F` at full resolution with no
-MSAA. MSAA is intentionally absent, so temporal AA carries the world's
-anti-aliasing.
+The full-resolution FP16 world target can use
+[live world MSAA](graphics_fnv_portable_depth_transport.md#live-world-msaa).
+With TAA enabled, OMV samples the resolved world image and writes the result
+back before native first-person drawing. TAA history stays single-sampled.
+Changing the admitted sample count invalidates history before the next jitter
+decision. Turning off TAA leaves native sample selection intact.
 
 ## Resources
 
 Per target description (width, height, format):
 
-- `current`: one full-resolution render-target texture in the engine target's
-  format, a snapshot of the world target.
+- The current world image is sampled directly when the active device owns
+  the exact level-zero surface of a single-level, single-sample FP16 texture.
+  The draw retains the container only until the resolve returns. It replaces
+  RT0 with private history and detaches auxiliary targets before binding
+  the input to s0. It clears s0 before writing back to the world surface.
+- A standalone surface, MSAA or an unverified texture uses a full-resolution
+  snapshot in the target format. Allocate it on first use and retain it with
+  history. Recheck input ownership each frame so a change of backing at the
+  same dimensions and format neither forces a stale copy nor resets history.
+  A verified foreign device invalidates history and rejects the draw.
 - `color_history[2]`: ping-pong `D3DFMT_A16B16G16R16F`.
 - `depth_key_history[2]`: ping-pong `D3DFMT_R16F` logarithmic depth keys.
 
 The resolve emits color and depth key in one pass when the device exposes two
 render targets with independent bit depths (`MRTINDEPENDENTBITDEPTHS`);
 otherwise a second depth-key pass runs. Both paths produce identical images.
-Copy-back is `StretchRect`, so it also serves as the MSAA resolve were MSAA
-re-enabled.
+Copy-back still uses `StretchRect`. On a directly readable 1920x1080 image,
+this leaves one copy instead of two and avoids a 15.8 MiB scratch texture
+when no fallback has been necessary.
 
 ## Projection jitter
 
@@ -175,8 +187,7 @@ pans in game before accepting the change.
   the `current` snapshot needs entity-container plumbing and a proven
   non-MSAA sampleability contract.
 - **Catmull-Rom history:** would exceed the current texture-operation budget.
-- **MSAA restoration and an always-on spatial companion:** owner-level
-  quality/performance trades.
+- **Always-on spatial AA:** spatial modes remain user-selected.
 
 ## TAA quality improvement plan (2026-12-08)
 

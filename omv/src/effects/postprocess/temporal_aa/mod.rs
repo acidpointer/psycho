@@ -1,6 +1,6 @@
 //! World-only temporal anti-aliasing resolved before first-person and UI rendering.
 //!
-//! TAA copies the engine world target, resolves color into ping-pong FP16
+//! TAA samples the detached world target, resolves color into ping-pong FP16
 //! history, records a logarithmic depth-rejection key, and copies the result
 //! back before first-person/UI rendering. On devices exposing two render
 //! targets plus `MRTINDEPENDENTBITDEPTHS`, color and the R16F key are emitted by
@@ -21,14 +21,15 @@ use std::{
 
 use anyhow::Result;
 use libpsycho::os::windows::directx9::{
-    D3DCULL_NONE, D3DFMT_A16B16G16R16F, D3DFMT_R16F, D3DFORMAT, D3DPT_TRIANGLELIST,
-    D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_COLORWRITEENABLE1,
-    D3DRS_CULLMODE, D3DRS_SCISSORTESTENABLE, D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE,
-    D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER,
-    D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE, D3DSURFACE_DESC, D3DTA_TEXTURE,
-    D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DTOP_SELECTARG1,
-    D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVIEWPORT9, Device9Ref,
-    Direct3DResult, PixelShader9, ScreenVertex, Surface9, Texture9, direct3d_failure,
+    D3DCULL_NONE, D3DFMT_A16B16G16R16F, D3DFMT_R16F, D3DFORMAT, D3DMULTISAMPLE_NONE,
+    D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_COLORWRITEENABLE,
+    D3DRS_COLORWRITEENABLE1, D3DRS_CULLMODE, D3DRS_SCISSORTESTENABLE, D3DRS_SRGBWRITEENABLE,
+    D3DRS_STENCILENABLE, D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
+    D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE, D3DSURFACE_DESC,
+    D3DTA_TEXTURE, D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT,
+    D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLOROP,
+    D3DVIEWPORT9, Device9Ref, Direct3DResult, PixelShader9, ScreenVertex, Surface9, Texture9,
+    direct3d_failure, raw_texture_2d_description,
 };
 
 use crate::{
@@ -500,6 +501,8 @@ pub(crate) struct TemporalAaEffect {
     history_valid: bool,
     failed_target: Option<TargetDescription>,
     target_retry_frames: u16,
+    #[cfg(test)]
+    input_copies: usize,
 }
 
 impl TemporalAaEffect {
@@ -558,6 +561,8 @@ impl TemporalAaEffect {
             history_valid: false,
             failed_target: None,
             target_retry_frames: 0,
+            #[cfg(test)]
+            input_copies: 0,
         }))
     }
 
@@ -628,7 +633,14 @@ impl TemporalAaEffect {
             }
             self.failed_target = None;
         }
-        let targets_changed = match self.ensure_targets(device, desc) {
+        let world = match world_input_texture(device, render_target, desc) {
+            Ok(texture) => texture,
+            Err(err) => {
+                self.invalidate_history();
+                return Err(err);
+            }
+        };
+        let targets_changed = match self.ensure_targets(device, desc, world.is_none()) {
             Ok(changed) => changed,
             Err(err) => {
                 self.failed_target = Some(target);
@@ -663,13 +675,17 @@ impl TemporalAaEffect {
             return Ok(false);
         };
 
-        device.stretch_rect(
-            render_target,
-            None,
-            &targets.current.surface,
-            None,
-            D3DTEXF_POINT,
-        )?;
+        let current = if let Some(texture) = world.as_ref() {
+            texture
+        } else {
+            let snapshot = targets.snapshot.as_ref().ok_or_else(direct3d_failure)?;
+            device.stretch_rect(render_target, None, &snapshot.surface, None, D3DTEXF_POINT)?;
+            #[cfg(test)]
+            {
+                self.input_copies += 1;
+            }
+            &snapshot.texture
+        };
         let read_index = self.history_index;
         let write_index = 1 - read_index;
 
@@ -683,7 +699,8 @@ impl TemporalAaEffect {
         }
         bind_pipeline_state(device)?;
         bind_target(device, &targets.color_history[write_index].surface, desc)?;
-        device.set_texture(0, &targets.current.texture)?;
+        // RT0 is now private history. Unbind s0 again before copying back.
+        device.set_texture(0, current)?;
         unsafe {
             device.set_raw_base_texture(1, depth_texture.as_ptr())?;
         }
@@ -752,16 +769,27 @@ impl TemporalAaEffect {
         &mut self,
         device: &Device9Ref<'_>,
         desc: &D3DSURFACE_DESC,
+        needs_snapshot: bool,
     ) -> Direct3DResult<bool> {
-        let needs_targets = self
+        let target = TargetDescription::from(desc);
+        let snapshot = || EffectTarget::create(device, desc.Width, desc.Height, desc.Format);
+        if let Some(targets) = self
             .targets
-            .as_ref()
-            .is_none_or(|targets| !targets.matches(desc));
-        if needs_targets {
-            self.targets = Some(TemporalTargets::create(device, desc)?);
-            log::debug!("[TAA] History targets: {}x{}", desc.Width, desc.Height);
+            .as_mut()
+            .filter(|t| t.matches_description(target))
+        {
+            if needs_snapshot && targets.snapshot.is_none() {
+                targets.snapshot = Some(snapshot()?);
+            }
+            return Ok(false);
         }
-        Ok(needs_targets)
+        let mut targets = TemporalTargets::create(device, desc)?;
+        if needs_snapshot {
+            targets.snapshot = Some(snapshot()?);
+        }
+        self.targets = Some(targets);
+        log::debug!("[TAA] History targets: {}x{}", desc.Width, desc.Height);
+        Ok(true)
     }
 }
 
@@ -1087,8 +1115,39 @@ fn draw_quad(device: &Device9Ref<'_>, desc: &D3DSURFACE_DESC) -> Direct3DResult<
     }
 }
 
+/// Retain only this draw's single-level FP16 world image. A standalone
+/// surface, MSAA, or an unverified container needs the ordinary snapshot.
+fn world_input_texture(
+    device: &Device9Ref<'_>,
+    surface: &Surface9,
+    desc: &D3DSURFACE_DESC,
+) -> Direct3DResult<Option<Texture9>> {
+    if desc.MultiSampleType != D3DMULTISAMPLE_NONE || desc.Format != D3DFMT_A16B16G16R16F {
+        return Ok(None);
+    }
+    let Some(texture) = surface.texture_container().ok().flatten() else {
+        return Ok(None);
+    };
+    // SAFETY: texture owns the COM reference throughout this query.
+    let Ok(info) = (unsafe { raw_texture_2d_description(texture.as_raw_base_texture()) }) else {
+        return Ok(None);
+    };
+    if info.device_identity != device.as_raw() as usize {
+        return Err(direct3d_failure());
+    }
+    if info.level_count != 1
+        || TargetDescription::from(&info.level_zero) != TargetDescription::from(desc)
+        || !texture
+            .surface_level(0)
+            .is_ok_and(|level| level.as_raw() == surface.as_raw())
+    {
+        return Ok(None);
+    }
+    Ok(Some(texture))
+}
+
 struct TemporalTargets {
-    current: EffectTarget,
+    snapshot: Option<EffectTarget>,
     color_history: [EffectTarget; 2],
     depth_key_history: [EffectTarget; 2],
 }
@@ -1104,22 +1163,18 @@ impl TemporalTargets {
             EffectTarget::create(device, desc.Width, desc.Height, D3DFMT_R16F)?,
         ];
         Ok(Self {
-            current: EffectTarget::create(device, desc.Width, desc.Height, desc.Format)?,
+            snapshot: None,
             color_history,
             depth_key_history,
         })
     }
 
-    fn matches(&self, desc: &D3DSURFACE_DESC) -> bool {
-        self.current.width == desc.Width
-            && self.current.height == desc.Height
-            && self.current.format == desc.Format
-    }
-
     fn matches_description(&self, target: TargetDescription) -> bool {
-        self.current.width == target.width
-            && self.current.height == target.height
-            && self.current.format == target.format
+        // Without a snapshot the world image must match the FP16 histories.
+        let image = self.snapshot.as_ref().unwrap_or(&self.color_history[0]);
+        image.width == target.width
+            && image.height == target.height
+            && image.format == target.format
     }
 }
 

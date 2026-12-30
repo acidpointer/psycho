@@ -196,18 +196,13 @@ fn install_deferred_hooks_once() -> Result<()> {
     let compatibility = crate::compat::GraphicsCompatibility::detect();
     log_compatibility_report(compatibility);
 
-    // Shadows intentionally have a separate config parser. Loading them only
-    // after xNVSE enters DeferredInit restores the proven plugin/data-loading
-    // value graph without removing the schema-one table or any runtime route.
-    let native_shadows = match crate::config::load_native_shadows_config_from_disk() {
-        Ok(config) => crate::effects::shadows::NativeShadowsSettings::from(config),
-        Err(error) => {
-            log::error!("[SHADOWS] Could not load deferred configuration: {error:#}");
-            crate::effects::shadows::NativeShadowsSettings::from(
-                crate::config::NativeShadowsConfig::default(),
-            )
-        }
-    };
+    // Keep machine settings out of the frozen plugin-load value graph.
+    let deferred = crate::config::load_deferred_graphics().unwrap_or_else(|error| {
+        log::error!("[INIT] Could not load deferred graphics settings: {error:#}");
+        crate::config::DeferredGraphics::default()
+    });
+    let native_shadows = crate::effects::shadows::NativeShadowsSettings::from(deferred.shadows);
+    deferred.msaa.request();
 
     crate::backend::publish_initial_d3d_device()
         .map_err(anyhow::Error::msg)

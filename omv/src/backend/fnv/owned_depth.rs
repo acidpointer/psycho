@@ -1,7 +1,8 @@
 //! Persistent sampleable backing for FNV's native depth identities.
 //!
 //! Installation and policy admission occur only after DeferredInit. At an idle
-//! frame boundary OMV selects single-sample native target acquisition. Existing
+//! frame boundary OMV applies its world sample count to native acquisition.
+//! OMV depth requires a hardware route for multisampled targets. Existing
 //! pool entries, metadata and GPU backing remain native-owned and unchanged;
 //! native sample-aware lookup selects compatible targets on subsequent frames.
 //! Activation never resets the device or recreates UI or texture-manager owners.
@@ -16,14 +17,15 @@
 //! Backing readiness is independent of provider/effect selection. Safe
 //! creation/full-clear opportunities may precede a live provider change;
 //! missing them cannot be repaired by replacing populated depth at capture.
-//! Native MSAA policy changes require OMV selection. Snapshot and effect work
+//! World MSAA is a machine setting independent of presets. Snapshot and effect work
 //! remain independently consumer-gated; preparation performs no frame copies.
 //!
-//! Locks are try-only and never cross native/COM calls. Policy changes run on
-//! the renderer thread with the loading worker parked; the worker may bind an
-//! already adopted identity under native renderer serialization. See
+//! Attachment registry locks are try-only and never cross native/COM calls.
+//! Policy changes run on the renderer thread with the loading worker parked.
+//! The worker may bind an adopted identity under renderer serialization. See
 //! docs/graphics_fnv_portable_depth_transport.md for the verified engine ABI.
 
+use crate::config::Msaa;
 use anyhow::{Context, Result, bail};
 use core::ffi::c_void;
 use libpsycho::{
@@ -59,6 +61,9 @@ const DORMANT: u8 = 0;
 const ADMITTED: u8 = 1;
 const ACTIVE: u8 = 2;
 const FAILED: u8 = 3;
+const UNSUPPORTED: u8 = 4;
+const FALLBACK_PENDING: u8 = 5;
+const NO_ROUTE: u8 = 6;
 
 type DepthCreate = unsafe extern "thiscall" fn(*mut c_void, *mut c_void, *mut c_void, u32) -> bool;
 type DepthDevice = unsafe extern "thiscall" fn(*mut c_void, *mut c_void) -> bool;
@@ -81,6 +86,9 @@ struct Hooks {
     capable: AtomicBool,
     adoption_logged: AtomicBool,
     policy: AtomicU8,
+    last_request: AtomicU8,
+    requires_resolve: AtomicBool,
+    active_samples: AtomicU8,
     adoption_failures: AtomicU32,
     resetting: AtomicBool,
     poisoned: AtomicBool,
@@ -349,6 +357,9 @@ impl Hooks {
             capable: AtomicBool::new(false),
             adoption_logged: AtomicBool::new(false),
             policy: AtomicU8::new(DORMANT),
+            last_request: AtomicU8::new(0),
+            requires_resolve: AtomicBool::new(false),
+            active_samples: AtomicU8::new(0),
             adoption_failures: AtomicU32::new(0),
             resetting: AtomicBool::new(false),
             poisoned: AtomicBool::new(false),
@@ -367,6 +378,54 @@ impl Hooks {
             notification: AtomicBool::new(false),
             notification_attempted: AtomicBool::new(false),
         }
+    }
+
+    fn request_changed(&self, request: Msaa, requires_resolve: bool) -> bool {
+        self.last_request.load(Ordering::Relaxed) != request as u8
+            || self.requires_resolve.load(Ordering::Relaxed) != requires_resolve
+    }
+
+    /// Validate the presentation pair once per device generation. The idle
+    /// renderer owns the default group, buffer, data and borrowed surface.
+    unsafe fn admit_device(&self, device: &Device9Ref<'_>) -> Result<()> {
+        let depth = unsafe {
+            let group = *((self.renderer + 0x884) as *const usize);
+            validate_memory_range(group as *const c_void, 0x24)?;
+            let buffer = *((group + 0x20) as *const usize);
+            validate_memory_range(buffer as *const c_void, 0x14)?;
+            let data = *((buffer + 0x10) as *const usize);
+            validate_memory_range(data as *const c_void, 0x18)?;
+            let surface = *((data + 0x14) as *const *mut c_void);
+            Surface9::raw_desc(surface)?
+        };
+        if depth.Format != D3DFMT_D24S8 {
+            bail!("default depth format is outside the verified D24S8 contract");
+        }
+        let color = device.back_buffer(0, 0)?.desc()?;
+        // Stock FNV requests single-sample presentation. An external
+        // override needs a separate color/depth routing contract: the
+        // manager may share this default depth by its native metadata.
+        // Never change policy into a mismatched pair or attempt Reset.
+        if depth.MultiSampleType != D3DMULTISAMPLE_NONE
+            || color.MultiSampleType != D3DMULTISAMPLE_NONE
+        {
+            bail!("multisampled presentation requires offscreen scene routing");
+        }
+        // INTZ controls adoption only. A device without it must still
+        // respect Off or a compatible native sample count.
+        match device
+            .check_depth_texture_support(D3DFMT_INTZ)
+            .and_then(|()| device.check_depth_stencil_match(color.Format, D3DFMT_INTZ))
+            .and_then(|()| device.simultaneous_render_target_count())
+        {
+            Ok(count) => {
+                self.mrt_count.store(count.clamp(1, 4), Ordering::Release);
+                self.capable.store(true, Ordering::Release);
+            }
+            Err(err) => log::warn!("[DEPTH] Cannot adopt native depth: {err}"),
+        }
+        self.policy.store(ADMITTED, Ordering::Release);
+        Ok(())
     }
 
     fn on_thread(&self) -> bool {
@@ -512,10 +571,49 @@ pub(crate) fn install(release_reset_resources: unsafe fn(*mut c_void) -> bool) -
     Ok(())
 }
 
+/// Last committed world policy. Used to reject TAA history across a live change.
+pub(crate) fn active_msaa() -> Msaa {
+    HOOKS.get().map_or(Msaa::Off, |hooks| {
+        Msaa::from_samples(hooks.active_samples.load(Ordering::Acquire))
+    })
+}
+
+fn requires_resolve(request: Msaa) -> bool {
+    request != Msaa::Off
+        && crate::backend::active_depth_provider() == super::DepthProvider::FalloutNewVegas
+}
+
+/// Report admission separately from the persisted request, including fallback.
+pub(crate) fn msaa_status() -> &'static str {
+    let Some(hooks) = HOOKS.get() else {
+        return "Waiting for renderer";
+    };
+    let policy = hooks.policy.load(Ordering::Acquire);
+    let request = Msaa::requested();
+    match policy {
+        FAILED => "Native targets unavailable",
+        FALLBACK_PENDING => "Switching off after depth failure",
+        DORMANT | ADMITTED => "Waiting for frame end",
+        _ if hooks.request_changed(request, requires_resolve(request)) => "Pending",
+        UNSUPPORTED => "Off (unsupported targets)",
+        NO_ROUTE => "Off (depth resolve unavailable)",
+        _ => match active_msaa() {
+            Msaa::Off => "Active Off",
+            Msaa::X2 => "Active 2x",
+            Msaa::X4 => "Active 4x",
+            Msaa::X8 => "Active 8x",
+        },
+    }
+}
+
 /// Whether deferred admission is waiting for safe allocation-policy activation.
 pub(super) fn preparing() -> bool {
     HOOKS.get().is_some_and(|h| {
-        h.admitted() && matches!(h.policy.load(Ordering::Acquire), DORMANT | ADMITTED)
+        h.admitted()
+            && matches!(
+                h.policy.load(Ordering::Acquire),
+                DORMANT | ADMITTED | FALLBACK_PENDING
+            )
     })
 }
 
@@ -599,27 +697,46 @@ unsafe extern "thiscall" fn frame_finished(main: *mut c_void) {
     service_initialization();
 }
 
+/// B6D170 selects one count for native HDR and ordinary color targets.
+/// Validate both without allocating any surfaces or changing the device.
+pub(super) fn check_msaa_targets(
+    device: &Device9Ref<'_>,
+    request: Msaa,
+) -> libpsycho::os::windows::directx9::Direct3DResult<()> {
+    use libpsycho::os::windows::directx9::{
+        D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_TYPE,
+    };
+    if request != Msaa::Off {
+        for format in [D3DFMT_A16B16G16R16F, D3DFMT_A8R8G8B8] {
+            device.check_multisample_pair(
+                format,
+                D3DFMT_D24S8,
+                D3DMULTISAMPLE_TYPE(request as i32),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Admit compatible backing after frame teardown, before provider selection
-/// can miss its initializing clear. Only the selected OMV provider activates
-/// single-sample allocation policy; old entries keep their keys and owners.
-/// All renderer/global identities were validated at deferred installation.
+/// can miss its initializing clear. Revisit the device only for a changed
+/// request, provider requirement, reset or terminal resolve failure.
+/// Only the supported renderer may access the fixed world selectors.
 fn service_initialization() {
     let Some(hooks) = HOOKS.get() else { return };
-    if !hooks.admitted()
-        || !hooks.on_thread()
-        || !matches!(hooks.policy.load(Ordering::Acquire), DORMANT | ADMITTED)
-    {
+    let policy = hooks.policy.load(Ordering::Acquire);
+    if !hooks.admitted() || !hooks.on_thread() || policy == FAILED {
         return;
     }
-    let selected = crate::backend::active_depth_provider() == super::DepthProvider::FalloutNewVegas;
-    if hooks.policy.load(Ordering::Acquire) == ADMITTED && !selected {
-        // Device capabilities are settled for this generation. A disabled or
-        // external provider does no recurring D3D queries or worker inspection.
+    let request = Msaa::requested();
+    let needs_resolve = requires_resolve(request);
+    let changed = hooks.request_changed(request, needs_resolve);
+    if !changed && !matches!(policy, DORMANT | ADMITTED | FALLBACK_PENDING) {
         return;
     }
     // Post-frame native code has returned. No drawing or target-use interval
     // may overlap admission, and an existing display request takes priority.
-    unsafe {
+    let device = unsafe {
         if *((hooks.renderer + 0x200) as *const u32) != 0
             || *((hooks.renderer + 0x208) as *const u8) != 0
             || *(RESET_REQUEST as *const u8) != 0
@@ -633,61 +750,82 @@ fn service_initialization() {
         if device.test_cooperative_level().is_err() {
             return;
         }
-        if hooks.policy.load(Ordering::Acquire) == DORMANT {
-            let admission = (|| -> Result<()> {
-                let group = *((hooks.renderer + 0x884) as *const usize);
-                validate_memory_range(group as *const c_void, 0x24)?;
-                let buffer = *((group + 0x20) as *const usize);
-                validate_memory_range(buffer as *const c_void, 0x14)?;
-                let data = *((buffer + 0x10) as *const usize);
-                validate_memory_range(data as *const c_void, 0x18)?;
-                let surface = *((data + 0x14) as *const *mut c_void);
-                let depth = Surface9::raw_desc(surface)?;
-                if depth.Format != D3DFMT_D24S8 {
-                    bail!("default depth format is outside the verified D24S8 contract");
-                }
-                let color = device.back_buffer(0, 0)?.desc()?;
-                // Stock FNV requests single-sample presentation. An external
-                // override needs a separate color/depth routing contract: the
-                // manager may share this default depth by its native metadata.
-                // Never change policy into a mismatched pair or attempt Reset.
-                if depth.MultiSampleType != D3DMULTISAMPLE_NONE
-                    || color.MultiSampleType != D3DMULTISAMPLE_NONE
-                {
-                    bail!("multisampled presentation requires offscreen scene routing");
-                }
-                device.check_depth_texture_support(D3DFMT_INTZ)?;
-                device.check_depth_stencil_match(color.Format, D3DFMT_INTZ)?;
-                hooks.mrt_count.store(
-                    device.simultaneous_render_target_count()?.clamp(1, 4),
-                    Ordering::Release,
-                );
-                hooks.capable.store(true, Ordering::Release);
-                hooks.policy.store(ADMITTED, Ordering::Release);
-                Ok(())
-            })();
-            if let Err(error) = admission {
-                hooks.policy.store(FAILED, Ordering::Release);
-                log::error!(
-                    "[DEPTH] Sampleable depth admission failed; native allocation and backing retained: {error:#}"
-                );
-                return;
-            }
-        }
-        if !selected || !native_policy_change_ready() {
+        if policy == DORMANT
+            && let Err(error) = hooks.admit_device(&device)
+        {
+            hooks.policy.store(FAILED, Ordering::Release);
+            log::error!(
+                "[DEPTH] Sampleable depth admission failed; native allocation and backing retained: {error:#}"
+            );
             return;
         }
-        // Only these two native globals select subsequent scene policy and
-        // pool keys. Native checkout rejects old entries with different sample
-        // counts/flags, without destroying their backing or retained aliases.
-        // The parked worker cannot observe a partially changed policy, and no
-        // native/COM call occurs between these writes and publication.
-        for address in SAMPLE_GLOBALS {
-            *(address as *mut u32) = 0;
+        if !native_policy_change_ready() {
+            return;
         }
-        hooks.policy.store(ACTIVE, Ordering::Release);
-        log::info!(
-            "[DEPTH] Single-sample target acquisition active; existing resources retained without renderer reset"
+        device
+    };
+    let Some(mut resolver) = super::DEPTH_RESOLVE.try_lock() else {
+        return;
+    };
+    let outcome = if policy == FALLBACK_PENDING && !changed {
+        NO_ROUTE
+    } else if let Err(err) = check_msaa_targets(&device, request) {
+        log::warn!("[MSAA] Unsupported {} targets: {err}", request.label());
+        UNSUPPORTED
+    } else if needs_resolve && let Err(err) = resolver.prepare_msaa_depth(&device) {
+        log::warn!("[MSAA] Cannot resolve {} depth: {err}", request.label());
+        NO_ROUTE
+    } else {
+        ACTIVE
+    };
+    let samples = if outcome == ACTIVE {
+        request
+    } else {
+        Msaa::Off
+    };
+    let count = samples as u32;
+    // Renderer teardown and worker admission above serialize access to both globals.
+    if unsafe { SAMPLE_GLOBALS.map(|address| *(address as *const u32)) } != [count; 2]
+        || active_msaa() != samples
+    {
+        let Some(mut external) = super::EXTERNAL_DEPTH_RESOLVE.try_lock() else {
+            return;
+        };
+        external.invalidate();
+        drop(external);
+        resolver.invalidate_source();
+        super::depth_snapshot::mark_unused();
+        // The worker is parked. Publish both native selectors together
+        // without a COM call between writes. B6D7E1 rejects old pool keys.
+        for address in SAMPLE_GLOBALS {
+            unsafe { *(address as *mut u32) = count };
+        }
+    }
+    drop(resolver);
+    hooks.last_request.store(request as u8, Ordering::Relaxed);
+    hooks
+        .requires_resolve
+        .store(needs_resolve, Ordering::Relaxed);
+    hooks.active_samples.store(samples as u8, Ordering::Release);
+    hooks.policy.store(outcome, Ordering::Release);
+    log::info!(
+        "[MSAA] World requested {}, active {}",
+        request.label(),
+        samples.label()
+    );
+}
+
+/// A driver can advertise a route and reject the actual transaction.
+/// Defer the single-sample fallback to the next safe acquisition boundary.
+pub(super) fn depth_route_unavailable() {
+    if let Some(hooks) = HOOKS.get()
+        && hooks.requires_resolve.load(Ordering::Acquire)
+    {
+        let _ = hooks.policy.compare_exchange(
+            ACTIVE,
+            FALLBACK_PENDING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
         );
     }
 }

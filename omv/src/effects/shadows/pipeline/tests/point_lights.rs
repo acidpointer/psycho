@@ -883,6 +883,207 @@ fn check_surface_contrast<const SIZE: u32>(
     }
 }
 
+/// Rasterize the front neck of Characters/Head/HeadHuman.NIF. The six
+/// triangles meeting at vertex 141 span the change of slope below the chin.
+/// Only depth reaches the shadow receiver. Use a constant source so a change
+/// in shadow contrast cannot come from albedo, normals or the material shader.
+#[test]
+fn grazing_point_shadow_preserves_continuity_across_the_neck() {
+    use crate::effects::shadows::shaders::{
+        point_accumulation_source, point_only_composite_source,
+    };
+    use libpsycho::os::windows::directx9::{D3DFMT_A16B16G16R16F, ScreenVertex};
+
+    // HeadMale vertex indices 113, 114, 133, 141, 127, 281, 264.
+    let positions = [
+        [0.003203, 3.218441, -6.142204],
+        [0.538301, 3.130266, -6.050308],
+        [0.615107, 2.862908, -4.354134],
+        [0.003202, 2.966279, -4.412018],
+        [0.003202, 3.236299, -3.235695],
+        [-0.615111, 2.862908, -4.354134],
+        [-0.538304, 3.130267, -6.050308],
+    ];
+    let indices = [1, 0, 3, 3, 2, 1, 2, 3, 4, 4, 3, 5, 6, 5, 3, 3, 0, 6];
+    const SIZE: u32 = 96;
+    const HALF: f32 = SIZE as f32 / 2.0;
+    const SLOPE: f32 = 0.04;
+    let owner = raster_test_device();
+    let device = owner.as_ref();
+    let texture = |format| {
+        device
+            .create_render_target_texture(SIZE, SIZE, format)
+            .unwrap()
+    };
+    let depth = texture(D3DFMT_R32F);
+    let source = texture(D3DFMT_A16B16G16R16F);
+    let deficit = texture(D3DFMT_A16B16G16R16F);
+    let total = texture(D3DFMT_A16B16G16R16F);
+    let output = texture(D3DFMT_A16B16G16R16F);
+    let staging = device
+        .create_system_memory_surface(SIZE, SIZE, D3DFMT_A16B16G16R16F)
+        .unwrap();
+    let program = |name, src: &[u8]| {
+        device
+            .create_pixel_shader(
+                &crate::shaders::compile_hlsl_source_target(name, src, "ps_3_0").unwrap(),
+            )
+            .unwrap()
+    };
+    let upload = program(
+        "neck-depth",
+        b"float4 Main(float2 uv:TEXCOORD0):COLOR0{return uv.xxxx;}",
+    );
+    let receiver = program("neck-point", &point_accumulation_source(1));
+    let compose = program("neck-compose", &point_only_composite_source());
+    bind_fullscreen_state(&device).unwrap();
+    let cube = device
+        .create_cube_render_target_texture(256, D3DFMT_R32F)
+        .unwrap();
+    // Hold all four PCF taps behind the same blocker throughout the sweep.
+    for face in CUBE_FACES {
+        device
+            .set_render_target(0, &cube.surface(face, 0).unwrap())
+            .unwrap();
+        set_viewport(&device, 0, 0, 256, 256).unwrap();
+        device
+            .clear_attachments(D3DCLEAR_TARGET as u32, 0x000a0000, 1.0, 0)
+            .unwrap();
+    }
+    device
+        .set_render_target(0, &source.surface_level(0).unwrap())
+        .unwrap();
+    set_viewport(&device, 0, 0, SIZE, SIZE).unwrap();
+    device
+        .clear_attachments(D3DCLEAR_TARGET as u32, 0xff808080, 1.0, 0)
+        .unwrap();
+    for sampler in [0, 1, 3, 6] {
+        set_point_clamp_sampler(&device, sampler).unwrap();
+    }
+    for reversed in [false, true] {
+        // Look along -Y from (0,43,-4.5). Interpolate device depth linearly
+        // in screen space on the rasterizer's integer sample centers.
+        let z = pipeline::point_depth_constants([5000.0, 995.0, 5.0, 1000.0], f32::from(reversed));
+        let vertices = indices.map(|i| {
+            let [x, y, h] = positions[i];
+            let d = 43.0 - y;
+            let scale = HALF / (SLOPE * d);
+            ScreenVertex::new(
+                HALF - 0.5 + x * scale,
+                HALF - 0.5 - (h + 4.5) * scale,
+                (z[0] / d - z[2]) / z[1],
+                0.0,
+            )
+        });
+        device
+            .set_render_target(0, &depth.surface_level(0).unwrap())
+            .unwrap();
+        device
+            .clear_attachments(D3DCLEAR_TARGET as u32, 0, 1.0, 0)
+            .unwrap();
+        device.set_pixel_shader(&upload).unwrap();
+        device.begin_scene().unwrap();
+        // SAFETY: bind_fullscreen_state selected the ScreenVertex FVF.
+        unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, 6, &vertices) }.unwrap();
+        device.end_scene().unwrap();
+        let render = |angle: f32| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            device
+                .set_render_target(0, &deficit.surface_level(0).unwrap())
+                .unwrap();
+            device
+                .set_render_target(1, &total.surface_level(0).unwrap())
+                .unwrap();
+            device.set_texture(0, &depth).unwrap();
+            device.set_cube_texture(1, &cube).unwrap();
+            let n = SIZE as f32;
+            device
+                .set_pixel_shader_constant_f(
+                    0,
+                    &[
+                        [n, n, 1.0 / n, 1.0 / n],
+                        z,
+                        pipeline::point_frustum_constants([-SLOPE, SLOPE, -SLOPE, SLOPE]),
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                        [0.0, 1.0, 0.02460025, 256.0],
+                        [0.0, 30.0 * sin, 40.0 - 30.0 * cos, 100.0],
+                    ],
+                )
+                .unwrap();
+            device
+                .set_pixel_shader_constant_f(19, &[[1.0, 1.0, 1.0, 0.0]])
+                .unwrap();
+            device
+                .set_pixel_shader_constant_f(31, &[[100.0, 1.0, 0.0, 0.0]])
+                .unwrap();
+            device.set_pixel_shader(&receiver).unwrap();
+            device.begin_scene().unwrap();
+            pipeline::draw_quad(&device, 0, 0, SIZE, SIZE).unwrap();
+            device.clear_render_target(1).unwrap();
+            device
+                .set_render_target(0, &output.surface_level(0).unwrap())
+                .unwrap();
+            for (slot, t) in [(0, &source), (1, &depth), (3, &deficit), (6, &total)] {
+                device.set_texture(slot, t).unwrap();
+            }
+            device.set_pixel_shader_constant_f(23, &[[0.0; 4]]).unwrap();
+            device
+                .set_pixel_shader_constant_f(26, &[[1.0 / 65536.0, 0.0, 0.0, 0.0]])
+                .unwrap();
+            device
+                .set_pixel_shader_constant_f(31, &[[0.0; 4], [1.0, 0.9028291, 0.0, 0.0]])
+                .unwrap();
+            device.set_pixel_shader(&compose).unwrap();
+            pipeline::draw_quad(&device, 0, 0, SIZE, SIZE).unwrap();
+            device.end_scene().unwrap();
+            for slot in [0, 1, 3, 6] {
+                device.clear_texture(slot).unwrap();
+            }
+            device
+                .copy_render_target_data(&output.surface_level(0).unwrap(), &staging)
+                .unwrap();
+            let image = staging.read_rgba16f().unwrap();
+            // Two pairs straddling the crease, well inside the mesh.
+            [(40, 39), (40, 56), (55, 39), (55, 56)].map(|(x, y)| image[y * SIZE as usize + x][0])
+        };
+        let front = render(0.0);
+        let back = render(180.0);
+        let overhead = render(90.0);
+        assert!(
+            front.iter().all(|&v| v < 0.2),
+            "lost frontal shadow {front:?}"
+        );
+        assert!(
+            back.iter().all(|&v| (v - 128.0 / 255.0).abs() < 0.002),
+            "shadowed backface {back:?}"
+        );
+        // At grazing incidence the crease must retain less than a tenth
+        // of the full contrast between a blocked and an unlit surface.
+        let limit = (back[0] - front[0]) * 0.1;
+        for [upper, lower] in [[0, 1], [2, 3]] {
+            assert!(
+                (overhead[upper] - overhead[lower]).abs() < limit,
+                "reversed={reversed}, front {front:?}, back {back:?}, overhead {overhead:?}"
+            );
+        }
+        // Move through both triangles' terminators. A narrower step that
+        // simply moves the pop to a different angle must also fail.
+        let mut previous = front;
+        for angle in (2..=110).step_by(2) {
+            let current = render(angle as f32);
+            for (old, new) in previous.into_iter().zip(current) {
+                assert!(
+                    (old - new).abs() < limit,
+                    "reversed={reversed}, angle={angle}, {old} -> {new}"
+                );
+            }
+            previous = current;
+        }
+    }
+}
+
 /// Render one magnified diagonal cube-texel edge through the shipped point
 /// accumulator and return each receiver pixel's occluded fraction.
 ///
@@ -982,7 +1183,7 @@ fn magnified_point_edge_fractions(reversed: bool) -> Vec<Option<f32>> {
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 1.0, 0.0],
-                [f32::from(reversed), 1.0, 0.018, FACE as f32],
+                [0.0, 1.0, 0.018, FACE as f32],
                 [0.0, 0.0, 0.0, 100.0],
             ],
         )

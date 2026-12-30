@@ -6,6 +6,18 @@ One plugin, tuned live from an in-game menu.[/center]
 
 [line]
 
+[size=5][b]What's new since 2.1.6[/b][/size]
+[list]
+[*][b]OMV Default[/b] uses [b]Mojave Natural[/b] for warm highlights and cool shadows, with less haze and softer depth of field. Motion blur and chromatic aberration are off by default.[/*]
+[*]Added two presets. Try [b]Rich Blue Shadows[/b] for deeper, cooler colors or [b]Soft Western[/b] for warmer tones and softer focus.[/*]
+[*]Clear days have bluer horizons, more cloud detail and less sun glare. At night, stars stand out more clearly.[/*]
+[*]Hair highlights and reflections on objects stay steadier as you move the camera.[/*]
+[*]Lamps light their surroundings while their frames cast shadows even on bright surfaces.[/*]
+[*]Reduced the work needed to draw dynamic shadows and light nearby terrain. The default preset also skips several full-screen effects.[/*]
+[/list]
+
+[line]
+
 [size=5][b]Features[/b][/size]
 
 [b]Materials and lighting[/b]
@@ -20,7 +32,7 @@ One plugin, tuned live from an in-game menu.[/center]
 [list]
 [*][b]Volumetric fog and light[/b]: height fog and sun shafts outdoors, and volumetric glow around lamps and fires everywhere.[/*]
 [*][b]Sunshafts[/b]: classic sun rays, tuned separately.[/*]
-[*][b]Bloom and color grading[/b]: 42 built-in looks, plus film grain, vignette and day/night response.[/*]
+[*][b]Bloom and color grading[/b] with 43 built-in color palettes, film grain, vignette and day/night response.[/*]
 [/list]
 
 [b]Camera[/b]
@@ -31,7 +43,8 @@ One plugin, tuned live from an in-game menu.[/center]
 
 [b]Anti-aliasing[/b]
 [list]
-[*][b]Temporal AA[/b] for the world.[/*]
+[*][b]World MSAA[/b] in Customize > General. Choose Off, 2x, 4x or 8x while playing. OMV overrides the FalloutPrefs.ini sample count. Start at 4x and check the active setting. Higher counts use more GPU memory.[/*]
+[*][b]Temporal AA[/b] for the world. You can use it with or without MSAA.[/*]
 [*][b]FXAA, NFAA, AXAA, DLAA and SMAA[/b] as alternatives. Use one at a time.[/*]
 [/list]
 
@@ -69,7 +82,8 @@ Install [b]omv-nvse-vX.Y.Z.zip[/b] with your mod manager and start the game thro
 
 Press [b]Insert[/b] to open the menu.
 [list]
-[*][b]Configuration[/b]: switch effects on and off, tune them and pick presets. Changes apply immediately and are saved automatically.[/*]
+[*][b]Presets[/b] lets you switch between looks. To keep your current settings before trying a different look, choose [b]Create a New Preset[/b].[/*]
+[*][b]Customize[/b] lets you switch effects on and off and fine-tune them. Changes apply immediately and are saved automatically.[/*]
 [*][b]Diagnostics[/b]: live graphs and the status of every effect.[/*]
 [/list]
 

@@ -87,7 +87,11 @@ creates `omv.toml` only when it is missing. Release archives contain
 `omv.default.toml`, not an update-overwritable working configuration.
 The built-in preset version and payload revision are test-locked; changing its
 values requires publishing a new default-preset version deliberately.
-The current built-in version is `1.16.0`, with format and config schema 1.
+The current built-in version is `1.19.0`, with format and config schema 1.
+The [default grade](graphics_fnv_color_grading.md#default-look) uses
+Mojave Natural. Existing Current Looks retain their saved LUT until the
+user selects a different palette or applies OMV Default. All looks using
+multiscale bloom have a higher daylight threshold.
 OMV Default starts from the owner's saved DEFAULT 1.0.1. Object roughness
 scale 1 preserves authored gloss power on ordinary specular draws. The
 former 0.2712182 scale multiplied the exponent by about 13.6. Objects now
@@ -103,7 +107,7 @@ Star strength is 1.45. Both alternative palettes keep 1.0. The
 [exterior night response](graphics_fnv_atmosphere_phase6_local_lighting_plan.md#exterior-night-response)
 and [native sky changes](graphics_fnv_native_sky.md#shared-horizon-and-solar-color)
 apply across presets when the corresponding effects are active.
-OMV Default pairs Mojave Light with a smaller depth-of-field radius.
+OMV Default uses a smaller depth-of-field radius.
 TAA resolves the world. Compared with 1.9.0, the normal path skips one
 full-screen draw each for Fast FXAA, NFAA and chromatic aberration, plus
 three for SMAA. The existing compose pass filters first-person edges.
@@ -115,7 +119,10 @@ sidecar starts enabled.
 The existing catalog worker captures and validates three schema-one
 documents. Rich Blue Shadows selects Mojave Blue Hour and 1.25 saturation.
 Soft Western uses Dusty Western and Soft DOF with softness 0.9517241.
-All three share sky thickness 0.47, sun influence 0.5 and glare 0.16.
+All three share sky thickness 0.47. OMV Default uses sun influence 0.25,
+glare 0.13 and screen-space shaft intensity 0.02. The alternatives retain
+0.5, 0.16 and 0.34 respectively. Apply OMV Default to load the revised
+values into an existing working configuration.
 Both alternatives keep their prior material, volumetric density and
 intensity, star strength, grading, lens and spatial AA settings.
 Each family has a distinct UUID and pins its LUT revision. Changing an
@@ -144,7 +151,8 @@ texture levels, and the fused first-person AA footprint includes the adjacent
 pixel on each silhouette side. World TAA retains its existing settings and
 phase; controlled production tests reduce thin-wire sampling error without
 erasing its contrast, in both depth modes and MRT/fallback paths.
-Adaptive display preferences remain machine-local Current Look settings.
+Adaptive display preferences and [world MSAA](graphics_fnv_portable_depth_transport.md#live-world-msaa)
+remain machine-local Current Look settings.
 The existing working configuration is never overwritten by this revision;
 applying OMV Default uses the normal preset switch transaction.
 

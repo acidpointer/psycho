@@ -151,7 +151,7 @@ float4 Main(PixelInput input) : COLOR0 {
     float3 bounce = max(dot(normal, -up), 0.0) * ObjectData.yzw * 0.1 * sunHeight;
     cloud = float4(ambient + diffuse + fresnel + scattering + bounce, alpha);
 #else
-    // Expand clear-day texture contrast before tint and lighting. Alpha and
+    // Expand daylight texture contrast before tint and lighting. Alpha and
     // normal-encoded weather layers never participate in this RGB curve.
     float detail = dot(cloud.rgb, float3(0.2126, 0.7152, 0.0722)) - 0.5;
     cloud.rgb *= 1.0 + SkyUpper.w * detail;

@@ -19,6 +19,8 @@ use libpsycho::os::windows::{
     winapi::{get_active_window, get_desktop_window, get_foreground_window},
 };
 
+mod camera_motion;
+
 const TEST_SIZE: u32 = 32;
 // Executable tokens from package 019 object LOD pair VS[0]/PS[2].
 // The original CTAB comments are omitted.
@@ -382,6 +384,13 @@ impl ObjectDraw {
         }
     }
 
+    fn flatten_frame(&mut self) {
+        for vertex in &mut self.vertices {
+            vertex.normal = [0.0, 0.0, 1.0, 0.0];
+            vertex.tangent = [1.0, 0.0, 0.0, 0.0];
+        }
+    }
+
     fn convex_surface() -> Self {
         let mut draw = Self::new();
         for vertex in &mut draw.vertices {
@@ -477,73 +486,6 @@ fn shipped_object_sun_preserves_diffuse_without_overpowering_it_with_gloss() {
     );
 }
 
-#[test]
-fn object_sun_keeps_native_incidence_across_the_distance_handoff() {
-    let draw = ObjectDraw::new();
-    let native = draw.render(NATIVE_SUN_VERTEX, NATIVE_SUN_LOD_PIXEL);
-    for (v, p) in [(2000, 2002), (2012, 2017), (2022, 2031), (2025, 2034)] {
-        let (vertex, pixel) = object_pair((v, p));
-        let output = draw.render(&vertex, &pixel);
-        for (actual, expected) in output.iter().zip(&native) {
-            let row_start = (TEST_SIZE * (TEST_SIZE / 2)) as usize;
-            let indices = row_start + 4..row_start + TEST_SIZE as usize - 4;
-            for x in indices {
-                let brightness = actual[x][0];
-                let native = expected[x][0];
-                assert!(
-                    brightness <= native + 0.012 && brightness >= native * 0.85 - 0.012,
-                    "SLS {v}/{p} changed sunlight incidence at x={}: PBR={brightness}, native={native}",
-                    x - row_start
-                );
-                assert!((actual[x][3] - expected[x][3]).abs() < 0.002);
-            }
-        }
-    }
-}
-
-#[test]
-fn object_approach_keeps_the_axial_view_on_a_rounded_surface() {
-    let mut draw = ObjectDraw::convex_surface();
-    draw.vs[25] = [0.0, 0.0, 1.0, 0.0];
-    for pair in [(2000, 2000), (2012, 2017), (2022, 2031), (2025, 2034)] {
-        let samples = draw.approach(pair);
-        assert!(
-            samples[0] > 0.1 && samples.iter().all(|x| (x - samples[0]).abs() <= 0.002),
-            "axial approach {pair:?}: {samples:?}"
-        );
-    }
-}
-
-#[test]
-fn object_point_lighting_stays_on_axis_across_the_distance_handoff() {
-    let mut draw = ObjectDraw::convex_surface();
-    draw.vs[26] = [0.0, 0.0, 4.5, 5.0];
-    draw.ps[19] = draw.vs[26];
-    draw.vs[17][2] = 2.0;
-    draw.ps[2][3] = 2.0;
-    let mut reference = None;
-    for (pair, opt) in [
-        ((2008, 2011), false),
-        ((2016, 2023), false),
-        ((2022, 2031), false),
-        ((2025, 2034), false),
-        ((2020, 2029), false),
-        ((2023, 2032), true),
-        ((2026, 2035), true),
-    ] {
-        draw.vs[16][3] = if opt { 1.0 } else { 0.0 };
-        draw.vs[25][3] = if pair.0 == 2023 { 1.0 } else { 0.0 };
-        draw.ps[3] = if opt { [1.0; 4] } else { [0.0; 4] };
-        draw.ps[4] = if opt { [0.0, 0.0, 0.0, 60.0] } else { [1.0; 4] };
-        let samples = draw.approach(pair);
-        let baseline = *reference.get_or_insert(samples[0]);
-        assert!(
-            baseline > 0.1 && samples.iter().all(|x| (x - baseline).abs() <= 0.002),
-            "point approach {pair:?}: {samples:?} versus {baseline}"
-        );
-    }
-}
-
 fn specular_draw() -> ObjectDraw {
     let mut draw = ObjectDraw::new();
     let device = draw.owner.as_ref();
@@ -608,10 +550,7 @@ fn object_helpers_ignore_material_fog() {
 
 fn flat_hair_frame(draw: &mut ObjectDraw) {
     bind_clear_hair_layer(draw);
-    for vertex in &mut draw.vertices {
-        vertex.normal = [0.0, 0.0, 1.0, 0.0];
-        vertex.tangent = [1.0, 0.0, 0.0, 0.0];
-    }
+    draw.flatten_frame();
 }
 
 #[test]
@@ -808,11 +747,7 @@ fn separate_point_highlights_respect_the_same_radius_as_combined_lighting() {
 fn high_light_grazing_highlight_is_continuous_under_the_native_limit() {
     let mut draw = ObjectDraw::new();
     let (high_v, high_p) = object_pair((2025, 2034));
-    draw.vertices = draw.vertices.map(|mut v| {
-        v.normal = [0.0, 0.0, 1.0, 0.0];
-        v.tangent = [1.0, 0.0, 0.0, 0.0];
-        v
-    });
+    draw.flatten_frame();
     // The native gloss limit changes abruptly at N.L = 0.2. Keep the
     // halfway vector aligned with the sampled 0xFF8080FF normal and check
     // adjacent incidences on either side against package 019.

@@ -616,19 +616,20 @@ fn reload_snapshot(
     tracked.replace_external_paths(external_config_paths(&sources))?;
     let revisions = tracked.current_revisions()?;
     let menu_config = crate::config::load_menu_config_from_disk()?;
-    let native_shadows = crate::config::load_native_shadows_config_from_disk()?;
+    let deferred = crate::config::load_deferred_graphics()?;
     shaders::reload_external_shader_configs(&mut sources)?;
     if tracked.current_revisions()? != revisions {
         bail!("working files changed during reload; retry after the external edit finishes");
     }
     tracked.baseline = revisions;
-    // Shadow configuration is intentionally absent from the pre-Deferred
+    // Deferred configuration is intentionally absent from the pre-Deferred
     // Current Look message layout. External reloads already execute on this
     // post-Deferred worker, so publish the validated table only after every
     // file in the reload transaction succeeded.
     crate::effects::shadows::configure_runtime_options(
-        crate::effects::shadows::NativeShadowsSettings::from(native_shadows),
+        crate::effects::shadows::NativeShadowsSettings::from(deferred.shadows),
     );
+    deferred.msaa.request();
     Ok((menu_config, sources))
 }
 

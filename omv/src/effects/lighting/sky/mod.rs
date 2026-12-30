@@ -1142,18 +1142,25 @@ fn prepare_sky_frame(
         0.0
     };
     let mut upper = color4(linearize_color(frame.sky_upper));
-    upper[3] = super::directional_sky::clear_day_weight(&frame);
+    // Flat cloud detail follows daylight even when the weather has a
+    // neutral zenith. Only the sky gradient needs the clear-sky weight.
+    upper[3] = if frame.is_exterior && frame.daylight.is_finite() {
+        (2.0 * frame.daylight - 1.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     // Extend the authored zenith into the middle of a clear sky. Native fog
     // and zenith still own the endpoints. Keep the dark ridgeline lift.
     let mut lower = linearize_color(frame.sky_lower);
     if frame.is_exterior && frame.daylight.is_finite() && settings.atmosphere_thickness > 0.0 {
+        let clear = super::directional_sky::clear_day_weight(&frame);
         let night = 1.0 - frame.daylight.clamp(0.0, 1.0);
         let peak = lower[0].max(lower[1]).max(lower[2]);
         let dim = (1.0 - 32.0 * peak).max(0.0);
         let gain = 1.0 + 2.0 * night * dim * dim;
         lower = std::array::from_fn(|i| {
             let lifted = lower[i] * gain;
-            lifted + (upper[i] - lifted) * (0.65 * upper[3])
+            lifted + (upper[i] - lifted) * (0.65 * clear)
         });
     }
     PreparedSkyFrame {

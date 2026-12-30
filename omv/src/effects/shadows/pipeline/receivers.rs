@@ -162,7 +162,9 @@ impl ShadowResources {
         if work.has_point_work() {
             let mut constants = point_camera;
             constants[6] = [
-                depth.world_projection.reversed_depth_f32(),
+                // Depth direction is folded into c1. Only the fused
+                // directional compositor subtracts absolute point energy.
+                f32::from(publication.directional),
                 0.0,
                 settings.interior_receiver_bias,
                 self.points

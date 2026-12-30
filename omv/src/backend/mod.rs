@@ -21,6 +21,7 @@ use libpsycho::os::windows::directx9::D3DSURFACE_DESC;
 use crate::config::DepthProviderConfig;
 
 mod fnv;
+pub(crate) use fnv::owned_depth::{active_msaa, msaa_status};
 pub(crate) use fnv::sun_disk::{NativeSunDisk, native_sun_disk};
 
 pub(crate) use fnv::{
@@ -430,6 +431,20 @@ pub(crate) unsafe fn jitter_fnv_world_camera(
     unsafe { fnv::jitter_world_camera(jitter_pixels, width, height) }
 }
 
+/// Native draw identity before EndUsing resolves an optional MSAA attachment.
+pub(crate) fn rendered_texture_draw_surface(
+    depth_provider: DepthProvider,
+    rendered_texture: *mut c_void,
+) -> Option<*mut c_void> {
+    match depth_provider {
+        DepthProvider::None => None,
+        DepthProvider::FalloutNewVegas | DepthProvider::DepthResolve => {
+            fnv::rendered_texture_draw_surface(rendered_texture)
+        }
+    }
+}
+
+/// Texture level consumed by image space after native color resolve.
 pub(crate) fn rendered_texture_color_surface(
     depth_provider: DepthProvider,
     rendered_texture: *mut c_void,

@@ -399,11 +399,10 @@ changed. OMV must not patch DXVK or fake capability-query success.
 
 The [owned-depth implementation plan](graphics_fnv_portable_depth_transport.md#full-implementation-plan-owned-single-sample-depth)
 owns the replacement architecture, verified native ownership contracts,
-implementation record and offline qualification. The owner accepts replacing native
-MSAA with OMV AA, so single-sample owned depth is the preferred path and Vulkan
-interop is an alternative only. All three semantic captures remain required.
-Operational native-NvAPI/legacy-RESZ paths may remain capability fallbacks;
-they are not prerequisites for the owned path. Native Windows compatibility
+implementation record and offline qualification. The current
+[world MSAA policy](graphics_fnv_portable_depth_transport.md#live-world-msaa)
+admits supported 2x, 4x and 8x with NvAPI or RESZ for OMV depth. Single-sample owned
+depth works without either route. All three semantic captures remain required. Native Windows compatibility
 remains a separate qualification question.
 
 The menu should retain a bounded structured failure result for the active

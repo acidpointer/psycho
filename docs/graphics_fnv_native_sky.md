@@ -78,8 +78,10 @@ in `.research/fnv_decomp/src/fallout_shared/sky/sky.cpp`. The shared
 blue above red in the lower band and a stronger difference in the upper band.
 The response fades in above half daylight and stays zero indoors. For
 positive thickness, the lower band moves up to 65% toward the zenith in
-linear RGB before the horizon blend. The same weight drives flat cloud
-contrast through `c21.w` and the [volumetric airlight gradient](graphics_fnv_volumetric_fog_lighting_plan.md#default-height-medium-calibration).
+linear RGB before the horizon blend. The same weight drives the
+[volumetric airlight gradient](graphics_fnv_volumetric_fog_lighting_plan.md#default-height-medium-calibration).
+Flat clouds use the daylight ramp alone in `c21.w`. A pale zenith can
+have little blue-red separation even when the cloud layer has detail.
 
 For dark exterior skies, frame preparation raises the lower sky color
 in linear RGB as daylight falls. The gain is at most three at full night
@@ -134,7 +136,7 @@ remains spatially and temporally smooth. The compiled star shader falls from 282
 to 188 instruction tokens with the same texture sample, horizon fade, tint,
 strength, alpha, and exact sRGB transfer.
 
-OMV Default 1.16.0 uses star strength 1.45 for the existing alpha scale.
+OMV Default 1.19.0 uses star strength 1.45 for the existing alpha scale.
 Across presets, the star shader reserves three of the 150 peak gain units
 for a steady contribution weighted by the authored star luminance mask.
 The remaining animated gain is `98 * twinkle`. The maximum, twinkle rate,
@@ -522,13 +524,18 @@ with a bounded weight instead of adding a broad RGB pedestal. Cloud solar
 scattering uses the same angular shape; cloud textures, opacity, normal mode,
 weather tint and native state/order remain.
 
-All three built-in presets at 1.16.0 keep sky multiplier, solar strength
-and cloud brightness at one. Sun influence 0.5 squares the angular weight, retaining its center
-and attenuating its wings. Thickness 0.47 narrows the horizon transition
-toward the same weather fog color. Glare 0.16 reduces the diagonal streaks
-in the glare artwork and the additional disk gain. The engine still owns
-coverage, geometry and weather color. Directional and local atmosphere own volumetric transport. The
-separate Sunshafts pass only adds ray contrast.
+All three built-in presets at 1.19.0 keep sky multiplier, solar strength
+and cloud brightness at one. Thickness 0.47 narrows the horizon transition
+toward the weather fog color. OMV Default uses sun influence 0.25, raising
+the angular weight to the fourth power while retaining its center.
+Glare 0.13 attenuates the diagonal artwork and the additional disk gain.
+The engine still owns coverage, geometry and weather color.
+
+Directional atmosphere already shadows sunlight in the medium. The later
+Sunshafts pass darkens the composited receiver, including the sky behind
+thin silhouettes. OMV Default limits that second contribution with
+intensity 0.02. The world shadow field and local lighting are unchanged.
+These controls use existing constants, draws and texture reads.
 
 The solar haze shape and bounded blend cost 20 extra instruction tokens for sky,
 14 for flat clouds and 15 for normal clouds, with no extra texture fetch or
@@ -543,9 +550,9 @@ and daytime fog distances from the installed PleasantWeather1 and
 CloudyWeather1 records. The clear case requires at least half the authored
 zenith blue-red separation at the elevated test ray. The cloudy case checks
 for a neutral response. Separate draws exercise decoded samples from
-`sun.dds`, `sunglare.dds` and the `test19.dds` cloud layer. These are
+`sun.dds`, `sunglare.dds`, `test19.dds` and `sky1_alt.dds`. These are
 controlled weather inputs. The active weather and final display response
-in the owner's noon frame still require in-game comparison.
+in the owner's daytime frames still require in-game comparison.
 
 ## Cloud lighting and brightness
 
@@ -561,7 +568,7 @@ change normal decoding, the ambient/direct-light balance, authored texture
 detail, or opacity. Both cloud variants retain native texture blending,
 black-texture fallback, vertex tint, sunset tint, and alpha shaping.
 
-Flat clouds retain authored RGB as their detail source. On clear days their
+Flat clouds retain authored RGB as their detail source. At full daylight their
 linear RGB gain ramps from 0.5 to 1.5 across texture luminance before tint
 and lighting. The curve uses the blended weather samples and leaves alpha
 and normal decoding alone. At low sun angles,

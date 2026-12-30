@@ -413,6 +413,35 @@ impl<'a> Device9Ref<'a> {
         }
     }
 
+    /// Check a color/depth pair at quality zero using the live device's
+    /// adapter, type and window mode. This does not allocate either surface.
+    pub fn check_multisample_pair(
+        &self,
+        color: D3DFORMAT,
+        depth: D3DFORMAT,
+        samples: D3DMULTISAMPLE_TYPE,
+    ) -> Direct3DResult<()> {
+        self.check_depth_stencil_match(color, depth)?;
+        let creation = self.creation_parameters()?;
+        let windowed = self.presentation_parameters()?.Windowed.as_bool();
+        let d3d = self.direct3d()?;
+        for format in [color, depth] {
+            // The optional quality-count output is only needed when selecting
+            // nonzero vendor-specific quality levels.
+            unsafe {
+                d3d.inner.CheckDeviceMultiSampleType(
+                    creation.adapter_ordinal,
+                    creation.device_type,
+                    format,
+                    windowed,
+                    samples,
+                    core::ptr::null_mut(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Return whether the live device's adapter and device type expose RESZ.
     ///
     /// The adapter ordinal and `D3DDEVTYPE` come from this device's creation
@@ -1266,7 +1295,6 @@ impl<'a> Device9Ref<'a> {
         fvf: u32,
     ) -> Direct3DResult<VertexBuffer9> {
         let mut buffer: Option<IDirect3DVertexBuffer9> = None;
-        let mut shared = Default::default();
         unsafe {
             self.inner.CreateVertexBuffer(
                 byte_size,
@@ -1274,7 +1302,7 @@ impl<'a> Device9Ref<'a> {
                 fvf,
                 D3DPOOL_DEFAULT,
                 &mut buffer,
-                &mut shared,
+                null_mut::<HANDLE>(),
             )?
         };
         let buffer = buffer.ok_or_else(|| WindowsError::from_hresult(E_POINTER))?;

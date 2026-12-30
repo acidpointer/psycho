@@ -92,6 +92,10 @@ shader_scan_interval_ms = 200
 #   s3 = world color before first-person, or current color if unavailable
 depth_provider = "fallout_new_vegas"
 
+# Native world MSAA. OMV overrides FalloutPrefs.ini after renderer admission.
+# 0 = Off, 2, 4 or 8 samples. Independent of TAA and shareable presets.
+msaa_samples = 0
+
 [graphics.adaptive_tone]
 # Display-referred eye adaptation and highlight shaping. This camera/display
 # preference belongs to Current Look but is intentionally not captured by
@@ -223,10 +227,10 @@ temperature = -0.12
 tint = 0.0
 black_fade = 0.012
 highlight_rolloff = 0.30
-# Stable ID of 42_mojave_light.cube. The menu resolves this to the dynamic
+# Stable ID of 01_mojave_natural.cube. The menu resolves this to the dynamic
 # LUT-file selector; adding other .cube files does not change the saved look.
 lut_enabled = true
-lut_file_id = 2475227254
+lut_file_id = 97154384
 lut_strength = 1.0
 environment_response = 0.45
 deband_enabled = true
@@ -245,7 +249,9 @@ debug_split = false
 [graphics.embedded_effects.sunshafts]
 # Engine-owned sunshafts pass. Fixed phase: scene_post_image_space.
 enabled = true
-intensity = 0.34
+# Volumetric lighting already shadows the directional scatter. Keep the
+# additional screen-space contrast subtle on the composited sky.
+intensity = 0.02
 exposure = 0.85
 decay = 1.0
 density = 0.9709481
@@ -444,9 +450,9 @@ debug_log_draws = false
 # Narrow the horizon and solar haze. Glare scales RGB only, preserving coverage.
 enabled = true
 atmosphere_thickness = 0.47
-sun_influence = 0.5
+sun_influence = 0.25
 sun_strength = 1.0
-glare_strength = 0.16
+glare_strength = 0.13
 star_strength = 1.45
 star_twinkle = 1.0
 cloud_transparency = 1.0

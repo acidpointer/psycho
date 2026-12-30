@@ -472,6 +472,7 @@ fn shipped_low_sun_keeps_the_weather_gradient_outside_the_core() {
             "{before:?} -> {after:?}"
         );
         assert!(after[2] > before[2], "{before:?} -> {after:?}");
+        assert!(after[1] <= after[0] * 0.05, "solar wing {after:?}");
     }
 }
 
@@ -922,6 +923,17 @@ fn daylight_weather() -> crate::backend::NativeSkyFrame {
     }
 }
 
+fn cloudy_weather() -> crate::backend::NativeSkyFrame {
+    // CloudyWeather1, same NAM0 column. A pale sky should stay nearly neutral.
+    crate::backend::NativeSkyFrame {
+        sky_upper: rgb([204, 215, 210]),
+        sky_lower: rgb([181, 201, 204]),
+        sun_light: rgb([150, 153, 101]),
+        horizon: rgb([184, 209, 209]),
+        ..daylight_weather()
+    }
+}
+
 fn shipped_graphics() -> crate::config::PsychoGraphicsConfig {
     toml::from_str(include_str!("../../../../config/omv.toml")).unwrap()
 }
@@ -968,14 +980,7 @@ fn daylight_weather_survives_world_scattering() {
         scene.sky_upper
     );
 
-    // CloudyWeather1, same NAM0 column. A pale sky should stay nearly neutral.
-    let cloudy = crate::backend::NativeSkyFrame {
-        sky_upper: rgb([204, 215, 210]),
-        sky_lower: rgb([181, 201, 204]),
-        sun_light: rgb([150, 153, 101]),
-        horizon: rgb([184, 209, 209]),
-        ..scene
-    };
+    let cloudy = cloudy_weather();
     let (native, result) = render(cloudy, rgb([179, 199, 202]), 115_000.0);
     for pixel in [native, result] {
         assert!((pixel[2] - pixel[0]).abs() <= 23.0 / 255.0, "{pixel:?}");
@@ -1015,7 +1020,7 @@ fn daylight_weather_keeps_a_compact_disc_and_subdued_glare() {
             );
         } else {
             assert!(
-                new[0][0] > new[1][0] && new[1][0] > 0.0 && new[1][0] < old[1][0] * 0.75,
+                new[0][0] > new[1][0] && new[1][0] > 0.0 && new[1][0] < old[1][0] * 0.4,
                 "{:?} -> {:?}",
                 &old[..2],
                 &new[..2]
@@ -1026,25 +1031,28 @@ fn daylight_weather_keeps_a_compact_disc_and_subdued_glare() {
 
 #[test]
 fn daylight_weather_keeps_flat_cloud_detail_and_coverage() {
-    // DNWeathers test19.dds center row at 50% and 60% of its width.
     let h = Harness::new(false, false);
-    let input: Vec<_> = [0x659c9c9c, 0x8ad5d5d5]
-        .into_iter()
-        .cycle()
-        .take((SIZE * SIZE) as usize)
-        .collect();
-    h.image(&input, &input);
-    let image = h.draw_settings(
-        daylight_weather(),
-        NativeSkySettings::from(shipped_graphics().graphics.native_sky),
-        0.0,
-    );
-    for i in 0..2 {
-        assert!((image[i][3] - (input[i] >> 24) as f32 / 255.0).abs() < 0.001);
+    let settings = NativeSkySettings::from(shipped_graphics().graphics.native_sky);
+    // DNWeathers center rows, test19.dds (50%, 60%) and CloudyWeather1's
+    // sky1_alt.dds (20%, 50%). Detail should survive either zenith hue.
+    for (weather, samples) in [
+        (daylight_weather(), [0x659c9c9cu32, 0x8ad5d5d5]),
+        (cloudy_weather(), [0x67939393, 0x85c0c0c0]),
+    ] {
+        let input: Vec<_> = samples
+            .into_iter()
+            .cycle()
+            .take((SIZE * SIZE) as usize)
+            .collect();
+        h.image(&input, &input);
+        let image = h.draw_settings(weather, settings, 0.0);
+        for i in 0..2 {
+            assert!((image[i][3] - (input[i] >> 24) as f32 / 255.0).abs() < 0.001);
+        }
+        assert!(
+            image[1][1] - image[0][1] > ((samples[1] & 255) - (samples[0] & 255)) as f32 / 255.0,
+            "{:?}",
+            &image[..2]
+        );
     }
-    assert!(
-        image[1][1] - image[0][1] > (213.0 - 156.0) / 255.0,
-        "{:?}",
-        &image[..2]
-    );
 }

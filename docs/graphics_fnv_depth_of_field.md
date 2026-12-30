@@ -13,7 +13,7 @@ Configuration belongs to
 It is visual configuration and may participate in presets. The selected depth
 provider is a separate machine-local option and is never captured by a preset.
 
-OMV Default 1.16.0 uses automatic focus, High quality and Round blur.
+OMV Default 1.19.0 uses automatic focus, High quality and Round blur.
 Near radius 2 at strength 1 and far radius 4 at strength 0.5 cap each
 optical footprint at two reference pixels at 1080p. Distant strength
 is 0.1 over the 21551.82 to 55172.29 interval introduced in 1.9.0.

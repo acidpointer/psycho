@@ -978,6 +978,47 @@ Megaton wearable neon (2026-08-19):
   requires the same-save Megaton sweep on the shirt, boys' hat, and Pip-Boy with
   PBR and bloom enabled; this candidate has not received that runtime result.
 
+#### Object diffuse stability during camera motion
+
+The owner reported residual flicker on distant Mojave rocks and wall edges
+when turning or changing distance. The exact draws are unknown. The
+decompiled `BSShaderPPLightingProperty::GetRenderPasses` in
+`.research/fnv_decomp/src/bsshader/bsshaderpplightingproperty.cpp` measures
+distance from the camera to the geometry bound and can invalidate the pass
+key at fade thresholds. The [supported executable disassembly](../analysis/radare2/output/fnv_pbr_object_light_selection.txt)
+shows the threshold checks. A shader can also change color with no pass
+rebuild at all.
+
+Native [base](../analysis/shaders_disasm/shaderpackage019/SLS2000.pso.dis),
+[LOD](../analysis/shaders_disasm/shaderpackage019/SLS2002.pso.dis),
+[two-light](../analysis/shaders_disasm/shaderpackage019/SLS2011.pso.dis)
+and [high-light](../analysis/shaders_disasm/shaderpackage019/SLS2034.pso.dis)
+rows use the light and mapped normal for diffuse incidence. OMV multiplied
+this term by one minus the halfway-vector Fresnel response even at zero
+gloss fade. Approaching opposition could erase nearly all direct diffuse
+light. Object LOD, hair and additive diffuse already avoided this loss.
+
+Keep the diffuse response independent of the eye in ordinary and ADTS10
+materials. Preserve the interpolated sunlight length and normalize point
+directions after projection. Use the shared dielectric Fresnel term only
+for bounded highlights. The change can brighten backlit materials up to
+the existing native limit. Ordinary gloss remains independently bounded.
+ADTS10 still limits the entire direct sum using the native halfway vectors.
+Ambient light, emission, fog, alpha, sampler state and pass admission stay
+unchanged. Diffuse pixel variants skip view projection and halfway math.
+They use the existing draws, interpolators and texture reads.
+
+The [camera regressions](../omv/src/effects/pbr/shader_registry/shader_compile_tests/object_shader_behavior/camera_motion.rs)
+compare neutral, zero-fade sunlight against executable package 019 VS0/PS2
+on flat and varying frames across subpixel offsets. They also isolate a
+grazing point light and check zero directions and opposition. For runtime
+acceptance, rotate slowly past the same exterior wall edges and rocks,
+then approach and retreat across the house wall transition in fixed
+lighting. Check diffuse stability, gradual highlight fade and preserved
+surface detail. Repeat with PBR off to distinguish changes shared by both
+paths. Compare frame times on the same route. Terrain, mesh changes,
+reflections, moving shadows and final edge coverage need in-game evidence.
+
 #### ADTS10 diffuse continuity at the specular endpoint
 
 The combined high-light path limits the sum of direct lighting to the native
@@ -986,8 +1027,8 @@ The diffuse-only ADTS10 rows previously dropped that limit, which produced a
 step with boosted object light even when the light list did not change.
 
 Both high-light paths now use the native diffuse envelope. Diffuse-only rows
-accumulate unscaled incident RGB alongside Fresnel-weighted RGB. Apply the
-material color and light gain once after the active lights, then bound each
+accumulate unscaled incident RGB. Apply the material color and light gain
+once after the active lights, then bound each
 channel by incident RGB times vertex-modulated base color. Ambient and fog
 remain outside the bound. The specular rows keep the independent native
 halfway vectors and the existing bloom protection. A boosted gain can reach
@@ -1077,7 +1118,7 @@ projection. It adds no draws, textures, engine constants or per-draw CPU
 work. The shader cache includes the full source of both stages in their
 respective keys.
 
-The [D3D9 regressions](../omv/src/effects/pbr/shader_registry/shader_compile_tests/object_shader_behavior.rs)
+The [D3D9 regressions](../omv/src/effects/pbr/shader_registry/shader_compile_tests/object_shader_behavior/camera_motion.rs)
 track the center of a convex face during a perspective approach. With the
 view and light on the same fixed axis, direct diffuse must remain lit and
 constant across ordinary, ADTS10 and point-only passes. Additional draws
@@ -1570,12 +1611,11 @@ gloss exponent. TerrainFade uses the same replacement-only rule and performs
 light/view normalization once in `Main`; LandLOD likewise no longer repeats its
 already-completed surface normalization inside `PbrSun`.
 
-Object shaders now prepare those material terms once per pixel and pass the
-prepared surface through the unchanged sun/point-light paths. Light direction,
-Fresnel, attenuation, radiance, and highlight evaluation remain per light as
-required. The three representative object ceilings are now 115 instructions for
-the one-light specular row and 235/231 instructions for the four-light normal
-and optimized rows, all with their original two texture samples.
+Specular object shaders prepare the surface once per pixel and evaluate
+Fresnel and highlights per light. Diffuse-only rows skip those operations.
+The [compiled budgets](../omv/src/effects/pbr/shader_registry/shader_compile_tests.rs)
+cover ordinary and high-light rows with and without gloss. The representative
+material pairs retain their original two texture samples.
 
 This does not change any quality dimension:
 

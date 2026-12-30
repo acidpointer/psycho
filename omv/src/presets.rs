@@ -46,7 +46,7 @@ const MAX_PRESET_BYTES: u64 = 1024 * 1024;
 const MAX_PRESET_SCAN_DEPTH: usize = 4;
 const MAX_PRESET_NAME_ATTEMPTS: u32 = 10_000;
 const DEFAULT_PRESET_ID: &str = "00000000-0000-4000-8000-000000000001";
-const DEFAULT_PRESET_VERSION: &str = "1.16.0";
+const DEFAULT_PRESET_VERSION: &str = "1.19.0";
 const BLUE_SHADOWS_ID: &str = "00000000-0000-4000-8000-000000000002";
 const SOFT_WESTERN_ID: &str = "00000000-0000-4000-8000-000000000003";
 
@@ -1721,7 +1721,10 @@ fn builtin_presets() -> Result<[PresetDocument; 3]> {
     stylized.native_pbr.object_roughness_scale = 0.271_218_2;
     stylized.native_pbr.object_light_scale = 1.619_926;
     stylized.native_sky.star_strength = 1.0;
+    stylized.native_sky.sun_influence = 0.5;
+    stylized.native_sky.glare_strength = 0.16;
     let effects = &mut stylized.embedded_effects;
+    effects.sunshafts.intensity = 0.34;
     effects.volumetric_fog.height_density = 0.000_003;
     effects.volumetric_lighting.intensity = 0.76;
     effects.fast_fxaa.enabled = true;
@@ -1755,9 +1758,9 @@ fn builtin_presets() -> Result<[PresetDocument; 3]> {
             default,
             DEFAULT_PRESET_ID,
             "OMV Default",
-            "Clear distances, open shadows and warm highlights.",
-            "42_mojave_light.cube",
-            "a868e8fec5f7bb27",
+            "Mojave Natural with warm highlights and cool shadows.",
+            "01_mojave_natural.cube",
+            0xb92e_4829_7d51_7f09,
         )?,
         builtin_preset(
             blue,
@@ -1765,7 +1768,7 @@ fn builtin_presets() -> Result<[PresetDocument; 3]> {
             "Rich Blue Shadows",
             "Richer color with cool blue shade.",
             "20_mojave_blue_hour.cube",
-            "e3ec3aa1c70c5122",
+            0xe3ec_3aa1_c70c_5122,
         )?,
         builtin_preset(
             western,
@@ -1773,7 +1776,7 @@ fn builtin_presets() -> Result<[PresetDocument; 3]> {
             "Soft Western",
             "Dusty warm tones with soft focus.",
             "02_dusty_western.cube",
-            "433ca39f727e6418",
+            0x433c_a39f_727e_6418,
         )?,
     ])
 }
@@ -1784,7 +1787,7 @@ fn builtin_preset(
     name: &str,
     description: &str,
     file: &str,
-    revision: &str,
+    revision: u64,
 ) -> Result<PresetDocument> {
     menu.embedded_effects.color_grade.lut_file_id = crate::luts::stable_file_id(file);
     let settings = PresetVisualSettingsV1::capture(&menu);
@@ -1802,7 +1805,7 @@ fn builtin_preset(
         dependencies: PresetDependenciesV1 {
             lut: Some(LutDependencyV1 {
                 file_name: file.to_owned(),
-                revision: revision.to_owned(),
+                revision: format!("{revision:016x}"),
             }),
             external_shaders: Vec::new(),
         },

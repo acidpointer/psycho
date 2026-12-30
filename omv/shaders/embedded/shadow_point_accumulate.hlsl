@@ -9,7 +9,7 @@ float4 CameraFrustum : register(c2);
 float4 ViewToWorld0 : register(c3);
 float4 ViewToWorld1 : register(c4);
 float4 ViewToWorld2 : register(c5);
-float4 PointControl : register(c6); // x reversed depth, y light count, z radial bias, w cube resolution
+float4 PointControl : register(c6); // x absolute deficit, y light count, z radial bias, w cube resolution
 float4 LightPositionRadius[12] : register(c7);
 float4 LightColorIntensity[12] : register(c19);
 float4 LightMetadata[12] : register(c31); // x native receiver radius, y shadow weight
@@ -184,13 +184,12 @@ LightEnergy EvaluateLight(
         lerp(visibility01, visibility11, weightA),
         weightB);
     float outerEnvelope = 1.0f - smoothstep(0.8f, 1.0f, normalizedReceiverDistance);
-    // These presentation weights belong only to subtractable occluded energy.
-    // Applying them to `total` as well makes deficit/total cancel every fade.
-    // The radial depth bias already keeps a generating surface from
-    // self-shadowing, and final composition independently preserves HDR
-    // emission. A radius-wide source guard also suppresses nearby opaque
-    // fixtures, so it made lamp-cage shadows pulse as the flame moved.
-    float shadowWeight = outerEnvelope * lightMetadata.y;
+    // Point-only composition divides by total, canceling the last light's
+    // cosine right up to the backface cutoff. Taper its deficit at grazing
+    // incidence, reaching full ownership when the normal component dominates
+    // the tangent component. Absolute subtraction already retains the cosine.
+    float incidence = smoothstep(0.0f, 0.70710678f, diffuse);
+    float shadowWeight = outerEnvelope * lightMetadata.y * max(incidence, PointControl.x);
     float3 deficit = contribution * (1.0f - shadowVisibility) * shadowWeight;
     LightEnergy result;
     result.total = contribution;

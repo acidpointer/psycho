@@ -71,24 +71,24 @@ Every production path preserves source alpha.
 
 ## Default look
 
-OMV Default 1.16.0 uses Mojave Light at strength 1.0. Master strength
+OMV Default 1.19.0 uses Mojave Natural at strength 1.0. Master strength
 0.68 and environment response 0.45 give effective LUT weights of 0.68 in
-full daylight, about 0.61 at zero exterior daylight and 0.5882 indoors.
-The LUT acts on dim colors in any scene. Native climate and weather still
-control the time and colors of sunrise. Auto exposure settles to neutral
-in a steady view. The [exterior night response](graphics_fnv_atmosphere_phase6_local_lighting_plan.md#exterior-night-response)
+full daylight, about 0.6127 at full night outdoors and 0.5882 indoors.
+The [exterior night response](graphics_fnv_atmosphere_phase6_local_lighting_plan.md#exterior-night-response)
 shapes world surfaces before the final grade.
 
-Analytic contrast and exposure are zero. Temperature is -0.12 and tint is
+Contrast and exposure start at zero. Temperature is -0.12 and tint is
 zero. Saturation stays at 1.0 while vibrance 0.18 favors less saturated
-colors. Highlight rolloff 0.30 shapes the midtones before display mapping.
-Black fade stays at 0.012. Legacy missing-field defaults are unchanged.
+colors. Highlight rolloff 0.30 shapes midtones before display mapping.
+Black fade stays at 0.012. Auto exposure settles to neutral in a steady
+view. The extra daylight exposure offset and shadow lift adjustments
+belong to Mojave Light and remain available by selecting that palette.
 
-The production final-color regression measures flat bands with bloom, tone
-mapping, the selected LUT and finishing active. It checks shadow and
-midtone spacing, a dark black point, cool shade, neutral middle gray,
-olive separation and ordered warm highlights. Verify actual terrain,
-night interiors and the transition to daylight in game.
+The final-color regression compares the default with explicit Mojave
+Natural selection in daylight, at night and indoors. Separate Mojave
+Light regressions check shadow and midtone spacing, rail and gravel
+separation, cool shade and warm highlights. Verify the combined result
+with native lighting, weather and adaptation in game.
 
 Debanding stays at 0.55, grain at 0.12 with particle size 1.743985,
 vignette at 0.035 and halation at 0.2092626. Production UNORM8 tests
@@ -126,6 +126,15 @@ that key retain legacy bloom. Legacy keeps its authored single-scale response.
 In multiscale mode, **Spread** controls tent spacing relative to a 1080-pixel
 image height, and **Atmosphere** mixes in the widest highlight band. The
 legacy midtone veil still uses its original Atmosphere control.
+
+For every look using multiscale bloom, the extraction threshold advances by
+one soft knee over the native exterior daylight ramp, capped at 0.95. At
+the default settings the threshold moves from 0.66 to 0.84, so the soft
+transition starts at 0.66 at full day. This keeps pale sky out of the
+strongest glow range. The adjustment precedes display-linear conversion
+and is shared by the bloom debug view, meter and final composition. The
+first-person exclusion, independent halation and legacy extraction stay
+unchanged.
 
 The multiscale route selects highlights from individual source texels before
 reducing them. It uses the existing gamma-2.2 display convention, with a
@@ -393,7 +402,7 @@ avoid amplifying saturated browns. The cool bias starts above 0.07,
 fades by 0.48 and falls away on those warm
 colors. The generator fits the result into gamut around the adjusted
 luminance. The final-color regression checks dim warm stone, earth,
-foliage, saturated brick and blue shade at zero exterior daylight.
+foliage, saturated brick and blue shade at the exterior fallback weight.
 This adds one catalog entry with no new runtime sampling or shader variant.
 
 Looks `33` through `41` are original OMV interpretations of broad
@@ -430,6 +439,31 @@ Native environment response never reads framebuffer luminance. Known interiors
 use weight `0.70`; known exteriors use `lerp(0.78, 1.0, daylight)`; unknown
 state fails open at `1.0`. `environment_response` blends configured LUT strength
 toward that weight.
+
+The shipped Mojave Light curve expands shadows strongly. For this file
+and revision the final-color pass further scales the LUT weight according
+to the parent cell and native sky. Let `e` be `environment_response`.
+
+- Known interiors use `1 - 0.60 * e` regardless of time. Interior exposure
+  stays at the slider setting.
+- Outdoors with valid daylight `d`, the multiplier starts at
+  `1 - 0.60 * e * d`. Below half daylight it blends toward
+  `1 / (1 + 2 * e)` using the same smooth transition as the exterior
+  atmosphere surface response. This reduces the shadow lift after dark
+  while retaining color separation. The analytic grade reserves highlight
+  headroom by subtracting `0.95 * e * d` times the pre-reduction LUT weight
+  in EV, respecting the slider's lower bound. This offset vanishes at night.
+- Missing or invalid exterior sky data retains the base exterior weight
+  computed with zero daylight. It cannot establish night. Unknown cell
+  state leaves the configured LUT weight and exposure intact.
+
+Disabling the LUT, zero LUT strength, zero environment response or
+replacing the file removes both adjustments. Other LUTs retain their
+original response. Saved looks using the same asset inherit this behavior.
+
+The projected sun disappears when the camera turns away. Neither adjustment
+uses it or the metered image. Both use existing CPU-prepared shader
+constants with no additional passes, samples, allocations or history.
 
 ## Shader and CPU/GPU ABI
 

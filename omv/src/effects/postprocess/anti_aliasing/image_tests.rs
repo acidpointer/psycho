@@ -286,7 +286,15 @@ fn smaa_debug_resize_and_repeated_flat_frames_preserve_alpha() {
                             .texture,
                     )
                 } else {
-                    read(&device, &input)
+                    // GetRenderTargetData rejects the managed input on DXVK.
+                    // Compare the rendered output to the exact uploaded ARGB.
+                    pixels
+                        .iter()
+                        .map(|pixel| {
+                            let [a, r, g, b] = pixel.to_be_bytes();
+                            [r, g, b, a].map(|v| v as f32 / 255.)
+                        })
+                        .collect()
                 };
                 if debug > 0. || !patterned {
                     for (actual, selected) in actual.iter().zip(&selected) {

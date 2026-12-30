@@ -70,7 +70,7 @@ fn device() -> Device9 {
 struct Harness {
     owner: Device9,
     effect: TemporalAaEffect,
-    world: Texture9,
+    world: Surface9,
     upload: DynamicRgba32fTexture9,
     depth: DynamicRgba32fTexture9,
     transfer: PixelShader9,
@@ -101,6 +101,7 @@ impl Harness {
             history_valid: false,
             failed_target: None,
             target_retry_frames: 0,
+            input_copies: 0,
         };
         let world = d
             .create_render_target_texture(WIDTH, HEIGHT, D3DFMT_A16B16G16R16F)
@@ -115,7 +116,7 @@ impl Harness {
         Self {
             owner,
             effect,
-            world,
+            world: world.surface_level(0).unwrap(),
             upload,
             depth,
             transfer,
@@ -163,7 +164,7 @@ impl Harness {
                     .collect::<Vec<_>>(),
             )
             .unwrap();
-        let surface = self.world.surface_level(0).unwrap();
+        let surface = self.world.clone();
         self.transfer(self.upload.texture(), &surface);
         let desc = surface.desc().unwrap();
         let d = self.owner.as_ref();
@@ -198,6 +199,16 @@ impl Harness {
             )
             .unwrap();
         d.end_scene().unwrap();
+        if desc.MultiSampleType != D3DMULTISAMPLE_NONE {
+            let resolved = d
+                .create_render_target_texture(WIDTH, HEIGHT, desc.Format)
+                .unwrap()
+                .surface_level(0)
+                .unwrap();
+            d.stretch_rect(&surface, None, &resolved, None, D3DTEXF_NONE)
+                .unwrap();
+            return self.read(&resolved);
+        }
         self.read(&surface)
     }
 
@@ -312,6 +323,58 @@ fn fixed_grid_affine_radiance_is_invariant_over_jitter_and_history_weights() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn temporal_world_texture_avoids_input_copy_and_matches_standalone_surface() {
+    for mrt in [false, true] {
+        let mut direct = Harness::new(mrt);
+        let mut copied = Harness::new(mrt);
+        let standalone = |h: &Harness| {
+            h.owner
+                .as_ref()
+                .create_render_target_surface(
+                    WIDTH,
+                    HEIGHT,
+                    D3DFMT_A16B16G16R16F,
+                    D3DMULTISAMPLE_NONE,
+                    0,
+                    false,
+                )
+                .unwrap()
+        };
+        copied.world = standalone(&copied);
+        let texture = direct.world.clone();
+        let output = camera();
+        let depths = vec![0.5; (WIDTH * HEIGHT) as usize];
+        for (i, jitter) in [[0.0, 0.0], [0.4, -0.3], [-0.35, 0.4], [0.2, 0.1]]
+            .into_iter()
+            .enumerate()
+        {
+            // Change backing without changing extent or losing history.
+            if i == 2 {
+                direct.world = standalone(&direct);
+            } else if i == 3 {
+                direct.world = texture.clone();
+            }
+            let rendered = output.with_pixel_jitter(jitter, WIDTH, HEIGHT).unwrap();
+            let pixels = affine_samples(rendered);
+            let draw = |h: &mut Harness| {
+                h.frame(
+                    &pixels,
+                    &depths,
+                    rendered,
+                    output,
+                    false,
+                    Default::default(),
+                )
+            };
+            assert_eq!(draw(&mut direct), draw(&mut copied));
+            assert_eq!(direct.keys(), copied.keys());
+        }
+        assert_eq!(copied.effect.input_copies, 4);
+        assert_eq!(direct.effect.input_copies, 1);
     }
 }
 
@@ -718,7 +781,7 @@ fn failed_copy_invalidates_the_recursive_history() {
         Default::default(),
     );
     let other = Harness::new(false);
-    let foreign = other.world.surface_level(0).unwrap();
+    let foreign = other.world.clone();
     let desc = foreign.desc().unwrap();
     let depth = DepthFrame::from_textures(
         DepthProvider::FalloutNewVegas,
@@ -732,7 +795,7 @@ fn failed_copy_invalidates_the_recursive_history() {
         Default::default(),
         h.epoch + 1,
     );
-    // A real cross-device surface is invalid for this device's StretchRect.
+    // A real cross-device surface is invalid for sampling and copy-back.
     // No mocked HRESULT or production failure injection is used.
     assert!(
         h.effect
@@ -1026,7 +1089,7 @@ fn unavailable_or_degenerate_projection_skips_without_overwriting_world_color() 
         false,
         Default::default(),
     );
-    let surface = h.world.surface_level(0).unwrap();
+    let surface = h.world.clone();
     let desc = surface.desc().unwrap();
     let mut invalid = camera;
     invalid.frustum_right = invalid.frustum_left;
@@ -1458,4 +1521,46 @@ fn taa_probe_metrics() {
         "PROBE {variant} TOTAL jitter={:.4} mae={:.4} tm_mae={:.4}",
         total[0], total[1], total[2]
     );
+}
+
+#[test]
+fn msaa4_temporal_color_and_alpha_survive_native_resolve() {
+    for mrt in [false, true] {
+        let mut direct = Harness::new(mrt);
+        let mut multisampled = Harness::new(mrt);
+        multisampled.world = multisampled
+            .owner
+            .as_ref()
+            .create_render_target_surface(
+                WIDTH,
+                HEIGHT,
+                D3DFMT_A16B16G16R16F,
+                libpsycho::os::windows::directx9::D3DMULTISAMPLE_4_SAMPLES,
+                0,
+                false,
+            )
+            .unwrap();
+        let output = camera();
+        let depths = vec![0.5; (WIDTH * HEIGHT) as usize];
+        for jitter in [[0.0, 0.0], [0.4, -0.3], [-0.35, 0.4]] {
+            let rendered = output.with_pixel_jitter(jitter, WIDTH, HEIGHT).unwrap();
+            let pixels = affine_samples(rendered);
+            let draw = |h: &mut Harness| {
+                h.frame(
+                    &pixels,
+                    &depths,
+                    rendered,
+                    output,
+                    false,
+                    Default::default(),
+                )
+            };
+            let expected = draw(&mut direct);
+            let actual = draw(&mut multisampled);
+            for (a, b) in actual.iter().zip(expected) {
+                assert_eq!(*a, b);
+            }
+            assert_eq!(direct.keys(), multisampled.keys());
+        }
+    }
 }

@@ -562,7 +562,7 @@ fn color_grade_disk_document_persists_every_field() {
 }
 
 #[test]
-fn shipped_color_grade_uses_mojave_light() {
+fn shipped_color_grade_uses_mojave_natural() {
     let shipped: PsychoGraphicsConfig =
         toml::from_str(include_str!("../../config/omv.toml")).expect("shipped OMV config");
     let expected = ColorGradeConfig {
@@ -572,7 +572,7 @@ fn shipped_color_grade_uses_mojave_light() {
         temperature: -0.12,
         tint: 0.0,
         highlight_rolloff: 0.30,
-        lut_file_id: crate::luts::stable_file_id("42_mojave_light.cube"),
+        lut_file_id: crate::luts::stable_file_id("01_mojave_natural.cube"),
         lut_strength: 1.0,
         chromatic_aberration_enabled: false,
         ..ColorGradeConfig::default()

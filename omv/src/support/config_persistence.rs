@@ -37,6 +37,7 @@ pub(crate) fn save_menu_config(
     doc["graphics"]["shader_scan_interval_ms"] =
         value(config.shader_scan_interval_ms.min(i64::MAX as u64) as i64);
     doc["graphics"]["depth_provider"] = value(config.depth_provider.config_value());
+    doc["graphics"]["msaa_samples"] = value(Msaa::requested() as i64);
     save_adaptive_tone_config(&mut doc, &config.adaptive_tone);
     save_embedded_effect_config(&mut doc, &config.embedded_effects);
     // The render-thread value graph deliberately excludes Shadows. The

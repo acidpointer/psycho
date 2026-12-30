@@ -105,6 +105,12 @@ impl ScreenShaderRuntime {
         if self.current_look_autosave.is_reloading() {
             return;
         }
+        if let Some(msaa) = menu_frame.msaa {
+            // Native admission runs after teardown. This edit needs no shader
+            // preparation, schedule rebuild or creative preset update.
+            msaa.request();
+            self.current_look_autosave.note_change(Instant::now());
+        }
         if menu_frame.changed {
             self.menu_config_error = None;
             self.apply_menu_config_change();

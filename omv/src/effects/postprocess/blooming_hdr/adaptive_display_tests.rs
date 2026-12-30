@@ -500,11 +500,18 @@ fn graded_colors_keep_hue_and_luminance_at_triple_saturation() {
     }
 }
 
-fn shipped_grade_bands<const N: usize>(bands: [u32; N], inputs: &FrameInputs) -> [[f32; 3]; N] {
-    let shipped: crate::config::PsychoGraphicsConfig =
+fn mojave_light_bands<const N: usize>(bands: [u32; N], inputs: &FrameInputs) -> [[f32; 3]; N] {
+    mojave_light_sequence(bands, [inputs])[0]
+}
+
+fn grade_harness(width: u32, height: u32, lut_file: Option<&str>) -> Harness {
+    let mut shipped: crate::config::PsychoGraphicsConfig =
         toml::from_str(include_str!("../../../../config/omv.toml")).unwrap();
-    let effects = &shipped.graphics.embedded_effects;
-    let mut h = Harness::new(N as u32 * 32, 64, shipped.graphics.adaptive_tone);
+    let effects = &mut shipped.graphics.embedded_effects;
+    if let Some(file) = lut_file {
+        effects.color_grade.lut_file_id = crate::luts::stable_file_id(file);
+    }
+    let mut h = Harness::new(width, height, shipped.graphics.adaptive_tone);
     h.lut = crate::luts::shipped_luts_for_test()
         .into_iter()
         .find(|lut| lut.id == effects.color_grade.lut_file_id);
@@ -522,28 +529,310 @@ fn shipped_grade_bands<const N: usize>(bands: [u32; N], inputs: &FrameInputs) ->
             _ => {}
         }
     }
+    h
+}
 
+fn mojave_light_sequence<const N: usize, const F: usize>(
+    bands: [u32; N],
+    frames: [&FrameInputs; F],
+) -> [[[f32; 3]; N]; F] {
+    let mut h = grade_harness(N as u32 * 32, 64, Some(crate::luts::MOJAVE_LIGHT_FILE));
     // Average the inner 16x16 pixels of each band to exclude edge taps
     // and keep individual grain samples from deciding the grade's hue.
     let scanline = bands.map(|color| [color; 32]).concat();
     h.image(&scanline.repeat(64));
-    h.frame_with_inputs(false, 1.0 / 60.0, inputs, false);
-    let pixels = h.pixels();
-    std::array::from_fn(|band| {
-        let mut rgb = [0.0; 3];
-        for row in pixels.chunks_exact(scanline.len()).skip(24).take(16) {
-            for pixel in &row[band * 32 + 8..band * 32 + 24] {
-                for i in 0..3 {
-                    rgb[i] += pixel[i] * 255.0 / 256.0;
+    frames.map(|inputs| {
+        h.frame_with_inputs(false, 1.0 / 60.0, inputs, false);
+        let pixels = h.pixels();
+        std::array::from_fn(|band| {
+            let mut rgb = [0.0; 3];
+            for row in pixels.chunks_exact(scanline.len()).skip(24).take(16) {
+                for pixel in &row[band * 32 + 8..band * 32 + 24] {
+                    for i in 0..3 {
+                        rgb[i] += pixel[i] * 255.0 / 256.0;
+                    }
                 }
             }
-        }
-        rgb
+            rgb
+        })
     })
 }
 
+pub(super) fn exterior_grade_frame(daylight: f32) -> FrameInputs {
+    let mut frame = FrameInputs::default();
+    frame.material_state.exterior_known = true;
+    frame.material_state.is_exterior = true;
+    // Only the native exterior and daylight fields feed final color.
+    frame.sky = Some(crate::backend::NativeSkyFrame {
+        sky_upper: [0.0; 3],
+        sky_lower: [0.0; 3],
+        horizon: [0.0; 3],
+        sun_light: [0.0; 3],
+        sun_disk: [0.0; 3],
+        sun_direction: [0.0, 0.0, 1.0],
+        daylight,
+        game_hour: 0.0,
+        is_exterior: true,
+        reversed_depth: true,
+    });
+    frame
+}
+
 #[test]
-fn shipped_grade_separates_low_exterior_tones_without_lifting_black() {
+fn multiscale_daylight_separates_clouds_from_emissive_white() {
+    let mut h = Harness::new(128, 64, AdaptiveToneConfig::legacy_disabled());
+    let shipped: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../config/omv.toml")).unwrap();
+    let mut effects = shipped.graphics.embedded_effects;
+    effects.blooming_hdr.debug_bloom = true;
+    h.bloom = shaders::merge_embedded_sources(&effects, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    let mut input = vec![0xFFCCD7D2; 128 * 64];
+    for row in input.chunks_exact_mut(128) {
+        row[64..].fill(0xFFFFFFFF);
+    }
+    h.image(&input);
+    let mut render = |frame| {
+        h.frame_with_inputs(false, 1.0 / 60.0, &frame, false);
+        h.pixels()
+    };
+    let day = render(exterior_grade_frame(1.0));
+    let night = render(exterior_grade_frame(0.0));
+    let mut interior = exterior_grade_frame(1.0);
+    interior.material_state.is_exterior = false;
+    assert!(
+        render(interior) == night,
+        "night and interior bloom diverged"
+    );
+    let mut unknown = exterior_grade_frame(1.0);
+    unknown.material_state.exterior_known = false;
+    assert!(
+        render(unknown) == night,
+        "unknown location had daylight bloom"
+    );
+    let mut missing = exterior_grade_frame(1.0);
+    missing.sky = None;
+    missing.sun.available = true;
+    missing.sun.daylight = 1.0;
+    assert!(render(missing) == night, "bloom followed the projected sun");
+    let cloud = day[32 * 128 + 24][1];
+    let white = day[32 * 128 + 104][1];
+    assert!(white > 0.5 && cloud < white * 0.5, "{cloud} {white}");
+}
+
+#[test]
+fn shipped_grade_matches_mojave_natural_across_environments() {
+    let mut interior = FrameInputs::default();
+    interior.material_state.exterior_known = true;
+    interior.material_state.is_exterior = false;
+    let frames = [
+        exterior_grade_frame(1.0),
+        exterior_grade_frame(0.0),
+        interior,
+    ];
+    let render = |file| {
+        let mut h = grade_harness(64, 32, file);
+        let row = [0xFF0E1115, 0xFF313131, 0xFFCCD7D2, 0xFFFFE8A0]
+            .map(|color| [color; 16])
+            .concat();
+        h.image(&row.repeat(32));
+        frames.each_ref().map(|frame| {
+            h.frame_with_inputs(false, 1.0 / 60.0, frame, false);
+            h.pixels()
+        })
+    };
+    let selected = render(Some("01_mojave_natural.cube"));
+    let default = render(None);
+    for (actual, expected) in default.iter().zip(&selected) {
+        assert!(
+            actual == expected,
+            "default render differs from Mojave Natural"
+        );
+    }
+}
+
+#[test]
+fn mojave_light_daylight_preserves_midtone_spacing_and_pale_sky_detail() {
+    // Neutral Mojave Light lattice steps and the CloudyWeather1 daytime
+    // lower/upper colors. These probe the display grade, not native HDR.
+    let bands = [
+        0xFF000000, 0xFF313131, 0xFF525252, 0xFF737373, 0xFFB5C9CC, 0xFFCCD7D2, 0xFF3A71B5,
+        0xFFFFE099,
+    ];
+    let mut projected = exterior_grade_frame(1.0);
+    projected.sun.available = true;
+    projected.sun.daylight = 1.0;
+    let mut missing = exterior_grade_frame(1.0);
+    missing.sky = None;
+    missing.sun.available = true;
+    missing.sun.daylight = 1.0;
+    // Compare projection changes on successive draws with resident resources.
+    let mut missing_away = exterior_grade_frame(0.0);
+    missing_away.sky = None;
+    let [twilight, day, facing_sun, fallback, no_sky] = mojave_light_sequence(
+        bands,
+        [
+            &exterior_grade_frame(0.5),
+            &exterior_grade_frame(1.0),
+            &projected,
+            &missing_away,
+            &missing,
+        ],
+    );
+    assert_eq!(day, facing_sun);
+    assert_eq!(fallback, no_sky);
+    let [black, shade, lower, upper, horizon, cloud, blue, sun] = day;
+    assert!(
+        shade[1] - 49.0 <= (fallback[1][1] - 49.0) * 0.5 && upper[1] - lower[1] >= 26.0,
+        "day {day:?}, twilight {twilight:?}, fallback {fallback:?}"
+    );
+    assert!(black.iter().all(|&v| v < 2.0) && shade[1] > 49.0);
+    // Keep the gray steps at 82 and 115 close to their source brightness
+    // while retaining some of the preset's shadow lift below them.
+    assert!(
+        shade[1] >= 55.0 && lower[1] >= 82.0 && upper[1] >= 110.0,
+        "{day:?}"
+    );
+    for i in 1..=5 {
+        assert!(day[i][1] < twilight[i][1] && twilight[i][1] < fallback[i][1]);
+    }
+    assert!(cloud[1] - horizon[1] >= 8.0 && cloud[1] < 215.0, "{day:?}");
+    assert!(blue[0] < blue[1] && blue[1] < blue[2]);
+    assert!(sun[0] > sun[1] && sun[1] > sun[2] && sun[0] < 255.0);
+}
+
+#[test]
+fn mojave_light_night_keeps_unlit_rock_dark_after_adaptation() {
+    // Controlled display inputs from the rail cut at 00:40. These are
+    // sampled output colors, not a reconstruction of native lighting.
+    let mut h = grade_harness(32, 32, Some(crate::luts::MOJAVE_LIGHT_FILE));
+    let night = exterior_grade_frame(0.0);
+    let frame = |h: &mut Harness, continuous| {
+        h.frame_with_inputs(continuous, 1.0 / 20.0, &night, false);
+    };
+    let mean = |h: &Harness| h.pixels().into_iter().map(luma).sum::<f32>() * (255.0 / 1024.0);
+    h.image(&[0xFF161A1E; 1024]); // ballast
+    frame(&mut h, false);
+    h.image(&[0xFF0E1115; 1024]); // shaded rock
+    for _ in 0..20 {
+        frame(&mut h, true);
+    }
+    let transient = h.history()[2];
+    for _ in 0..300 {
+        frame(&mut h, true);
+    }
+    let settled = mean(&h);
+    let ev = h.history()[2];
+    h.option("auto_exposure_enabled", ShaderOptionValue::Bool(false));
+    frame(&mut h, false);
+    let fixed = mean(&h);
+    h.option("lut_enabled", ShaderOptionValue::Bool(false));
+    frame(&mut h, false);
+    let without_lut = mean(&h);
+    assert!(transient < 0.0 && ev.abs() < 0.01);
+    assert!((fixed - settled).abs() < 0.5);
+    assert!(
+        settled > without_lut && settled <= 1.5 * without_lut,
+        "{settled} vs {without_lut}"
+    );
+}
+
+#[test]
+fn mojave_light_night_preserves_rail_detail_and_lamp_color() {
+    // Dark rail, shaded rock, gravel, scrub, and the warm lamp control.
+    let bands = [
+        0xFF000000, 0xFF0A0C0F, 0xFF0E1115, 0xFF161A1E, 0xFF201F1C, 0xFFFFE8A0,
+    ];
+    let mut missing = exterior_grade_frame(0.0);
+    missing.sky = None;
+    let mut invalid = exterior_grade_frame(f32::NAN);
+    invalid.sun.available = true;
+    invalid.sun.daylight = 1.0;
+    let [night, dawn, twilight, fallback, invalid_sky] = mojave_light_sequence(
+        bands,
+        [
+            &exterior_grade_frame(0.0),
+            &exterior_grade_frame(0.25),
+            &exterior_grade_frame(0.5),
+            &missing,
+            &invalid,
+        ],
+    );
+    assert_eq!(fallback, invalid_sky);
+    assert!(night[0].iter().all(|&v| v < 2.0));
+    for i in 1..=3 {
+        assert!(night[i][1] < dawn[i][1] && dawn[i][1] < twilight[i][1]);
+        assert!(night[i][1] <= 0.85 * fallback[i][1]);
+        assert!(night[i][1] - night[i - 1][1] >= 5.0);
+    }
+    assert!(night[4][0] > night[4][2]);
+    for i in 0..3 {
+        assert!((night[5][i] - fallback[5][i]).abs() < 1.0);
+    }
+}
+
+#[test]
+fn mojave_light_interior_limits_shadow_lift_and_preserves_lamps() {
+    let mut interior = exterior_grade_frame(1.0);
+    interior.material_state.is_exterior = false;
+    let mut unknown = exterior_grade_frame(1.0);
+    unknown.material_state.exterior_known = false;
+    unknown.material_state.is_exterior = false;
+    // Keep the unadjusted exterior baseline independent of night grading.
+    let mut outside = exterior_grade_frame(0.0);
+    outside.sky = None;
+    // Display probes from the tunnel ceiling, wall, walkway and fire.
+    // The screenshot does not supply the pre-grade framebuffer.
+    let bands = [
+        0xFF000000, 0xFF0C0D10, 0xFF171922, 0xFF1D2029, 0xFF845640, 0xFFFFE8A0,
+    ];
+    // The cell state takes precedence over a lingering outdoor sky.
+    let [outside, inside, unresolved, indoors_without_sky] = mojave_light_sequence(
+        bands,
+        [
+            &outside,
+            &interior,
+            &unknown,
+            &FrameInputs {
+                material_state: interior.material_state,
+                ..Default::default()
+            },
+        ],
+    );
+    assert_eq!(inside, indoors_without_sky);
+    let [black, ceiling, wall, path, fire, lamp] = inside;
+    assert!(black.iter().all(|&v| v < 2.0));
+    assert!(ceiling[1] > 0.0 && wall[1] > ceiling[1] && path[1] > wall[1]);
+    // Leave at least a quarter of the baseline shadow lift out of interiors.
+    for i in 1..=3 {
+        let source = ((bands[i] >> 8) & 255) as f32;
+        let lift = inside[i][1] - source;
+        assert!(unresolved[i][1] >= outside[i][1]);
+        assert!(
+            lift > 0.0 && lift <= 0.75 * (outside[i][1] - source),
+            "{inside:?} vs {outside:?}"
+        );
+    }
+    for color in [fire, lamp] {
+        assert!(color[0] > color[1] && color[1] > color[2], "{color:?}");
+    }
+    for i in 0..3 {
+        assert!(
+            fire[i] >= 0.95 * outside[4][i],
+            "{fire:?} vs {:?}",
+            outside[4]
+        );
+        assert!(
+            (lamp[i] - outside[5][i]).abs() < 1.0,
+            "{lamp:?} vs {:?}",
+            outside[5]
+        );
+    }
+}
+
+#[test]
+fn mojave_light_separates_low_exterior_tones_without_lifting_black() {
     let mut exterior = FrameInputs::default();
     exterior.material_state = crate::backend::MaterialStateFrame {
         exterior_known: true,
@@ -551,7 +840,7 @@ fn shipped_grade_separates_low_exterior_tones_without_lifting_black() {
     };
     // The first neutral lattice steps span the low code values of the
     // reported road and hills. These are display targets, not a scene replay.
-    let bands = shipped_grade_bands(
+    let bands = mojave_light_bands(
         [
             0xFF000000, 0xFF101010, 0xFF191919, 0xFF212121, 0xFF313131, 0xFF423A32, 0xFF203040,
             0xFFFFE8A0, 0xFF525252, 0xFF737373,
@@ -591,7 +880,7 @@ fn shipped_grade_separates_low_exterior_tones_without_lifting_black() {
 }
 
 #[test]
-fn shipped_grade_preserves_dim_earth_and_foliage_under_cool_shade() {
+fn mojave_light_preserves_dim_earth_and_foliage_under_cool_shade() {
     let mut exterior = FrameInputs::default();
     exterior.material_state = crate::backend::MaterialStateFrame {
         exterior_known: true,
@@ -599,7 +888,7 @@ fn shipped_grade_preserves_dim_earth_and_foliage_under_cool_shade() {
     };
     exterior.sun.daylight = 0.0;
     // Close, low-chroma colors at the bottom of the display ramp.
-    let bands = shipped_grade_bands(
+    let bands = mojave_light_bands(
         [
             0xFF101010, 0xFF13110F, 0xFF10120F, 0xFF0E1114, 0xFF25211D, 0xFF201F1E,
         ],
@@ -619,14 +908,14 @@ fn shipped_grade_preserves_dim_earth_and_foliage_under_cool_shade() {
 }
 
 #[test]
-fn shipped_grade_limits_chroma_on_already_saturated_brick() {
+fn mojave_light_limits_chroma_on_already_saturated_brick() {
     let mut exterior = FrameInputs::default();
     exterior.material_state = crate::backend::MaterialStateFrame {
         exterior_known: true,
         is_exterior: true,
     };
     exterior.sun.daylight = 0.0;
-    let bands = shipped_grade_bands([0xFF302010, 0xFF402818, 0xFF503020, 0xFF603828], &exterior);
+    let bands = mojave_light_bands([0xFF302010, 0xFF402818, 0xFF503020, 0xFF603828], &exterior);
     // Keep the warm hue and at least the original proportion of blue
     // after expanding luminance, including on the darkest brick.
     for (pixel, ratio) in
@@ -640,9 +929,9 @@ fn shipped_grade_limits_chroma_on_already_saturated_brick() {
 }
 
 #[test]
-fn shipped_grade_preserves_olive_green_and_neutral_midtones() {
+fn mojave_light_preserves_olive_green_and_neutral_midtones() {
     // Olive is LUT grid point (9, 10, 5).
-    let [olive, gray, shade, earth, sun] = shipped_grade_bands(
+    let [olive, gray, shade, earth, sun] = mojave_light_bands(
         [0xFF4A5229, 0xFF808080, 0xFF212121, 0xFF392921, 0xFFE6AD84],
         &FrameInputs::default(),
     );
@@ -660,6 +949,34 @@ fn shipped_grade_preserves_olive_green_and_neutral_midtones() {
             "{warm:?}"
         );
     }
+}
+
+#[test]
+#[ignore = "process-wide fullscreen stream budget, run with --test-threads=1"]
+fn warm_vertex_uploads_shipped_bloom() {
+    use crate::render_state::{VERTEX_UPLOADS, release_fullscreen_stream};
+    use std::sync::atomic::Ordering::Relaxed;
+    let shipped: crate::config::PsychoGraphicsConfig =
+        toml::from_str(include_str!("../../../../config/omv.toml")).unwrap();
+    let mut h = Harness::new(96, 64, AdaptiveToneConfig::legacy_disabled());
+    h.bloom = shaders::merge_embedded_sources(&shipped.graphics.embedded_effects, Vec::new())
+        .into_iter()
+        .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::BloomingHdr));
+    h.image(&vec![0x7FFFE8A0; 96 * 64]);
+    release_fullscreen_stream();
+    VERTEX_UPLOADS.store(0, Relaxed);
+    h.frame(false, 1.0 / 60.0);
+    let cold = VERTEX_UPLOADS.swap(0, Relaxed);
+    let reference = h.pixels();
+    h.frame(true, 1.0 / 60.0);
+    let warm = VERTEX_UPLOADS.swap(0, Relaxed);
+    assert_eq!(h.pixels(), reference);
+    release_fullscreen_stream();
+    h.frame(false, 1.0 / 60.0);
+    assert_eq!(VERTEX_UPLOADS.load(Relaxed), cold);
+    assert_eq!(h.pixels(), reference);
+    assert!(cold > 0);
+    assert_eq!(warm, 0, "cold uploads: {cold}");
 }
 
 #[test]

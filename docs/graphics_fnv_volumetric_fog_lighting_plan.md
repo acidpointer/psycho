@@ -497,7 +497,7 @@ zero weight retains uniform fog color. With no fog contribution both RGB
 values are zero. Optical depth, local lighting, shaft occlusion, texture
 reads and pass count are unchanged.
 
-OMV Default 1.16.0 uses 0.000002 each for the lighting floor and
+OMV Default 1.19.0 uses 0.000002 each for the lighting floor and
 height density, giving 0.000004 at base height before noise. Directional
 intensity is 0.60. Direct scattering follows shaft visibility, so reducing
 it alone leaves the weather fog contribution intact behind an occluder.

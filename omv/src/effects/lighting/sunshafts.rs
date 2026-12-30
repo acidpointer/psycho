@@ -1052,6 +1052,39 @@ mod shader_behavior {
     }
 
     #[test]
+    fn shipped_shafts_keep_daylight_sky_occlusion_subtle() {
+        let config: crate::config::PsychoGraphicsConfig =
+            toml::from_str(include_str!("../../../config/omv.toml")).unwrap();
+        let source = merge_embedded_sources(&config.graphics.embedded_effects, Vec::new())
+            .into_iter()
+            .find(|s| s.embedded_effect_kind() == Some(EmbeddedEffectKind::Sunshafts))
+            .unwrap();
+        let owner = raster_device();
+        let device = owner.as_ref();
+        let code = SunshaftsBytecode::compile().unwrap();
+        let mut effect = SunshaftsEffect::create_from_bytecode(&device, &code).unwrap();
+        let scene = device
+            .create_render_target_texture(TEST_SIZE, TEST_SIZE, D3DFMT_X8R8G8B8)
+            .unwrap();
+        // Use the reported open-sky color as a flat receiver in the existing
+        // depth fixture. This measures only the post-image pass.
+        clear_target(&device, &scene, 0xFF82_8D8F);
+        let [open, blocked] = [false, true].map(|blocker| {
+            let depth = raw_depth(&device, blocker);
+            let mut inputs = frame(&depth, [1.0, 0.75, 0.0]);
+            inputs.sun.daylight = 1.0;
+            inputs.sky.as_mut().unwrap().daylight = 1.0;
+            render_inputs(&mut effect, &device, &scene, &source, &inputs)
+        });
+        let drop = open
+            .iter()
+            .zip(&blocked)
+            .map(|(a, b)| (luminance(*a) - luminance(*b)) * 255.0)
+            .fold(0.0_f32, f32::max);
+        assert!((2.0..=7.0).contains(&drop), "peak sky loss {drop}");
+    }
+
+    #[test]
     fn production_haze_opacity_strengthens_visible_bands() {
         use crate::backend::AtmosphereFrame;
         use crate::effects::atmosphere::AtmosphereSettings;

@@ -84,7 +84,7 @@ fn built_in_preset_round_trips_through_strict_schema_one() {
     let text = builtin_text();
     let parsed = parse_preset(&text).expect("parse built-in preset");
     assert_eq!(parsed.metadata.id, DEFAULT_PRESET_ID);
-    assert_eq!(parsed.metadata.version, "1.16.0");
+    assert_eq!(parsed.metadata.version, "1.19.0");
     assert!(parsed.dependencies.lut.is_some());
     assert_eq!(
         parsed.payload_revision().unwrap(),
@@ -358,7 +358,9 @@ fn local_controls_survive_visual_preset_application() {
         .local_lights_enabled = false;
     menu.embedded_effects.volumetric_lighting.medium_density = 0.0;
     let mut sources = Vec::new();
-    let lut_text = include_str!("../../luts/42_mojave_light.cube");
+    menu.embedded_effects.color_grade.lut_file_id =
+        crate::luts::stable_file_id(crate::luts::MOJAVE_LIGHT_FILE);
+    let lut_text = include_str!("../../luts/01_mojave_natural.cube");
     let mut catalog = LutCatalog::default();
     let shipped = crate::luts::shipped_luts_for_test();
     catalog.assets = shipped.into_iter().map(std::sync::Arc::new).collect();
@@ -369,7 +371,7 @@ fn local_controls_survive_visual_preset_application() {
     let effects = menu.embedded_effects;
     assert_eq!(
         effects.color_grade.lut_file_id,
-        crate::luts::stable_file_id("42_mojave_light.cube")
+        crate::luts::stable_file_id("01_mojave_natural.cube")
     );
     assert!(effects.temporal_aa.enabled);
     assert!(!effects.fast_fxaa.enabled && !effects.nfaa.enabled && !effects.smaa.enabled);
@@ -384,7 +386,7 @@ fn local_controls_survive_visual_preset_application() {
     assert!(dof.distant_blur_end > dof.distant_blur_start);
     let shafts = menu.embedded_effects.sunshafts;
     assert!(shafts.enabled);
-    assert_eq!(shafts.intensity, 0.34);
+    assert_eq!(shafts.intensity, 0.02);
     assert_eq!(shafts.exposure, 0.85);
     assert_eq!(shafts.force, 2.05);
     assert_eq!(shafts.decay, 1.0);
@@ -398,8 +400,8 @@ fn local_controls_survive_visual_preset_application() {
     assert_eq!(menu.native_sky.star_strength, 1.45);
     assert_eq!(menu.native_sky.sun_strength, 1.0);
     assert_eq!(menu.native_sky.atmosphere_thickness, 0.47);
-    assert_eq!(menu.native_sky.sun_influence, 0.5);
-    assert_eq!(menu.native_sky.glare_strength, 0.16);
+    assert_eq!(menu.native_sky.sun_influence, 0.25);
+    assert_eq!(menu.native_sky.glare_strength, 0.13);
     assert_eq!(menu.native_sky.cloud_brightness, 1.0);
     assert!(preset.matches_current(&menu, &sources, &catalog).unwrap());
     assert_eq!(menu.menu_toggle_key, 0x41);

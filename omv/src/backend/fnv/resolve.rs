@@ -526,7 +526,7 @@ impl ExternalDepthResolve {
         };
         let group = unsafe { read_world_group(rendered_texture)? };
         let source_surface = unsafe { read_group_depth_surface(group)? };
-        let color_surface = unsafe { read_group_color_surface(group)? };
+        let color_surface = unsafe { read_group_draw_surface(group)? };
         let color_desc =
             unsafe { Surface9::raw_desc(color_surface) }.map_err(|_| "unreadable world color")?;
         let desc =
@@ -690,7 +690,7 @@ impl FnvDepthResolve {
             unsafe { read_rendered_texture_group(rendered_texture)? }
         };
         let source_surface = unsafe { read_group_depth_surface(group)? };
-        let color_surface = unsafe { read_group_color_surface(group)? };
+        let color_surface = unsafe { read_group_draw_surface(group)? };
 
         unsafe {
             self.resolve_from_surface(
@@ -734,6 +734,13 @@ impl FnvDepthResolve {
             unsafe { depth_snapshot::describe_surface(device, color_surface, slot, true)? };
         if desc.Width == 0 || desc.Height == 0 {
             return Err(FnvDepthResolveError::Static("empty depth surface"));
+        }
+        if desc.MultiSampleType != color_desc.MultiSampleType
+            || desc.MultiSampleQuality != color_desc.MultiSampleQuality
+        {
+            return Err(FnvDepthResolveError::Static(
+                "mismatched depth/color samples",
+            ));
         }
         if color_desc.Width == 0
             || color_desc.Height == 0
@@ -879,6 +886,9 @@ impl FnvDepthResolve {
                     slot,
                     [color_desc.Width, color_desc.Height],
                 )?;
+                // The crop uses the snapshot shader, but RESZ/NvAPI supplied
+                // the pixels. Keep the physical transport visible in Diagnostics.
+                depth_snapshot::mark_unused();
                 record_physical_depth_copy(stage);
                 snapshot
             } else {
@@ -1031,6 +1041,19 @@ impl FnvDepthResolve {
         }
 
         Ok(())
+    }
+
+    /// Select the device-owned hardware transport before the first MSAA
+    /// capture. The native source is registered only when actually consumed.
+    pub(super) fn prepare_msaa_depth(
+        &mut self,
+        device: &Device9Ref<'_>,
+    ) -> Result<(), FnvDepthResolveError> {
+        if self.device_ptr != 0 && self.device_ptr != device.as_raw() as usize {
+            self.release();
+        }
+        self.device_ptr = device.as_raw() as usize;
+        self.ensure_route(device)
     }
 
     fn ensure_route(&mut self, device: &Device9Ref<'_>) -> Result<(), FnvDepthResolveError> {
@@ -1236,17 +1259,22 @@ impl FnvDepthResolve {
         }
     }
 
-    pub(super) fn release(&mut self) {
+    /// Retire source-specific registrations and proof of coverage at frame
+    /// teardown. The resolve destinations are single-sample in every mode.
+    pub(super) fn invalidate_source(&mut self) {
+        self.invalidate_capture(DepthResolveSlot::World);
+        self.invalidate_capture(DepthResolveSlot::FirstPerson);
         if let DepthResolveRoute::Nvapi(nvapi) = &mut self.route {
             nvapi.unregister_source();
         }
+    }
+
+    pub(super) fn release(&mut self) {
+        self.invalidate_source();
         self.release_target(DepthResolveSlot::World);
         self.release_target(DepthResolveSlot::FirstPerson);
         self.device_ptr = 0;
-        self.temporal_depth_proven = false;
         self.route = DepthResolveRoute::Unprobed;
-        self.world_capture = ResolvedDepthCapture::default();
-        self.first_person_capture = ResolvedDepthCapture::default();
     }
 }
 

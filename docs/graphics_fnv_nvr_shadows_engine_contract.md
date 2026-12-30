@@ -8370,3 +8370,47 @@ protection range in all three channels still receives full protection.
 Layers drawn after the opaque boundary do not participate. The owner
 accepted the correction after playtesting. The supplied view shows cage
 shadows extending across the bright tabletop with the lamp core still visible.
+
+### Grazing point shadows on faceted receivers
+
+The owner reported dark triangles under Deputy Beagle's chin. The supplied
+configuration selects dynamic point shadows with experimental sun shadows off.
+In this case `pipeline/receivers.rs` selects the point-only compositor.
+Contact shadows require a directional publication, even when the contact
+setting is on. The screenshot identifies a visible defect but does not
+record individual lights, posed depth or pre-shadow color.
+
+The point accumulator reconstructs a local plane from scene depth. Adjacent
+triangles on a smooth-shaded surface can straddle the light's tangent. With
+one contributing light, division of occluded energy by total energy canceled
+the diffuse cosine. A blocked triangle barely facing the light could lose the
+full darkness setting while the neighboring backface kept the entire source.
+Changing cube resolution or receiver bias cannot correct this discontinuity
+when every tap already sees the same blocker.
+
+For point-only composition, apply a smooth incidence weight to each light's
+deficit before summing lights. The weight starts at zero at tangency and
+reaches one at 45 degrees from the normal, where the light's normal and
+tangential components are equal. The total retains its original angular
+weight for competition between lights. This deliberately softens shadows
+at shallow angles on all receivers. It does not recover interpolated
+material normals. Fused directional composition already uses absolute
+deficit and retains its prior response. The existing accumulator constant
+`c6.x` is one for that path and zero for point-only draws. Both depth
+directions are still encoded in `c1`.
+
+The 1, 6 and 12 light variants add 7, 38 and 73 compiled instructions
+respectively. Texture reads remain 9, 29 and 53. Cube projection, four-tap
+comparisons, distance fade, additive batches, render targets and pass count
+are unchanged.
+
+`grazing_point_shadow_preserves_continuity_across_the_neck` uses six
+triangles at vertex 141 from `Characters/Head/HeadHuman.NIF`. The installed
+`PrimmDeputy` record (000D7F57) uses race 00000019. Its head path and the
+sampled geometry agree across the base and redesigned assets. The test
+rasterizes the base pose in both depth conventions and runs the production
+point accumulator and FP16 composition with fixed coverage while rotating
+the light. It checks the crease contrast, angular continuity, frontal
+occlusion and backface identity. This isolates the receiver equation.
+In-game confirmation still needs the moving head in the reported light
+and a check of shallow-angle shadows from lamp cages on tabletops.

@@ -9,68 +9,9 @@
 float4 TESR_PBRData : register(c32);
 float4 TESR_PBRExtraData : register(c33);
 
-float getRoughness(float gloss) {
-    return clamp((1 - saturate(gloss)) * TESR_PBRData.y, 0.043, 1.0);
-}
-
 float getSpecularGlossPower(float glossPower) {
     const float roughnessScale = max(TESR_PBRData.y, 0.043);
     return max(glossPower / (roughnessScale * roughnessScale), 1.0);
-}
-
-float getRoughness(float glossmap, float meshgloss){
-    // return pow(glossmap, log(meshgloss));    
-    // no gloss = 1
-    // full gloss = 0
-
-    return saturate(1 - log(meshgloss) / 4 * glossmap);
-    // return 1 - saturate(log(meshgloss)/4 + glossmap);
-    // return pow(1 - glossmap, meshgloss);
-}
-
-// Vanilla
-float3 getVanillaLighting(float3 lightDir, float radius, float3 lightColor, float3 viewDir, float3 normal, float3 albedo, float gloss, float glossPower) {
-    float att = vanillaAtt(lightDir, radius);
-
-    lightDir = normalize(lightDir);
-    viewDir = normalize(viewDir);
-    float3 halfwayDir = normalize(lightDir + viewDir);
-    
-    float NdotL = shades(normal.xyz, lightDir.xyz);
-    
-    #if defined(ONLY_SPECULAR)
-        float specStrength = gloss * pow(abs(shades(normal.xyz, halfwayDir.xyz)), glossPower);
-        float3 lighting = saturate(((0.2 >= NdotL ? (specStrength * saturate(NdotL + 0.5)) : specStrength) * lightColor.rgb) * att);
-    #elif defined(SPECULAR)
-        float specStrength = gloss * pow(abs(shades(normal.xyz, halfwayDir.xyz)), glossPower);
-        float3 lighting = albedo.rgb * NdotL * lightColor.rgb * att;
-        lighting += saturate(((0.2 >= NdotL ? (specStrength * saturate(NdotL + 0.5)) : specStrength) * lightColor.rgb) * att);
-    #else
-        float3 lighting = albedo.rgb * NdotL * lightColor.rgb * att;
-    #endif
-    
-    return lighting;
-}
-
-float3 getVanillaLightingAtt(float3 lightDir, float att, float3 lightColor, float3 viewDir, float3 normal, float3 albedo, float gloss, float glossPower) {
-    lightDir = normalize(lightDir);
-    viewDir = normalize(viewDir);
-    float3 halfwayDir = normalize(lightDir + viewDir);
-    
-    float NdotL = shades(normal.xyz, lightDir.xyz);
-    
-    #if defined(ONLY_SPECULAR)
-        float specStrength = gloss * pow(abs(shades(normal.xyz, halfwayDir.xyz)), glossPower);
-        float3 lighting = saturate(((0.2 >= NdotL ? (specStrength * saturate(NdotL + 0.5)) : specStrength) * lightColor.rgb) * att);
-    #elif defined(SPECULAR)
-        float specStrength = gloss * pow(abs(shades(normal.xyz, halfwayDir.xyz)), glossPower);
-        float3 lighting = albedo.rgb * NdotL * lightColor.rgb * att;
-        lighting += saturate(((0.2 >= NdotL ? (specStrength * saturate(NdotL + 0.5)) : specStrength) * lightColor.rgb) * att);
-    #else
-        float3 lighting = albedo.rgb * NdotL * lightColor.rgb * att;
-    #endif
-    
-    return lighting;
 }
 
 #if defined(HAIR) && (defined(SPECULAR) || defined(ONLY_SPECULAR))
@@ -97,7 +38,9 @@ float3 separateHighlight(PbrObjectSurface surface, float att, float3 normal, flo
     #ifdef HAIR
         return hairHighlight(normal, viewDir, lightDir, surface.specularStrength) * color * att;
     #else
-        return PBRBoundedSpecular(surface, att, normal, viewDir, lightDir, color * TESR_PBRData.z);
+        lightDir = StableNormalize(lightDir);
+        float3 radiance = shades(normal, lightDir) * color * TESR_PBRData.z * att;
+        return PBRBoundedSpecular(surface, normal, viewDir, lightDir, radiance);
     #endif
 }
 
@@ -106,28 +49,14 @@ float3 getPointLightLighting(float3x3 tbn, float3 offset, float radius, float3 l
 }
 #endif
 
-// Accumulate the native diffuse limit in the same space as ADTS10.
-// Ordinary gloss is independently bounded, so it stays outside this limit.
-float3 getMaterialLighting(float3 lightDir, float att, float3 color, float3 viewDir,
-                           float3 normal, PbrObjectSurface surface, inout float3 incident,
-                           inout float3 specularSum, bool directional = false) {
-    #if defined(HAIR) || defined(LOD)
-        // SLS2002 and the hair material passes keep diffuse independent
-        // of the eye. Only the hair highlight follows the camera.
-        #ifdef SPECULAR
-            float highlight = hairHighlight(normal, viewDir, lightDir, surface.specularStrength);
-            specularSum += saturate(highlight * color * surface.specularFade);
-        #endif
-        float3 direction = directional ? lightDir : StableNormalize(lightDir);
-        float3 radiance = shades(normal, direction) * att * color;
-        incident += radiance;
-        return radiance;
-    #elif defined(SPECULAR)
-        return PBRBounded(surface, normal, viewDir, lightDir, color, att, TESR_PBRData.z,
-                          incident, specularSum, directional);
-    #else
-        return PBRDiffuse(lightDir, color, att, viewDir, normal, incident, directional);
-    #endif
+// Apply the material once after summing incident light. Match the native
+// diffuse ceiling even when the profile boosts gain or changes saturation.
+float3 materialDiffuse(float3 incident, float3 albedo, float3 baseColor) {
+    return min(incident * albedo * TESR_PBRData.z, incident * baseColor);
+}
+
+float3 pointDiffuse(float3 lightDir, float3 color, float att, float3 normal) {
+    return shades(normal, StableNormalize(lightDir)) * att * color;
 }
 
 #if defined(SPECULAR)
@@ -152,28 +81,21 @@ float3 getBoundedLightingWithNativeCeiling(
     // camera distance and triangle perspective differently from native.
     const float3 interpolatedLight = lightDir;
     lightDir = StableNormalize(lightDir);
-    const float3 pbrHalfway = StableHalfway(viewDir, lightDir);
     nativeHalfway = StableNormalize(nativeHalfway);
     const float NdotL = shades(normal, directional ? interpolatedLight : lightDir);
-    const float pbrNdotH = shades(normal, pbrHalfway);
     const float nativeNdotH = shades(normal, nativeHalfway);
-    const float LdotH = shades(lightDir, pbrHalfway);
-
-    const float3 pbrLightColor = lightColor * TESR_PBRData.z;
-    const float3 fresnel = Fresnel(float(0.04).rrr, (1.0).xxx, LdotH);
-    const float distribution = pow(pbrNdotH, surface.materialResponse) * surface.distributionScale;
-    const float3 radiance = NdotL * pbrLightColor * att;
-    const float3 diffuse = (1 - fresnel) * surface.diffuseColor * radiance;
-    const float3 specular = fresnel * distribution * radiance;
+    const float3 incident = NdotL * lightColor * att;
+    const float3 radiance = incident * TESR_PBRData.z;
+    const float3 specular = PBRBoundedSpecular(surface, normal, viewDir, lightDir, radiance);
 
     const float nativeSpecular = gloss * pow(abs(nativeNdotH), glossPower);
-    nativeLighting = albedo * NdotL * lightColor * att;
+    nativeLighting = albedo * incident;
     // Continue the native grazing ramp to unity. The package switches
     // abruptly from 0.7 to 1 at N.L = 0.2, visible when the ceiling binds.
     nativeLighting += nativeSpecular * saturate(NdotL + 0.5)
         * lightColor * att * surface.specularFade;
 
-    return diffuse + saturate(specular * surface.specularStrength) * surface.specularFade;
+    return surface.diffuseColor * radiance + specular;
 }
 #endif
 

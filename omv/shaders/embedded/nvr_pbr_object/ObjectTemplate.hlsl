@@ -595,19 +595,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     
     float4 normal = tex2D(NormalMap, IN.uv.xy);
     normal.xyz = SafeNormalize(expand(normal.xyz), float3(0, 0, 1));
-    
-    #if defined(SPECULAR) && !defined(HAIR)
-        float materialResponse = getSpecularGlossPower(glossPower);
-    #else
-        float materialResponse = getRoughness(normal.a);
-    #endif
 
-    #if defined(SPECULAR) && !defined(ONLY_SPECULAR)
-        float nativeSpecularFade = saturate(IN.lightDir.w);
-    #else
-        float nativeSpecularFade = 1.0;
-    #endif
-    
     #ifndef NO_VERTEX_COLOR
         #if defined(HAIR)
             float4 glow = tex2D(GlowMap, IN.uv.xy);
@@ -619,13 +607,25 @@ PS_OUTPUT main(PS_INPUT IN) {
         #endif
     #endif
 
-    #ifndef NATIVE_ATTENUATION
+    float3 materialAlbedo = lerp(luma(baseColor.rgb), baseColor.rgb, TESR_PBRExtraData.x);
+    #if defined(SPECULAR) || defined(MATERIAL_POINT_LIGHT)
         float3x3 tbn = float3x3(IN.tangentEyeX.xyz, IN.binormalEyeY.xyz, IN.normalEyeZ.xyz);
+    #endif
+    #ifdef SPECULAR
         float3 eye = float3(IN.tangentEyeX.w, IN.binormalEyeY.w, IN.normalEyeZ.w);
         float3 viewDir = StableNormalize(mul(tbn, eye));
+        #ifdef HAIR
+            float materialResponse = 30.0;
+        #else
+            float materialResponse = getSpecularGlossPower(glossPower);
+        #endif
+        #ifdef ONLY_SPECULAR
+            float nativeSpecularFade = 1.0;
+        #else
+            float nativeSpecularFade = IN.lightDir.w;
+        #endif
+        PbrObjectSurface pbrSurface = PreparePbrObjectSurface(materialAlbedo, materialResponse, normal.a, nativeSpecularFade);
     #endif
-    float3 materialAlbedo = lerp(luma(baseColor.rgb), baseColor.rgb, TESR_PBRExtraData.x);
-    PbrObjectSurface pbrSurface = PreparePbrObjectSurface(materialAlbedo, materialResponse, normal.a, nativeSpecularFade);
     
     // Vanilla shadows.
     float3 shadowMultiplier = 1.0;
@@ -684,16 +684,26 @@ PS_OUTPUT main(PS_INPUT IN) {
         float3 lighting = separateHighlight(pbrSurface, 1.0, normal.xyz, viewDir, IN.lightDir.xyz,
                                              PSLightColor[0].rgb * shadowMultiplier);
     #else
-        float3 incident = 0.0;
-        float3 specularSum = 0.0;
-        float3 diffuse = getMaterialLighting(IN.lightDir.xyz, 1.0, PSLightColor[0].rgb * shadowMultiplier,
-                                             viewDir, normal.xyz, pbrSurface, incident, specularSum, true);
+        float3 sunColor = PSLightColor[0].rgb * shadowMultiplier;
+        float3 sun = shades(normal.xyz, IN.lightDir.xyz) * sunColor;
+        float3 incident = sun;
         #ifdef MATERIAL_POINT_LIGHT
             float att = saturate(1.0 - dot(IN.light2Dir.xyz, IN.light2Dir.xyz));
-            diffuse += getMaterialLighting(mul(tbn, IN.light2Dir.xyz), att, PSLightColor[1].rgb,
-                                            viewDir, normal.xyz, pbrSurface, incident, specularSum);
+            float3 pointDir = StableNormalize(mul(tbn, IN.light2Dir.xyz));
+            float3 pointLight = shades(normal.xyz, pointDir) * att * PSLightColor[1].rgb;
+            incident += pointLight;
         #endif
-        float3 lighting = min(diffuse * materialAlbedo * TESR_PBRData.z, incident * baseColor.rgb) + specularSum;
+        float3 lighting = materialDiffuse(incident, materialAlbedo, baseColor.rgb);
+        #if defined(SPECULAR) && defined(HAIR)
+            float highlight = hairHighlight(normal.xyz, viewDir, IN.lightDir.xyz, pbrSurface.specularStrength);
+            lighting += saturate(highlight * sunColor * pbrSurface.specularFade);
+        #elif defined(SPECULAR)
+            lighting += PBRBoundedSpecular(pbrSurface, normal.xyz, viewDir,
+                                           StableNormalize(IN.lightDir.xyz), sun * TESR_PBRData.z);
+            #ifdef MATERIAL_POINT_LIGHT
+                lighting += PBRBoundedSpecular(pbrSurface, normal.xyz, viewDir, pointDir, pointLight * TESR_PBRData.z);
+            #endif
+        #endif
         #ifdef SI
             float3 glow = tex2D(GlowMap, IN.uv.xy).rgb;
             lighting += baseColor.rgb * glow.rgb * EmittanceColor.rgb;
@@ -804,14 +814,6 @@ PS_OUTPUT main(PS_INPUT IN) {
     float4 normal = tex2D(NormalMap, IN.uv.xy);
     normal.xyz = SafeNormalize(expand(normal.xyz), float3(0, 0, 1));
     
-    #if defined(SPECULAR)
-        float materialResponse = getSpecularGlossPower(glossPow);
-        float nativeSpecularFade = saturate(IN.lPosition.w);
-    #else
-        float materialResponse = getRoughness(normal.a);
-        float nativeSpecularFade = 1.0;
-    #endif
-    
     // Project offsets at the shaded point, as in the ordinary material rows.
     #ifdef SPECULAR
         float3 frameNormal = float3(IN.nativeHalfway.w, IN.nativeHalfway2.w, IN.nativeHalfway3.w);
@@ -819,25 +821,24 @@ PS_OUTPUT main(PS_INPUT IN) {
         float3 frameNormal = IN.frameNormal;
     #endif
     float3x3 tbn = float3x3(IN.tangentEyeY.xyz, IN.binormalEyeZ.xyz, frameNormal);
-    float3 eye = float3(IN.sunEyeX.w, IN.tangentEyeY.w, IN.binormalEyeZ.w);
-    float3 viewDir = StableNormalize(mul(tbn, eye));
     float3 materialAlbedo = lerp(luma(baseColor.rgb), baseColor.rgb, TESR_PBRExtraData.x);
-    PbrObjectSurface pbrSurface = PreparePbrObjectSurface(materialAlbedo, materialResponse, normal.a, nativeSpecularFade);
-    
     float3 offset;
     float att;
     #if defined(SPECULAR)
+        float3 eye = float3(IN.sunEyeX.w, IN.tangentEyeY.w, IN.binormalEyeZ.w);
+        float3 viewDir = StableNormalize(mul(tbn, eye));
+        float nativeSpecularFade = IN.lPosition.w;
+        PbrObjectSurface pbrSurface = PreparePbrObjectSurface(materialAlbedo, getSpecularGlossPower(glossPow),
+                                                            normal.a, nativeSpecularFade);
         float3 nativeLight;
-    #else
-        float3 incident = 0.0;
     #endif
-    
+
     #ifndef OPT
         #if defined(SPECULAR)
             float3 lighting = getBoundedLightingWithNativeCeiling(IN.sunEyeX.xyz, IN.nativeHalfway.xyz, 1.0, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight, true);
             float3 nativeLightingCeiling = nativeLight;
         #else
-            float3 lighting = PBRDiffuse(IN.sunEyeX.xyz, PSLightColor[0].rgb, 1.0, viewDir, normal.xyz, incident, true);
+            float3 lighting = shades(normal.xyz, IN.sunEyeX.xyz) * PSLightColor[0].rgb;
         #endif
     #else
         float3 lighting = 0;
@@ -851,7 +852,7 @@ PS_OUTPUT main(PS_INPUT IN) {
                 lighting = getBoundedLightingWithNativeCeiling(mul(tbn, offset), IN.nativeHalfway.xyz, att, PSLightColor[0].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
                 nativeLightingCeiling = nativeLight;
             #else
-                lighting = PBRDiffuse(mul(tbn, offset), PSLightColor[0].rgb, att, viewDir, normal.xyz, incident);
+                lighting = pointDiffuse(mul(tbn, offset), PSLightColor[0].rgb, att, normal.xyz);
             #endif
         }
     #endif
@@ -863,7 +864,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             lighting += getBoundedLightingWithNativeCeiling(mul(tbn, offset), IN.nativeHalfway2.xyz, att, PSLightColor[1].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             nativeLightingCeiling += nativeLight;
         #else
-            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[1].rgb, att, viewDir, normal.xyz, incident);
+            lighting += pointDiffuse(mul(tbn, offset), PSLightColor[1].rgb, att, normal.xyz);
         #endif
     }
     
@@ -874,7 +875,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             lighting += getBoundedLightingWithNativeCeiling(mul(tbn, offset), IN.nativeHalfway3.xyz, att, PSLightColor[2].rgb, viewDir, normal.xyz, baseColor.rgb, normal.a, glossPow, pbrSurface, nativeLight);
             nativeLightingCeiling += nativeLight;
         #else
-            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[2].rgb, att, viewDir, normal.xyz, incident);
+            lighting += pointDiffuse(mul(tbn, offset), PSLightColor[2].rgb, att, normal.xyz);
         #endif
     }
     
@@ -882,7 +883,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         [branch] if (lightsUsed > 3) {
             offset = PSLightPosition[lightOffset + 2].xyz - IN.lPosition.xyz;
             att = vanillaAtt(offset, PSLightPosition[lightOffset + 2].w);
-            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[3].rgb, att, viewDir, normal.xyz, incident);
+            lighting += pointDiffuse(mul(tbn, offset), PSLightColor[3].rgb, att, normal.xyz);
         }
     #endif
     
@@ -890,13 +891,13 @@ PS_OUTPUT main(PS_INPUT IN) {
         [branch] if (lightsUsed > 4) {
             offset = PSLightPosition[3].xyz - IN.lPosition.xyz;
             att = vanillaAtt(offset, PSLightPosition[3].w);
-            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[4].rgb, att, viewDir, normal.xyz, incident);
+            lighting += pointDiffuse(mul(tbn, offset), PSLightColor[4].rgb, att, normal.xyz);
         }
 
         [branch] if (lightsUsed > 5) {
             offset = PSLightPosition[4].xyz - IN.lPosition.xyz;
             att = vanillaAtt(offset, PSLightPosition[4].w);
-            lighting += PBRDiffuse(mul(tbn, offset), PSLightColor[5].rgb, att, viewDir, normal.xyz, incident);
+            lighting += pointDiffuse(mul(tbn, offset), PSLightColor[5].rgb, att, normal.xyz);
         }
     #endif
 
@@ -907,7 +908,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         // grazing skinned wearable becomes an emitter before bloom.
         lighting = min(lighting, nativeLightingCeiling);
     #else
-        lighting = min(lighting * materialAlbedo * TESR_PBRData.z, incident * baseColor.rgb);
+        lighting = materialDiffuse(lighting, materialAlbedo, baseColor.rgb);
     #endif
 
     lighting += getAmbientLighting(AmbientColor.rgb, materialAlbedo);

@@ -1,5 +1,88 @@
 # OMV depth transport independent of DXVK vendor profiles
 
+## Live world MSAA
+
+**Customize > General > World MSAA** controls native world sampling.
+Off is the default for new and existing configurations without the key.
+Choose 2x, 4x or 8x to trade GPU memory and bandwidth for edge coverage.
+The Current Look worker saves the requested value to `[graphics]`
+`msaa_samples` in `omv.toml`. A malformed count selects Off. This machine
+preference survives preset changes and is independent of the effects master,
+TAA, spatial AA and shadow-map sampling. OMV leaves `FalloutPrefs.ini` intact.
+
+Fallout still reads its launch setting. After DeferredInit, OMV overrides
+both native world selectors at the first safe frame end. ImGui edits use
+the same boundary without a reload, device reset or shader rebuild. The menu
+reports the requested and admitted policy separately. The latter describes
+future pooled world acquisitions. It cannot force coverage on wireframe,
+direct-to-backbuffer or other passes bypassing the offscreen world.
+
+On the supported 1.4.0.525 executable identified [below](#native-ownership-and-lifecycle-audit),
+the [radare2 instruction ranges and jump tables](../analysis/radare2/output/omv_msaa4_world.txt)
+confirm the engine sources in `.research/fnv_decomp/src`:
+
+- The setting initializer at `0x00F40090` names `iMultiSample:Display`.
+  The renderer reads it at `0x004DAACA`, selects 2/4/8 at
+  `0x004DAB0B`/`0x004DAB17`/`0x004DAB23`, and copies `0x011C70CC` into `0x011F9490` at `0x004DBEE1`.
+  The type-4 world request at `0x00872FBF` uses the sample mapper and
+  texture policy in `staging/blk_00b60000_o2.cpp` (B6C200 and B6C2C0).
+  A presentation report of zero samples is expected even with 4x world AA.
+- `staging/blk_00e60000_o2.cpp` at E7D250 and
+  `gamebryo2.2/corelibs/nimain/nitexturingproperty.cpp` at E7CD50
+  establish the two surface identities. Native drawing uses renderer-data
+  +0x18 when populated and otherwise +0x14. The group owns these borrowed
+  pointers for the serialized callback. Depth capture, camera identity
+  and retries follow the draw surface. EndUsing at E74DC0 resolves +0x18
+  into +0x14 (`gamebryo2.2/corelibs/niconsolerenderer/niconsolerenderer.cpp`).
+  Scene-pre image processing still reads +0x14.
+- The [live selector and surface audit](../analysis/radare2/output/omv_msaa_live.txt)
+  verifies `fallout/misc/main.cpp` at 870A37 and 4DC310. The world path
+  reads the enabled flag from the current sample count. The image-space
+  predicate 8709F0 is independent. B6D7E1 and B6D80B reject mismatched
+  sample counts and flags on checkout. B6D170 maps 2/4/8 to preferences
+  1/2/3. Both factories use quality index zero, as shown at E8FE10 and
+  E7D9D0 in `gamebryo2.2/corelibs/niconsolerenderer/`
+  (`niconsolepersistentsrctexturerendererdata.cpp` and `nid3dshader.cpp`).
+  A separate driver quality slider would have no matching native pool key.
+
+The existing thiscall hook at `0x0086EDF0` runs the original frame finish
+before admission. Only the renderer thread with an idle cooperative device,
+parked loading worker, idle movie and no pending display request may write
+the two selectors. The preference is one atomic byte, first published by the
+deferred configuration reader. The UI publishes edits separately from shader
+configuration. External reload publishes only after the file transaction
+succeeds. Startup config structures and schema-one preset payloads are unchanged.
+
+On changes, check D24S8 with FP16 and 32-bit color at the adapter's actual
+device type and window mode. OMV depth also requires NvAPI or RESZ. External
+depth retains its own transport. A rejected format or missing transport
+selects Off while preserving the request. A terminal resolve failure queues
+the same fallback. Device reset reopens admission. Unsupported presentation
+overrides retain native allocation. No device queries, allocation or copies
+are needed to maintain an unchanged policy.
+
+A switch invalidates both depth producers' captures, source registrations,
+temporal readiness and TAA history. Single-sample resolve destinations can
+be reused. Native pool entries keep their owners and sample metadata.
+Switching through multiple modes may retain multiple full-resolution pairs
+until the engine disposes of them. For an FP16 color and D24S8 depth pair
+the nominal multisampled backing alone costs 12 bytes per pixel per sample,
+before alignment, compression, resolved color and other engine targets.
+
+Each required RESZ stage resolves depth to INTZ. A larger depth allocation
+still needs the existing R32F crop. The crop does not change the reported
+hardware route. TAA uses the standalone color snapshot for MSAA, adding one
+full-size color resolve compared with direct texture input. No additional
+per-pixel shader work or forced AA preset is introduced.
+
+Offline tests click the real workbench buttons, save and reload the machine
+preference, check sample support against real surface creation, and exercise
+depth freshness, crop, attachment restoration and temporal color/alpha.
+Game acceptance is pending. Use conflicting INI and OMV counts. Compare thin
+edges with TAA off, then check TAA on, grass, weapons, atmosphere, AO,
+shadows, loading and reset. Compare frame times and verify the MSAA log.
+Native Windows NvAPI needs separate testing.
+
 ## Immutable capture caches and exact sampler restoration
 
 The production snapshot service retains four immutable surface descriptions:
@@ -46,9 +129,9 @@ consumer was removed. This is an offline work reduction, not an FPS claim.
 
 OMV must obtain current pre-alpha, coherent-world, and first-person depth
 without asking users to pin DXVK, spoof a vendor, edit `dxvk.conf`, or install
-Depth Resolve. The owner explicitly accepts dropping native Fallout NV MSAA
-in favor of OMV's AA. Retaining native MSAA is no longer an acceptance
-requirement. This supersedes the configuration remedy
+Depth Resolve. [Live world MSAA](#live-world-msaa) keeps native coverage
+where hardware depth resolve is available. Single-sample depth remains the
+portable fallback. This supersedes the configuration remedy
 considered in [the NVIDIA investigation](graphics_fnv_driver_owned_d3d_nvidia_depth.md).
 
 The ownership investigation below identifies an earlier intervention:
@@ -57,8 +140,7 @@ ReShade implements this for eligible single-sample D3D9 resources. The supplied
 ENB wrapper also uses this architecture through temporary attachment
 substitution, as established in the
 [ENB binary audit](graphics_fnv_enb_depth_contract.md). This is
-now the preferred architecture: compatible scene color and depth attachments
-use single-sample rendering, and OMV owns the sampleable depth texture. It
+the single-sample path. OMV owns the sampleable depth texture. It
 removes the RESZ/NvAPI copy dependency without requiring DXVK interop. INTZ
 is still a queried driver capability, not a core D3D9 guarantee. The native
 contracts below support implementation, and the offline qualification section
@@ -415,7 +497,8 @@ native resources independently of the master switch.
 
 Backing preparation follows deferred device capability admission, independent
 of provider selection, the master switch and the currently enabled consumers.
-Only the selected OMV provider changes future native MSAA acquisition policy.
+World MSAA follows the machine preference. Only the OMV provider requires
+OMV hardware resolve admission.
 Creation, recreation and a complete depth/stencil clear are safe
 replacement opportunities; enabling an effect later is not. Gating those
 opportunities on effect demand can leave a populated shared native surface
@@ -961,7 +1044,8 @@ mod-wide default-pool ownership as activation prerequisites.
 1. **Replace activation, retain transport.** In `owned_depth.rs`, separate
    allocation-policy activation from individual attachment readiness. After
    completed DeferredInit, capability admission, and the established idle
-   render-thread boundary, set both native policy globals to zero together.
+   render-thread boundary, set both native policy globals together using the
+   [admitted count](#live-world-msaa).
    Preserve existing worker/movie admission while changing shared policy;
    never pause, delete, or signal a worker. Do not change presentation
    parameters or require an observed MSAA allocation to activate the policy.
@@ -1016,9 +1100,8 @@ mod-wide default-pool ownership as activation prerequisites.
 The owner report defines the native integration requirement: save load must
 retain responsive rendering and intact UI while all requested depth stages
 become available. There must be no OMV initialization reset or manager/UI
-rebuild. Native AA-on startup must make forward progress through ordinary
-zero-sample acquisition; leaving MSAA permanently pending is not a fix.
-Native AA-off startup must retain existing full-clear adoption.
+rebuild. Both native AA-on and AA-off startup must reach the requested OMV policy
+or report fallback. Off must retain existing full-clear adoption.
 
 Before production edits, run the existing real-D3D9 production
 adoption/snapshot regression as a baseline. Extend executable coverage only

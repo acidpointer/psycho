@@ -459,7 +459,7 @@ pub(crate) unsafe fn retry_before_first_person(
     }
     let pending_target = PENDING_TARGET.load(Ordering::Acquire);
     let Some(rendered_surface) =
-        backend::rendered_texture_color_surface(backend::active_depth_provider(), rendered_texture)
+        backend::rendered_texture_draw_surface(backend::active_depth_provider(), rendered_texture)
     else {
         return;
     };
@@ -516,7 +516,7 @@ pub(crate) fn close_deadline(source_rendered_texture: *mut c_void) {
     }
 
     let pending_target = PENDING_TARGET.load(Ordering::Acquire);
-    let source_target = backend::rendered_texture_color_surface(
+    let source_target = backend::rendered_texture_draw_surface(
         backend::active_depth_provider(),
         source_rendered_texture,
     )
@@ -821,6 +821,7 @@ impl Default for EpochState {
 struct FnvWorldPipelineRuntime {
     device_ptr: usize,
     config_generation: u32,
+    samples: crate::config::Msaa,
     config: WorldEffectsConfig,
     epoch: EpochState,
     frame_index: u64,
@@ -1389,12 +1390,13 @@ impl FnvWorldPipelineRuntime {
     }
 
     fn synchronize_depth_provider(&mut self, active_provider: DepthProvider) {
-        if !self.config.update_depth_provider(active_provider) {
+        let samples = backend::active_msaa();
+        if !self.config.update_depth_provider(active_provider) && self.samples == samples {
             return;
         }
-        // Provider snapshots are not interchangeable even when both expose
-        // INTZ. A handoff must reject history made from the previous producer
-        // before the next jitter decision.
+        // A new provider or coverage pattern invalidates the previous
+        // world reconstruction before the next jitter decision.
+        self.samples = samples;
         self.temporal_projection_override = None;
         if let Some(temporal_aa) = self.temporal_aa.as_mut() {
             temporal_aa.invalidate_history();

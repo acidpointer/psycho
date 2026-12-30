@@ -8,7 +8,7 @@ use super::{
     identity_lut_pixels, native_environment_weight, schedule_adaptive_update,
 };
 use crate::{
-    backend::{FrameInputs, MaterialStateFrame, NativeSkyFrame},
+    backend::{FrameInputs, MaterialStateFrame},
     config::{AdaptiveToneConfig, EmbeddedEffectsConfig, ToneMapperMode},
     shaders::{self, EmbeddedEffectKind},
 };
@@ -1754,22 +1754,7 @@ fn native_environment_response_is_stable_and_fail_open() {
     let mut frame = FrameInputs::default();
     assert_eq!(native_environment_weight(&frame), 1.0);
 
-    frame.material_state = MaterialStateFrame {
-        exterior_known: true,
-        is_exterior: true,
-    };
-    frame.sky = Some(NativeSkyFrame {
-        sky_upper: [0.0; 3],
-        sky_lower: [0.0; 3],
-        horizon: [0.0; 3],
-        sun_light: [0.0; 3],
-        sun_disk: [0.0; 3],
-        sun_direction: [0.0, 0.0, 1.0],
-        daylight: 0.0,
-        game_hour: 0.0,
-        is_exterior: true,
-        reversed_depth: true,
-    });
+    frame = super::adaptive_display_tests::exterior_grade_frame(0.0);
     assert!((native_environment_weight(&frame) - 0.78).abs() < 1.0e-6);
     frame.sky.as_mut().expect("sky").daylight = 1.0;
     assert_eq!(native_environment_weight(&frame), 1.0);

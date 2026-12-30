@@ -114,6 +114,7 @@ pub(super) unsafe fn describe_surface(
 struct Target {
     texture: Texture9,
     surface: Surface9,
+    triangle: Option<crate::render_state::ScreenGeometry>,
     width: u32,
     height: u32,
 }
@@ -272,12 +273,13 @@ pub(super) fn capture(
         pipeline.targets[index] = Some(Target {
             texture,
             surface,
+            triangle: None,
             width: image_extent[0],
             height: image_extent[1],
         });
     }
     let target = pipeline.targets[index]
-        .as_ref()
+        .as_mut()
         .ok_or_else(direct3d_failure)?;
     let mut attachments = RenderAttachments::capture(device, pipeline.slots)?;
     // The snapshot draw disables depth testing and writing, so a compatible
@@ -372,8 +374,16 @@ pub(super) fn capture(
                 2.0 * target.height as f32 / desc.Height as f32,
             ),
         ];
-        // ScreenVertex's repr(C) and FVF exactly describe these three vertices.
-        unsafe { device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &vertices) }
+        // The snapshot journal restores stream zero, its frequency and FVF.
+        unsafe {
+            crate::render_state::draw_cached_vertices(
+                &mut target.triangle,
+                device,
+                &vertices,
+                D3DPT_TRIANGLELIST,
+                1,
+            )
+        }
     })();
     finish_exact_render_transaction(device, &attachments, draw, || state.restore(device))?;
     service.current = true;

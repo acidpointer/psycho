@@ -165,6 +165,7 @@ const NIRENDERTARGETGROUP_DEPTH_BUFFER_OFFSET: usize = 0x20;
 const NI2DBUFFER_SIZE: usize = 0x14;
 const NI2DBUFFER_RENDERER_DATA_OFFSET: usize = 0x10;
 const NIDX9_TEXTURE_BUFFER_DATA_SURFACE_OFFSET: usize = 0x14;
+const NIDX9_BUFFER_DATA_MSAA_SURFACE_OFFSET: usize = 0x18;
 const SHADOW_SCENE_NODE_FOG_PROPERTY_OFFSET: usize = 0x134;
 const BSFOGPROPERTY_VTABLE: usize = 0x010B9E38;
 const BSFOGPROPERTY_SIZE: usize = 0x64;
@@ -270,7 +271,7 @@ pub(crate) fn depth_resolve_status() -> DepthResolveStatus {
     if owned_depth::preparing() {
         return DepthResolveStatus {
             route: DepthResolveRouteStatus::Preparing,
-            reason: "Waiting for safe depth adoption or native MSAA conversion",
+            reason: "Waiting for native depth and sample policy admission",
         };
     }
     resolve.route.status()
@@ -812,6 +813,13 @@ pub(super) fn rendered_texture_color_surface(rendered_texture: *mut c_void) -> O
     unsafe { read_rendered_texture_color_surface(rendered_texture).ok() }
 }
 
+pub(super) fn rendered_texture_draw_surface(rendered_texture: *mut c_void) -> Option<*mut c_void> {
+    unsafe {
+        let group = read_rendered_texture_group(rendered_texture).ok()?;
+        read_group_draw_surface(group).ok()
+    }
+}
+
 pub(super) unsafe fn current_world_rendered_texture() -> Option<*mut c_void> {
     // Null is the native world selector's default-group branch, distinct from
     // an unreadable global. Only world-scoped callers may interpret it so.
@@ -853,6 +861,12 @@ pub(super) unsafe fn resolve_scene_depth(
         },
         Err(err) => {
             resolve.invalidate_capture(slot);
+            if matches!(
+                err,
+                FnvDepthResolveError::Unavailable(_) | FnvDepthResolveError::Nvapi(_, _)
+            ) {
+                owned_depth::depth_route_unavailable();
+            }
             log_depth_resolve_skip(slot, reason, &err);
             DepthResolveOutcome::Rejected
         }
@@ -1282,7 +1296,19 @@ unsafe fn read_rendered_texture_color_surface(
     unsafe { read_group_color_surface(group) }
 }
 
+// During drawing the native target can be a separate multisampled surface.
+// Image-space consumers read the texture level after EndUsing resolves to it.
+unsafe fn read_group_draw_surface(group: *mut u8) -> Result<*mut c_void, &'static str> {
+    let buffer = unsafe { read_group_color_buffer(group)? };
+    unsafe { read_ni_buffer_surface(buffer, BufferSurface::Draw) }
+}
+
 unsafe fn read_group_color_surface(group: *mut u8) -> Result<*mut c_void, &'static str> {
+    let buffer = unsafe { read_group_color_buffer(group)? };
+    unsafe { read_ni_buffer_surface(buffer, BufferSurface::Resolved) }
+}
+
+unsafe fn read_group_color_buffer(group: *mut u8) -> Result<*mut u8, &'static str> {
     let buffer_count =
         unsafe { read_u32(group as usize + NIRENDERTARGETGROUP_BUFFER_COUNT_OFFSET) }
             .ok_or("unreadable render target buffer count")?;
@@ -1290,13 +1316,12 @@ unsafe fn read_group_color_surface(group: *mut u8) -> Result<*mut c_void, &'stat
         return Err("render target group has no color buffers");
     }
 
-    let buffer = unsafe {
+    unsafe {
         read_ptr_checked(
             group as usize + NIRENDERTARGETGROUP_BUFFER0_OFFSET,
             "missing render target color buffer",
-        )?
-    };
-    unsafe { read_ni_buffer_surface(buffer, "color buffer") }
+        )
+    }
 }
 
 unsafe fn read_group_depth_surface(group: *mut u8) -> Result<*mut c_void, &'static str> {
@@ -1306,7 +1331,7 @@ unsafe fn read_group_depth_surface(group: *mut u8) -> Result<*mut c_void, &'stat
             "missing render target depth buffer",
         )?
     };
-    unsafe { read_ni_buffer_surface(buffer, "depth buffer") }
+    unsafe { read_ni_buffer_surface(buffer, BufferSurface::Depth) }
 }
 
 unsafe fn read_world_depth_surface(
@@ -1367,13 +1392,19 @@ unsafe fn read_rendered_texture_group(
     Ok(group)
 }
 
+enum BufferSurface {
+    Draw,
+    Resolved,
+    Depth,
+}
+
 unsafe fn read_ni_buffer_surface(
     buffer: *mut u8,
-    label: &'static str,
+    usage: BufferSurface,
 ) -> Result<*mut c_void, &'static str> {
     if buffer.is_null() {
-        return Err(match label {
-            "depth buffer" => "missing render target depth buffer",
+        return Err(match usage {
+            BufferSurface::Depth => "missing render target depth buffer",
             _ => "missing render target color buffer",
         });
     }
@@ -1382,23 +1413,23 @@ unsafe fn read_ni_buffer_surface(
         buffer as *const c_void,
         NI2DBUFFER_SIZE,
     )
-    .map_err(|_| match label {
-        "depth buffer" => "unreadable render target depth buffer",
+    .map_err(|_| match usage {
+        BufferSurface::Depth => "unreadable render target depth buffer",
         _ => "unreadable render target color buffer",
     })?;
 
     let renderer_data = unsafe {
         read_ptr_checked(
             buffer as usize + NI2DBUFFER_RENDERER_DATA_OFFSET,
-            match label {
-                "depth buffer" => "missing depth buffer renderer data",
+            match usage {
+                BufferSurface::Depth => "missing depth buffer renderer data",
                 _ => "missing color buffer renderer data",
             },
         )?
     };
     if renderer_data.is_null() {
-        return Err(match label {
-            "depth buffer" => "missing depth buffer renderer data",
+        return Err(match usage {
+            BufferSurface::Depth => "missing depth buffer renderer data",
             _ => "missing color buffer renderer data",
         });
     }
@@ -1406,25 +1437,42 @@ unsafe fn read_ni_buffer_surface(
     let surface = unsafe {
         read_ptr_checked(
             renderer_data as usize + NIDX9_TEXTURE_BUFFER_DATA_SURFACE_OFFSET,
-            match label {
-                "depth buffer" => "missing depth buffer D3D surface",
+            match usage {
+                BufferSurface::Depth => "missing depth buffer D3D surface",
                 _ => "missing color buffer D3D surface",
             },
         )?
     };
     if surface.is_null() {
-        return Err(match label {
-            "depth buffer" => "missing depth buffer D3D surface",
+        return Err(match usage {
+            BufferSurface::Depth => "missing depth buffer D3D surface",
             _ => "missing color buffer D3D surface",
         });
     }
+    // NiDX92DBufferData::SetRenderTarget (E7CD50) requires +14, then
+    // prefers +18 if present. The group holds both through this callback.
+    let surface = if matches!(usage, BufferSurface::Draw) {
+        let auxiliary = unsafe {
+            read_ptr_checked(
+                renderer_data as usize + NIDX9_BUFFER_DATA_MSAA_SURFACE_OFFSET,
+                "unreadable MSAA color surface",
+            )?
+        };
+        if auxiliary.is_null() {
+            surface
+        } else {
+            auxiliary
+        }
+    } else {
+        surface
+    };
     validate_memory_range_for_epoch(
         read_validation_epoch(),
         surface as *const c_void,
         size_of::<*mut c_void>(),
     )
-    .map_err(|_| match label {
-        "depth buffer" => "unreadable depth buffer D3D surface",
+    .map_err(|_| match usage {
+        BufferSurface::Depth => "unreadable depth buffer D3D surface",
         _ => "unreadable color buffer D3D surface",
     })?;
 
