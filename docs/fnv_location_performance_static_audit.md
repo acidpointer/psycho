@@ -10303,9 +10303,14 @@ tree, billboard, sorting, depth and ordered nodes remain outside it.
   +0x68 and the low-level flag at +0x87. The process owns the hour at
   +0x20 and level at +0x28. The checked windows at `0x0096B1ED` and
   `0x0096B26A` retain null, loading, disabled, deleted and level checks
-  in native priority. The timer still checks indices divisible by five
-  and processes the current entry on expiry. This differs from providers
-  using an eight-on, eight-off time check or a private cursor.
+  in native priority. The [hour check](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/scan.asm)
+  at 0x0096B221 compares the distance in binary32 encodings against
+  the [per-scan limit](#timed-low-process-scan). ECX carries the process and EDX the index across
+  the global check at 0x0096B25B. Installation verifies that entire
+  check, the skipped instructions, their relocated operands and all
+  three comparison constants. The timer checks every index divisible by
+  five that can affect the next iteration. Expiry still processes the
+  current entry and publishes the next index.
 - [Scene visibility](../psycho-engine-fixes/src/mods/perf/scene/visibility/traversal.rs)
   takes the two ordinary sphere routes at `0x00C4EF7E` and `0x00A69671`.
   The compound branch stays native. Enumerate only active low bits of
@@ -10472,6 +10477,203 @@ With a time budget the scan can complete more entries in the same time.
 For isolation, cold-start with `performance.low_process_actor_scan` or
 `performance.render_passes` disabled individually. Each switch controls
 the entire existing feature. Neither measurement establishes an FPS gain.
+
+## Timed low-process scan
+
+In the January 1 01:37 UTC capture, 225 of 4,363 main-thread samples
+landed inside UpdateLowProcesses. Of these, 103 were at 0x0096B1FE and
+80 at 0x0096B224 in the preceding patch, next to the process pointer
+and level reads. Samples do not establish cache misses or actor mix.
+Reading future slots to prefetch actors gave inconsistent results.
+The scan reads only the current entry. No additional pointer survives a call.
+
+The [full retail frame](../analysis/radare2/output/perf/fnv_low_process_frame_20270101.txt)
+agrees with `.research/fnv_decomp/src/fallout/ai/processlists.cpp`
+at UpdateLowProcesses and its normal zero-delta caller. From 0x0096B14A
+through 0x0096B165 the engine copies the list tail from [EBP-28] into
+[EBP-24]. Neither the loop nor cleanup uses the source slot again.
+Installation verifies this copy and binds a single rel32 call inside
+the existing list window. At 0x0096B1BC, ECX and EDX pass the current
+hour and elapsed bits to [recent_span](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/mod.rs)
+using fastcall. Store its EAX result in [EBP-28]. The backedge at
+0x0096B182 skips setup. Each invocation owns its limit, including
+recursive calls from scripts.
+
+The normal caller in `processlists.cpp` throttles low processing below
+50 FPS and checks the enable flag, scene complexity and try-lock before
+calling with zero elapsed time. The engine starts its budget before
+reading the list bounds. It adds `iLowProcessingMilliseconds` (initial
+value 2) times the engine counter frequency divided by 1000 to the
+first QueryPerformanceCounter sample. The next check uses the absolute
+slot index, including null slots. On expiry the current actor still
+runs and the engine stores the next index. Deferred removals run after
+the scan. This is a soft budget. A long callback can exceed it.
+
+At 0x0096B0C0 the initial zero in [EBP-24] is dead. Both paths write
+the tail before its first use. Replace that store with a sleep test.
+The sleep caller in `playercharacter.cpp` passes 3600 and true, so
+no slot checks the deadline. Only then jump to 0x0096B110, skipping
+the initial counter read and [budget calculation](../analysis/radare2/output/perf/fnv_low_process_budget_20270101.txt).
+Ordinary scans retain the original setup, counter import and comparison.
+Moving the first read past list setup would change the budget.
+
+At scan entry set the exclusive timer limit to zero for sleep and
+to the tail minus one otherwise. Empty scans exit before using it.
+The per-slot comparison at 0x0096B19C replaces the sleep test. On the
+last slot the loop bound already forbids a successor, so setting the
+stop flag would have no effect. Cleanup initializes [EBP-2C] at
+0x0096B383 before reading it, allowing the scan to use that slot for
+its limit. Preflight checks the setup, counter comparison and iterator
+initialization. The private-image test observes both counter outputs
+before installation, with the patch and after rollback. This saves
+one read per sleep call and at most one per normal scan. A scan that
+expires before the last slot saves none.
+
+For current hours in [2,32), `wide::u32x4` computes the number of
+positive binary32 encodings in the preceding hour for four possible
+exponents. The lanes start with 2^22, 2^21, 2^20 and 2^19 steps per
+hour. Each step below the lower power of two splits into two steps,
+so add the positive excess of that lane's count over the fraction bits.
+Select the lane by exponent. The per-actor test accepts an unsigned
+distance strictly below this bound, excluding exactly one hour. In
+this range the accepted operands are within a factor of two, so the
+subtraction is exact.
+
+For [2^-102,2), let B be the largest power of two at or below the
+current hour. Accept last hours from B/2 through current when the age
+is at most B and strictly less than one hour. Both hours are multiples
+of B/2^24. Every difference through B is representable on this grid,
+and its smallest possible nonzero step is 2^-126. This preserves x87
+exception flags as well as the comparison result.
+
+With M = 2^23 and F the fraction bits, the encoding distance down to
+B/2 is M + F. When the age limit is tighter, current - B is in the
+preceding exponent and its distance is 2M - F. Convert both distances
+to exclusive bounds and take the smaller. Age B itself qualifies only
+for B below one hour. This calculation runs once per scan. At +0 only
++0 matches. Both signs of zero elapsed time pass the native zero test.
+
+Nonzero elapsed time and unsupported current hours give a zero bound.
+Wrap, the -1 reset sentinel, unusual encodings and all other misses
+load the original last hour once and resume at the native x87 store
+at 0x0096B285. All callbacks, removals and cursor writes remain native.
+A direct SUBSS substitution could skip an update at current
+hour 1.25 with the first binary32 value above 0.25 as the last hour
+when MXCSR truncated and x87 rounded to nearest.
+
+The [offline comparison](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/tests.rs)
+uses a private retail image and the real performance counter under Wine.
+The table gives median milliseconds per 1,638,400 entries across nine
+interleaved release trials against the previous x87 scan. Each row
+uses scattered Character and LowProcess records with strides 0x1C8 and
+0xB4, last hour 7.25 and zero elapsed time. A distant deadline permits
+equal work while retaining the check every fifth entry. Separate expired
+deadline cases verify the last processed entry and published cursor.
+
+| Entries per scan | Current hour | Timer | Previous | Integer SIMD |
+|---:|---:|---|---:|---:|
+| 16,384 | 7.25 | On | 55.66 | 54.44 |
+| 16,384 | 7.50 | On | 57.38 | 54.09 |
+| 1,024 | 7.50 | On | 55.47 | 51.13 |
+| 16,384 | 7.50 | Off | 9.89 | 8.26 |
+| 1,024 | 7.50 | Off | 7.80 | 5.28 |
+
+The all-loading untimed case measured 3.37 ms in both versions.
+In a separate comparison on a Ryzen 7 5700X the timed 16,384-entry
+case at 7.50 measured 53.85 ms with SSE2, 53.92 with AVX2 and 53.68
+with scalar setup. Moving work out of the loop accounts for the gain.
+The four-lane implementation keeps the existing SSE2 baseline with no
+CPU dispatch. Timings exclude gameplay callbacks and cannot establish
+a frame-time gain.
+
+The expanded early-hour interval was compared with the preceding
+SSE2 helper in the same patched image. Each cell gives median
+milliseconds over 11 alternating pairs of 100 timed scans of 16,384
+scattered entries. The first two cases isolate newly eligible actors.
+The daytime control uses the unchanged four-lane calculation.
+
+| Last to current hour | System Wine before | After | GE-Proton Wine before | After |
+|---|---:|---:|---:|---:|
+| 0.25 to 0.75 | 61.02 | 55.74 | 41.21 | 35.87 |
+| 0.50 to 1.25 | 60.70 | 54.89 | 40.96 | 35.45 |
+| 7.25 to 7.50 | 54.84 | 54.96 | 35.52 | 35.49 |
+
+The retail comparison checks exits, x87 exception flags and stack
+depth, and MXCSR across three x87 precisions and all four rounding
+directions independently for x87 and SSE. Actual timestamp distributions
+in gameplay remain unknown.
+
+The owner approved the timed actor scan after playtesting on 2027-01-01
+and reported a substantial in-game improvement. For regression checks,
+compare matching saves and routes during ordinary play in the first two
+hours after midnight. Check waiting across midnight, NPC schedules,
+script execution, cell transitions and median and p99 frame times.
+
+### Low-process index and worker feasibility
+
+The January 1 02:41 UTC capture has 248 direct UpdateLowProcesses
+samples out of 4,117 on the main thread. Of those, 120 landed on the
+process pointer test at 0x0096B1FA and 85 on the level branch at
+0x0096B21D. One landed in the integer hour calculation. The sampling
+locations identify code to investigate but cannot establish memory
+latency or how many actors reached each branch.
+
+The [retail lock and mutation paths](../analysis/radare2/output/perf/fnv_low_process_mutations_20270101.txt)
+and [scan and cleanup](../analysis/radare2/output/perf/fnv_low_process_frame_20270101.txt)
+show why a worker cannot simply execute the call under its caller's lock.
+The caller takes 0x011F11A0 at 0x0096DA31 and releases it at 0x0096DA52.
+Cleanup can reacquire it at 0x0096B3D5 before deleting a disabled actor's
+process. Recursion uses the owning thread ID. Waiting for a worker that
+reaches this path while holding the lock would deadlock. Giving the
+worker the lock leaves script and virtual call thread safety unproven.
+
+A persistent index would need to detect at least these independent changes.
+
+| Change | Consequence |
+|---|---|
+| ProcessArray insertion at 0x0096A970 and removal at 0x0096AA40 | Insertion can move a range or replace the backing storage. Removal can move the tail into a hole. An unchanged base and count cannot identify the occupant. |
+| Load at 0x009320E0 and cleanup at 0x0096B380 | The actor's process at +0x68 can be destroyed or replaced. A queued raw pointer has no demonstrated lifetime guarantee. |
+| Setters at 0x0080F7B0 and 0x00693D50 | The actor flag at +0x87 and process hour at +0x20 can change independently of membership. |
+
+The array's four next-update indices at +0x30 are adjusted by
+0x0096AC30. They provide no generation counter for those field writes.
+The scan uses its own cursor at 0x011E0E30. The engine's
+[timestamp update](../analysis/radare2/output/perf/fnv_low_process_timestamp_20270101.txt)
+at 0x00907650 writes the process hour and date. The decompilation in
+`src/fallout/ai/processlists.cpp` also shows updates and scripts
+between reads of successive slots. A native plugin can write the hour
+directly, as seen in the local comparison source
+`nvse/nvse/GameProcess.h` in `SetLastTimeProcessed`. Observing calls
+to the engine setter alone cannot cover these writes.
+
+The [retail fixture](../psycho-engine-fixes/src/mods/perf/gameplay/low_process/tests.rs)
+calls the actual insertion, removal and field setters between scans.
+With expiry at slot zero it checks the next cursor, one-hour update,
+timestamp initialization and the changed occupant after removal and
+reinsertion. These checks run on the original, installed and restored paths.
+
+An offline experiment gave the index an already populated table of
+last-hour bits for slots confirmed recent at the same game hour. The
+caller still checked the live actor, process, flags, level and last
+hour. A matching per-slot value skipped the integer distance test.
+A mismatch resumed the x87 path. Changing the first hour from 7.25
+to 6.5 at game hour 7.5 verified the update exit before timing.
+
+Median milliseconds over 15 alternating pairs, 1,638,400 entries per
+trial with the same scattered records and distant deadline as above.
+All timed table lookups hit. Building and publishing the table, scheduling
+and synchronization were excluded.
+
+| Wine build | Slots per scan | Current | Validated index |
+|---|---:|---:|---:|
+| System | 16,384 | 53.559 | 53.691 |
+| System | 1,024 | 50.514 | 50.432 |
+| GE-Proton | 16,384 | 35.758 | 36.055 |
+| GE-Proton | 1,024 | 31.879 | 32.007 |
+
+The index gave no consistent timed gain. Keep eligibility on the caller
+and read each current slot live. Reconsider offloading if a source of
+coherent actor state with verified lifetimes becomes available.
 
 ## Evidence ledger
 

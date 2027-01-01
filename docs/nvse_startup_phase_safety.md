@@ -420,6 +420,15 @@ the same imported symbols, exports, delay imports and TLS footprint.
 Import order and image layout changed. The user approved the cache
 hardening after playtesting on 2026-12-30.
 
+The [timed actor scan](fnv_location_performance_static_audit.md#timed-low-process-scan)
+checks the native hour comparisons, list-tail copy, deadline code and
+cleanup iterator before installation.
+A seven-byte window skips unused deadline setup during sleep. It shares
+the scan transaction and uses the existing counter import. The list
+window binds one call to the SIMD helper at scan entry. The core retains
+the relocated bytes and patch descriptors for rollback and live checks.
+The owner approved the actor scan after playtesting on 2027-01-01.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

@@ -1,0 +1,129 @@
+FalloutNV.exe PE32 SHA256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2 disassembly, helpers called at 0x0096b0d6, 0x0096b0ef and 0x0096b0fd
+0x0043d4d0      push ebp
+0x0043d4d1      mov ebp, esp
+0x0043d4d3      sub esp, 0xc
+0x0043d4d6      mov dword [ebp - 8], ecx
+0x0043d4d9      cmp dword [ebp - 8], 0
+   ; unlikely
+0x0043d4dd      je 0x43d4ea
+0x0043d4df      mov eax, dword [ebp - 8]
+0x0043d4e2      add eax, 4
+0x0043d4e5      mov dword [ebp - 0xc], eax
+0x0043d4e8      jmp 0x43d4fb
+; [0x1202800:4]=0
+0x0043d4ea      mov dword [0x1202800], 0
+0x0043d4f4      mov dword [ebp - 0xc], 0x1202800
+0x0043d4fb      mov ecx, dword [ebp - 0xc]
+0x0043d4fe      mov dword [ebp - 4], ecx
+0x0043d501      mov eax, dword [ebp - 4]
+0x0043d504      mov esp, ebp
+0x0043d506      pop ebp
+0x0043d507      ret
+
+0x00ecc250      push edi
+0x00ecc251      push esi
+0x00ecc252      push ebx
+0x00ecc253      xor edi, edi
+0x00ecc255      mov eax, dword [esp + 0x14]
+0x00ecc259      or eax, eax
+   ; unlikely
+0x00ecc25b      jge 0xecc271
+0x00ecc25d      inc edi
+0x00ecc25e      mov edx, dword [esp + 0x10]
+0x00ecc262      neg eax
+0x00ecc264      neg edx
+0x00ecc266      sbb eax, 0
+0x00ecc269      mov dword [esp + 0x14], eax
+0x00ecc26d      mov dword [esp + 0x10], edx
+0x00ecc271      mov eax, dword [esp + 0x1c]
+0x00ecc275      or eax, eax
+   ; unlikely
+0x00ecc277      jge 0xecc28d
+0x00ecc279      inc edi
+0x00ecc27a      mov edx, dword [esp + 0x18]
+0x00ecc27e      neg eax
+0x00ecc280      neg edx
+0x00ecc282      sbb eax, 0
+0x00ecc285      mov dword [esp + 0x1c], eax
+0x00ecc289      mov dword [esp + 0x18], edx
+0x00ecc28d      or eax, eax
+   ; unlikely
+0x00ecc28f      jne 0xecc2a9
+0x00ecc291      mov ecx, dword [esp + 0x18]
+0x00ecc295      mov eax, dword [esp + 0x14]
+0x00ecc299      xor edx, edx
+0x00ecc29b      div ecx
+0x00ecc29d      mov ebx, eax
+0x00ecc29f      mov eax, dword [esp + 0x10]
+0x00ecc2a3      div ecx
+0x00ecc2a5      mov edx, ebx
+0x00ecc2a7      jmp 0xecc2ea
+0x00ecc2a9      mov ebx, eax
+0x00ecc2ab      mov ecx, dword [esp + 0x18]
+0x00ecc2af      mov edx, dword [esp + 0x14]
+0x00ecc2b3      mov eax, dword [esp + 0x10]
+0x00ecc2b7      shr ebx, 1
+0x00ecc2b9      rcr ecx, 1
+0x00ecc2bb      shr edx, 1
+0x00ecc2bd      rcr eax, 1
+0x00ecc2bf      or ebx, ebx
+   ; unlikely
+0x00ecc2c1      jne 0xecc2b7
+0x00ecc2c3      div ecx
+0x00ecc2c5      mov esi, eax
+0x00ecc2c7      mul dword [esp + 0x1c]
+0x00ecc2cb      mov ecx, eax
+0x00ecc2cd      mov eax, dword [esp + 0x18]
+0x00ecc2d1      mul esi
+0x00ecc2d3      add edx, ecx
+   ; unlikely
+0x00ecc2d5      jb 0xecc2e5
+0x00ecc2d7      cmp edx, dword [esp + 0x14]
+   ; unlikely
+0x00ecc2db      ja 0xecc2e5
+   ; unlikely
+0x00ecc2dd      jb 0xecc2e6
+0x00ecc2df      cmp eax, dword [esp + 0x10]
+   ; likely
+0x00ecc2e3      jbe 0xecc2e6
+0x00ecc2e5      dec esi
+0x00ecc2e6      xor edx, edx
+0x00ecc2e8      mov eax, esi
+0x00ecc2ea      dec edi
+   ; likely
+0x00ecc2eb      jne 0xecc2f4
+0x00ecc2ed      neg edx
+   ; reloc.WSOCK32.dll_accept
+0x00ecc2ef      neg eax
+0x00ecc2f1      sbb edx, 0
+0x00ecc2f4      pop ebx
+0x00ecc2f5      pop esi
+0x00ecc2f6      pop edi
+0x00ecc2f7      ret 0x10
+0x00ecc2fa      int3
+0x00ecc2fb      int3
+0x00ecc2fc      int3
+0x00ecc2fd      int3
+0x00ecc2fe      int3
+0x00ecc2ff      int3
+0x00ecc300      mov eax, dword [esp + 8]
+0x00ecc304      mov ecx, dword [esp + 0x10]
+0x00ecc308      or ecx, eax
+0x00ecc30a      mov ecx, dword [esp + 0xc]
+   ; likely
+0x00ecc30e      jne 0xecc319
+0x00ecc310      mov eax, dword [esp + 4]
+0x00ecc314      mul ecx
+0x00ecc316      ret 0x10
+0x00ecc319      push ebx
+0x00ecc31a      mul ecx
+0x00ecc31c      mov ebx, eax
+0x00ecc31e      mov eax, dword [esp + 8]
+0x00ecc322      mul dword [esp + 0x14]
+0x00ecc326      add ebx, eax
+0x00ecc328      mov eax, dword [esp + 8]
+0x00ecc32c      mul ecx
+0x00ecc32e      add edx, ebx
+0x00ecc330      pop ebx
+0x00ecc331      ret 0x10

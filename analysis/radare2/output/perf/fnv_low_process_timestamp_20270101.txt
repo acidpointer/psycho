@@ -1,0 +1,47 @@
+FalloutNV.exe PE32 SHA256 42fee7d6cd74e801372aa89c8f71c974cebd3c20ec9ad43d1465b8fa9646b49c
+radare2 disassembly of 0x00907650 and both callees
+
+0x00907650      push ebp
+0x00907651      mov ebp, esp
+0x00907653      push ecx
+0x00907654      mov dword [ebp - 4], ecx
+0x00907657      push ecx
+0x00907658      fld dword [0x11e0358]
+0x0090765e      fstp dword [esp]
+0x00907661      mov ecx, dword [ebp - 4]
+0x00907664      call 0x693d50
+0x00907669      mov eax, dword [0x11a39c4]
+0x0090766e      shl eax, 9
+0x00907671      movsx ecx, byte [0x11e0360]
+0x00907678      or eax, ecx
+0x0090767a      mov edx, dword [0x11e035c]
+0x00907680      shl edx, 0xd
+0x00907683      or eax, edx
+0x00907685      push eax
+0x00907686      mov ecx, dword [ebp - 4]
+0x00907689      call 0x7037c0
+0x0090768e      mov esp, ebp
+0x00907690      pop ebp
+0x00907691      ret
+
+0x00693d50      push ebp
+0x00693d51      mov ebp, esp
+0x00693d53      push ecx
+0x00693d54      mov dword [ebp - 4], ecx
+0x00693d57      mov eax, dword [ebp - 4]
+0x00693d5a      fld dword [ebp + 8]
+0x00693d5d      fstp dword [eax + 0x20]
+0x00693d60      mov esp, ebp
+0x00693d62      pop ebp
+0x00693d63      ret 4
+
+0x007037c0      push ebp
+0x007037c1      mov ebp, esp
+0x007037c3      push ecx
+0x007037c4      mov dword [ebp - 4], ecx
+0x007037c7      mov eax, dword [ebp - 4]
+0x007037ca      mov ecx, dword [ebp + 8]
+0x007037cd      mov dword [eax + 0x24], ecx
+0x007037d0      mov esp, ebp
+0x007037d2      pop ebp
+0x007037d3      ret 4
