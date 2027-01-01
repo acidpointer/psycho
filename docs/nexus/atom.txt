@@ -9,6 +9,18 @@ real bullets, scarce loot, living encounters, better cameras and better controls
 
 [line]
 
+[size=5][b]What's new since 2.1.6[/b][/size]
+[list]
+[*]Travelers stop for a rest, search parties investigate recent fights and creatures defend their territory.[/*]
+[*]Rivals can cross paths and fight each other while you watch from cover. Choose [b]Mixed[/b] under [b]Encounter Size[/b] to allow these encounters.[/*]
+[*]ATOM gives nearby fights, conversations and passing groups time to play out, including those added by other mods.[/*]
+[*]Groups can withdraw after losing a member or suffering serious injuries.[/*]
+[*]Loot reduction now applies to eligible NPCs created by ATOM. Each gets a separate loot roll that persists across saves.[/*]
+[*]Addressed a startup crash seen with some mod setups.[/*]
+[/list]
+
+[line]
+
 [size=5][b]Ballistics[/b][/size]
 [i]A bullet is a small thing with a long journey. Atom has given it one.[/i]
 [list]
@@ -30,9 +42,9 @@ real bullets, scarce loot, living encounters, better cameras and better controls
 [size=5][b]Encounters[/b][/size]
 [i]The Mojave no longer waits politely for you to arrive.[/i]
 [list]
-[*]Long quiet stretches can be broken by a new situation: fighting beyond a ruined block, a scout on a side road, a patrol on a route that used to be safe.[/*]
-[*]Investigate, sneak past or fight. Vanilla fights count toward the pacing, so the wasteland does not pile on.[/*]
-[*]Set the pace, threat level, timing and group size.[/*]
+[*]A scout takes up a lookout post. A friendly patrol passes on the road. Gunfire breaks out beyond a ruined block. Follow, help or slip past.[/*]
+[*]ATOM checks the route before sending anyone your way. It avoids doorways, fast-travel destinations and patrol routes, and waits when the area is too busy.[/*]
+[*]Set the pace, threat level, timing and group size in the [b]Encounters[/b] menu.[/*]
 [/list]
 
 [size=5][b]Cameras[/b][/size]

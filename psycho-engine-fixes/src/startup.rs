@@ -24,12 +24,11 @@ use crate::{
             set_active_mode,
         },
         perf::{
-            TextureCacheSettings, install_gameplay_patches, install_light_property_score_reuse,
-            install_mt_rendering, install_multibound_frustum_tests,
-            install_multibound_loop_bookkeeping, install_multibound_vertex_setup,
-            install_object_lighting, install_occlusion_planes, install_parallel_texture_creation,
+            install_gameplay_patches, install_light_property_score_reuse, install_mt_rendering,
+            install_multibound_frustum_tests, install_multibound_loop_bookkeeping,
+            install_multibound_vertex_setup, install_object_lighting, install_occlusion_planes,
             install_radio_scan_fix, install_rng_hook, install_scene,
-            install_scene_light_sequential_scan, install_texture_cache,
+            install_scene_light_sequential_scan, install_textures,
         },
         zlib::install_zlib_hooks,
     },
@@ -271,34 +270,7 @@ fn install_runtime_hooks(
     install_object_lighting(performance);
     install_scene(performance);
 
-    // Texture creation owns five native windows; it needs no event admission.
-    if performance.parallel_texture_creation {
-        if let Err(error) = install_parallel_texture_creation() {
-            log::warn!(
-                "[TEXTURE_CREATION] Parallel creation unavailable; native locked creation retained: {error:#}"
-            );
-        }
-    } else {
-        log::info!("[TEXTURE_CREATION] Parallel creation disabled by config");
-    }
-
-    if performance.texture_cache {
-        let settings =
-            std::path::absolute(&performance.texture_cache_path).map(|root| TextureCacheSettings {
-                root,
-                budget: u64::from(performance.texture_cache_limit_mib) << 20,
-            });
-        let installed = settings
-            .map_err(anyhow::Error::from)
-            .and_then(install_texture_cache);
-        if let Err(error) = installed {
-            log::warn!(
-                "[TEXTURE_CACHE] Unavailable; textures are generated on every load: {error:#}"
-            );
-        }
-    } else {
-        log::info!("[TEXTURE_CACHE] Disabled by config");
-    }
+    install_textures(performance);
 
     // Prepare the native plane-publication bridges at the pre-CRT barrier.
     // World/cache activation waits for the lifecycle `Ready` event.

@@ -27,6 +27,8 @@ use super::entry::{Entry, Layout};
 use super::fpu::FloatState;
 use super::{Cache, Chain, CreateFn, ImageInfoFn, d3d, entry, key, store};
 
+mod mip_skip;
+
 fn device() -> IDirect3DDevice9 {
     let direct3d = unsafe { Direct3DCreate9(D3D_SDK_VERSION) }.unwrap();
     let window = HWND(get_desktop_window().unwrap());

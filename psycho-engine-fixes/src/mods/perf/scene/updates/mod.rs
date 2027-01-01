@@ -43,7 +43,7 @@ const fn window(
 
 const DOWNWARD: &[u8; 350] = include_bytes!("../../scene_signatures/downward.bin");
 
-type Windows = [Window; 6];
+type Windows = [Window; 7];
 
 const FLOAT: &[u8; 63] = include_bytes!("../../scene_signatures/math/float_abs.bin");
 const FLOAT_CALL: usize = 0x0040884A;
@@ -121,6 +121,8 @@ fn call_bytes(delta: usize) -> [u8; 5] {
 }
 
 fn windows(delta: usize, call: &'static [u8; 5]) -> Windows {
+    let traversal: &[u8; 228] = include_bytes!("downward.bin");
+    let (search, remaining) = traversal.split_at(0x83);
     // Three concatenated, position-independent windows from math.asm.
     let code: &[u8; 466] = include_bytes!("../../scene_signatures/math/math_code.bin");
     let (matrix, rest) = code.split_at(0x18a);
@@ -128,32 +130,23 @@ fn windows(delta: usize, call: &'static [u8; 5]) -> Windows {
     let (first, last) =
         include_bytes!("../../scene_signatures/transform_product.bin").split_at(0x6c);
     [
-        // A5DD96..A5DE19. Fold flag bit 0 into the by-value argument, test
-        // bits 19 and 13 directly, keep the original count in [esp+18h].
-        // EDI=node, EBX=index, EBP=update data. Reload the base every trip.
-        // The slot four ahead must fit the *current* u16 extent. Use a 32-bit
-        // index, even near 65535. PREFETCHT0 is a nonfaulting hint including
-        // for holes. Never dereference or reuse that value for dispatch.
-        // Address A0 and A6 relative to node+70h to fit the native dispatch
-        // sequence from A5DDED. ECX=child, EDX=slot A4, return PC A5DDFF. Keep
-        // the x87 radius test and change only its loop-back displacement.
+        // The +A4 virtual call still returns to A5DDFF. See downward.asm
+        // for slot reloads, nonfaulting hints and the x87 radius test.
         window(
             "NiNode downward traversal",
             0x00A5DD70usize.wrapping_add(delta),
             DOWNWARD.split_at(0xc2).0,
             0x26,
-            &[
-                0x8b, 0x47, 0x30, 0x24, 0x01, 0x08, 0x44, 0x24, 0x1c, 0x0f, 0xb7, 0xb7, 0xa6, 0x00,
-                0x00, 0x00, 0x31, 0xdb, 0x89, 0x74, 0x24, 0x18, 0x0f, 0xba, 0xe0, 0x13, 0x0f, 0x83,
-                0xaf, 0x00, 0x00, 0x00, 0xf6, 0xc4, 0x20, 0x0f, 0x85, 0x9f, 0x00, 0x00, 0x00, 0x8b,
-                0x47, 0x20, 0x85, 0xc0, 0x74, 0x05, 0xd9, 0xee, 0xd9, 0x58, 0x0c, 0x85, 0xf6, 0x74,
-                0x4a, 0x8d, 0x57, 0x70, 0x0f, 0xb7, 0x4a, 0x36, 0x8b, 0x52, 0x30, 0x8b, 0x34, 0x9a,
-                0x8d, 0x43, 0x04, 0x39, 0xc8, 0x73, 0x06, 0x8b, 0x04, 0x82, 0x0f, 0x18, 0x08, 0x85,
-                0xf6, 0x74, 0x25, 0x8b, 0x4c, 0x24, 0x1c, 0x8b, 0x06, 0x8b, 0x90, 0xa4, 0x00, 0x00,
-                0x00, 0x51, 0x55, 0x8b, 0xce, 0xff, 0xd2, 0x8b, 0x46, 0x20, 0x85, 0xc0, 0x74, 0x0c,
-                0xd9, 0xee, 0xd8, 0x58, 0x0c, 0xdf, 0xe0, 0xf6, 0xc4, 0x44, 0x7a, 0x0f, 0x43, 0x3b,
-                0x5c, 0x24, 0x18, 0x72, 0xb6,
-            ],
+            search,
+        ),
+        // The bit-19-clear branch enters the second loop at A5DE6B.
+        // Verify both sides of the relocated bound operand independently.
+        window(
+            "NiNode remaining children",
+            0x00A5DE36usize.wrapping_add(delta),
+            DOWNWARD.split_at(0xc6).1,
+            0x2f,
+            remaining,
         ),
         // A68C20..A68C39. Pass this+68h as the 13-word result in place of
         // esp+0Ch. The product consumes both inputs before publishing
@@ -215,12 +208,6 @@ fn verify_context(sites: &Windows, delta: usize) -> Result<()> {
             == expected.to_le_bytes(),
         "NiNode fallback bound changed"
     );
-    CodeSignature::new(
-        "NiNode bound and remaining children",
-        0x00A5DE36usize.wrapping_add(delta),
-        DOWNWARD.split_at(0xc6).1,
-    )
-    .verify()?;
     for (address, native) in PROVIDERS {
         CodeSignature::new(
             "Float magnitude provider",

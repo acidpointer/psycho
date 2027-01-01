@@ -52,7 +52,7 @@ mod signatures;
 
 use std::{ffi::c_void, ptr};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use libpsycho::os::windows::{
     hook::transaction::ModificationTransaction,
     winapi::{BorrowedCriticalSection, get_current_thread_id},
@@ -76,13 +76,9 @@ const SAVED_BYTE: usize = 0x6D;
 
 /// Install the three creation-call redirects and two Create bridges.
 ///
-/// Runs once at the quiescent pre-CRT activation barrier. Any contract
-/// mismatch or write error leaves native creation in place.
-pub(crate) fn install() -> Result<()> {
-    ensure!(
-        crate::entry::has_pre_crt_startup_boundary() && !crate::entry::is_initialized(),
-        "Texture creation installation requires core activation at the pre-CRT barrier"
-    );
+/// Runs after shared loader validation at the pre-CRT barrier. Any
+/// contract mismatch or write error leaves native locking in place.
+pub(super) fn install() -> Result<()> {
     native::verify()?;
     let mut transaction = ModificationTransaction::new();
     if let Err(error) = native::apply(&mut transaction) {

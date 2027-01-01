@@ -1,7 +1,9 @@
-//! Two independent, startup-only audio optimizations. The WAV reader owns
+//! Independent, startup-only audio optimizations. The WAV reader owns
 //! all I/O and the audio manager still publishes every voice under its lock.
 //! Only private, synchronous work inside those frames changes. No per-sound
 //! allocation, shared scratch, timers or callbacks. See docs/fnv_audio_research.md.
+
+mod volume;
 
 use crate::config::PerformanceConfig;
 use anyhow::Result;
@@ -12,7 +14,7 @@ use std::sync::OnceLock;
 const STEP: usize = 0x00AE_BE0B;
 const SNAPSHOT: usize = 0x00AD_A715;
 
-/// Called once by the core before any engine thread can enter either window.
+/// Called once by the core before any engine thread can enter these windows.
 /// A mismatch or write failure leaves that optimization inactive. The patch
 /// owner handles immediate rollback and successful writes live until exit.
 pub(crate) fn install(performance: &PerformanceConfig) {
@@ -27,7 +29,12 @@ pub(crate) fn install(performance: &PerformanceConfig) {
     let voice = performance
         .audio_voice_updates
         .then(|| install_voice(|va| va));
-    for (name, result) in [("WAV transfer", pcm), ("voice snapshot", voice)] {
+    let levels = performance.audio_voice_updates.then(volume::install);
+    for (name, result) in [
+        ("WAV transfer", pcm),
+        ("voice snapshot", voice),
+        ("sound volume", levels),
+    ] {
         match result {
             None => log::info!("[AUDIO] {name} optimization disabled by config"),
             Some(Ok(())) => log::info!("[AUDIO] {name} optimization active"),
@@ -184,9 +191,9 @@ pub(crate) fn wav_is_live() -> bool {
     crate::mods::feature_probe::code_matches(STEP, &step_code(STEP))
 }
 
-/// Whether the direct voice snapshot is in game code.
+/// Whether both voice optimizations are present in game code.
 pub(crate) fn voice_is_live() -> bool {
-    crate::mods::feature_probe::code_matches(SNAPSHOT, &direct_snapshot())
+    crate::mods::feature_probe::code_matches(SNAPSHOT, &direct_snapshot()) && volume::is_live()
 }
 
 #[cfg(test)]

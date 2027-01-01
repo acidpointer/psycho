@@ -12,7 +12,7 @@ mod windows;
 
 use libpsycho::os::windows::patch::OwnedCodePatch;
 
-static SITES: [OwnedCodePatch; 3] = windows::windows(0);
+static SITES: [OwnedCodePatch; 4] = windows::windows(0);
 static SHADERS: [OwnedCodePatch; 5] = shader_windows::shader_windows(0);
 
 /// Install once at the serialized pre-CRT barrier. A conflict must never

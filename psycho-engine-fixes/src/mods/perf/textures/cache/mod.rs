@@ -122,16 +122,8 @@ const CREATE_IMPORT_SLOT: usize = 0x00FDF3FC;
 const D3DX_MODULE: &str = "d3dx9_38.dll";
 const CREATE_EXPORT: &str = "D3DXCreateTextureFromFileInMemory";
 
-static SIGNATURES: [CodeSignature; 4] = [
-    // mov eax,[esp+0x1C]; lea edx,[esp+0x24]; push edx; push edi; push ebx;
-    // push eax: device, data, size, and the result slot.
-    CodeSignature::new(
-        "Texture creation arguments",
-        0x00E68DC1,
-        &[
-            0x8B, 0x44, 0x24, 0x1C, 0x8D, 0x54, 0x24, 0x24, 0x52, 0x57, 0x53, 0x50,
-        ],
-    ),
+// The shared loader already checked the arguments through CALL_SITE.
+static SIGNATURES: [CodeSignature; 3] = [
     // mov esi,[esp+0x24]; mov edi,eax: the result and HRESULT are consumed.
     CodeSignature::new(
         "Texture creation result",
@@ -152,7 +144,7 @@ static SIGNATURES: [CodeSignature; 4] = [
 
 /// Where entries live and how much disk they may use.
 #[derive(Debug)]
-pub(crate) struct Settings {
+pub(super) struct Settings {
     pub root: PathBuf,
     pub budget: u64,
 }
@@ -162,13 +154,9 @@ static CACHE: OnceLock<Option<Cache>> = OnceLock::new();
 
 /// Redirect the D3DX texture-creation call through the cache.
 ///
-/// Runs once at the quiescent pre-CRT activation barrier. A contract
-/// mismatch or write error leaves the native call in place.
-pub(crate) fn install(settings: Settings) -> Result<()> {
-    ensure!(
-        crate::entry::has_pre_crt_startup_boundary() && !crate::entry::is_initialized(),
-        "Texture cache installation requires core activation at the pre-CRT barrier"
-    );
+/// The parent installs the DDS length correction first at the pre-CRT
+/// barrier. A contract mismatch or write error leaves the call in place.
+pub(super) fn install(settings: Settings) -> Result<()> {
     for signature in &SIGNATURES {
         signature.verify().with_context(|| signature.name())?;
     }

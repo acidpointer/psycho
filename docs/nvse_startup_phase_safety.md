@@ -429,6 +429,17 @@ window binds one call to the SIMD helper at scan entry. The core retains
 the relocated bytes and patch descriptors for rollback and live checks.
 The owner approved the actor scan after playtesting on 2027-01-01.
 
+The [scene and render revision](fnv_location_performance_static_audit.md#scene-render-sound-and-low-process-measurements)
+adds one scene window and one batch argument window.
+[Sound volume](fnv_audio_research.md#sound-volume)
+adds two checked windows and one installation result under the existing
+voice setting. The core uses static descriptors and temporary transaction
+storage at the existing pre-CRT installation points. No change to settings,
+workers, helper registration, callbacks or installation order. The core
+comparison with the profiled deployment found unchanged imports, exports,
+delay-import directory, TLS extent and callback count with changed section
+layout. Proton load-to-gameplay acceptance is pending.
+
 Detailed OMV incidents remain in
 `docs/graphics_fnv_atmosphere_startup_crash_errata.md`. This document owns the
 repository-wide causal and response contract.

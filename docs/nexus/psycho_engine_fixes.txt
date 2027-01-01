@@ -6,6 +6,20 @@ Fewer crashes, faster loading, smoother frame pacing.[/center]
 
 [line]
 
+[size=5][b]What's new since 2.1.6[/b][/size]
+[list]
+[*]Fixed a crash that could happen while the game loaded the next outdoor area.[/*]
+[*]Fixed a crash when the physics engine split a group of objects and one had already left the group.[/*]
+[*]Sped up searches through pending NPC path requests. In a stress test with 256 requests sharing one lookup slot, searches ran [b]14.8x faster[/b] on the stock engine and up to [b]21.3x faster[/b] with a modified lookup routine.[/*]
+[*]The engine updated groups of objects [b]1.4x to 1.5x faster[/b] in tests.[/*]
+[*]Sped up the 3D math behind object movement. Vector comparisons ran [b]8.8x faster[/b], matrix multiplication [b]1.8x faster[/b] and combined transforms [b]1.36x faster[/b].[/*]
+[*]Switched to [b]Sirocco[/b] so the game can safely pause and resume compressed file reads across loading threads.[/*]
+[*]Added three switches to the optional [b]F10[/b] dashboard. Physics split guard, Path request search and Scene updates are all on by default.[/*]
+[/list]
+[i]These figures measure individual engine tasks in controlled tests. Your frame rate depends on the scene, hardware and mod list.[/i]
+
+[line]
+
 [size=5][b]Features[/b][/size]
 
 [b]Stability[/b]
@@ -21,7 +35,7 @@ Fewer crashes, faster loading, smoother frame pacing.[/center]
 [*][b]Lighting updates[/b] reuse earlier searches when a light affects many objects, even as new objects come into range.[/*]
 [*][b]Occlusion planes[/b] help the game skip objects hidden behind walls and buildings. Outdoors, single-threaded rendering can skip fully hidden static objects earlier in the frame.[/*]
 [*][b]OnHitWith scripts[/b] check long weapon lists faster. Gas traps are one example.[/*]
-[*][b]Faster loading[/b]: two loading workers, faster decompression of saves and archives, and textures created on several threads.[/*]
+[*][b]Faster loading[/b] uses two loading workers, decompresses game data as needed and creates textures on several threads.[/*]
 [*][b]Texture cache[/b]: reuse generated mipmaps and resized textures on later loads. The compact cache defaults to 256 MiB and evicts older results as needed.[/*]
 [*][b]LOD streaming[/b]: distant terrain, objects and trees load earlier and are no longer unloaded while still needed. Less pop-in, no stale LOD.[/*]
 [*][b]Audio and radio[/b]: faster WAV loading and sound updates, less CPU work for radio station scans, and repeating or missing radio music fixed.[/*]
@@ -93,9 +107,11 @@ An in-game dashboard. Press [b]F10[/b], or type [b]PsychoInfo[/b] in the console
 
 The defaults suit most players. Edit [b]syringe/psycho_engine_fixes.toml[/b] or press [b]F10[/b] with the Helper. Fully restart the game after each change.
 
-[b]Keeping an older settings file?[/b] The options below are on by default, even if your file lacks those entries. To troubleshoot a rendering problem, turn off one option at a time under [b]Performance[/b] and compare the same view after each restart.
+[b]Keeping an older settings file?[/b] These options are on by default even if your file lacks the entries. To troubleshoot a problem, turn off one option at a time and compare the same scene after each restart.
 [list]
-[*][b]Scene updates[/b] (scene_updates) speeds up child traversal, world transforms and float comparisons while keeping all updates in order.[/*]
+[*][b]Physics split guard[/b] (havok_split_island_guard) protects collision data when a group of physics objects splits apart.[/*]
+[*][b]Path request search[/b] (pathing_search) speeds up checks for pending routes while keeping NPC requests in the same order.[/*]
+[*][b]Scene updates[/b] (scene_updates) speeds up calculations for object positions and rotations while keeping all updates in order.[/*]
 [*][b]Render pass speedup[/b] (render_passes) controls how the game prepares and queues objects for drawing.[/*]
 [*][b]Shader setup[/b] (shader_setup) controls how the game prepares lighting and other values for shaders.[/*]
 [*][b]Light membership index[/b] (light_membership_index) speeds up checks for objects affected by a light.[/*]
@@ -282,6 +298,9 @@ havok_post_add_null_entity_guard = true
 # is preserved.
 havok_remove_agent_null_reread_guard = true
 
+# Preserve collision records when an entity loses its physics island during a split.
+havok_split_island_guard = true
+
 # --- Memory and background tasks -------------------------------------------
 
 # Stop two out-of-memory paths from writing through a null pointer, and abort an
@@ -381,6 +400,9 @@ post_load_reconciliation_prepass = true
 # Speed up OnHitWith scripts that check long weapon lists, such as gas traps.
 # The game still registers new actions and handles hits. Restart to apply.
 on_hit_with_index = true
+
+# Speed up pending AI path searches. Keep request order and raycast limits.
+pathing_search = true
 
 # Multithreaded rendering (experimental, off by default).
 # Set to true to split visibility checks across two CPU threads.

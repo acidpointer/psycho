@@ -273,7 +273,7 @@ fn render_pass_native_equivalence() {
     assert_eq!(check(), native);
 }
 
-fn relocated(image: &NativeImage) -> [libpsycho::os::windows::patch::OwnedCodePatch; 3] {
+fn relocated(image: &NativeImage) -> [libpsycho::os::windows::patch::OwnedCodePatch; 4] {
     super::windows::windows((image.address(0x400000) as usize).wrapping_sub(0x400000))
 }
 
@@ -350,4 +350,64 @@ fn report(patched: bool, name: &str, mut samples: Vec<f64>) {
         samples[samples.len() / 2],
         samples.last().unwrap()
     );
+}
+
+// Inspect the actual argument vector before graphics submission. The
+// caller supplies a matching kind and the native key indirection. The
+// terminal copies the five stack words to EDI and balances the pushes.
+#[unsafe(naked)]
+unsafe extern "C" fn submit(
+    entry: *mut c_void,
+    pass: *const usize,
+    key: *const u32,
+    output: *mut u32,
+) {
+    naked_asm!(
+        "pushad",
+        "sub esp, 48",
+        "mov eax, [esp+88]",
+        "mov edx, [esp+92]",
+        "mov edi, [esp+96]",
+        "mov [esp+0x1c], edx",
+        "mov byte ptr [esp+0x0f], 1",
+        "mov dword ptr [esp+0x10], 1",
+        "mov dword ptr [esp+0x28], 0x42",
+        "call dword ptr [esp+84]",
+        "add esp, 48",
+        "popad",
+        "ret",
+    )
+}
+
+#[test]
+#[ignore = "requires the supported FalloutNV.exe"]
+fn render_pass_submission_arguments() {
+    let image = image();
+    stop(
+        &image,
+        0xb9a2a1,
+        &[
+            0x89, 0xe6, 0xb9, 5, 0, 0, 0, 0xf3, 0xa5, 0x83, 0xc4, 0x14, 0xc3,
+        ],
+    );
+    let pass = [0usize, 0x0100013e, 0, 0];
+    let observe = || {
+        let mut words = [0; 5];
+        // SAFETY: The entry, stack slots, borrowed records and output live
+        // through the terminal. The call at B9A2A1 never executes.
+        unsafe {
+            submit(
+                image.address(0xb9a280),
+                pass.as_ptr(),
+                &0x13e,
+                words.as_mut_ptr(),
+            )
+        };
+        words
+    };
+    let native = observe();
+    assert_eq!(native, [pass.as_ptr() as u32, 0x13e, 1, 0x42, 0]);
+    let sites = relocated(&image);
+    sites[3].apply().unwrap();
+    assert_eq!(observe(), native);
 }

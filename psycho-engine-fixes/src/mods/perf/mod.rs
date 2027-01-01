@@ -35,9 +35,7 @@ pub(crate) use occlusion_planes::dashboard_counters as occlusion_dashboard_count
 pub(crate) use occlusion_planes::install as install_occlusion_planes;
 pub(crate) use scene::install as install_scene;
 pub(crate) use scene_light_scan::install as install_scene_light_sequential_scan;
-pub(crate) use textures::{
-    TextureCacheSettings, install_parallel_texture_creation, install_texture_cache,
-};
+pub(crate) use textures::install as install_textures;
 
 pub(crate) use gameplay::install as install_gameplay_patches;
 pub use radio::install_radio_scan_fix;

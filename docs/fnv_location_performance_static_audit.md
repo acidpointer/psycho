@@ -45,6 +45,8 @@ actual static placements to draw submission and separates NPC costs.
 The [static root study](#static-roots-and-repeated-visibility-2026-12-21)
 counts the actual hierarchy inside those models and traces the work on
 both sides of the main scene culling split.
+The [D3D9 submission plan](#d3d9-submission-plan) separates draw-time
+preparation from buffer switches across the saved December profiles.
 
 These are verified mechanisms, not measured attribution of the reported FPS
 loss. The audit does not establish one universal bottleneck, the relative cost
@@ -9952,8 +9954,10 @@ B644A1 jump to it. The native code still performs the shadow and extra
 command checks. The first replacement, B640A8 through B64136, resolves
 EDI from the TLS vector. If the group count at ESI+18C is one, select
 slot zero without reading the thread index at +2BC. Otherwise use the
-unsigned index directly when below the count and divide for the remainder
-in all other cases, including the zero-divisor fault case. Group
+unsigned index directly when below the count. One unsigned subtraction
+with CMOVB keeps the original on borrow and gives the remainder through
+the second group cycle. Larger indices still divide the original index,
+including the zero-divisor fault case. Group
 selection reads the pointer array at ESI+174. The group
 is active when its signed +34 field is positive and its +38 byte is nonzero.
 The packet at [ESP+28] retains this state in bit 9 at +20. A transition
@@ -9973,8 +9977,14 @@ observes the live list after each dispatch.
 ### Batch consumption
 
 B63990 calls the thiscall B9A120 with the renderer in ECX. The native
-lookup and five bucket-specific state paths remain intact. Each iteration
-calls the cdecl B994F0 at B9A2A1. B9A2A6 through B9A339 balances the five
+lookup and five bucket-specific state paths remain intact. The
+[inline loops](../psycho-engine-fixes/src/mods/perf/render_passes/loops.asm)
+keep the kind split at B9A287. B9A28D reads the key pointer before the
+pushes. Direct stack and key operands form the five cdecl arguments in
+six instructions instead of nine. The
+[submission test](../psycho-engine-fixes/src/mods/perf/render_passes/tests.rs)
+observes all five words immediately before the B994F0 call at B9A2A1.
+B9A2A6 through B9A339 balances the five
 arguments and reloads the bucket from [EBP] and the group array from
 [EDI+8] after the call. ESI is the group offset (104 bytes per group).
 Each 20-byte queue has head, tail, spare and count at +4, +8, +C and +10.
@@ -9982,7 +9992,9 @@ Each 12-byte node has next, previous and pass at +0, +4 and +8.
 
 Within the native owner's uninterrupted dequeue, EDX holds the head, EBX
 the successor and EAX the old spare. This avoids spilling the successor
-and recomputing the same queue. The group count at +64 decreases even if
+and recomputing the same queue. Write the successor into the head slot
+before fixing spare links. Only a tail match takes the separate tail
+clear. The group count at +64 decreases even if
 the post-call head is null. A popped head moves to the spare chain, fixing
 the tail, both affected back links and queue count. A non-null successor
 supplies its pass pointer before the previous link is cleared. The native
@@ -10047,7 +10059,7 @@ publication. No values cross a draw boundary.
 ### Qualification and fallback
 
 `performance.render_passes` and `performance.shader_setup` default on
-independently of MT rendering. The former controls the three command and
+independently of MT rendering. The former controls the four command and
 batch changes, the latter the five constant and lighting changes. At the
 pre-CRT barrier each site must match its full original or replacement
 bytes. A conflict leaves that site untouched. The core log identifies
@@ -10076,9 +10088,9 @@ work. The 64-entry maps are disabled or alternate disabled and wrong-tag
 entries. Timings exclude actual draws, active constant uploads and
 scene-dependent memory pressure. They cannot predict FPS.
 
-The owner approved the playtest with both optimizations active. For a
-future comparison, cold-start and check both log messages
-(`[RENDER_PASSES] 3/3`, `[SHADER_SETUP] 5/5`) before
+The owner approved the earlier three-site render group. To check the
+expanded group, cold-start and check both log messages
+(`[RENDER_PASSES] 4/4`, `[SHADER_SETUP] 5/5`) before
 `[LIFECYCLE] Game engine ready`. Compare median and p99 frame times with
 the same interior save, camera angle and settings, changing one switch
 per restart. Check moving lights, seams, specular changes, transparency,
@@ -10095,7 +10107,7 @@ the sampled instructions. The capture does not measure cache misses,
 child counts or invocation frequency.
 
 The [core scene module](../psycho-engine-fixes/src/mods/perf/scene/updates/mod.rs)
-installs six changes with `performance.scene_updates` (default on,
+installs seven windows with `performance.scene_updates` (default on,
 restart required). Room admission remains independent. The pre-CRT
 barrier checks every window and its surrounding code, including the
 relocated fallback bound operand at 0x00A5DE32 and the math dependencies.
@@ -10115,18 +10127,25 @@ Controllers and virtual +0xB8 run before the changed window. At
 Bit 19 set and bit 13 clear select the first-bound search. Its original
 u16 extent at +0xA6 remains the iteration limit. Each turn reloads the
 slot base at +0xA0. If index + 4 fits the current extent, the loop reads
-that slot for a PREFETCHT0 hint only. The sum stays 32-bit. Holes require
+that slot for PREFETCHT0 hints at the child and its +0x68 world transform.
+The sum stays 32-bit. Holes require
 no target load. No prefetched value participates in a later call.
 
 The native owner must hold valid slot storage during each access, just
 as for the original indexed read. No lock or thread identity is inferred.
 Callbacks can change slots between visits. The loop passes the original
-data and flags to each non-null child's actual +0xA4 target. The original
-dispatch from 0x00A5DDED loads EDX and calls it at 0x00A5DDFD, retaining
-the return PC 0x00A5DDFF. Bound reads through child +0x20, the x87 radius
-test, first-bound copy, remaining-child loop and merge order stay native.
-The hint adds a size check and at most one extra slot read per search
-iteration. Its benefit depends on locality and CPU. Selective and rigid
+data and flags to each non-null child's actual +0xA4 target. Both
+[loops](../psycho-engine-fixes/src/mods/perf/scene/updates/downward.asm)
+call through the vtable in EAX with ECX=child, preserving the two native
+return PCs 0x00A5DDFF and 0x00A5DE8F. Bit 19 clear enters the second
+window at 0x00A5DE6B. An empty array can then return without propagating
+child flags. The other paths still reset or invalidate the bound even
+for zero children. After seeding or invalidation, 0x00A5DE65 checks the
+existing index against the original extent. The remaining loop reloads
+the parent's flags after each callback and checks bits 19 and 13 with
+one mask. The x87 radius tests, first-bound copy, merge call PC and
+order are unchanged. There is at most one extra bounded slot read per
+search iteration. Selective and rigid
 traversal code is unchanged.
 
 ### Float magnitude and transform products
@@ -10416,6 +10435,162 @@ geometry. Compare main-thread time over the same workload, including
 all modules running the operations. A smaller plugin sample share alone
 cannot establish a speedup.
 
+## D3D9 submission plan
+
+**First decision.** Measure adjacent compatible draws and actual resource
+transitions in the same ordered rendering interval. This decides between
+two independent changes. Combining repeated instances can remove per-draw
+shader work. Placing different static meshes in the same vertex buffer
+can reduce switches even when every object needs a separate draw. Neither
+saving is established by sampling alone.
+
+### What recurs across views
+
+The [disassembly and per-capture totals](../analysis/radare2/output/perf/fnv_d3d9_submission_20261230.txt)
+cover the [supported executable](#executable-identity-and-evidence-interpretation).
+Use all 13 verified profiles with main-thread samples dated December 24-30,
+2026 UTC. Count a sample once if the instruction is in d3d9.dll and the
+first frame outside that library has the indicated engine return PC.
+The total D3D9 row also includes other and missing callers. The different
+views, builds and active intervals are evidence of recurrence only.
+
+| Main-thread CPU samples | Dec 30 17:24:37 UTC | Dec 24-30 pooled | Median share per capture |
+|---|---:|---:|---:|
+| All | 3,940 | 50,689 | 100% |
+| Inside D3D9 | 418 | 5,824 | 11.21% |
+| Indexed draws at E749E8, E747E5, E747A8, E6D376 | 158 | 2,342 | 4.34% |
+| PrepareShaderAndStreams at E813F6 and E81410 | 72 | 820 | 1.68% |
+| ApplyPassState at E7EA9A | 30 | 469 | 0.94% |
+
+The last three rows together account for 260/3,940 (6.60%) in the latest
+profile. This measures direct exposure, including necessary work. It
+excludes the engine's own setup and asynchronous work. In that capture
+DXVK workers accounted for 1,498/8,016 process samples, including 1,204
+on dxvk-cs. The stacks cannot connect worker samples to individual draws.
+There were 1,973 truncated chains across all threads. No call frequency,
+GPU time or expected frame-time saving follows from these counts.
+
+### Work inside the indexed draws
+
+For the latest profile only, identify methods from the mapped DXVK D3D9
+device table and x86 interface slots. Within each indexed draw, count the
+return address after each nested call in draw preparation. All three sets
+are disjoint here. Keep samples at the return instruction itself out of
+the nested counts. The offsets below are image-relative and specific to
+this recording. They must never become runtime dependencies.
+
+| Engine return PC | Vertex constants | Pixel constants | Texture bindings | Other or unresolved | Total |
+|---|---:|---:|---:|---:|---:|
+| E749E8 DrawGeometry | 31 | 6 | 24 | 32 | 93 |
+| E747E5 RenderTriShape2 | 21 | 5 | 5 | 8 | 39 |
+| E747A8 RenderTriShape2 | 6 | 0 | 2 | 8 | 16 |
+| E6D376 DrawPartition | 6 | 0 | 1 | 3 | 10 |
+| Total | 64 | 11 | 32 | 51 | 158 |
+
+The indexed method calls 336D0 at 348DA. Its calls returning at 338B5
+and 3392D consume the shader fields +12A4/+12A8 and dirty bytes
++66C/+6A0 also used by the vertex and pixel setters. The call returning
+at 3383E consumes the +5EC mask dirtied by texture changes and reads
+the +1250 texture array. The comparison source in
+`.research/dxvk/src/d3d9/d3d9_device.cpp` names these operations
+`UpdateShaderConstants` and `UndirtyTextures`. The binary determines
+the assignments. These 107 samples are already in the 158. The separate
+26 vertex and 22 pixel float setter samples include other callers.
+Combining constant setter calls alone can leave the same dirty data
+for the next draw. Measure the work through submission.
+
+**Why skip a global state cache.** Across all main-thread callers,
+58/62 stream, 20/27 index and 32/37 texture samples can conservatively
+be placed on resource-change paths. For streams count 19F0B through
+19FDE and 1A000 through 1A042, including the bind helper returning at
+19FDE. For indices count 2024C and helper frames returning at 20253,
+excluding a truncated helper. For textures count 14DF6 up to but
+excluding the common exit 1508B. Equal pointers branch away earlier.
+An unchanged stream pointer can still require an offset or stride update.
+This is a distribution of CPU samples, not the fraction of calls that
+changed data. A second pointer cache misses most of this sampled work.
+It also needs to track state blocks, external calls, reset and
+[DrawPrimitiveUP clearing stream zero](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-drawprimitiveup).
+
+### Ordered measurement and implementation decisions
+
+1. **Establish the unchanged interval.** Use the
+   [existing qualification route](#single-implementation-sequence-and-stop-conditions)
+   in the core performance tests or an owner-supplied ordered capture.
+   The available CPU profiles have no draw arguments or resource history.
+   Pair a dense view with a sparse control and include a streaming route.
+   From the unmodified drain through the next draw, retain pass and view,
+   actual shader pair and prepared rows, stream identities and byte ranges,
+   indices, texture and sampler changes, alpha/depth state, callbacks and
+   barriers. Distinguish renderer slots +1B4/+1B8, partitions and secondary
+   passes. A return PC alone cannot identify the main world or a material.
+   For storage decisions also correlate creation, allocation size, set key,
+   stride, stream count, retirement and reuse. Use lifetime-scoped IDs.
+   No permanent device interception, per-draw logging or game-side polling.
+
+2. **First choice for repeated geometry: ordered indexed instancing.**
+   Start at E749E8, the largest single site. Count consecutive runs of the
+   [candidate shader pairs](#stock-shader-feasibility) in the actual order.
+   Report excluded records by reason and sum `run_length - 1` only after
+   testing all [state and side-effect constraints](#a-native-route-to-shared-geometry).
+   Compare setup plus draw time against validation, instance upload,
+   binding and restoration for each observed run length. Measure the
+   break-even length. No viable runs means stop this branch.
+
+   If qualified, keep the new path beside
+   [render_passes](../psycho-engine-fixes/src/mods/perf/render_passes/mod.rs).
+   Use the original prepared rows in a bounded instance stream on
+   [capable hardware](https://learn.microsoft.com/en-us/windows/win32/direct3d9/efficiently-drawing-multiple-instances-of-geometry).
+   Start with 2000/2000, preserve pixel programs and exact alpha thresholds,
+   then qualify other pairs separately. Keep order and every observable
+   per-record effect. The [current dequeue](#batch-consumption) already
+   owns B9A2A6 onward. Use a single owner for retirement and counts.
+   The [renderer dispatch](../omv/src/hooks.rs) can change state around
+   each real draw. Any unproven callback or changed provider requires
+   the original path. Never bypass a slot, defer across a callback or
+   replay a potentially submitted draw.
+
+3. **Independent choice for different geometry: static buffer placement.**
+   E94C20 already groups by the descriptor key or tagged stride. E94CA4
+   passes 64 KiB to E94B80. E94580 applies the set size as a floor unless
+   flag 10000000 is set. E94CC6 forces fresh blocks for multiple streams
+   at E94650. The chip byte offset divided by stride becomes the base
+   vertex at +38. See `nistaticgeometrygroup.cpp` and `nivbset.cpp` in
+   the decompilation. This rules out treating every mesh as an independent
+   allocation or increasing the floor globally.
+
+   Count neighboring single-stream draws with distinct buffers in the
+   same eligible static set, compatible layout and overlapping lifetimes.
+   E941D0 takes the first block with enough remaining space at +24.
+   E94220 inserts after equal sizes in ascending order. The native
+   allocator therefore already picks the smallest listed fit. First
+   count ties where choosing the most recently reinserted equal fit
+   would put consecutive draws together. Compare against switches it
+   would introduce elsewhere. Drop this idea if ties are rare or the
+   net reduction is negligible. Test only in the qualified static
+   allocation path. Keep the shared list routines, original draw
+   order, index buffers and all setters intact. Reject any policy
+   that needs future visibility, changes dynamic or multistream allocation,
+   or increases churn, peak committed bytes or streaming stalls.
+   Keep [allocation and retirement](parallel_io_engine_contract.md#static-vertex-buffer-lifetime)
+   under the existing IO owner. Before any prototype prove alignment,
+   capacity, lock ranges, base-vertex arithmetic, block ordering, rollback,
+   reset and concurrent retirement. A simulated packing result can reject
+   a policy but cannot qualify one. Require the actual allocator and device.
+
+4. **Decide on whole-frame results.** Test each candidate independently
+   against the same baseline. Count draws, actual switches, constant bytes,
+   fallback cost and retained memory. Compare complete CPU intervals,
+   worker time and GPU time separately. Require identical ordered outputs,
+   color, depth, stencil, next-draw state and queue contents, including
+   loss/reset, cutouts, overlapping geometry, changing lights and unsupported
+   paths. Keep only improvements beyond repeated baseline variation with
+   no sparse-view or p99 regression. Apply the normal architecture, startup,
+   offline suite and i686 release gates before user validation. The owner
+   compares median and p99 frame times on matched saves, camera routes,
+   settings and mod stacks, including reloads and cell changes. Both
+   proposals remain research decisions pending ordered evidence.
+
 ## Actor scan and render group selection
 
 The two most recent active captures show 134/4,234 and 137/3,940 main
@@ -10477,6 +10652,57 @@ With a time budget the scan can complete more entries in the same time.
 For isolation, cold-start with `performance.low_process_actor_scan` or
 `performance.render_passes` disabled individually. Each switch controls
 the entire existing feature. Neither measurement establishes an FPS gain.
+
+## Scene, render, sound and low-process measurements
+
+The January 1 capture has 3,391 main-thread samples. Direct game
+instructions accounted for 123 samples in downward traversal, 78 in
+command processing, 74 in batch consumption and 65 in the low-process
+scan. SetVolume had 67 samples off the main thread. These are CPU
+observations over ten seconds. The
+[additional disassembly](../analysis/radare2/output/perf/fnv_volume_and_loops_20270101.txt)
+uses the same executable as the earlier audits. The decompilation in
+`.research/fnv_decomp/src/gamebryo2.2/corelibs/nimain/ninode.cpp`
+also shows the separate first-bound and remaining-child traversals.
+The [audio contract](fnv_audio_research.md#sound-volume) owns the volume
+windows.
+
+In release comparisons with the preceding Psycho instructions in the
+same private image, the median of nine alternating scene trials dropped
+from 84.3 to 81.6 ns for one child and from 82.07 to 80.79 us for
+1,024 scattered children with bound merges. Other measured scene
+differences were below one percent. The loop visits every child and
+the additional hint costs memory bandwidth.
+
+Two passes per implementation, each with 21 trials of 500,000 command
+records, gave these ranges of medians in ns per record. The queue test
+uses 80 drains of 4,096 records per trial with the native ID rejection.
+
+| Workload | Previous Psycho | Revised |
+|---|---:|---:|
+| Single active group | 3.30-3.32 | 3.32-3.43 |
+| Two groups, index two | 3.80-3.83 | 3.43-3.59 |
+| Three groups, index three | 3.831-3.833 | 3.489-3.505 |
+| Two groups, index zero | 3.33-3.34 | 3.46-3.64 |
+| Drain, per record | 3.603-3.632 | 3.667-3.672 |
+
+Avoiding DIV benefits the wrapped cases. The extra selection arithmetic
+can cost time in range. Actual thread indices and group counts in this
+capture are unknown. Fewer submission instructions did not yield a
+measurable drain speedup over the previous patch. The isolated drain
+does not exercise device work.
+
+In separate runs of seven trials of 1,638,400 actors with the deadline
+disabled, the long equal-hour median went from 11.52 to 8.49 ms
+(ranges 11.41-11.82 and 8.42-8.87). Lists of 16 went from 9.32 to
+4.67 ms (8.96-9.65 and 4.56-4.83). These inputs have elapsed time
+and both hours at zero. The live share taking this shortcut is unknown.
+
+Runtime acceptance is pending for the scene, render and audio changes. Use the same save,
+camera and settings with the preceding build and this candidate. Follow
+the scene, command, actor and audio checks above, including median
+and p99 frame times. A faster timed scan can finish more actors within
+its original deadline. No frame-rate prediction follows from these tests.
 
 ## Timed low-process scan
 

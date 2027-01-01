@@ -396,14 +396,14 @@ and 41 use lower rates. This survey excludes other archives and codecs.
 ## CPU changes
 
 The core [audio module](../psycho-engine-fixes/src/mods/audio/mod.rs)
-installs two independent patches in the pre-CRT startup barrier. Press
+installs two independently configured groups in the pre-CRT startup barrier. Press
 **F10** to open the [xNVSE dashboard](psycho_dashboard.md#configuration-safety)
 and select **Configuration > Performance**.
 
 | Dashboard control | Key in `[performance]` | Core log label |
 |---|---|---|
 | Faster WAV loading | `audio_wav_loading` | WAV transfer |
-| Faster sound updates | `audio_voice_updates` | voice snapshot |
+| Faster sound updates | `audio_voice_updates` | voice snapshot and sound volume |
 
 Both default to true, including in existing configurations that omit the
 keys. **Save for next launch** writes the TOML. Fully exit and restart to
@@ -456,6 +456,41 @@ to `0x00ADA795` skips the temporary's assignment and cleanup. The frame
 stays in unwind state 3. No stack address escapes. Null handling, optional
 debug population, manager locking, publication frequency and retirement
 remain native. This applies whether updates run inline or on the worker.
+
+### Sound volume
+
+The [volume windows](../psycho-engine-fixes/src/mods/audio/volume.asm)
+operate inside BSWin32GameSound::SetVolume, thiscall at 0x00AED660,
+ECX sound, one float argument, AL result, RET 4. The sound update
+at 0x00AEE56D dispatches through +3C with the volume from +24.
+The [retail instructions](../analysis/radare2/output/perf/fnv_volume_and_loops_20270101.txt)
+and the read-only decompilation at
+`.research/fnv_decomp/src/staging/blk_00ae0000_od_ob1_variant.cpp`
+agree on two signed clamps. The sound and its buffers remain borrowed
+by the original caller, including on the audio worker. No sound or
+buffer address survives the call.
+
+At 0x00AED805 clamp the primary level at [EBP-8] to [-10000, -1]
+with signed conditional moves. Keep the x87 scale multiplication,
+control-word save, truncation and restoration in place. At 0x00AED85F
+add the low 32 bits of the native 64-bit result to the clamped
+level with the original wrapping ADD and clamp again into [EBP-C].
+Bit 0x400 at sound +10 selects the original muted path at 0x00AED930.
+Otherwise 0x00AED8C0 still owns the secondary then primary buffer
+calls, error handling and return. The logarithm, attenuation predicates,
+order and number of device calls are unchanged.
+
+Both volume windows share a startup transaction. A conflict leaves
+the independent voice snapshot available. The dashboard requires both
+optimizations for full coverage. The offline sound_volume comparison
+observes both levels and the mute branch before device submission for
+the same flags, scale, attenuation and integer boundary inputs. For
+15 release trials of 500,000 iterations at -602 and scale 0.33 the
+median time from 0x00AED7B4 to submission went from 10.53 to 7.48 ns
+(interquartile ranges 10.51-10.62 and 7.45-7.56). This excludes
+logarithm and device costs. During the user playtest
+check both audio log entries, fades, mute/unmute,
+moving sources and overlapping sounds on the same device.
 
 ### Isolated measurements
 

@@ -160,3 +160,103 @@ fn voice_snapshot() {
     assert_eq!(actual, expected);
     println!("voice ns p25/50/75 {native:?} -> {optimized:?}");
 }
+
+// Enter immediately after the engine's float-to-integer conversion. EAX
+// holds its return value. The owner frame and sound stay live for all calls.
+#[unsafe(naked)]
+unsafe extern "C" fn attenuate(entry: *mut c_void, frame: *mut u32, rounds: u32, db: i32) {
+    naked_asm!(
+        "push ebp",
+        "mov ebp, [esp+12]",
+        "2:",
+        "mov eax, [esp+20]",
+        "call dword ptr [esp+8]",
+        "dec dword ptr [esp+16]",
+        "jnz 2b",
+        "pop ebp",
+        "ret",
+    )
+}
+
+#[test]
+#[ignore = "requires the supported FalloutNV.exe offline fixture"]
+fn sound_volume() {
+    let image = NativeImage::load();
+    // Observe the two level locals and which submission branch is taken.
+    // No virtual call or external audio object is replaced or invoked.
+    for (va, exit) in [
+        (0xaed8c0, &[0xc7u8, 0x45, 0xec, 0, 0, 0, 0, 0xc3]),
+        (0xaed930, &[0xc7, 0x45, 0xec, 1, 0, 0, 0, 0xc3]),
+    ] {
+        let p = image.address(va);
+        // SAFETY: private mapping, before entering the frame.
+        unsafe { core::ptr::copy_nonoverlapping(exit.as_ptr(), p.cast(), exit.len()) };
+        flush_instructions_cache(p, exit.len()).unwrap();
+    }
+    let capture = || {
+        const BP: usize = 20;
+        let mut frame = [0u32; BP + 4];
+        let mut sound = [0u32; 10];
+        frame[BP - 7] = sound.as_ptr() as u32;
+        let mut observed = vec![];
+        for flags in [0, 1, 2, 0x08000001, 0x1000] {
+            for mode in [0, 0x400] {
+                sound[2] = flags;
+                sound[4] = mode;
+                for scale in [0f32, 0.01, 0.33, 1.] {
+                    frame[BP - 1] = scale.to_bits();
+                    for fields in [[0, 0, 0], [2, 0x00070003, 4], [65535, 0xffffffff, 65535]] {
+                        sound[6..9].copy_from_slice(&fields);
+                        for db in [i32::MIN, -10001, -10000, -9999, -602, -1, 0, i32::MAX] {
+                            // SAFETY: frame covers all 0x50 bytes of scratch.
+                            // The native predicates borrow sound synchronously.
+                            unsafe {
+                                attenuate(
+                                    image.address(0xaed7b4),
+                                    frame.as_mut_ptr().add(BP),
+                                    1,
+                                    db,
+                                )
+                            };
+                            observed.push([frame[BP - 2], frame[BP - 3], frame[BP - 5]]);
+                        }
+                    }
+                }
+            }
+        }
+        sound[2] = 0;
+        sound[4] = 0;
+        sound[6..9].fill(0);
+        frame[BP - 1] = 0.33f32.to_bits();
+        const ROUNDS: u32 = 500_000;
+        let levels = distribution(|| {
+            let start = Instant::now();
+            // SAFETY: identical inputs and exits as above, one fixed level.
+            unsafe {
+                attenuate(
+                    image.address(0xaed7b4),
+                    frame.as_mut_ptr().add(BP),
+                    ROUNDS,
+                    -602,
+                )
+            };
+            start.elapsed().as_secs_f64() * 1e9 / f64::from(ROUNDS)
+        });
+        println!("volume ns p25/50/75 levels={levels:?}");
+        (observed, [frame[BP - 2], frame[BP - 3], frame[BP - 5]])
+    };
+    let expected = capture();
+    assert_eq!(expected.1[0], (-602i32) as u32);
+    let delta = image.address(0x400000) as usize - 0x400000;
+    let secondary = image.address(0xaed85f).cast::<u8>();
+    // SAFETY: conflict is confined to the private image, never executed.
+    let original = unsafe { secondary.replace(0xcc) };
+    assert!(super::volume::install_in_image(delta).is_err());
+    unsafe { secondary.write(original) };
+    super::volume::install_in_image(delta).unwrap();
+    let actual = capture();
+    for (index, (lhs, rhs)) in actual.0.iter().zip(&expected.0).enumerate() {
+        assert_eq!(lhs, rhs, "volume case {index}");
+    }
+    assert_eq!(actual.1, expected.1);
+}

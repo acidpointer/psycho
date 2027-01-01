@@ -204,8 +204,8 @@ fn scene_updates_respect_existing_code() {
     // A conflict in a replaced body, math provider or the shared CRT
     // must veto even the first window. Never execute the altered code.
     for address in [
-        0x62c279, 0x62c2bc, 0x43f8e3, 0x4b459e, 0x416870, 0x408840, 0x40884a, 0x408860, 0xec6cde,
-        0xec6d77, 0xed5abb,
+        0xa5de75, 0x62c279, 0x62c2bc, 0x43f8e3, 0x4b459e, 0x416870, 0x408840, 0x40884a, 0x408860,
+        0xec6cde, 0xec6d77, 0xed5abb,
     ] {
         let changed = image.address(address).cast::<u8>();
         // SAFETY: writable, isolated mapping with no concurrent readers.

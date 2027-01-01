@@ -606,11 +606,12 @@ Globals:
 | `0x011F4788` | NiStream post-process function list |
 | `0x01189478` | renderer options (`0x29`; bit `0x20` = multithreaded device) |
 
-Before installing, Stage 1 verifies the exact bytes of every patch window,
-the three lock regions, Create's predicate, fast-path and converter-entry code,
-`LoadFromFilename`, SetD3DTexture and its vtable slot `0x010ED42C`, and both
-destructors (`textures/creation/signatures.rs`). A mismatch, or a write error,
-rolls back and logs one warning; native locked creation stays in place.
+The shared loader verifies `LoadFromFilename` through the 2D call arguments
+before either optimization installs. Stage 1 verifies the remaining tail,
+its patch windows, the three lock regions, Create's predicate, fast path
+and converter entry, SetD3DTexture and its vtable slot `0x010ED42C`, and both
+destructors (`textures/creation/signatures.rs`). A Stage 1 mismatch or write
+failure leaves native locking in place.
 
 ---
 
@@ -876,7 +877,7 @@ in the core.
 
 **Engine contract (radare2, 1.4.0.525).** `LoadFromFilename` (`0x00E68A80`)
 reads the file, calls `D3DXGetImageInfoFromFileInMemory` (`0x00E68BCD`), and
-for a DDS in a DXT format with a mip count rewrites the header in memory to
+for a 2D DXT1-5 DDS can remove leading mip levels and replace the buffer to
 apply texture quality (globals `0x0126EFC4`/`0x0126EFC8`). It then dispatches
 on the image's resource type: 2D at `0x00E68DCD`
 (`D3DXCreateTextureFromFileInMemory(device [esp+0x1C], data ebx, size edi,
@@ -885,6 +886,34 @@ result is consumed at `0x00E68DD2` (`mov esi,[esp+0x24]; mov edi,eax`):
 failure or NULL returns false, otherwise renderer-data slot `+0xB0` adopts the
 texture and releases it on failure. `0x00E68DCD` is the only caller of the
 import thunk `0x00EE6E1C` (`jmp [0x00FDF3FC]`).
+
+**DDS length after mip removal.** The [retail instructions](../analysis/radare2/output/perf/fnv_dds_mip_length_20270101.txt)
+save the file length at `0x00E68B91`. The loop subtracts each skipped level
+from EDI and allocates that reduced size at `0x00E68D64`. The original
+buffer is freed. The reload at `0x00E68DBD` then pairs its old length with
+the new pointer. This violates D3DX's input contract and can make the
+cache hash or copy bytes past the new allocation on eligible sources.
+
+At the pre-CRT barrier [the loader](../psycho-engine-fixes/src/mods/perf/textures/loader.rs)
+repairs both instructions in one transaction, even with both performance
+switches off. At `0x00E68D99` ECX supplies the payload copy count (EDI
+minus the 128-byte header). The following LEA overwrites ECX. The x86
+copy and free calls preserve EDI. Removing the stale reload therefore
+passes the allocation size on both the rewritten and unchanged paths.
+The existing header, mip selection, object lifetime and provider stay
+intact. The correction uses only caller-local registers. A failed prefix
+check or patch prevents both dependent installations and rolls back owned
+writes. No cache migration is needed because the input length and hash
+already participate in entry validation.
+
+The isolated retail regression measures the buffer and arguments, checks
+the copied mip payload, compares D3DX and cache output, and exercises a
+verified replay. Runtime acceptance is pending. Check the startup marker
+`DDS mip length correction active`, then compare the same save and route
+with mip skip zero and one, restarting between settings and repeating
+with the cache off. Confirm normal loading and the expected quality at
+each setting. This defect requires actual mip removal. It cannot explain
+a termination with skip zero. File buffering still precedes the rewrite.
 
 **Intervention.** The 2D call is redirected to a function with the D3DX
 signature. The bytes it receives already include the quality rewrite, so the
@@ -911,8 +940,8 @@ the calling thread's floating-point state and looks for an entry:
   at least one block wide and high; the entry records the shape that worked.
 
 Other sources and every failure take the unchanged thunk call. The cube and
-volume calls are untouched. Stage 1's `LoadFromFilename` signature excludes
-the five patched bytes, so the two features install in either order.
+volume calls are untouched. The shared prefix ends just before the five
+bytes redirected by the cache.
 
 **Key.** D3DX receives only the device and the bytes, but its filtered
 texels also depend on the calling thread's x87 control word and MXCSR: a
